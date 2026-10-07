@@ -7,7 +7,6 @@ import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.SongUrlItem
 import app.meowsync.core.model.Track
 import app.meowsync.core.model.isPlayable
-import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.network.absoluteUrl
@@ -33,7 +32,6 @@ import okhttp3.HttpUrl
  */
 @Singleton
 class StreamUrlResolver @Inject constructor(
-    api: MeowSyncApi,   // §8.6 签名面保留（provider 端点全走直链/302，Retrofit 面暂无调用点）
     private val music: MusicRepository,
     private val downloads: LocalFileLocator,
     private val settings: SettingsRepository,

@@ -1,6 +1,8 @@
 package app.meowsync.core.playback
 
 import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -37,6 +39,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    @OptIn(UnstableApi::class)    // DefaultMediaNotificationProvider/setSmallIcon 为 unstable
     override fun onCreate() {
         super.onCreate()
         setMediaNotificationProvider(
@@ -66,10 +69,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         serviceScope.launch { queueManager.persistSnapshot() }
         if (exoPlayer.playWhenReady) {
-            // 播放中：FGS 由系统托管，保活
+            // 播放中（含缓冲意图）：FGS 由系统托管，保活。基类以 isPlaying 判定——
+            // 缓冲中 isPlaying=false 会误停，故保活条件用 playWhenReady。
             return
         }
-        stopSelf()
+        // 交回基类默认：pauseAllPlayersAndStopSelf（清 playWhenReady + stopSelf + 通知账管）
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

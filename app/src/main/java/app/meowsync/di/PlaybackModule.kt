@@ -1,9 +1,11 @@
 package app.meowsync.di
 
 import android.content.Context
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -58,6 +60,7 @@ object PlaybackModule {
      * §8.2 ExoPlayer 配置。注意：**不加 @Singleton**——实例归
      * `MeowSyncPlaybackService` onCreate/onDestroy 生命周期（§3.7/§8.1）。
      */
+    @OptIn(UnstableApi::class)    // setLoadControl/DefaultLoadControl 为 unstable
     @Provides
     fun exoPlayer(
         @ApplicationContext context: Context,

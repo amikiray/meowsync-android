@@ -16,8 +16,9 @@ object QueueOps {
     }
 
     /**
-     * §9.4 shuffle 开启：当前曲锚定播放序头、NextUp 区段紧随其后（保序——本端有意偏离
-     * Finamp，NextUp 是「紧接着播」承诺不打散），其余（previous+main）重排。
+     * §9.4 shuffle 开启：当前曲锚定播放序头、NextUp 区段紧随其后保序——
+     * 与 Finamp `NextUpShuffleOrder` 语义一致（NextUp 是「紧接着播」承诺不打散），
+     * 其余（previous+main）重排。
      * 返回新 items（播放序）；调用方置 `currentIndex := 0`、`nextUpCount` 不变。
      */
     fun shuffledOrder(

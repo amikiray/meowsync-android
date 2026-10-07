@@ -31,22 +31,11 @@ private fun nearestText(lines: List<LrcParser.Line>, fromIndex: Int, timeMs: Lon
     return j to t
 }
 
-/** §10.2 `mergeTranslations`：主词 + 译文 → LyricLine 列表（同文译文压空） */
+/** §10.2 `mergeTranslations`：主词 + 译文 → LyricLine 列表（同文译文压空；= mergeLyrics 双源退化） */
 fun mergeTranslations(
     primary: List<LrcParser.Line>,
     trans: List<LrcParser.Line>,
-): List<LyricLine> {
-    var j = 0
-    return primary.map { p ->
-        val (nj, t) = nearestText(trans, j, p.timeMs)
-        j = nj
-        LyricLine(
-            timeMs = p.timeMs,
-            text = p.text,
-            translation = t?.takeIf { it.isNotEmpty() && it != p.text },
-        )
-    }
-}
+): List<LyricLine> = mergeLyrics(primary, trans)
 
 /** 三源合并：主词 + 译文 + 罗马音（`romalrc` 走同一 merge 作为第三字段，§10.2） */
 fun mergeLyrics(

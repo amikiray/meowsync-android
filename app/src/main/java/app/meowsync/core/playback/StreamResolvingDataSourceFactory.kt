@@ -1,6 +1,8 @@
 package app.meowsync.core.playback
 
 import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -8,6 +10,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import java.io.IOException
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -23,6 +26,8 @@ class StreamResolvingDataSourceFactory @Inject constructor(
     private val resolver: StreamUrlResolver,
 ) : DataSource.Factory {
 
+    // ResolvingDataSource/DataSpec 改写面整体为 unstable
+    @OptIn(UnstableApi::class)
     override fun createDataSource(): DataSource =
         ResolvingDataSource(
             upstream.createDataSource(),
@@ -42,9 +47,14 @@ class StreamResolvingDataSourceFactory @Inject constructor(
                     } catch (e: UnplayableException) {
                         // §8.5：分类原因进消息串，原异常留 cause 链供 PlaybackErrorHandler 归因
                         throw IOException("unplayable:${e.reason}", e)
+                    } catch (e: TimeoutCancellationException) {
+                        // resolve 30s 上限——转 IOException 进 cause 链，错误面归 PAUSE_NETWORK
+                        throw IOException("resolve timeout", e)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        // ApiException/网络 IO 等原异常保留在 cause 链（PlaybackErrorHandler
+                        // 按 isTransientIoCause 识别 5xx/429/超时 → PAUSE_NETWORK）
                         throw IOException("resolve failed: ${e.message}", e)
                     }
                 }

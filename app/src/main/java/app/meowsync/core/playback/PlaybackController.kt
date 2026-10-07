@@ -85,9 +85,10 @@ class PlaybackController @Inject constructor(
         items: List<Track>,
         startIndex: Int = 0,
         source: QueueSource,
+        order: PlaybackOrder = PlaybackOrder.LINEAR,
     ) {
         awaitController()
-        queueManager.playQueue(tracks = items, startIndex = startIndex, source = source)
+        queueManager.playQueue(tracks = items, startIndex = startIndex, source = source, order = order)
     }
 
     suspend fun play() { queueManager.play() }
@@ -95,6 +96,9 @@ class PlaybackController @Inject constructor(
     suspend fun togglePlayPause() { queueManager.togglePlayPause() }
     suspend fun seekTo(positionMs: Long) { queueManager.seekTo(positionMs) }
     suspend fun seekToPosition(index: Int) { queueManager.playAt(index) }
+
+    /** 按 `queueId` 跳播（§9.3 QueueScreen 行点击）：落点在 QueueManager 锁内解析，防下标漂移 */
+    suspend fun playAtQueueId(queueId: Long) { queueManager.playAtQueueId(queueId) }
     suspend fun next() { queueManager.skipToNext() }
     suspend fun previous() { queueManager.skipToPrevious() }
     suspend fun skipByOffset(offset: Int) { queueManager.skipByOffset(offset) }
@@ -107,7 +111,11 @@ class PlaybackController @Inject constructor(
         settings.setPlaybackSpeed(speed)
     }
 
-    fun clearError() = queueManager.clearPlaybackError()
+    /** 清错误出口：QueueManager 源 + 本地镜像双清（500ms 轮询间隙内不残留旧错） */
+    fun clearError() {
+        queueManager.clearPlaybackError()
+        if (_playback.value.error != null) _playback.value = _playback.value.copy(error = null)
+    }
 
     companion object {
         const val POSITION_POLL_MS = 500L
