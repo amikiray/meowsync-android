@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -35,13 +35,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +54,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.lyrics.LyricLine
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * §13.4 lyrics 屏：逐行高亮滚动（`animateScrollToItem(currentLine)`）、
@@ -65,7 +71,6 @@ fun LyricsScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
-    val lyricPos by vm.lyricPositionMs.collectAsStateWithLifecycle()
     val queue by vm.queueState.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -153,8 +158,9 @@ fun LyricsScreen(
             )
             !ui.synced -> StaticLyrics(ui.lines, Modifier.padding(padding))
             else -> SyncedLyrics(
+                trackId = ui.trackId,
                 lines = ui.lines,
-                positionMs = lyricPos,
+                positionFlow = vm.lyricPositionMs,
                 offsetMs = ui.offsetMs,
                 onLineClick = vm::seekToLine,
                 modifier = Modifier.padding(padding),
@@ -203,42 +209,66 @@ private fun StaticLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) 
 /**
  * synced=true 滚动词表：
  * - `currentLine = lines.lastIndexWhere { timeMs <= pos+offsetMs }`（§13.4）
+ * - 位置流在本层 collect + `derivedStateOf` 计算高亮行——8.3Hz 内插发射只失效
+ *   高亮判等行，不再重组整屏
  * - 换行 → `animateScrollToItem`；顶部插 spacer 让首行也能滚到视觉中心
- * - 用户拖动列表 → 暂停跟随 USER_SCROLL_PAUSE_MS
+ * - 列表态按曲目键控（换曲丢弃残留滚动态）；首次组合 `scrollToItem` 直跳
+ * - 用户拖动列表 → 自**滚动结束**起暂停跟随 USER_SCROLL_PAUSE_MS
  */
 @Composable
 private fun SyncedLyrics(
+    trackId: String?,
     lines: List<LyricLine>,
-    positionMs: Long,
+    positionFlow: StateFlow<Long>,
     offsetMs: Int,
     onLineClick: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
-    val currentLine = currentLyricIndex(lines, positionMs, offsetMs.toLong())
+    val listState = remember(trackId) { LazyListState() }
+    val positionMs by positionFlow.collectAsStateWithLifecycle()
+    // lines/offsetMs 变化须重建 derived（remember 无键会闭包住首帧参数）；
+    // positionMs 经 State 读取，120ms 内插发射只重算不重排
+    val currentLine by remember(lines, offsetMs) {
+        derivedStateOf { currentLyricIndex(lines, positionMs, offsetMs.toLong()) }
+    }
 
     var autoScrollSuppressedUntil by remember { mutableLongStateOf(0L) }
     var programmaticScroll by remember { mutableStateOf(false) }
+    var userScrollSeen by remember { mutableStateOf(false) }
+    var firstPositioned by remember(trackId) { mutableStateOf(false) }
 
-    // 用户手势滚动（排除程序动画）→ 暂停自动跟随
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && !programmaticScroll) {
-            autoScrollSuppressedUntil =
-                System.currentTimeMillis() + USER_SCROLL_PAUSE_MS
+    // 用户手势滚动（排除程序动画）：窗口自滚动结束起计——长拖/长惯性期不恢复跟随
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
+            if (inProgress && !programmaticScroll) {
+                userScrollSeen = true
+            } else if (!inProgress && userScrollSeen) {
+                userScrollSeen = false
+                autoScrollSuppressedUntil =
+                    System.currentTimeMillis() + USER_SCROLL_PAUSE_MS
+            }
         }
     }
 
+    // 跟随高亮行滚动：首次命中 `scrollToItem` 直跳（进屏即落位，无滚动残影），
+    // 之后 `animateScrollToItem`；用户滚动结束起 USER_SCROLL_PAUSE_MS 内不抢滚
     LaunchedEffect(currentLine) {
-        if (currentLine >= 0 &&
-            System.currentTimeMillis() >= autoScrollSuppressedUntil &&
-            !listState.isScrollInProgress
+        if (currentLine < 0 ||
+            System.currentTimeMillis() < autoScrollSuppressedUntil ||
+            listState.isScrollInProgress
         ) {
-            programmaticScroll = true
-            try {
+            return@LaunchedEffect
+        }
+        programmaticScroll = true
+        try {
+            if (firstPositioned) {
                 listState.animateScrollToItem(currentLine + TOP_SPACER_ITEMS)
-            } finally {
-                programmaticScroll = false
+            } else {
+                listState.scrollToItem(currentLine + TOP_SPACER_ITEMS)
+                firstPositioned = true
             }
+        } finally {
+            programmaticScroll = false
         }
     }
 
@@ -248,7 +278,7 @@ private fun SyncedLyrics(
             LyricRow(
                 line = line,
                 highlighted = i == currentLine,
-                onClick = { onLineClick(line) },
+                onLineClick = onLineClick,
             )
         }
         item(key = "bottom_spacer") { Spacer(Modifier.height(BOTTOM_SPACER_HEIGHT_DP.dp)) }
@@ -264,21 +294,19 @@ private const val USER_SCROLL_PAUSE_MS = 4_000L
 private fun LyricRow(
     line: LyricLine,
     highlighted: Boolean,
-    onClick: () -> Unit,
+    onLineClick: (LyricLine) -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable { onLineClick(line) }
             .padding(horizontal = 28.dp, vertical = 10.dp),
     ) {
         Text(
             text = line.text,
-            style = if (highlighted) {
-                MaterialTheme.typography.titleLarge
-            } else {
-                MaterialTheme.typography.bodyLarge
-            },
+            // 高亮只改色/字重不改字号——消逐行高亮时的行高跳变
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (highlighted) FontWeight.Bold else null,
             color = if (highlighted) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -339,6 +367,7 @@ fun OffsetBar(
         TextButton(
             onClick = { onAdjust(-LyricsViewModel.OFFSET_STEP_MS) },
             enabled = !saving,
+            modifier = Modifier.semantics { contentDescription = "减少歌词偏移 0.5 秒" },
         ) {
             Icon(Icons.Filled.Remove, contentDescription = null, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(2.dp))
@@ -358,6 +387,7 @@ fun OffsetBar(
         TextButton(
             onClick = { onAdjust(LyricsViewModel.OFFSET_STEP_MS) },
             enabled = !saving,
+            modifier = Modifier.semantics { contentDescription = "增加歌词偏移 0.5 秒" },
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(2.dp))

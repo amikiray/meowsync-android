@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +72,7 @@ import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * §13.4 queue 屏：「之前的播放 / Next Up / 队列」三区段 + 长按拖动排序 +
@@ -92,12 +94,7 @@ fun QueueScreen(
     val snackbarHost = remember { SnackbarHostState() }
 
     LaunchedEffect(vm) {
-        vm.notice.collect { msg ->
-            if (msg != null) {
-                snackbarHost.showSnackbar(msg)
-                vm.clearNotice()
-            }
-        }
+        vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
     val listState = rememberLazyListState()
@@ -163,12 +160,25 @@ fun QueueScreen(
     }
 
     menuFor?.let { (queueId, track) ->
+        // 拖拽的无障碍替代：可拖区段（index > currentIndex）提供上移/下移菜单项
+        val menuIndex = queue.items.indexOfFirst { it.queueId == queueId }
+        val movable = menuIndex > queue.currentIndex
         TrackMenuSheet(
             track = track,
             isCurrent = queue.current?.queueId == queueId,
             onPlayNext = { vm.addNext(track) },
             onAddToQueue = { vm.addToQueue(track) },
             onDownload = { vm.download(track) },
+            onMoveUp = if (movable && menuIndex > queue.currentIndex + 1) {
+                { vm.moveByQueueId(queueId, -1) }
+            } else {
+                null
+            },
+            onMoveDown = if (movable && menuIndex < queue.items.size - 1) {
+                { vm.moveByQueueId(queueId, +1) }
+            } else {
+                null
+            },
             onRemove = { vm.removeByQueueId(queueId) },
             onDismiss = { menuFor = null },
         )
@@ -178,6 +188,9 @@ fun QueueScreen(
 private const val QUEUE_ROW_HEIGHT_DP = 60
 private const val AUTO_SCROLL_ZONE_DP = 56
 private const val AUTO_SCROLL_MAX_PX = 18f
+
+/** 拖动松手后 click 抑制的兜底复位窗口（误触 click 在同一抬起毫秒级触发） */
+private const val CLICK_SUPPRESS_RESET_MS = 250L
 
 // ── 拖拽状态（自实现，不引第三方依赖）──
 
@@ -302,10 +315,11 @@ private fun QueueList(
     val mainStart = nextUpStart + queue.nextUpCount
     val dragMin = (queue.currentIndex + 1).coerceAtMost(size - 1)
 
-    // 落点按 queueId 实时解析（拖动中自动连播可能让捕获下标漂移）
+    // 落点按 queueId 实时解析（拖动中自动连播可能让捕获下标漂移）；
+    // lambda remember 化——经 rememberUpdatedState 读最新 queue，本体恒定
     val latestQueue by rememberUpdatedState(queue)
-    val resolveIndex: (Long) -> Int = { qid ->
-        latestQueue.items.indexOfFirst { it.queueId == qid }
+    val resolveIndex: (Long) -> Int = remember {
+        { qid -> latestQueue.items.indexOfFirst { it.queueId == qid } }
     }
 
     LazyColumn(state = listState, modifier = modifier) {
@@ -326,7 +340,7 @@ private fun QueueList(
                     dragMin = dragMin,
                     dragMax = size - 1,
                     coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
-                    onClick = { vm.playAt(rel) },
+                    onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
                     resolveIndex = resolveIndex,
@@ -385,7 +399,7 @@ private fun QueueList(
                     dragMin = dragMin,
                     dragMax = size - 1,
                     coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
-                    onClick = { vm.playAt(index) },
+                    onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
                     resolveIndex = resolveIndex,
@@ -413,7 +427,7 @@ private fun QueueList(
                     dragMin = dragMin,
                     dragMax = size - 1,
                     coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
-                    onClick = { vm.playAt(index) },
+                    onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
                     resolveIndex = resolveIndex,
@@ -469,8 +483,13 @@ private fun QueueRow(
     /** LazyItemScope.animateItem 等 lazy 域修饰符由调用点注入（本函数无 LazyItemScope receiver） */
     itemModifier: Modifier = Modifier,
 ) {
+    // 当前播放行禁滑删（isCurrent 可随连播变化——rememberUpdatedState 读最新值）；
+    // 移除入口保留在 ⋯ 菜单
+    val latestIsCurrent by rememberUpdatedState(isCurrent)
     val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { it == SwipeToDismissBoxValue.EndToStart },
+        confirmValueChange = {
+            it == SwipeToDismissBoxValue.EndToStart && !latestIsCurrent
+        },
         positionalThreshold = { it * 0.35f },
     )
     LaunchedEffect(dismissState.currentValue) {
@@ -479,6 +498,12 @@ private fun QueueRow(
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
     }
+
+    // 长按触发拖动后松手：clickable 会把同一抬起当点击误跳播——
+    // onDragStart 置标志，内层 onClick 消费并复位；onDragEnd/Cancel 延时自清
+    //（未触发 click 时防标志残留吃掉下一次正常点击）
+    var suppressClick by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val isDraggingThis = dragState.draggingQueueId == item.queueId
     val previewTo = dragState.previewTarget(dragMin, dragMax)
@@ -531,7 +556,10 @@ private fun QueueRow(
                     if (draggable) {
                         Modifier.pointerInput(item.queueId) {
                             detectDragGesturesAfterLongPress(
-                                onDragStart = { dragState.begin(item.queueId, latestIndex) },
+                                onDragStart = {
+                                    suppressClick = true
+                                    dragState.begin(item.queueId, latestIndex)
+                                },
                                 onDrag = { change, amount ->
                                     change.consume()
                                     dragState.dragBy(amount.y)
@@ -540,15 +568,31 @@ private fun QueueRow(
                                     val (min, max) = latestBounds
                                     dragState.finish(latestResolve, min, max)
                                         ?.let { (f, t) -> onMove(f, t) }
+                                    scope.launch {
+                                        delay(CLICK_SUPPRESS_RESET_MS)
+                                        suppressClick = false
+                                    }
                                 },
-                                onDragCancel = { dragState.reset() },
+                                onDragCancel = {
+                                    dragState.reset()
+                                    scope.launch {
+                                        delay(CLICK_SUPPRESS_RESET_MS)
+                                        suppressClick = false
+                                    }
+                                },
                             )
                         }
                     } else {
                         Modifier
                     },
                 )
-                .clickable(onClick = onClick)
+                .clickable {
+                    if (suppressClick) {
+                        suppressClick = false      // 拖动松手的误触点击——吞掉并复位
+                    } else {
+                        onClick()
+                    }
+                }
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

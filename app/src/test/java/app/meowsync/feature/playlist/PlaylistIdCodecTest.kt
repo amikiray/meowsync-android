@@ -76,13 +76,29 @@ class PlaylistIdCodecTest {
     }
 
     @Test
+    fun `import input parser prefers anchored id param over stray digit runs`() {
+        // 锚定 ?id=/&id=/#id= 优先于裸数字段兜底（防 userid 等杂散数字抢跑）
+        assertEquals(
+            "777",
+            PlaylistIdCodec.parseNeteasePlaylistIdInput(
+                "https://music.163.com/playlist?id=777&userid=88888",
+            ),
+        )
+        assertEquals("123", PlaylistIdCodec.parseNeteasePlaylistIdInput("playlist?id=123&x=1"))
+        assertEquals(
+            "555",
+            PlaylistIdCodec.parseNeteasePlaylistIdInput("share#id=555"),
+        )
+    }
+
+    @Test
     fun `import input parser rejects garbage and bare digits pass through verbatim`() {
         assertNull(PlaylistIdCodec.parseNeteasePlaylistIdInput(""))
         assertNull(PlaylistIdCodec.parseNeteasePlaylistIdInput("abc"))
         // 裸数字串（任意长度）= 合法网易云 id，原样透传
         assertEquals("123", PlaylistIdCodec.parseNeteasePlaylistIdInput("123"))
-        // ≥4 位数字段启发只用于非裸输入（链接/文本内嵌提取）
-        assertNull(PlaylistIdCodec.parseNeteasePlaylistIdInput("playlist?id=123&x=1"))
+        // ≥4 位数字段启发只用于无锚定参数的非裸输入（链接/文本内嵌提取）
+        assertNull(PlaylistIdCodec.parseNeteasePlaylistIdInput("playlist?id=&x=1"))
         assertEquals("9999", PlaylistIdCodec.parseNeteasePlaylistIdInput("9999"))
     }
 }

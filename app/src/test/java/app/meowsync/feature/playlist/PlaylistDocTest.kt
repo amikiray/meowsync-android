@@ -36,7 +36,9 @@ class PlaylistDocTest {
     }
 
     @Test
-    fun `removedTrackIds tombstones hide base and added tracks`() {
+    fun `removedTrackIds tombstones hide base tracks only, addedTracks stay`() {
+        // Web 口径：removed 只滤远端成员；addedTracks 只与 fetchedIds 消歧——
+        // id=9 的本地追加曲即使在 removed 名单里也照常渲染
         val doc = """
             {"name":"p",
              "tracks":[{"id":"1"},{"id":"2"},{"id":"3"}],
@@ -44,7 +46,7 @@ class PlaylistDocTest {
              "removedTrackIds":["2","9"]}
         """.trimIndent()
         val parsed = PlaylistDoc.parse(doc, json)!!
-        assertEquals(listOf("1", "3"), parsed.tracks.map { it.id })
+        assertEquals(listOf("1", "3", "9"), parsed.tracks.map { it.id })
     }
 
     @Test
@@ -112,6 +114,37 @@ class PlaylistDocTest {
         """.trimIndent()
         val parsed = PlaylistDoc.parse(doc, json)!!
         assertEquals(listOf("1", "2"), parsed.tracks.map { it.id })
+    }
+
+    @Test
+    fun `remote doc without tracks merges externally fetched members through the same chain`() {
+        // 远端单持久化剥离 tracks（Web savePlaylistsToStorage）——外部拉取的成员
+        // 作为 fetched 入链：removed 墓碑过滤 + added 排尾 + overrides + order 全生效
+        val doc = """
+            {"name":"远端单","coverImgUrl":"https://p/c.jpg",
+             "removedTrackIds":["f2"],
+             "addedTracks":[{"id":"a9","name":"本地追加"},{"id":"f3","name":"撞远端被丢"}],
+             "trackOverrides":{"f1":{"name":"改名"}},
+             "trackOrder":["f3","f1"]}
+        """.trimIndent()
+        val obj = PlaylistDoc.rawObject(doc, json)!!
+        assertEquals(false, PlaylistDoc.hasEmbeddedTracks(obj))
+        val fetched = listOf(Track(id = "f1"), Track(id = "f2"), Track(id = "f3"))
+        val parsed = PlaylistDoc.parse(obj, json, fetchedTracks = fetched)
+        // f2 墓碑隐、f3 order 钉前、f1 override 改名、a9 追加坠尾
+        assertEquals(listOf("f3", "f1", "a9"), parsed.tracks.map { it.id })
+        assertEquals("改名", parsed.tracks[1].name)
+        assertEquals("远端单", parsed.name)
+    }
+
+    @Test
+    fun `embedded tracks doc still renders inline members when fetched not given`() {
+        val obj = PlaylistDoc.rawObject(
+            """{"name":"本地单","tracks":[{"id":"1"}]}""",
+            json,
+        )!!
+        assertEquals(true, PlaylistDoc.hasEmbeddedTracks(obj))
+        assertEquals(listOf("1"), PlaylistDoc.parse(obj, json).tracks.map { it.id })
     }
 
     @Test

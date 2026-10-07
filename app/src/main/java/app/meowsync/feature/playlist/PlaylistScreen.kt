@@ -33,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.Render
@@ -62,8 +62,8 @@ fun PlaylistScreen(
     onBack: () -> Unit,
     viewModel: PlaylistViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -75,6 +75,8 @@ fun PlaylistScreen(
 
     val title = (state as? ScreenState.Ready)?.data?.title ?: "歌单"
     val scope = (state as? ScreenState.Ready)?.data?.scope
+    // local_uploads 伪单：刷新/删除均被服务端硬拒——整组菜单直接不挂
+    val isUploads = (state as? ScreenState.Ready)?.data?.isUploadsPlaylist == true
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -89,7 +91,7 @@ fun PlaylistScreen(
                     }
                 },
                 actions = {
-                    if (scope == Scope.SRV || scope == Scope.LIB) {
+                    if ((scope == Scope.SRV || scope == Scope.LIB) && !isUploads) {
                         var menuOpen by remember { mutableStateOf(false) }
                         IconButton(onClick = { menuOpen = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "更多")

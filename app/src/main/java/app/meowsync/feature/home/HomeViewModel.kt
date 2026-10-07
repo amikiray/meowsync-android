@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.LibraryPlaylistBrief
 import app.meowsync.core.data.PlaylistCacheRepository
+import app.meowsync.core.data.PlaylistTombstoneDao
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.download.TrackDownloadManager
@@ -23,6 +24,9 @@ import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -49,6 +54,7 @@ enum class HomeTab { LIBRARY, ARCHIVES }
 class HomeViewModel @Inject constructor(
     private val api: MeowSyncApi,
     private val playlistCache: PlaylistCacheRepository,
+    private val tombstones: PlaylistTombstoneDao,
     private val sync: SyncRepository,
     private val downloads: TrackDownloadManager,
     private val controller: PlaybackController,
@@ -68,7 +74,26 @@ class HomeViewModel @Inject constructor(
     val recentTracks: StateFlow<List<Track>> =
         playlistCache.observeDoc(HistoryDocCodec.DOC_PLAY_HISTORY.removePrefix("doc:"))
             .map { HistoryDocCodec.tracks(it?.valueJson, json).take(RECENT_CAP) }
+            .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * `fromIndexOnly` 占位行的细分：lib:index 登记但 synced_playlist 无行——
+     * 有墓碑记录 = 他端已删（「已删除」）；无墓碑 = 行未同步到（「同步中」）。
+     * 墓碑表无 Flow 查询——按 library 每次发射对 indexOnly id 逐个 byId 核（N 很小）。
+     */
+    val tombstonedIds: StateFlow<Set<String>> = playlistCache.library
+        .map { list ->
+            buildSet {
+                for (b in list) {
+                    if (b.fromIndexOnly && tombstones.byId(b.playlistId) != null) {
+                        add(b.playlistId)
+                    }
+                }
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     /** 下载完成计数 join：key=下载时登记的 playlistId 上下文（PlaylistIdCodec 编码串） */
     val downloadedCounts: StateFlow<Map<String, Int>> = downloads.downloads
@@ -123,6 +148,8 @@ class HomeViewModel @Inject constructor(
             _syncing.value = true
             try {
                 sync.syncNow()
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 notify(e.userMessage())
             } finally {
@@ -146,8 +173,11 @@ class HomeViewModel @Inject constructor(
 
     // ── archives tab 动作 ──
 
+    private var archivesJob: Job? = null
+
     fun refreshArchives() {
-        viewModelScope.launch {
+        if (archivesJob?.isActive == true) return
+        archivesJob = viewModelScope.launch {
             _archives.value = ScreenState.Loading
             try {
                 val resp = apiCall(json) { api.serverPlaylists() }
@@ -156,6 +186,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     ScreenState.Error("加载失败 (${resp.code})")
                 }
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 _archives.value = ScreenState.Error(e.userMessage())
             }
@@ -182,6 +214,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     notify("导入失败 (${resp.code})")
                 }
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 notify(
                     when {
@@ -197,7 +231,7 @@ class HomeViewModel @Inject constructor(
 
     /** 行菜单「刷新」（local_uploads/非数字源服务端回 400——屏侧已隐藏入口，此处再兜） */
     fun refreshServerPlaylist(p: ServerPlaylist) {
-        if (p.neteasePlaylistId == "local_uploads") return
+        if (p.neteasePlaylistId == "local_uploads" || _busy.value) return
         viewModelScope.launch {
             _busy.value = true
             try {
@@ -208,6 +242,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     notify("刷新失败 (${resp.code})")
                 }
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 notify(e.userMessage())
             } finally {
@@ -217,7 +253,9 @@ class HomeViewModel @Inject constructor(
     }
 
     fun deleteServerPlaylist(p: ServerPlaylist) {
+        if (p.neteasePlaylistId == "local_uploads" || _busy.value) return
         viewModelScope.launch {
+            _busy.value = true
             try {
                 val resp = apiCall(json) { api.deletePlaylist(p.id) }
                 if (resp.code == 200) {
@@ -226,15 +264,21 @@ class HomeViewModel @Inject constructor(
                 } else {
                     notify("删除失败 (${resp.code})")
                 }
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 notify(e.userMessage())
+            } finally {
+                _busy.value = false
             }
         }
     }
 
     /** 「下载整单」：先拉 detail 拿 tracks，再 enqueueAll（上下文 = srv_<dbId>） */
     fun downloadServerPlaylist(p: ServerPlaylist) {
+        if (_busy.value) return
         viewModelScope.launch {
+            _busy.value = true
             try {
                 val resp = apiCall(json) { api.serverPlaylistDetail(p.id) }
                 val tracks = resp.playlist?.tracks ?: emptyList()
@@ -246,8 +290,12 @@ class HomeViewModel @Inject constructor(
                     downloads.enqueueAll(tracks, PlaylistIdCodec.encodeSrv(p.id))
                     notify("已加入下载队列（${tracks.size} 首）")
                 }
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 notify(e.userMessage())
+            } finally {
+                _busy.value = false
             }
         }
     }

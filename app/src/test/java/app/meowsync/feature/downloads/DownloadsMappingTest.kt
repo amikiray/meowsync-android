@@ -21,6 +21,8 @@ class DownloadsMappingTest {
         totalBytes: Long? = null,
         error: String? = null,
         playlistId: String? = null,
+        title: String = "",
+        artist: String = "",
     ) = DownloadEntity(
         trackId = "33894312",
         playlistId = playlistId,
@@ -34,6 +36,8 @@ class DownloadsMappingTest {
         downloadedAt = null,
         error = error,
         updatedAt = 0,
+        title = title,
+        artist = artist,
     )
 
     private val track = Track(
@@ -50,6 +54,25 @@ class DownloadsMappingTest {
         assertEquals("下载中", row.stateLabel)
         assertEquals(0.4f, row.progress, 0.001f)
         assertTrue(row.inFlight)
+    }
+
+    @Test
+    fun `entity title and artist snapshot win over registry`() {
+        // schema v2 快照列：冷启 registry 未暖也有据可渲；实体列非空时优先于 registry
+        val row = entity(
+            DownloadStates.COMPLETED,
+            title = "七里香",
+            artist = "周杰伦",
+        ).toRowUi(track)
+        assertEquals("七里香", row.title)
+        assertEquals("周杰伦", row.subtitle)
+    }
+
+    @Test
+    fun `entity title alone renders without registry`() {
+        val row = entity(DownloadStates.QUEUED, title = "青花瓷").toRowUi(null)
+        assertEquals("青花瓷", row.title)
+        assertEquals("33894312", row.subtitle)
     }
 
     @Test
@@ -79,6 +102,12 @@ class DownloadsMappingTest {
         assertEquals("服务器错误（404）", errorLabel("HTTP_404"))
         assertNull(errorLabel(null))
         assertNull(errorLabel(""))
+    }
+
+    @Test
+    fun `io and generic error codes stay distinct`() {
+        assertEquals("写入失败：ENOSPC", errorLabel("IO:ENOSPC"))
+        assertEquals("下载失败：socket closed", errorLabel("ERR:socket closed"))
     }
 
     @Test

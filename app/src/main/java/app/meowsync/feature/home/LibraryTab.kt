@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -52,19 +53,22 @@ fun LibraryTab(
     recent: List<Track>,
     downloadedCounts: Map<String, Int>,
     downloadedTotal: Int,
+    tombstonedIds: Set<String> = emptySet(),
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenDownloads: () -> Unit,
     onPlayRecent: (Int) -> Unit,
 ) {
+    // rememberLazyListState = rememberSaveable 底座：tab 来回切不丢滚动位置
+    val listState = rememberLazyListState()
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),
     ) {
         playlists.Render(onRetry = onRefresh) { list ->
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 item(key = "downloads_stub") {
                     DownloadsStubRow(downloadedTotal = downloadedTotal, onClick = onOpenDownloads)
                 }
@@ -100,6 +104,7 @@ fun LibraryTab(
                             downloaded = downloadedCounts[
                                 PlaylistIdCodec.encodeLib(brief.playlistId),
                             ] ?: 0,
+                            tombstoned = brief.playlistId in tombstonedIds,
                             onClick = {
                                 onOpenPlaylist(PlaylistIdCodec.encodeLib(brief.playlistId))
                             },
@@ -159,7 +164,13 @@ private fun RecentTracksRow(recent: List<Track>, onPlay: (Int) -> Unit) {
                     .width(112.dp)
                     .clickable { onPlay(i) },
             ) {
-                TrackCover(track = track, sizePx = 192, modifier = Modifier.size(112.dp), corner = 8.dp)
+                TrackCover(
+                    track = track,
+                    sizePx = 192,
+                    modifier = Modifier.size(112.dp),
+                    corner = 8.dp,
+                    contentDescription = null,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = track.name,
@@ -179,11 +190,12 @@ private fun RecentTracksRow(recent: List<Track>, onPlay: (Int) -> Unit) {
     }
 }
 
-/** 歌单行：封面 + 名 + trackCount + 「已下载 x」徽标 */
+/** 歌单行：封面 + 名 + trackCount/占位状态 + 「已下载 x」徽标 */
 @Composable
 private fun LibraryPlaylistRow(
     brief: LibraryPlaylistBrief,
     downloaded: Int,
+    tombstoned: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -197,7 +209,7 @@ private fun LibraryPlaylistRow(
             url = remoteCoverThumb(brief.coverImgUrl, 96),
             modifier = Modifier.size(52.dp),
             corner = 8.dp,
-            contentDescription = brief.name,
+            contentDescription = null,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -206,10 +218,20 @@ private fun LibraryPlaylistRow(
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // 占位行降透明度：index 有登记但行未到/已删，与可用行视觉区分
+                color = if (brief.fromIndexOnly) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "${brief.trackCount} 首",
+                    text = if (brief.fromIndexOnly) {
+                        if (tombstoned) "已删除" else "同步中…"
+                    } else {
+                        "${brief.trackCount} 首"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

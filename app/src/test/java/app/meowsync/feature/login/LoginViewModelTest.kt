@@ -114,11 +114,50 @@ class LoginViewModelTest {
 
     @Test
     fun `open deploy defensively routes to home on init`() = runTest {
-        api.statusProvider = { status(authEnabled = false) }
+        // 已初始化开放部署（setupRequired=!authEnabled 实域）：authEnabled=false → home
+        api.statusProvider = {
+            status(authEnabled = false, setupRequired = false, authenticated = true)
+        }
         val vm = newViewModel()
         vm.navEvents.test {
             advanceUntilIdle()
             assertEquals(NavTarget("home", clearBackStack = true), awaitItem())
+        }
+    }
+
+    @Test
+    fun `probe failure leaves form without navigation`() = runTest {
+        api.statusProvider = { throw IOException("unreachable") }
+        val vm = newViewModel()
+        vm.navEvents.test {
+            advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse(vm.uiState.value.submitting)
+    }
+
+    @Test
+    fun `setup pending deploy corrects login mode to setup`() = runTest {
+        // 落 login 模式但服务端待初始化（F&&T 实组合）→ 纠正到 setup 页
+        api.statusProvider = { status(authEnabled = false, setupRequired = true) }
+        val vm = newViewModel()
+        vm.navEvents.test {
+            advanceUntilIdle()
+            assertEquals(NavTarget("login?setup=true", clearBackStack = true), awaitItem())
+        }
+    }
+
+    @Test
+    fun `setup done deploy corrects setup mode to login`() = runTest {
+        // 手输 login?setup=true 但初始化已完成（T&&F 实组合）→ 纠回普通登录
+        api.statusProvider = {
+            status(authEnabled = true, setupRequired = false, authenticated = false)
+        }
+        val vm = newViewModel(setupArg = true)
+        vm.navEvents.test {
+            advanceUntilIdle()
+            assertEquals(NavTarget("login", clearBackStack = true), awaitItem())
         }
     }
 
@@ -191,7 +230,15 @@ class LoginViewModelTest {
     @Test
     fun `setup mode calls authSetup and navigates home`() = runTest {
         var created = false
-        api.statusProvider = { status(setupRequired = !created, authenticated = created, username = "root") }
+        // 服务端实域 setupRequired=!authEnabled：建号前 F&&T，建号后 T&&F+authenticated
+        api.statusProvider = {
+            status(
+                authEnabled = created,
+                setupRequired = !created,
+                authenticated = created,
+                username = "root",
+            )
+        }
         api.setupResponder = {
             created = true
             AuthUserResponse(200, AuthUser(it.username))
@@ -213,7 +260,7 @@ class LoginViewModelTest {
 
     @Test
     fun `setup 409 shows admin-exists error`() = runTest {
-        api.statusProvider = { status(setupRequired = true) }
+        api.statusProvider = { status(authEnabled = false, setupRequired = true) }
         api.setupResponder = { throw ApiException(409, "admin exists", 409) }
         val vm = newViewModel(setupArg = true)
         assertTrue(vm.isSetup)
@@ -232,7 +279,7 @@ class LoginViewModelTest {
 
     @Test
     fun `setup confirm mismatch blocks submit without api call`() = runTest {
-        api.statusProvider = { status(setupRequired = true) }
+        api.statusProvider = { status(authEnabled = false, setupRequired = true) }
         val vm = newViewModel(setupArg = "true")
         vm.navEvents.test {
             advanceUntilIdle()

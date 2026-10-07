@@ -14,11 +14,12 @@ import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -44,18 +45,21 @@ class PlayerViewModel @Inject constructor(
     /** 播放态 500ms 轮询流（进度条/歌词行高亮共用，§8.3） */
     val playback: StateFlow<PlaybackUiState> = controller.playback
 
-    /** 默认音质（QualitySheet 展示/写入，§14 设置项） */
+    /** 默认音质（QualitySheet 展示/写入，§14 设置项）；WhileSubscribed 免空转 */
     val audioQuality: StateFlow<Int> = settings.audioQuality
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsRepository.DEFAULT_AUDIO_QUALITY)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsRepository.DEFAULT_AUDIO_QUALITY)
 
     /** trackId → downloads.state（下载按钮/徽标的数据源，§11.5 口径） */
     val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
         .map { rows -> rows.associate { it.trackId to it.state } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
-    /** 瞬态提示（snackbar/Toast 消费后 `clearNotice`） */
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    /**
+     * 瞬态提示（snackbar/Toast 一次性消费，Channel 防丢防重放）。
+     * 消费方：`PlayerScreen`/`QueueScreen` snackbar、`MiniPlayer` Toast。
+     */
+    private val _notice = Channel<String>(Channel.BUFFERED)
+    val notice: Flow<String> = _notice.receiveAsFlow()
 
     /** §8.7 封面 URL 归一（file_ 曲经 ServerUrlStore 拼服务端路径） */
     fun coverUrl(track: Track, sizePx: Int): String? =
@@ -71,11 +75,6 @@ class PlayerViewModel @Inject constructor(
     fun previous() = launch { controller.previous() }
 
     fun seekTo(positionMs: Long) = launch { controller.seekTo(positionMs) }
-
-    fun playAt(index: Int) = launch {
-        runCatching { controller.seekToPosition(index) }
-            .onFailure { notify(it.message ?: "无法播放该项") }
-    }
 
     fun toggleLoop() = launch { controller.toggleLoop() }
 
@@ -109,21 +108,24 @@ class PlayerViewModel @Inject constructor(
             .onFailure { notify(queueFailureMessage(it)) }
     }
 
-    /** §11.2 幂等入队下载当前曲（playlistId 带队列来源上下文） */
+    /**
+     * §11.2 幂等入队下载当前曲（playlistId 带队列来源上下文）。
+     * `enqueue` 返回 void，幂等提示按已知下载态区分：终态/在飞不重复报「已加入」。
+     */
     fun download(track: Track) {
-        downloads.enqueue(track, queueState.value.source?.id)
-        notify("已加入下载队列")
-    }
-
-    /** §8.8 播放错误提示消费（snackbar 展示后清除，避免重组重弹） */
-    fun clearPlaybackError() = controller.clearError()
-
-    fun clearNotice() {
-        _notice.value = null
+        when (downloadStates.value[track.id]) {
+            DownloadStates.COMPLETED -> notify("已下载")
+            DownloadStates.QUEUED, DownloadStates.RUNNING, DownloadStates.PAUSED ->
+                notify("已在下载队列中")
+            else -> {
+                downloads.enqueue(track, queueState.value.source?.id)
+                notify("已加入下载队列")
+            }
+        }
     }
 
     private fun notify(message: String) {
-        _notice.value = message
+        _notice.trySend(message)
     }
 
     private fun launch(block: suspend () -> Unit) {

@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.core.data.DownloadStates
+import app.meowsync.feature.onboarding.NavTarget
+import app.meowsync.feature.onboarding.navigateTo
 
 /**
  * §11.5 下载管理屏（downloads 路由）：`downloads` Flow 驱动列表——
@@ -62,13 +64,21 @@ fun DownloadsScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var playCandidate by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("下载管理") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
+                    // downloads 可作通知落地 startDestination——栈空时回 home 而非退壳
+                    IconButton(
+                        onClick = {
+                            if (!navController.popBackStack()) {
+                                navController.navigateTo(NavTarget("home", clearBackStack = true))
+                            }
+                        },
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -123,12 +133,9 @@ fun DownloadsScreen(
                             row = row,
                             onPause = { viewModel.pause(row.trackId) },
                             onResume = { viewModel.resume(row.trackId) },
-                            onCancel = { viewModel.cancel(row.trackId) },
-                            onClick = {
-                                if (row.state == DownloadStates.COMPLETED) {
-                                    playCandidate = row.trackId
-                                }
-                            },
+                            onCancel = { deleteCandidate = row.trackId },
+                            onClick = { playCandidate = row.trackId },
+                            clickEnabled = row.state == DownloadStates.COMPLETED,
                         )
                         HorizontalDivider()
                     }
@@ -172,6 +179,24 @@ fun DownloadsScreen(
             },
         )
     }
+
+    // 单行删除轻确认——下载文件随任务一并删除，误触点 X 不可恢复
+    deleteCandidate?.let { id ->
+        val row = uiState.rows.firstOrNull { it.trackId == id }
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text("删除下载任务") },
+            text = { Text("将删除「${row?.title ?: id}」的下载任务与已下载文件，确定继续？") },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.cancel(id); deleteCandidate = null },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -206,11 +231,13 @@ private fun DownloadRow(
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onClick: () -> Unit,
+    clickEnabled: Boolean,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            // 非 COMPLETED 行点击无语义——关 clickable 消无效水波纹
+            .clickable(enabled = clickEnabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

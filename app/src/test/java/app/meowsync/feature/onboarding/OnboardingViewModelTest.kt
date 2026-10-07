@@ -86,9 +86,9 @@ class OnboardingViewModelTest {
     ) = AuthStatusResponse(200, AuthStatus(authEnabled, setupRequired, authenticated, username))
 
     @Test
-    fun `open deploy routes to home and saves url`() = runTest {
+    fun `status fetch failure routes to home and saves url`() = runTest {
         enqueuePing(ok = true)
-        api.statusProvider = { status(authEnabled = false) }
+        api.statusProvider = { throw java.io.IOException("status unreachable") }
         val (vm, settings) = newViewModel()
         val url = server.url("/").toString()
 
@@ -116,7 +116,8 @@ class OnboardingViewModelTest {
     @Test
     fun `setupRequired routes to setup-mode login`() = runTest {
         enqueuePing(ok = true)
-        api.statusProvider = { status(authEnabled = true, setupRequired = true) }
+        // 服务端实线：setupRequired = !authEnabled——待初始化部署回 F&&T
+        api.statusProvider = { status(authEnabled = false, setupRequired = true) }
         val (vm, _) = newViewModel()
 
         vm.navEvents.test {
@@ -147,11 +148,11 @@ class OnboardingViewModelTest {
         vm.navEvents.test {
             vm.onInputChange(server.url("/").toString())
             vm.submit()
-            // 等探活协程跑完（真实 IO）再断言错误态
+            // 等探活协程跑完（真实 IO）再断言错误态——{ok:false} 归因为 BadResponse
             awaitRealCondition { !vm.uiState.value.checking }
             expectNoEvents()
             assertNotNull(vm.uiState.value.error)
-            assertTrue(vm.uiState.value.error!!.contains("无法连接"))
+            assertTrue(vm.uiState.value.error!!.contains("响应异常"))
             assertEquals("", settings.serverUrl.first())
             cancelAndIgnoreRemainingEvents()
         }
@@ -160,7 +161,7 @@ class OnboardingViewModelTest {
     @Test
     fun `server url change clears cookie jar`() = runTest {
         enqueuePing(ok = true)
-        api.statusProvider = { status(authEnabled = false) }
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
         val (vm, settings) = newViewModel()
         settings.setServerUrl("http://old.lan:3101/")
         cookieStore.stored = "[]"          // 已有持久化会话
@@ -178,7 +179,7 @@ class OnboardingViewModelTest {
     @Test
     fun `same url save keeps cookie jar`() = runTest {
         enqueuePing(ok = true)
-        api.statusProvider = { status(authEnabled = false) }
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
         val (vm, settings) = newViewModel()
         val url = server.url("/").toString()
         settings.setServerUrl(url)

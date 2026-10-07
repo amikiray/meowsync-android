@@ -38,13 +38,18 @@ object PlaylistIdCodec {
         return null
     }
 
+    private val ID_PARAM_RE = Regex("[?&#]id=(\\d+)")
+
     /**
      * archives「从网易云 ID 导入」输入归一：接受裸数字 id 或
-     * `music.163.com/playlist?id=xxx` / 分享短链内嵌 id 串——取首个 ≥4 位数字段。
+     * `music.163.com/playlist?id=xxx` / 分享短链。
+     * 链接形态优先锚 `?id=`/`&id=`/`#id=` 参数名提取（防 userid 等杂散
+     * 数字段抢跑），裸数字段（≥4 位）仅作自由文本兜底。
      */
     fun parseNeteasePlaylistIdInput(input: String): String? {
         val trimmed = input.trim()
         if (NETEASE_ID_RE.matches(trimmed)) return trimmed
+        ID_PARAM_RE.find(trimmed)?.groupValues?.get(1)?.let { return it }
         return Regex("\\d{4,}").find(trimmed)?.value
     }
 }

@@ -103,19 +103,10 @@ fun PlayerScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // §8.8 播放器 onError 兜底：QueueManager 自动跳下一首的归因提示落在这里
-    LaunchedEffect(playback.error) {
-        val message = playback.error ?: return@LaunchedEffect
-        snackbarHost.showSnackbar(message)
-        vm.clearPlaybackError()
-    }
+    // §8.8 播放错误统一出口在 AppScaffold（全局 snackbar + clearError 双清源），
+    // 本屏不再本地消费——消双弹
     LaunchedEffect(vm) {
-        vm.notice.collect { msg ->
-            if (msg != null) {
-                snackbarHost.showSnackbar(msg)
-                vm.clearNotice()
-            }
-        }
+        vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
     // 下拉关闭手势：全屏内容上拖出位移，过阈值 → navigateUp，否则回弹
@@ -201,8 +192,8 @@ fun PlayerScreen(
                     onToggleLoop = vm::toggleLoop,
                     onSpeedClick = { showSpeedSheet = true },
                     onQualityClick = { showQualitySheet = true },
-                    onQueueClick = { nav.navigate("queue") },
-                    onLyricsClick = { nav.navigate("lyrics") },
+                    onQueueClick = { nav.navigate("queue") { launchSingleTop = true } },
+                    onLyricsClick = { nav.navigate("lyrics") { launchSingleTop = true } },
                     onDownloadClick = { vm.download(item.track) },
                     modifier = Modifier.padding(padding),
                 )
@@ -293,8 +284,9 @@ private fun PlayerContent(
     ) {
         Spacer(Modifier.height(8.dp))
 
-        // §13.4 封面大图（十字交叉渐隐换曲）——按曲目切换触发
-        Crossfade(targetState = item.track.id, label = "cover") { _ ->
+        // §13.4 封面大图（十字交叉渐隐换曲）——targetState 携带曲目 id+url，
+        // 渐隐旧帧渲染旧封面、新帧渲染新封面（lambda 读外层 coverUrl 会两帧同图）
+        Crossfade(targetState = track.id to coverUrl, label = "cover") { (_, frameUrl) ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -303,7 +295,7 @@ private fun PlayerContent(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                if (coverUrl == null) {
+                if (frameUrl == null) {
                     Icon(
                         Icons.Filled.MusicNote,
                         contentDescription = null,
@@ -312,8 +304,8 @@ private fun PlayerContent(
                     )
                 } else {
                     SubcomposeAsyncImage(
-                        model = coverUrl,
-                        contentDescription = track.name,
+                        model = frameUrl,
+                        contentDescription = null,   // 标题文本紧邻其下，图片仅装饰
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                     ) {
@@ -374,9 +366,9 @@ private fun PlayerContent(
 
         // §13.4 可拖进度条：拖动中本地值，松手 seekTo
         SeekBar(
+            trackId = track.id,
             positionMs = playback.positionMs,
             durationMs = playback.durationMs,
-            bufferedMs = playback.bufferedMs,
             onSeek = onSeek,
         )
 
@@ -523,15 +515,15 @@ private fun SourceBadge(label: String) {
     }
 }
 
-/** 可拖进度条 + 缓冲底条 + 双端时间标签 */
+/** 可拖进度条 + 双端时间标签（拖动值按曲目键控——拖动中换曲不向新曲 seek） */
 @Composable
 private fun SeekBar(
+    trackId: String,
     positionMs: Long,
     durationMs: Long,
-    bufferedMs: Long,
     onSeek: (Long) -> Unit,
 ) {
-    var dragValue by remember { mutableFloatStateOf(Float.NaN) }
+    var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
@@ -545,7 +537,8 @@ private fun SeekBar(
                 value = progressFraction(effectivePosition, durationMs),
                 onValueChange = { dragValue = it },
                 onValueChangeFinished = {
-                    onSeek((dragValue * durationMs).toLong())
+                    // 键控重置后松手：dragValue 已归 NaN → 不 seek（防换曲瞬态拖值误写）
+                    if (dragging) onSeek((dragValue * durationMs).toLong())
                     dragValue = Float.NaN
                 },
                 enabled = durationMs > 0,
