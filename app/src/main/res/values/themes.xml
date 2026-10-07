@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 占位平台主题；Compose 侧 M3 主题由 U5 的 ui/theme 提供 -->
+    <style name="Theme.MeowSync" parent="android:Theme.Material.NoActionBar"/>
+</resources>

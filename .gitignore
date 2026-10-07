@@ -1,0 +1,28 @@
+# Gradle / build outputs
+.gradle/
+build/
+**/build/
+gradle/wrapper/gradle-wrapper.jar.sha256
+
+# Android
+local.properties
+*.iml
+.idea/
+.DS_Store
+.cxx/
+.externalNativeBuild/
+captures/
+output.json
+
+# Kotlin/Java
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+
+# Signing
+*.jks
+*.p12
