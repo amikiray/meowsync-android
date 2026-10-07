@@ -53,6 +53,7 @@ fun AppScaffold(
                 SessionManager.SessionEvent.SessionExpired -> {
                     navController.navigate(Routes.Login()) {
                         popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
                     }
                     snackbarHostState.showSnackbar("登录已过期，请重新登录")
                 }
@@ -68,6 +69,11 @@ fun AppScaffold(
                 playbackController.clearError()
             }
         }
+    }
+
+    // 跨屏提示总线（pop 后置提示——屏级 snackbar 随销毁丢消息）
+    LaunchedEffect(snackbarHostState) {
+        AppNotices.events.collect { snackbarHostState.showSnackbar(it) }
     }
 
     Scaffold(

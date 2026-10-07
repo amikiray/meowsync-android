@@ -60,6 +60,7 @@ internal fun errorLabel(error: String?): String? = when {
     error.startsWith("HTTP_") -> "服务器错误（${error.removePrefix("HTTP_")}）"
     error.startsWith("UNPLAYABLE:") -> "曲目不可播放（${error.substringAfter(':')}）"
     error.startsWith("IO:") -> "写入失败：${error.removePrefix("IO:")}"
+    error.startsWith("ERR:") -> "下载失败：${error.removePrefix("ERR:")}"
     else -> error
 }
 
@@ -75,16 +76,18 @@ internal fun formatBytes(bytes: Long): String {
 
 /**
  * §11.5 行渲染映射（纯函数，JVM 可测）：
- * `DownloadEntity` 不含曲名/艺人列——UI 名称从进程内 `TrackRegistry` 取
- * （队列/下载发起时写入）；取不到回退 trackId + playlistId 上下文。
+ * 行标题优先 `DownloadEntity.title`/`artist` 快照列（schema v2——冷启后 registry
+ * 未暖也有据可渲）；空列回退进程内 `TrackRegistry`，再退 trackId + playlistId。
  */
 internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
-    val title = track?.name?.takeIf { it.isNotBlank() } ?: trackId
+    val title = title.takeIf { it.isNotBlank() }
+        ?: track?.name?.takeIf { it.isNotBlank() }
+        ?: trackId
     val subtitle = when {
+        artist.isNotBlank() -> artist
         track != null && track.ar.isNotEmpty() -> track.artistsText
         track?.albumName != null -> track.albumName!!
         playlistId != null -> "歌单：$playlistId"
-        track != null -> trackId
         else -> trackId
     }
     val sizeText = buildString {
@@ -151,7 +154,7 @@ class DownloadsViewModel @Inject constructor(
     // ── 顶部操作 ──
 
     fun setWifiOnly(enabled: Boolean) {
-        viewModelScope.launch { settings.setWifiOnly(enabled) }
+        viewModelScope.launch { runCatching { settings.setWifiOnly(enabled) } }
     }
 
     fun retryFailed() {

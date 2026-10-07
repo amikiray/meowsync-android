@@ -44,6 +44,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
+import app.meowsync.ui.nav.routeBase
 import coil3.compose.AsyncImagePainter
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
@@ -63,8 +64,8 @@ fun MiniPlayer(
     currentRoute: String?,
     onExpand: () -> Unit,
 ) {
-    // §13.2 隐藏路由集；currentRoute 可能带 query（"login?setup=true"）先剥掉
-    if (currentRoute?.substringBefore('?') in MINI_PLAYER_HIDDEN_ROUTES) return
+    // §13.2 隐藏路由集；routeBase() 统一剥 query/path（与 AppScaffold 显隐判定同口径）
+    if (routeBase(currentRoute) in MINI_PLAYER_HIDDEN_ROUTES) return
 
     val vm: PlayerViewModel = hiltViewModel()
     val queue by vm.queueState.collectAsStateWithLifecycle()
@@ -95,10 +96,7 @@ private fun MiniPlayerBody(
     // MiniPlayer 无 snackbar 宿主——notice 用 Toast 兜底（队列满等边缘提示）
     LaunchedEffect(vm) {
         vm.notice.collect { msg ->
-            if (msg != null) {
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                vm.clearNotice()
-            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 

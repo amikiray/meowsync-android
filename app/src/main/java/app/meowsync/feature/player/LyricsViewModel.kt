@@ -13,6 +13,8 @@ import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,13 +65,14 @@ class LyricsViewModel @Inject constructor(
     private val _lyricPositionMs = MutableStateFlow(0L)
     val lyricPositionMs: StateFlow<Long> = _lyricPositionMs.asStateFlow()
 
+    /** 最近一次 playback 发射的 nanoTime 戳（流逝测量用单调钟，不随校时跳变） */
     @Volatile
     private var lastEmitAt = 0L
 
     init {
         viewModelScope.launch {
             playback.collect { p ->
-                lastEmitAt = System.currentTimeMillis()
+                lastEmitAt = System.nanoTime()
                 _lyricPositionMs.value = p.positionMs
             }
         }
@@ -77,13 +80,19 @@ class LyricsViewModel @Inject constructor(
             while (true) {
                 delay(LYRIC_TICK_MS)
                 val p = playback.value
-                // 首个 emission 前 lastEmitAt=0：退化透传（守卫防天文偏移）
+                // 首个 emission 前 lastEmitAt=0：退化透传（守卫防天文偏移）；
+                // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
                 val elapsed = if (lastEmitAt > 0) {
-                    (System.currentTimeMillis() - lastEmitAt).coerceIn(0L, MAX_INTERP_MS)
+                    ((System.nanoTime() - lastEmitAt) / 1_000_000L)
+                        .coerceIn(0L, MAX_INTERP_MS)
                 } else {
                     0L
                 }
-                _lyricPositionMs.value = if (p.isPlaying) p.positionMs + elapsed else p.positionMs
+                _lyricPositionMs.value = if (p.isPlaying) {
+                    p.positionMs + (elapsed * p.speed).toLong()
+                } else {
+                    p.positionMs
+                }
             }
         }
 
@@ -107,8 +116,16 @@ class LyricsViewModel @Inject constructor(
             artistText = track.artistsText,
             loading = true,
         )
-        val result = runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
-        val offset = runCatching { lyrics.lyricOffsetMs(track.id) }.getOrDefault(0)
+        // 取词与 song-meta 偏移并行（两路互不依赖，串行白等一个 RTT）
+        val (result, offset) = coroutineScope {
+            val resultDeferred = async {
+                runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
+            }
+            val offsetDeferred = async {
+                runCatching { lyrics.lyricOffsetMs(track.id) }.getOrDefault(0)
+            }
+            resultDeferred.await() to offsetDeferred.await()
+        }
         _ui.update {
             if (it.trackId == track.id) {
                 it.copy(

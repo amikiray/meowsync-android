@@ -67,7 +67,14 @@ fun TrackRow(
                 modifier = Modifier.width(28.dp),
             )
         }
-        TrackCover(track = track, sizePx = 96, modifier = Modifier.size(44.dp), corner = 5.dp)
+        // 封面不命名朗读：行文本已含曲名/艺人，重复朗读是纯噪音
+        TrackCover(
+            track = track,
+            sizePx = 96,
+            modifier = Modifier.size(44.dp),
+            corner = 5.dp,
+            contentDescription = null,
+        )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

@@ -13,11 +13,14 @@ import app.meowsync.feature.onboarding.NavTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
 import javax.inject.Inject
-import kotlinx.coroutines.flow.MutableSharedFlow
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -27,7 +30,8 @@ import kotlinx.serialization.json.Json
  * - 401 → 用户名或密码错误（裸 401 不带 x-ms-auth，不触发登出——拦截器已保证）；
  * - 409 → setup 语义「管理员已存在」（authEnabled 部署首建后重入 setup）；
  * - 429 → 限流（auth-login 桶 20/10min/IP + 8/10min/账号）；
- * - 其余 ApiException 透传服务端 message；IO 类归一「网络错误」。
+ * - 其余 ApiException 透传服务端 message；SSLException 单独归因（自签名证书），
+ *   其余 IO 类归一「网络错误」（ApiException 是 IOException 子类，判序不可换）。
  */
 internal fun loginErrorMessage(e: Throwable, isSetup: Boolean): String = when (e) {
     is ApiException -> when (e.code) {
@@ -36,6 +40,8 @@ internal fun loginErrorMessage(e: Throwable, isSetup: Boolean): String = when (e
         429 -> "请求太频繁，请稍后再试"
         else -> e.message.takeUnless { it.isNullOrBlank() } ?: "服务器错误（${e.code}）"
     }
+    is SSLException ->
+        "证书校验失败：服务器证书不受信任（自签名？），请改用 http:// 或部署受信证书"
     is IOException -> "网络错误：无法连接服务器"
     else -> e.message?.takeIf { it.isNotBlank() } ?: "未知错误"
 }
@@ -76,18 +82,30 @@ class LoginViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<NavTarget>(extraBufferCapacity = 4)
-    val navEvents: SharedFlow<NavTarget> = _navEvents
+    /** Channel+receiveAsFlow：无订阅者时事件缓冲不丢（SharedFlow replay=0 有空窗） */
+    private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
+    val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
     init {
-        // 防护性直达：开放部署/已登录不应停留本页（§13.1 决策同口径）
+        // 防护性直达（§13.1 决策同序）：服务端 `setupRequired = !authEnabled` 互反——
+        // setupRequired 判在前；另补 login/setup 双模互转（进错模式时纠偏）。
         viewModelScope.launch {
             val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
                 ?: return@launch          // 拉不到状态就留在表单（错误由提交路径兜底）
             sessionManager.applyStatus(status)
-            if (!status.authEnabled || status.authenticated) {
-                _navEvents.emit(NavTarget("home", clearBackStack = true))
+            val target = when {
+                // 开放部署/已登录不该停在本页 → home
+                !status.setupRequired && (!status.authEnabled || status.authenticated) ->
+                    NavTarget("home", clearBackStack = true)
+                // 部署待初始化但落在 login 模式 → setup 模式
+                status.setupRequired && !isSetup ->
+                    NavTarget("login?setup=true", clearBackStack = true)
+                // setup 已完成（authEnabled 且未登录）但落在 setup 模式 → login 模式
+                !status.setupRequired && isSetup ->
+                    NavTarget("login", clearBackStack = true)
+                else -> null
             }
+            if (target != null) _navEvents.send(target)
         }
     }
 
@@ -137,7 +155,9 @@ class LoginViewModel @Inject constructor(
                     ),
                 )
                 _uiState.update { it.copy(submitting = false) }
-                _navEvents.emit(NavTarget("home", clearBackStack = true))
+                _navEvents.send(NavTarget("home", clearBackStack = true))
+            } catch (e: CancellationException) {
+                throw e    // 协程取消不可吞
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(submitting = false, error = loginErrorMessage(e, isSetup))

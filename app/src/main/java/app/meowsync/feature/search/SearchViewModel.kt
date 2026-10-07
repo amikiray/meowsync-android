@@ -17,7 +17,9 @@ import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
@@ -85,14 +88,19 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch {
             query.debounce(SUGGEST_DEBOUNCE_MS)
                 .distinctUntilChanged()
-                .collect { kw ->
+                // collectLatest：新词作在途联想请求（旧回包不得覆盖新词的 suggest）
+                .collectLatest { kw ->
                     if (kw.isBlank()) {
                         _suggestions.value = emptyList()
-                        return@collect
+                        return@collectLatest
                     }
-                    runCatching { music.searchSuggest(kw.trim()) }
-                        .onSuccess { _suggestions.value = it.take(SUGGEST_CAP) }
-                        .onFailure { _suggestions.value = emptyList() }
+                    try {
+                        _suggestions.value = music.searchSuggest(kw.trim()).take(SUGGEST_CAP)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _suggestions.value = emptyList()
+                    }
                 }
         }
     }
@@ -102,6 +110,9 @@ class SearchViewModel @Inject constructor(
         if (value.isBlank()) _suggestions.value = emptyList()
     }
 
+    /** 在途搜索 job——新提交作废旧请求（回包晚到不得覆盖新关键词的三态） */
+    private var searchJob: Job? = null
+
     /** 提交搜索：单曲/歌单两路并发，各自落三态（一路挂不影响另一路） */
     fun submit(rawKeyword: String = query.value) {
         val kw = rawKeyword.trim()
@@ -110,19 +121,40 @@ class SearchViewModel @Inject constructor(
         _suggestions.value = emptyList()
         _keyword.value = kw
         _searched.value = true
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             _songs.value = ScreenState.Loading
             _playlists.value = ScreenState.Loading
-            val songsJob = async { runCatching { music.cloudSearch(kw, limit = 50) } }
-            val plJob = async { runCatching { music.searchPlaylists(kw, limit = 50) } }
-            songsJob.await().fold(
-                onSuccess = { _songs.value = ScreenState.Ready(it.songs) },
-                onFailure = { _songs.value = ScreenState.Error(it.userMessage()) },
-            )
-            plJob.await().fold(
-                onSuccess = { _playlists.value = ScreenState.Ready(it.playlists) },
-                onFailure = { _playlists.value = ScreenState.Error(it.userMessage()) },
-            )
+            val songsJob = async {
+                try {
+                    Result.success(music.cloudSearch(kw, limit = 50))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            val plJob = async {
+                try {
+                    Result.success(music.searchPlaylists(kw, limit = 50))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            try {
+                _songs.value = songsJob.await().fold(
+                    onSuccess = { ScreenState.Ready(it.songs) },
+                    onFailure = { ScreenState.Error(it.userMessage()) },
+                )
+                _playlists.value = plJob.await().fold(
+                    onSuccess = { ScreenState.Ready(it.playlists) },
+                    onFailure = { ScreenState.Error(it.userMessage()) },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
         }
     }
 

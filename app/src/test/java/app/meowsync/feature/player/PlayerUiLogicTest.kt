@@ -163,6 +163,19 @@ class PlayerUiLogicTest {
         assertEquals(null, d.finish(resolve, 1, 9))
     }
 
+    @Test
+    fun `QueueDragState - finish 用落点时刻实时下标（startIndex 漂移不吃）`() {
+        val d = QueueDragState(rowHeightPx = 60f)
+        // 拖起时 queueId 42 在下标 2；拖动间隙自动连播将其挤到下标 3
+        var indexOf42 = 2
+        val driftingResolve: (Long) -> Int = { qid -> if (qid == 42L) indexOf42 else -1 }
+        d.begin(queueId = 42L, index = 2)
+        d.dragBy(65f)                                              // +1 行
+        indexOf42 = 3                                              // 松手前下标漂移
+        // from 应取实时 3 而非捕获的 2——否则落点整体前移一格
+        assertEquals(3 to 4, d.finish(driftingResolve, minIndex = 1, maxIndex = 9))
+    }
+
     // ── formatTotalDuration ──
 
     @Test

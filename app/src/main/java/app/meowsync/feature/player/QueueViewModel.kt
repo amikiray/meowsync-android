@@ -8,13 +8,15 @@ import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.coverUrl
+import app.meowsync.core.data.DownloadStates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -37,15 +39,23 @@ class QueueViewModel @Inject constructor(
         .map { it.isPlaying }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _notice = Channel<String>(Channel.BUFFERED)
+    val notice: Flow<String> = _notice.receiveAsFlow()
+
+    /** trackId → 下载态（download() 幂等提示用，§11.5 同口径） */
+    private val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
+        .map { rows -> rows.associate { it.trackId to it.state } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
         track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
 
-    /** 点击行跳播（§9.3 `playAt` 单一索引空间——直接传 items 下标） */
-    fun playAt(index: Int) = launch {
-        runCatching { queueManager.playAt(index) }
+    /**
+     * 点击行跳播——按 `queueId` 传参，落点在 QueueManager 锁内实时解析
+     *（点击→执行间隙下标可能因连播/编辑漂移，§9.3 防漂移口径与 removeByQueueId 同）。
+     */
+    fun playAtQueueId(queueId: Long) = launch {
+        runCatching { queueManager.playAtQueueId(queueId) }
             .onFailure { notify(it.message ?: "无法播放该项") }
     }
 
@@ -59,10 +69,18 @@ class QueueViewModel @Inject constructor(
             .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
     }
 
-    /** §9.4 左滑删：允许移除非当前项；删当前项 → ExoPlayer 自动接下一项 */
-    fun remove(index: Int) = launch {
-        runCatching { queueManager.removeQueueItem(index) }
-            .onFailure { notify("移除失败：${it.message ?: ""}".trim()) }
+    /**
+     * 菜单「上移/下移」（拖拽的无障碍替代）：按 queueId 实时解析下标，
+     * 落点夹取 [currentIndex+1, size-1] 合法域后委托 moveQueueItem。
+     */
+    fun moveByQueueId(queueId: Long, delta: Int) = launch {
+        val s = queueState.value
+        val idx = s.items.indexOfFirst { it.queueId == queueId }
+        if (idx < 0) return@launch
+        val to = (idx + delta).coerceIn(s.currentIndex + 1, s.items.size - 1)
+        if (to == idx) return@launch
+        runCatching { queueManager.moveQueueItem(idx, to) }
+            .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
     }
 
     /**
@@ -98,16 +116,21 @@ class QueueViewModel @Inject constructor(
     }
 
     fun download(track: Track) {
-        downloads.enqueue(track, queueState.value.source?.id)
-        notify("已加入下载队列")
-    }
-
-    fun clearNotice() {
-        _notice.value = null
+        // 幂等提示按 Room 现有行区分（enqueue 返回 void——终态/在飞不重复报「已加入」）
+        val state = downloadStates.value[track.id]
+        when (state) {
+            DownloadStates.COMPLETED -> notify("已下载")
+            DownloadStates.QUEUED, DownloadStates.RUNNING, DownloadStates.PAUSED ->
+                notify("已在下载队列中")
+            else -> {
+                downloads.enqueue(track, queueState.value.source?.id)
+                notify("已加入下载队列")
+            }
+        }
     }
 
     private fun notify(message: String) {
-        _notice.value = message
+        _notice.trySend(message)
     }
 
     private fun launch(block: suspend () -> Unit) {

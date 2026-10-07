@@ -33,21 +33,40 @@ object PlaylistDoc {
         val tracks: List<Track>,
     )
 
-    fun parse(rawJson: String?, json: Json): Parsed? {
+    /** rawJson → JsonObject（非对象/坏 JSON → null）；供调用方先判形态再走合并 */
+    fun rawObject(rawJson: String?, json: Json): JsonObject? {
         if (rawJson.isNullOrBlank()) return null
-        val obj = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject
-            ?: return null
-        return parse(obj, json)
+        return runCatching { json.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject
     }
 
-    fun parse(doc: JsonObject, json: Json): Parsed {
+    /**
+     * 内嵌 `tracks` 是否在档：远端单（数字网易 id）持久化时剥离 tracks
+     * （Web `savePlaylistsToStorage`）→ 缺席即需走 detail/分片拉外部成员；
+     * 本地单恒带（可为空数组——真空歌单，不是缺席）。
+     */
+    fun hasEmbeddedTracks(doc: JsonObject): Boolean = doc["tracks"] is JsonArray
+
+    /** 文档声明的远端歌单 id（`neteasePlaylistId` 字段；非数字/缺席 → null 由调用方兜底） */
+    fun neteasePlaylistId(doc: JsonObject): String? =
+        (doc["neteasePlaylistId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    fun parse(rawJson: String?, json: Json): Parsed? =
+        rawObject(rawJson, json)?.let { parse(it, json) }
+
+    /**
+     * 合并链：`fetchedTracks` 非 null 时以外部拉取的远端成员替代内嵌 `tracks`
+     * （远端单 sync 文档无 tracks 的形态），其余覆盖层一律照常应用——
+     * 与 Web `selectPlaylist`「fetched − removed + added → overrides → order」同口径。
+     */
+    fun parse(doc: JsonObject, json: Json, fetchedTracks: List<Track>? = null): Parsed {
         val removed = stringIdSet(doc["removedTrackIds"])
-        val fetched = trackArray(doc["tracks"], json)
+        val fetched = fetchedTracks ?: trackArray(doc["tracks"], json)
         val fetchedIds = fetched.mapTo(HashSet(fetched.size)) { it.id }
         val base = fetched.filter { it.id !in removed }
-        // Web 同口径：追加曲撞远端成员 id 以远端为准丢弃（fetchedIds 判——含已墓碑项）
+        // Web 同口径：追加曲撞远端成员 id 以远端为准丢弃（只判 fetchedIds——含已墓碑项；
+        // removed 不滤追加：本地追加曲与远端墓碑无交集语义）
         val added = trackArray(doc["addedTracks"], json)
-            .filter { it.id !in removed && it.id !in fetchedIds }
+            .filter { it.id !in fetchedIds }
         val overrides = doc["trackOverrides"] as? JsonObject
         val merged = (base + added).map { applyTrackOverrides(it, overrides?.get(it.id)) }
         val ordered = applyTrackOrder(merged, stringIdList(doc["trackOrder"]))

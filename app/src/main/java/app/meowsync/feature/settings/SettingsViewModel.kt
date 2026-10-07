@@ -6,21 +6,27 @@ import androidx.lifecycle.viewModelScope
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.PingRepository
+import app.meowsync.core.network.PingResult
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
+import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.onboarding.NavTarget
+import app.meowsync.feature.onboarding.pingErrorMessage
 import coil3.SingletonImageLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -47,6 +53,7 @@ class SettingsViewModel @Inject constructor(
     private val sessionManager: SessionManager,
     private val pingRepository: PingRepository,
     private val json: Json,
+    @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     data class UiState(
@@ -78,8 +85,9 @@ class SettingsViewModel @Inject constructor(
     private val _account = MutableStateFlow<AccountInfo?>(null)
     private val _ephemeral = MutableStateFlow(Ephemeral())
 
-    private val _navEvents = MutableSharedFlow<NavTarget>(extraBufferCapacity = 4)
-    val navEvents: SharedFlow<NavTarget> = _navEvents
+    /** Channel+receiveAsFlow：无订阅者时事件缓冲不丢（SharedFlow replay=0 有空窗） */
+    private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
+    val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
     private val prefsFlow = combine(
         settings.serverUrl,
@@ -148,7 +156,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setWifiOnly(enabled: Boolean) {
-        viewModelScope.launch { settings.setWifiOnly(enabled) }
+        viewModelScope.launch { runCatching { settings.setWifiOnly(enabled) } }
     }
 
     fun setThemeMode(mode: String) {
@@ -157,26 +165,42 @@ class SettingsViewModel @Inject constructor(
 
     /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */
     fun setDownloadToken(token: String?) {
-        viewModelScope.launch { settings.setDownloadToken(token) }
+        viewModelScope.launch { runCatching { settings.setDownloadToken(token) } }
     }
 
     // ── §14 服务器行：测试连接 + 更换（跳 onboarding） ──────────
 
-    /** 「测试连接」：ping 当前已配 base URL（根级 /ping，§4.3） */
+    /** 「测试连接」防连点：CAS 认领后才发 ping（update 间隙也可能被二次点入） */
+    private val pingInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 「测试连接」：ping 当前已配 base URL（根级 /ping，§4.3）；在飞时忽略重复点击 */
     fun testConnection() {
+        if (!pingInFlight.compareAndSet(false, true)) return
+        _ephemeral.update { it.copy(pingResult = "检测中…") }
         viewModelScope.launch {
-            _ephemeral.value = _ephemeral.value.copy(pingResult = "检测中…")
             val url = settings.serverUrl.first()
-            val ok = url.isNotBlank() && runCatching { pingRepository.ping(url) }.getOrDefault(false)
-            _ephemeral.value = _ephemeral.value.copy(
-                pingResult = if (ok) "连接正常" else "无法连接服务器",
-            )
+            val result = if (url.isBlank()) {
+                null
+            } else {
+                runCatching { pingRepository.ping(url) }
+                    .getOrElse { PingResult.Fail.Unreachable }
+            }
+            _ephemeral.update {
+                it.copy(
+                    pingResult = when (result) {
+                        null -> "未配置服务器地址"
+                        PingResult.Ok -> "连接正常"
+                        is PingResult.Fail -> pingErrorMessage(result)
+                    },
+                )
+            }
+            pingInFlight.set(false)
         }
     }
 
     /** 「更换」：跳 onboarding 重新配置（保存时若地址变更会清会话，见 OnboardingViewModel） */
     fun changeServer() {
-        viewModelScope.launch { _navEvents.emit(NavTarget("onboarding")) }
+        viewModelScope.launch { _navEvents.send(NavTarget("onboarding")) }
     }
 
     /** 关于面板 ping（与测试连接同通道，结果文案复用） */
@@ -186,9 +210,11 @@ class SettingsViewModel @Inject constructor(
 
     fun logout() {
         viewModelScope.launch {
-            // SessionManager.logout 内部：api.authLogout（容错）+ cookieJar.clear + LOGGED_OUT
-            sessionManager.logout(api)
-            _navEvents.emit(NavTarget("login", clearBackStack = true))
+            // 先导航再善后——用户不被 /auth/logout 网络调用卡住；
+            // 清会话（api.authLogout + CookieJar.clear + LOGGED_OUT）挂 applicationScope
+            // fire-and-forget，VM 随 settings 离屏销毁也不中断
+            _navEvents.send(NavTarget("login", clearBackStack = true))
+            appScope.launch { runCatching { sessionManager.logout(api) } }
         }
     }
 
@@ -203,13 +229,13 @@ class SettingsViewModel @Inject constructor(
                     context.cacheDir?.listFiles()?.forEach { it.deleteRecursively() }
                 }
             }.isSuccess
-            _ephemeral.value = _ephemeral.value.copy(
-                notice = if (ok) "缓存已清理" else "缓存清理失败",
-            )
+            _ephemeral.update {
+                it.copy(notice = if (ok) "缓存已清理" else "缓存清理失败")
+            }
         }
     }
 
     fun consumeNotice() {
-        _ephemeral.value = _ephemeral.value.copy(notice = null)
+        _ephemeral.update { it.copy(notice = null) }
     }
 }

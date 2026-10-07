@@ -10,14 +10,19 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.core.util.NETEASE_ID_RE
+import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -30,7 +35,7 @@ import kotlinx.serialization.json.Json
  */
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
-    playlistCache: PlaylistCacheRepository,
+    private val playlistCache: PlaylistCacheRepository,
     private val controller: PlaybackController,
     private val queueManager: QueueManager,
     private val downloads: TrackDownloadManager,
@@ -38,12 +43,14 @@ class HistoryViewModel @Inject constructor(
     private val json: Json,
 ) : ViewModel() {
 
+    // 整文档 decode 走 Default（flowOn 上游；Room Flow 的 collect 回到订阅线程）
     val recentTracks: StateFlow<List<Track>> =
         playlistCache.observeDoc(HistoryDocCodec.DOC_PLAY_HISTORY.removePrefix("doc:"))
             .map { entity ->
                 if (entity == null || entity.deleted) emptyList()
                 else HistoryDocCodec.tracks(entity.valueJson, json).take(CAP)
             }
+            .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentPlaylists: StateFlow<List<HistoryDocCodec.PlaylistEntry>> =
@@ -52,10 +59,15 @@ class HistoryViewModel @Inject constructor(
                 if (entity == null || entity.deleted) emptyList()
                 else HistoryDocCodec.playlists(entity.valueJson, json).take(CAP)
             }
+            .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
+
+    /** 「最近歌单」行导航事件：元素 = PlaylistIdCodec 编码串（lib_/nc_） */
+    private val _openPlaylist = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val openPlaylist: SharedFlow<String> = _openPlaylist.asSharedFlow()
 
     val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -87,6 +99,29 @@ class HistoryViewModel @Inject constructor(
     fun downloadTrack(track: Track) {
         downloads.enqueue(track, null)
         _notice.tryEmit("已加入下载队列")
+    }
+
+    /**
+     * 「最近歌单」行点击——按 id 形态选路由（历史条目记的是 Web 侧原始
+     * playlist id，不是编码路由 id，一律 encodeLib 会把未入库数字单/
+     * `saved_queue_*` 导航到死路）：
+     * - 已带 `lib_`/`srv_`/`nc_` 前缀（本端若写历史）→ 原样透传；
+     * - `synced_playlist` 有存活行（local_pl_*、saved_queue_*、在库数字单）→ `lib_`；
+     * - 数字 id 未入库 → `nc_` 远端详情；
+     * - 其余形态（single_song_、local_uploads、未知）→ 提示不导航。
+     */
+    fun openPlaylistEntry(id: String) = viewModelScope.launch {
+        val encoded = resolvePlaylistRoute(id)
+        if (encoded != null) _openPlaylist.tryEmit(encoded)
+        else _notice.tryEmit("这条歌单记录暂不支持打开")
+    }
+
+    /** 历史歌单 id → 路由 id 编码串；不可导航形态 → null */
+    internal suspend fun resolvePlaylistRoute(id: String): String? {
+        PlaylistIdCodec.decode(id)?.let { return it.encoded }
+        val row = playlistCache.observePlaylist(id).first()
+        if (row != null && !row.deleted) return PlaylistIdCodec.encodeLib(id)
+        return if (NETEASE_ID_RE.matches(id)) PlaylistIdCodec.encodeNc(id) else null
     }
 
     private companion object { const val CAP = 20 }

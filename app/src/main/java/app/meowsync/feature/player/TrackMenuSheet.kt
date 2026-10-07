@@ -15,6 +15,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,8 @@ import app.meowsync.core.model.Track
  * 曲目操作菜单（§13.2 MiniPlayer 长按 / §13.4 player more / queue 行菜单共用）。
  *
  * @param isCurrent 当前播放曲（「移除」语义仍允许——QueueManager 自动接下一项，§9.4）
+ * @param onMoveUp/onMoveDown 队列上下文「上移/下移」——拖拽排序的无障碍替代，
+ *   非队列上下文/不可移方向传 null 则不展示
  * @param onRemove null 则不展示移除项（MiniPlayer/player 屏的非队列上下文）
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,6 +47,8 @@ fun TrackMenuSheet(
     onDownload: () -> Unit,
     onRemove: (() -> Unit)?,
     onDismiss: () -> Unit,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.navigationBarsPadding()) {
@@ -77,6 +83,20 @@ fun TrackMenuSheet(
                 label = "下载",
                 onClick = { onDownload(); onDismiss() },
             )
+            if (onMoveUp != null) {
+                MenuAction(
+                    icon = { Icon(Icons.Filled.KeyboardArrowUp, null) },
+                    label = "上移",
+                    onClick = { onMoveUp(); onDismiss() },
+                )
+            }
+            if (onMoveDown != null) {
+                MenuAction(
+                    icon = { Icon(Icons.Filled.KeyboardArrowDown, null) },
+                    label = "下移",
+                    onClick = { onMoveDown(); onDismiss() },
+                )
+            }
             if (onRemove != null) {
                 MenuAction(
                     icon = {

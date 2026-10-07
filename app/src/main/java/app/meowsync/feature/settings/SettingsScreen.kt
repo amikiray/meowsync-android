@@ -258,7 +258,11 @@ private fun SectionHeader(title: String) {
     )
 }
 
-/** §14 账号区：部署三态 → 未启用鉴权 / 已登录（username+role） / 未登录 */
+/**
+ * §14 账号区：部署三态 → 未启用鉴权 / 已登录（username+role） / 未登录。
+ * 派生口径统一「session 恒优先」：SessionManager 是全屏一致事实源，
+ * `account`（authStatus+/auth/me 聚合）只补 username/role 细节。
+ */
 @Composable
 private fun AccountSection(
     uiState: SettingsViewModel.UiState,
@@ -266,22 +270,23 @@ private fun AccountSection(
     onGoLogin: () -> Unit,
 ) {
     val account = uiState.account
+    val session = uiState.session
     when {
-        account == null && uiState.session == SessionManager.SessionState.UNKNOWN -> {
+        session == SessionManager.SessionState.UNKNOWN && account == null -> {
             ListItem(
                 headlineContent = { Text("账号") },
                 supportingContent = { Text("加载中…") },
             )
         }
-        uiState.session == SessionManager.SessionState.OPEN ||
+        session == SessionManager.SessionState.OPEN ||
             account?.authEnabled == false -> {
             ListItem(
                 headlineContent = { Text("未启用鉴权") },
                 supportingContent = { Text("该部署为开放模式，无需登录") },
             )
         }
-        account?.authenticated == true ||
-            uiState.session == SessionManager.SessionState.LOGGED_IN -> {
+        session == SessionManager.SessionState.LOGGED_IN ||
+            account?.authenticated == true -> {
             ListItem(
                 headlineContent = { Text(account?.username ?: "已登录") },
                 supportingContent = {
@@ -292,6 +297,12 @@ private fun AccountSection(
                         Text("退出登录", color = MaterialTheme.colorScheme.error)
                     }
                 },
+            )
+        }
+        session == SessionManager.SessionState.UNKNOWN -> {
+            ListItem(
+                headlineContent = { Text("账号") },
+                supportingContent = { Text("状态未知（服务器不可达时显示）") },
             )
         }
         else -> {

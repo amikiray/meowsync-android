@@ -2,6 +2,7 @@ package app.meowsync.feature.search
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,7 +38,6 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.NeteasePlaylistBrief
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.CoverImage
@@ -70,13 +71,13 @@ fun SearchScreen(
     onOpenPlaylist: (String) -> Unit,
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
-    val query by viewModel.query.collectAsState()
-    val suggestions by viewModel.suggestions.collectAsState()
-    val hot by viewModel.hot.collectAsState()
-    val searched by viewModel.searched.collectAsState()
-    val songs by viewModel.songs.collectAsState()
-    val playlists by viewModel.playlists.collectAsState()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsState()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val hot by viewModel.hot.collectAsStateWithLifecycle()
+    val searched by viewModel.searched.collectAsStateWithLifecycle()
+    val songs by viewModel.songs.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -146,7 +147,11 @@ fun SearchScreen(
                             )
                         }
                     }
-                    items(suggestions, key = { it.keyword + (it.type ?: 0) }) { item ->
+                    itemsIndexed(
+                        suggestions,
+                        // suggest 回包可撞同 keyword+type——index 入 key 防重复 key 崩溃
+                        key = { i, it -> "$i:${it.keyword}:${it.type ?: 0}" },
+                    ) { _, item ->
                         SuggestRow(
                             label = item.keyword,
                             onClick = {
@@ -158,24 +163,27 @@ fun SearchScreen(
                 }
             }
 
-            when {
-                !searched -> HotSection(hot = hot, onPick = {
-                    viewModel.submit(it)
-                    barExpanded = false
-                })
-                else -> SearchResults(
-                    tabIndex = tabIndex,
-                    onTabChange = { tabIndex = it },
-                    songs = songs,
-                    playlists = playlists,
-                    qqLoggedIn = qqLoggedIn,
-                    onRetry = viewModel::retry,
-                    onPlayAt = viewModel::playAt,
-                    onPlayNext = viewModel::addNext,
-                    onAddToQueue = viewModel::addToQueue,
-                    onDownload = viewModel::downloadTrack,
-                    onOpenPlaylist = onOpenPlaylist,
-                )
+            // Column 第二子节点须 weight——fillMaxSize 会量满整列高度裁掉底部
+            Box(Modifier.weight(1f)) {
+                when {
+                    !searched -> HotSection(hot = hot, onPick = {
+                        viewModel.submit(it)
+                        barExpanded = false
+                    })
+                    else -> SearchResults(
+                        tabIndex = tabIndex,
+                        onTabChange = { tabIndex = it },
+                        songs = songs,
+                        playlists = playlists,
+                        qqLoggedIn = qqLoggedIn,
+                        onRetry = viewModel::retry,
+                        onPlayAt = viewModel::playAt,
+                        onPlayNext = viewModel::addNext,
+                        onAddToQueue = viewModel::addToQueue,
+                        onDownload = viewModel::downloadTrack,
+                        onOpenPlaylist = onOpenPlaylist,
+                    )
+                }
             }
         }
     }
@@ -277,41 +285,44 @@ private fun SearchResults(
                 text = { Text("歌单") },
             )
         }
-        when (tabIndex) {
-            0 -> songs.Render(onRetry = onRetry) { list ->
-                if (list.isEmpty()) {
-                    EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌曲")
-                } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
-                            TrackRow(
-                                track = track,
-                                qqLoggedIn = qqLoggedIn,
-                                onClick = { onPlayAt(i) },
-                                trailing = {
-                                    TrackMenuButton(
-                                        onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) },
-                                        onDownload = { onDownload(track) },
-                                    )
-                                },
-                            )
+        // TabRow 之下的列表区须 weight——fillMaxSize 会量满整列高度裁底
+        Box(Modifier.weight(1f)) {
+            when (tabIndex) {
+                0 -> songs.Render(onRetry = onRetry) { list ->
+                    if (list.isEmpty()) {
+                        EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌曲")
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
+                                TrackRow(
+                                    track = track,
+                                    qqLoggedIn = qqLoggedIn,
+                                    onClick = { onPlayAt(i) },
+                                    trailing = {
+                                        TrackMenuButton(
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onDownload = { onDownload(track) },
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
-            }
-            else -> playlists.Render(onRetry = onRetry) { list ->
-                if (list.isEmpty()) {
-                    EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌单")
-                } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        items(list, key = { it.id }) { pl ->
-                            PlaylistResultRow(
-                                playlist = pl,
-                                onClick = {
-                                    onOpenPlaylist(PlaylistIdCodec.encodeNc(pl.id))
-                                },
-                            )
+                else -> playlists.Render(onRetry = onRetry) { list ->
+                    if (list.isEmpty()) {
+                        EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌单")
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            items(list, key = { it.id }) { pl ->
+                                PlaylistResultRow(
+                                    playlist = pl,
+                                    onClick = {
+                                        onOpenPlaylist(PlaylistIdCodec.encodeNc(pl.id))
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -333,7 +344,7 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
             url = remoteCoverThumb(playlist.coverImgUrl, 96),
             modifier = Modifier.size(52.dp),
             corner = 8.dp,
-            contentDescription = playlist.name,
+            contentDescription = null,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

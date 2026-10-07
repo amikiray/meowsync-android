@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.util.coverUrl
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 
@@ -47,17 +47,20 @@ fun CoverImage(
         CoverPlaceholder(modifier.clip(shape))
         return
     }
-    SubcomposeAsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(url)
-            .crossfade(true)
-            .build(),
-        contentDescription = contentDescription,
-        modifier = modifier.clip(shape),
-        contentScale = ContentScale.Crop,
-        loading = { CoverPlaceholder(Modifier.fillMaxSize()) },
-        error = { CoverPlaceholder(Modifier.fillMaxSize()) },
-    )
+    // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
+    // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
+    Box(modifier.clip(shape)) {
+        CoverPlaceholder(Modifier.fillMaxSize())
+        AsyncImage(
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(url)
+                .crossfade(true)
+                .build(),
+            contentDescription = contentDescription,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+    }
 }
 
 /** 曲目封面：§8.7 `Track.coverUrl`（file_ 工件链 / picUrl / CDN 缩略） */
@@ -67,20 +70,22 @@ fun TrackCover(
     sizePx: Int = 96,
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
+    contentDescription: String? = track.name,
 ) {
     val base = LocalServerUrlStore.current?.currentHttpUrl()
     CoverImage(
         url = track.coverUrl(base, sizePx),
         modifier = modifier,
         corner = corner,
-        contentDescription = track.name,
+        contentDescription = contentDescription,
     )
 }
 
 /**
  * 歌单封面（coverImgUrl 字符串源）：http→https 升级 + CDN 缩略。
- * 与 `core/util/CoverUrls.kt` 的私有 `thumbUrl` 同口径——U1 文件域私有不可见，
- * 此处复刻 §8.7 四条改写规则（music.126.net / hdslb.com / ytimg.com / gtimg.cn）。
+ * 【登记·待收口】与 `core/util/CoverUrls.kt` 的私有 `thumbUrl` 同口径复刻——
+ * core 域暂无公开的歌单封面缩略 API；待 core 公开后删除本函数切换调用。
+ * §8.7 四条改写规则：music.126.net / hdslb.com / ytimg.com / gtimg.cn。
  */
 fun remoteCoverThumb(url: String?, sizePx: Int): String? {
     if (url.isNullOrBlank()) return null

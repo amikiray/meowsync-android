@@ -23,6 +23,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,11 +95,16 @@ private fun LoginContent(
         OutlinedTextField(
             value = uiState.username,
             onValueChange = onUsernameChange,
-            modifier = Modifier.fillMaxWidth(),
+            // autofill 提示挂 Modifier.contentType（KeyboardOptions.contentType 已从
+            // foundation 移除，改走 semantics 承载）
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.Username },
             label = { Text("用户名") },
             singleLine = true,
             enabled = !uiState.submitting,
             keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
                 keyboardType = KeyboardType.Text,
                 imeAction = ImeAction.Next,
             ),
@@ -105,29 +113,43 @@ private fun LoginContent(
         OutlinedTextField(
             value = uiState.password,
             onValueChange = onPasswordChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentType =
+                        if (isSetup) ContentType.NewPassword else ContentType.Password
+                },
             label = { Text("密码") },
             singleLine = true,
             enabled = !uiState.submitting,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
                 keyboardType = KeyboardType.Password,
                 imeAction = if (isSetup) ImeAction.Next else ImeAction.Done,
             ),
-            keyboardActions = KeyboardActions(onDone = { if (!isSetup) onSubmit() }),
+            // setup 模式下 IME 上是 Next（跳确认框）——onNext 交给系统焦点流转即可
+            keyboardActions = if (isSetup) {
+                KeyboardActions(onNext = { defaultKeyboardAction(ImeAction.Next) })
+            } else {
+                KeyboardActions(onDone = { onSubmit() })
+            },
         )
         if (isSetup) {
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = uiState.confirm,
                 onValueChange = onConfirmChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentType = ContentType.NewPassword },
                 label = { Text("确认密码") },
                 singleLine = true,
                 enabled = !uiState.submitting,
                 visualTransformation = PasswordVisualTransformation(),
                 isError = uiState.confirm.isNotEmpty() && uiState.confirm != uiState.password,
                 keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done,
                 ),

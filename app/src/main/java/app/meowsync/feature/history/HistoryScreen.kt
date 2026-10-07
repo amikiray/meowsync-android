@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -35,7 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import app.meowsync.feature.playlist.PlaylistIdCodec
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.TrackMenuButton
@@ -54,13 +53,16 @@ fun HistoryScreen(
     onOpenPlaylist: (String) -> Unit,
     viewModel: HistoryViewModel = hiltViewModel(),
 ) {
-    val tracks by viewModel.recentTracks.collectAsState()
-    val playlists by viewModel.recentPlaylists.collectAsState()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsState()
+    val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
+    val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()
+    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.openPlaylist.collect { onOpenPlaylist(it) }
     }
 
     Scaffold(
@@ -95,9 +97,7 @@ fun HistoryScreen(
                     ) { _, entry ->
                         PlaylistHistoryRow(
                             entry = entry,
-                            onClick = {
-                                onOpenPlaylist(PlaylistIdCodec.encodeLib(entry.id))
-                            },
+                            onClick = { viewModel.openPlaylistEntry(entry.id) },
                         )
                     }
                 }
@@ -155,7 +155,7 @@ private fun PlaylistHistoryRow(
             url = remoteCoverThumb(entry.coverImgUrl, 96),
             modifier = Modifier.size(48.dp),
             corner = 8.dp,
-            contentDescription = entry.name,
+            contentDescription = null,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

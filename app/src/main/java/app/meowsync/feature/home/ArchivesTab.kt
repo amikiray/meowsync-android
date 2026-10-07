@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -49,12 +50,15 @@ import app.meowsync.ui.components.remoteCoverThumb
 fun ArchivesTab(
     state: ScreenState<List<ServerPlaylist>>,
     downloadedCounts: Map<String, Int>,
+    busy: Boolean = false,
     onOpenPlaylist: (String) -> Unit,
     onRetry: () -> Unit,
     onRefreshRow: (ServerPlaylist) -> Unit,
     onDeleteRow: (ServerPlaylist) -> Unit,
     onDownloadAll: (ServerPlaylist) -> Unit,
 ) {
+    // rememberLazyListState = rememberSaveable 底座：tab 来回切不丢滚动位置
+    val listState = rememberLazyListState()
     state.Render(onRetry = onRetry) { list ->
         if (list.isEmpty()) {
             EmptyState(
@@ -64,11 +68,12 @@ fun ArchivesTab(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { p ->
                     ArchivesRow(
                         playlist = p,
                         downloaded = downloadedCounts[PlaylistIdCodec.encodeSrv(p.id)] ?: 0,
+                        busy = busy,
                         onClick = { onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id)) },
                         onRefresh = { onRefreshRow(p) },
                         onDelete = { onDeleteRow(p) },
@@ -85,6 +90,7 @@ fun ArchivesTab(
 private fun ArchivesRow(
     playlist: ServerPlaylist,
     downloaded: Int,
+    busy: Boolean,
     onClick: () -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit,
@@ -102,7 +108,7 @@ private fun ArchivesRow(
             url = remoteCoverThumb(playlist.coverImgUrl, 96),
             modifier = Modifier.size(52.dp),
             corner = 8.dp,
-            contentDescription = playlist.name,
+            contentDescription = null,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -145,20 +151,26 @@ private fun ArchivesRow(
             Icon(Icons.Filled.MoreVert, contentDescription = "更多")
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            // local_uploads 伪单：刷新/删除均被服务端硬拒——不展示
             if (!isUploads) {
                 DropdownMenuItem(
                     text = { Text("刷新") },
                     onClick = { menuOpen = false; onRefresh() },
+                    enabled = !busy,
                 )
             }
             DropdownMenuItem(
                 text = { Text("下载整单") },
                 onClick = { menuOpen = false; onDownloadAll() },
+                enabled = !busy,
             )
-            DropdownMenuItem(
-                text = { Text("删除") },
-                onClick = { menuOpen = false; onDelete() },
-            )
+            if (!isUploads) {
+                DropdownMenuItem(
+                    text = { Text("删除") },
+                    onClick = { menuOpen = false; onDelete() },
+                    enabled = !busy,
+                )
+            }
         }
     }
 }
