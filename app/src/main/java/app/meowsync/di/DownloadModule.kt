@@ -8,7 +8,9 @@ import app.meowsync.core.download.ContextDownloadServiceController
 import app.meowsync.core.download.DownloadLayout
 import app.meowsync.core.download.DownloadPlanResolver
 import app.meowsync.core.download.DownloadServiceController
+import app.meowsync.core.download.DownloadWakeLock
 import app.meowsync.core.download.NetworkChangeSignal
+import app.meowsync.core.download.PowerManagerDownloadWakeLock
 import app.meowsync.core.download.TrackDownloadManager
 import dagger.Binds
 import dagger.Module
@@ -43,6 +45,12 @@ interface DownloadModule {
     fun bindNetworkChangeSignal(
         impl: ConnectivityManagerChangeSignal,
     ): NetworkChangeSignal
+
+    @Binds
+    @Singleton
+    fun bindDownloadWakeLock(
+        impl: PowerManagerDownloadWakeLock,
+    ): DownloadWakeLock
 
     companion object {
         /** §11.3 工件根：`filesDir/downloads`（内部目录，无需运行时权限） */

@@ -68,7 +68,12 @@ class OkHttpDownloaderTest {
     @Test
     fun `206 续传：发 Range 头 + 追加写 + total 含前缀`() = runTest {
         part.writeBytes(ByteArray(100) { 7 })
-        server.enqueue(MockResponse().setResponseCode(206).setBody(body(50, 2)))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes 100-149/150")
+                .setBody(body(50, 2)),
+        )
         val r = downloader.download(url("/a.mp3"), part)
         val recorded = server.takeRequest()
         assertEquals("bytes=100-", recorded.getHeader("Range"))
@@ -79,6 +84,37 @@ class OkHttpDownloaderTest {
         val data = part.readBytes()
         assertEquals(7.toByte(), data[0])
         assertEquals(2.toByte(), data[149])
+    }
+
+    @Test
+    fun `206 起始偏移与 resumeFrom 错位 → 清档整下`() = runTest {
+        part.writeBytes(ByteArray(100) { 7 })
+        // 服务端回 206 但 Content-Range 从 50 起——错位续传不可信
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes 50-149/150")
+                .setBody(body(50, 2)),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body(30, 3)))
+        val r = downloader.download(url("/a.mp3"), part)
+        assertEquals("bytes=100-", server.takeRequest().getHeader("Range"))
+        assertNull(server.takeRequest().getHeader("Range"))   // 重试无 Range
+        assertEquals(30L, r.bytes)
+        assertEquals(30, part.length())
+        assertArrayEquals(ByteArray(30) { 3 }, part.readBytes())
+    }
+
+    @Test
+    fun `206 缺 Content-Range 头 → 按错位处理清档整下`() = runTest {
+        part.writeBytes(ByteArray(100) { 7 })
+        server.enqueue(MockResponse().setResponseCode(206).setBody(body(50, 2)))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body(10, 4)))
+        val r = downloader.download(url("/a.mp3"), part)
+        assertEquals("bytes=100-", server.takeRequest().getHeader("Range"))
+        assertNull(server.takeRequest().getHeader("Range"))   // 重试无 Range
+        assertEquals(10L, r.bytes)
+        assertArrayEquals(ByteArray(10) { 4 }, part.readBytes())
     }
 
     @Test

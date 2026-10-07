@@ -28,18 +28,45 @@ class DownloadLayoutTest {
 
     @Test
     fun `三件式命名与 part 路径`() {
-        assertEquals(File(filesDir, "downloads/33894312.mp3"), layout.audioFile("33894312", "mp3"))
-        assertEquals(File(filesDir, "downloads/33894312.flac.cover"), layout.coverFile("33894312", "flac"))
-        assertEquals(File(filesDir, "downloads/33894312.m4a.lrc"), layout.lyricsFile("33894312", "m4a"))
-        assertEquals(File(filesDir, "downloads/.tmp/33894312.part"), layout.partFile("33894312"))
+        // safeName = 归一名 + '-' + sha1(trackId) 前 8 位（sha1("33894312")=934229e3…）
+        assertEquals(
+            File(filesDir, "downloads/33894312-934229e3.mp3"),
+            layout.audioFile("33894312", "mp3"),
+        )
+        assertEquals(
+            File(filesDir, "downloads/33894312-934229e3.flac.cover"),
+            layout.coverFile("33894312", "flac"),
+        )
+        assertEquals(
+            File(filesDir, "downloads/33894312-934229e3.m4a.lrc"),
+            layout.lyricsFile("33894312", "m4a"),
+        )
+        assertEquals(
+            File(filesDir, "downloads/.tmp/33894312-934229e3.part"),
+            layout.partFile("33894312"),
+        )
     }
 
     @Test
-    fun `safeName 归一非文件名字符`() {
-        assertEquals("file_a_b_c_d", layout.safeName("file_a/b:c d"))
-        assertEquals("bv_BV1xx_p2", layout.safeName("bv_BV1xx_p2"))
-        // `..`/`.` 独占名防相对路径穿越
-        assertEquals("_..", layout.safeName(".."))
+    fun `safeName 归一非文件名字符 + hash 后缀`() {
+        // 归一 + '-' + sha1 前 8 位；不同 trackId 归一撞名也不再共享文件
+        assertEquals("file_a_b_c_d-1161ec1f", layout.safeName("file_a/b:c d"))
+        assertEquals("bv_BV1xx_p2-180e2a9d", layout.safeName("bv_BV1xx_p2"))
+        // `.`/`..` 独占名经 hash 后缀自然脱敏（不再是裸 ".."）
+        assertTrue(layout.safeName("..").startsWith("..-"))
+        assertTrue(layout.safeName("..") != "..")
+    }
+
+    @Test
+    fun `safeName 归一撞名的不同 trackId 产物不共享`() {
+        // `file_a/b` 与 `file_a:b` 归一后同为 file_a_b——hash 后缀防共件互删
+        val a = layout.safeName("file_a/b")
+        val b = layout.safeName("file_a:b")
+        assertTrue(a != b)
+        assertTrue(a.startsWith("file_a_b-"))
+        assertTrue(b.startsWith("file_a_b-"))
+        assertTrue(layout.audioFile("file_a/b", "mp3") != layout.audioFile("file_a:b", "mp3"))
+        assertTrue(layout.partFile("file_a/b") != layout.partFile("file_a:b"))
     }
 
     @Test
@@ -48,7 +75,7 @@ class DownloadLayoutTest {
         f.parentFile?.mkdirs()
         f.writeBytes(byteArrayOf(1))
         val rel = layout.relative(f)
-        assertEquals("downloads${File.separator}x.mp3", rel)
+        assertEquals("downloads${File.separator}${layout.safeName("x")}.mp3", rel)
         assertEquals(f, layout.resolve(rel))
     }
 
@@ -63,6 +90,29 @@ class DownloadLayoutTest {
         assertEquals(
             "m4a",
             layout.audioExt(null, "attachment; filename*=UTF-8''b.m4a", null),
+        )
+    }
+
+    @Test
+    fun `Content-Disposition filename_x002a_ percent-decode 且优先于 filename`() {
+        // percent-encoded 名——解码后取扩展名
+        assertEquals(
+            "flac",
+            layout.audioExt(null, "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.flac", null),
+        )
+        // filename* 与 filename 并存时 filename* 优先
+        assertEquals(
+            "ogg",
+            layout.audioExt(
+                null,
+                "attachment; filename=\"a.mp3\"; filename*=UTF-8''b.ogg",
+                null,
+            ),
+        )
+        // token 边界：xfilename= 不算 filename——落到 URL/兜底
+        assertEquals(
+            "mp3",
+            layout.audioExt(null, "attachment; xfilename=z.flac", null),
         )
     }
 
@@ -135,5 +185,45 @@ class DownloadLayoutTest {
         assertFalse(old.exists())
         assertTrue(fresh.exists())
         assertTrue(other.exists())
+    }
+
+    @Test
+    fun `reapOrphanParts 跳过 protectedNames（非终态行引用的残件不清）`() {
+        layout.ensureDirs()
+        val now = 1_000_000_000_000L
+        val stale = now - DownloadLayout.ORPHAN_MAX_AGE_MS - 1
+        val live = File(layout.tmpDir, "live.part").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val liveCover = File(layout.tmpDir, "live.cover.part").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val dead = File(layout.tmpDir, "dead.part").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val removed = layout.reapOrphanParts(now, setOf("live.part", "live.cover.part"))
+        assertEquals(1, removed)
+        assertTrue(live.exists())
+        assertTrue(liveCover.exists())
+        assertFalse(dead.exists())
+    }
+
+    @Test
+    fun `artifactFiles 按 safeName 前缀扫到已落位三件`() {
+        layout.ensureDirs()
+        layout.rootDir.mkdirs()
+        val audio = layout.audioFile("art", "mp3").apply { writeBytes(byteArrayOf(1)) }
+        val cover = layout.coverFile("art", "mp3").apply { writeBytes(byteArrayOf(1)) }
+        val lrc = layout.lyricsFile("art", "mp3").apply { writeBytes(byteArrayOf(1)) }
+        File(layout.rootDir, "other-00000000.mp3").apply { writeBytes(byteArrayOf(1)) }
+        val found = layout.artifactFiles("art")
+        assertEquals(3, found.size)
+        assertTrue(audio in found && cover in found && lrc in found)
+        // 他曲工件不被本曲前缀扫到
+        assertTrue(found.none { it.name == "other-00000000.mp3" })
+        assertTrue("other-00000000.mp3" !in layout.artifactFiles("other").map { it.name })
     }
 }

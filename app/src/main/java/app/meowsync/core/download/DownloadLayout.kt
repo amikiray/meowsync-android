@@ -2,6 +2,8 @@ package app.meowsync.core.download
 
 import android.os.StatFs
 import java.io.File
+import java.net.URLDecoder
+import java.security.MessageDigest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -31,13 +33,19 @@ class DownloadLayout(
     val tmpDir: File = File(rootDir, TMP_DIR_NAME)
 
     /**
-     * 文件名安全化：路径分隔/控制/空白等非常规字符→`_`；
-     * `.`/`..` 独占名（相对路径解析陷阱）加前缀防穿越。
+     * 文件名安全化：路径分隔/控制/空白等非常规字符→`_`，并追加
+     * `-` + sha1(trackId) 前 8 位——归一后不同 trackId 仍可撞名
+     * （`a/b` 与 `a:b` 都成 `a_b`，共用工件会播错内容/互删），hash
+     * 后缀保唯一；sha1 跨 JVM/进程稳定。`.`/`..` 经后缀自然脱敏。
      */
     fun safeName(trackId: String): String =
-        trackId.replace(UNSAFE_NAME_CHARS, "_").let {
-            if (it == "." || it == "..") "_$it" else it
-        }
+        "${trackId.replace(UNSAFE_NAME_CHARS, "_")}-${nameHash(trackId)}"
+
+    private fun nameHash(trackId: String): String =
+        MessageDigest.getInstance("SHA-1")
+            .digest(trackId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(NAME_HASH_LEN)
 
     fun audioFile(trackId: String, ext: String): File =
         File(rootDir, "${safeName(trackId)}.$ext")
@@ -57,6 +65,16 @@ class DownloadLayout(
     fun lyricsPartFile(trackId: String): File =
         File(tmpDir, "${safeName(trackId)}.lrc.part")
 
+    /**
+     * rootDir 下该曲全部已落位工件（`<safeName>.<ext>[.cover|.lrc]` 前缀匹配）——
+     * cancel 清扫兜底：cover/lyrics 落位后 DB 行尚未写路径的窗口也能扫到；
+     * safeName 含 per-id hash，跨曲不撞前缀。
+     */
+    fun artifactFiles(trackId: String): List<File> {
+        val prefix = "${safeName(trackId)}."
+        return rootDir.listFiles { _, name -> name.startsWith(prefix) }?.toList().orEmpty()
+    }
+
     /** DB 相对路径 → 绝对 File（`filePath`/`coverPath`/`lyricsPath` 列的解析口） */
     fun resolve(relPath: String): File = File(filesDir, relPath)
 
@@ -69,11 +87,19 @@ class DownloadLayout(
 
     /**
      * §11.4 孤儿 .part 清理：`.tmp` 下 `lastModified` 超龄的残件删除（默认 >24h）。
-     * 返回删除数。
+     * [protectedNames] 内的文件名跳过——调用方传入仍被非终态行引用的
+     * `.part` 名（QUEUED/RUNNING/PAUSED 均有续传语义）。返回删除数。
      */
-    fun reapOrphanParts(nowMs: Long, maxAgeMs: Long = ORPHAN_MAX_AGE_MS): Int =
+    fun reapOrphanParts(
+        nowMs: Long,
+        protectedNames: Set<String> = emptySet(),
+        maxAgeMs: Long = ORPHAN_MAX_AGE_MS,
+    ): Int =
         tmpDir.listFiles()
-            ?.filter { it.name.endsWith(PART_SUFFIX) && nowMs - it.lastModified() > maxAgeMs }
+            ?.filter {
+                it.name.endsWith(PART_SUFFIX) && it.name !in protectedNames &&
+                    nowMs - it.lastModified() > maxAgeMs
+            }
             ?.count { it.delete() }
             ?: 0
 
@@ -94,14 +120,25 @@ class DownloadLayout(
 
     private fun extFromDisposition(header: String?): String? {
         header ?: return null
+        // filename*（RFC 5987，percent-encoded）优先于 filename——信息量更大；
+        // token 边界 `(?:^|[;,\s])` 防 `xfilename=` 误匹配
+        FILENAME_STAR_RE.find(header)?.groupValues?.get(1)?.let { raw ->
+            val trimmed = raw.trim().trim('"')
+            val decoded = runCatching {
+                URLDecoder.decode(trimmed, Charsets.UTF_8.name())
+            }.getOrDefault(trimmed)
+            extOfName(decoded)?.let { return it }
+        }
         val m = FILENAME_RE.find(header) ?: return null
-        // filename*=UTF-8''<pct-encoded> / filename="x.mp3" / filename=x.mp3 三形
-        val raw = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim().trim('"')
-        val name = raw.substringAfterLast('/').substringAfterLast('\\')
-        return name.substringAfterLast('.', "")
+        // filename="x.mp3" / filename=x.mp3 两形
+        return extOfName(m.groupValues[1].trim().trim('"'))
+    }
+
+    private fun extOfName(rawName: String): String? =
+        rawName.substringAfterLast('/').substringAfterLast('\\')
+            .substringAfterLast('.', "")
             .lowercase()
             .takeIf { it.matches(EXT_RE) }
-    }
 
     private fun extFromMime(contentType: String?): String? =
         contentType?.substringBefore(';')?.trim()?.lowercase()?.let(MIME_EXT::get)
@@ -122,8 +159,12 @@ class DownloadLayout(
 
         private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._-]")
         private val EXT_RE = Regex("[a-z0-9]{1,5}")
+        private const val NAME_HASH_LEN = 8
+        // filename*（RFC 5987 percent-encoded）/ filename——token 边界 `(?:^|[;,\s])`
+        private val FILENAME_STAR_RE =
+            Regex("""(?:^|[;,\s])filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)""")
         private val FILENAME_RE =
-            Regex("""filename\*=(?:UTF-8''|utf-8'')?([^;]+)|filename=("[^"]*"|[^;]+)""")
+            Regex("""(?:^|[;,\s])filename\s*=\s*("[^"]*"|[^;,\s]+)""")
 
         /** expectedBytes 未知(null) → true；available 为负/零恒不足 */
         fun hasEnoughSpace(available: Long, expectedBytes: Long?): Boolean =

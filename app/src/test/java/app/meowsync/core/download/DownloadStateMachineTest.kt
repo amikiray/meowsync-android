@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -39,10 +40,16 @@ import org.junit.rules.TemporaryFolder
 
 // ── fakes ─────────────────────────────────────────────────────
 
-/** 内存版 DownloadDao（Flow 直给 StateFlow） */
+/** 内存版 DownloadDao（Flow 直给 StateFlow；条件 UPDATE 按 WHERE 语义逐字实现） */
 private class FakeDownloadDao : DownloadDao {
     val rows = LinkedHashMap<String, DownloadEntity>()
     private val flow = MutableStateFlow<List<DownloadEntity>>(emptyList())
+
+    /**
+     * markRunningIfQueued 前置钩子（suspend）：CAS 判定前调用——模拟
+     * 「pump 摘头与 worker 起跑间 pause/cancel 抢先落库」的竞态窗。
+     */
+    var markRunningHook: (suspend (trackId: String) -> Unit)? = null
 
     private fun emit() {
         flow.value = rows.values.sortedByDescending { it.updatedAt }
@@ -58,36 +65,83 @@ private class FakeDownloadDao : DownloadDao {
     override suspend fun completed(trackId: String): DownloadEntity? =
         rows[trackId]?.takeIf { it.state == DownloadStates.COMPLETED }
 
+    // ORDER BY updatedAt ASC（FIFO——与 DAO 契约一致）
     override suspend fun byState(states: List<String>): List<DownloadEntity> =
-        rows.values.filter { it.state in states }.sortedByDescending { it.updatedAt }
+        rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
 
     override fun observeAll(): Flow<List<DownloadEntity>> = flow
 
     override suspend fun all(): List<DownloadEntity> =
         rows.values.sortedByDescending { it.updatedAt }
 
-    override suspend fun updateProgress(
-        trackId: String,
-        state: String,
-        progress: Float,
-        bytes: Long,
-        error: String?,
-        updatedAt: Long,
-    ) {
-        rows[trackId]?.let {
-            rows[trackId] = it.copy(
-                state = state, progress = progress, bytes = bytes,
-                error = error, updatedAt = updatedAt,
-            )
-            emit()
-        }
-    }
-
     override suspend fun recoverStaleRunning(updatedAt: Long) {
         rows.values.filter { it.state == DownloadStates.RUNNING }.forEach {
             rows[it.trackId] = it.copy(state = DownloadStates.QUEUED, updatedAt = updatedAt)
         }
         emit()
+    }
+
+    override suspend fun markRunningIfQueued(trackId: String, now: Long): Int {
+        markRunningHook?.invoke(trackId)
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.QUEUED) return 0
+        rows[trackId] = row.copy(state = DownloadStates.RUNNING, error = null, updatedAt = now)
+        emit()
+        return 1
+    }
+
+    override suspend fun updateProgressIfRunning(
+        trackId: String,
+        progress: Float,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.RUNNING) return 0
+        rows[trackId] = row.copy(
+            progress = progress, bytes = bytes,
+            totalBytes = totalBytes ?: row.totalBytes, updatedAt = now,
+        )
+        emit()
+        return 1
+    }
+
+    override suspend fun completeIfRunning(
+        trackId: String,
+        filePath: String,
+        coverPath: String?,
+        lyricsPath: String?,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.RUNNING) return 0
+        rows[trackId] = row.copy(
+            state = DownloadStates.COMPLETED, progress = 1f,
+            filePath = filePath, coverPath = coverPath, lyricsPath = lyricsPath,
+            bytes = bytes, totalBytes = totalBytes ?: bytes,
+            downloadedAt = now, updatedAt = now,
+        )
+        emit()
+        return 1
+    }
+
+    override suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING) return 0
+        rows[trackId] = row.copy(state = state, error = error, updatedAt = now)
+        emit()
+        return 1
+    }
+
+    override suspend fun pauseIfActive(trackId: String, now: Long): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING) return 0
+        rows[trackId] = row.copy(state = DownloadStates.PAUSED, updatedAt = now)
+        emit()
+        return 1
     }
 
     override suspend fun deleteById(trackId: String) {
@@ -277,17 +331,19 @@ class DownloadStateMachineTest {
         scope.advanceUntilIdle()
         val r = row("33894312")!!
         assertEquals(DownloadStates.COMPLETED, r.state)
-        assertEquals("downloads${File.separator}33894312.mp3", r.filePath)
+        assertEquals("t-33894312", r.title)                 // v2 新列：曲名/艺人快照
+        assertEquals("未知艺术家", r.artist)
         assertEquals(FakeDownloader.FAKE_BYTES, r.bytes)
         assertEquals(FakeDownloader.FAKE_BYTES, r.totalBytes)
         assertNotNull(r.downloadedAt)
         assertNull(r.error)
-        // 三件式落位
-        val audio = File(filesDir, "downloads/33894312.mp3")
+        // 三件式落位（safeName 带 hash 后缀——以 layout 实际命名为准）
+        val audio = layout.audioFile("33894312", "mp3")
+        assertEquals(layout.relative(audio), r.filePath)
         assertTrue(audio.exists())
-        assertEquals("downloads${File.separator}33894312.mp3.cover", r.coverPath)
-        assertEquals("downloads${File.separator}33894312.mp3.lrc", r.lyricsPath)
-        assertTrue(File(filesDir, "downloads/33894312.mp3.lrc").readText().contains("hi"))
+        assertEquals("downloads${File.separator}${audio.name}.cover", r.coverPath)
+        assertEquals("downloads${File.separator}${audio.name}.lrc", r.lyricsPath)
+        assertTrue(layout.resolve(r.lyricsPath!!).readText().contains("hi"))
         // .part 已清
         assertTrue(!layout.partFile("33894312").exists())
         // FGS 启停各一次
@@ -385,7 +441,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track("c"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.COMPLETED, row("c")!!.state)
-        val audio = File(filesDir, "downloads/c.mp3")
+        val audio = layout.audioFile("c", "mp3")
         assertTrue(audio.exists())
         manager.cancel("c")
         scope.advanceUntilIdle()
@@ -413,6 +469,79 @@ class DownloadStateMachineTest {
     }
 
     @Test
+    fun `pump 摘头与 markRunning 间 pause → CAS 失败不复活 RUNNING`() = runTest(scheduler) {
+        // 预置 QUEUED 行；markRunning CAS 判定瞬间先落 PAUSED（模拟 pause 抢先）
+        dao.upsert(dlRow("z1", DownloadStates.QUEUED, error = null))
+        dao.markRunningHook = { id ->
+            if (id == "z1") {
+                dao.pauseIfActive(id, nowMs)
+                dao.markRunningHook = null
+            }
+        }
+        manager.enqueue(track("z1"), null)      // 幂等返回但会 wake pump
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.PAUSED, row("z1")!!.state)
+        assertEquals(0, downloader.calls.get())
+    }
+
+    @Test
+    fun `pause 后在飞进度帧不复活 RUNNING`() = runTest(scheduler) {
+        val gate = CompletableDeferred<Unit>()
+        var progressCb: (suspend (Long, Long?) -> Unit)? = null
+        downloader.handler = { _, part, onStart, onProgress ->
+            onStart(10_000)
+            progressCb = onProgress
+            part.writeBytes(byteArrayOf(9))
+            gate.await()                        // 挂起直到 cancel
+            OkHttpDownloader.Result(9, 10_000, null, null, "http://fake")
+        }
+        manager.enqueue(track("pp"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.RUNNING, row("pp")!!.state)
+        manager.pause("pp")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.PAUSED, row("pp")!!.state)
+        // worker 已取消，但取消前发出的进度回调晚到——条件写须拒绝
+        progressCb!!(5_000, 10_000)
+        scope.runCurrent()
+        val r = row("pp")!!
+        assertEquals(DownloadStates.PAUSED, r.state)
+        assertEquals(0f, r.progress)
+        assertEquals(0L, r.bytes)
+    }
+
+    @Test
+    fun `RUNNING cancel 收敛后再 enqueue → 不双写 part`() = runTest(scheduler) {
+        val gate = CompletableDeferred<Unit>()
+        val attempt = AtomicInteger(0)
+        downloader.handler = { _, part, onStart, _ ->
+            val n = attempt.incrementAndGet()
+            onStart(10)
+            if (n == 1) {
+                part.writeBytes(byteArrayOf(9))     // 半截 .part
+                gate.await()
+            } else {
+                part.writeBytes(byteArrayOf(7))     // 重下 1 字节
+            }
+            OkHttpDownloader.Result(1, 10, "audio/mpeg", null, "http://fake")
+        }
+        manager.enqueue(track("re"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.RUNNING, row("re")!!.state)
+        // cancel 等 worker 收敛（join）后才删行删件——re-enqueue 不会与尾段竞写
+        manager.cancel("re")
+        scope.advanceUntilIdle()
+        assertNull(row("re"))
+        assertTrue(!layout.partFile("re").exists())
+        manager.enqueue(track("re"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.COMPLETED, row("re")!!.state)
+        assertEquals(2, attempt.get())
+        // 重下工件是第二次写的单字节，非旧残件拼接
+        assertArrayEquals(byteArrayOf(7), layout.audioFile("re", "mp3").readBytes())
+    }
+
+    @Test
     fun `cancelAll 清表清文件`() = runTest(scheduler) {
         manager.enqueueAll(listOf(track("a"), track("b")), "pl")
         scope.advanceUntilIdle()
@@ -420,8 +549,8 @@ class DownloadStateMachineTest {
         manager.cancelAll()
         scope.advanceUntilIdle()
         assertEquals(0, dao.rows.size)
-        assertTrue(!File(filesDir, "downloads/a.mp3").exists())
-        assertTrue(!File(filesDir, "downloads/b.mp3").exists())
+        assertTrue(!layout.audioFile("a", "mp3").exists())
+        assertTrue(!layout.audioFile("b", "mp3").exists())
     }
 
     @Test
@@ -540,6 +669,19 @@ class DownloadStateMachineTest {
         manager.enqueue(track("nm"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.COMPLETED, row("nm")!!.state)
+    }
+
+    @Test
+    fun `wifiOnly on→off 翻转唤醒计量子网上睡着的 pump`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        manager.enqueue(track("wo"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.QUEUED, row("wo")!!.state)
+        assertEquals(0, downloader.calls.get())
+        // 用户关开关只写 DataStore——wifiOnly watcher 须发 wake 唤醒 pump
+        settings.setWifiOnly(false)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadStates.COMPLETED, row("wo")!!.state)
     }
 
     // ── LocalFileLocator 命中（§7.3） ──────────────────────────
