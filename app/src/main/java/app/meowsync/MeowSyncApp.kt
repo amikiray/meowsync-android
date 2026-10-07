@@ -1,6 +1,7 @@
 package app.meowsync
 
 import android.app.Application
+import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.network.SessionCookieJar
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -18,6 +19,9 @@ class MeowSyncApp : Application() {
     /** Coil 取图共享同一 OkHttpClient（Cookie+UA 回带，§6.1） */
     @Inject lateinit var okHttpClient: OkHttpClient
 
+    /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
+    @Inject lateinit var syncRepository: SyncRepository
+
     override fun onCreate() {
         super.onCreate()
         SingletonImageLoader.setSafe { ctx ->
@@ -27,6 +31,8 @@ class MeowSyncApp : Application() {
                 }
                 .build()
         }
-        // TODO(U3/U2): QueueManager 与 SyncRepository 的 applicationScope 启动（§3.6）
+        syncRepository.start()
+        // QueueManager 无需 app 级启动：快照写跑在注入的 @ApplicationScope，
+        // 播放器挂接由 MeowSyncPlaybackService 生命周期驱动（§8.1）。
     }
 }

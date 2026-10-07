@@ -1,0 +1,89 @@
+package app.meowsync.core.playback
+
+import android.content.Intent
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import app.meowsync.R
+import app.meowsync.core.data.SettingsRepository
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * §8.1–8.4 播放前台服务：`MediaSessionService` + ExoPlayer。
+ * - `ExoPlayer` 在 `onCreate` 由注入工厂创建、`onDestroy` 释放；`QueueManager`
+ *   是应用级 `@Singleton`，Service 只是其生命周期宿主（§3.7）。
+ * - 媒体通知由 `DefaultMediaNotificationProvider` 自动托管（channel `meowsync_playback`）。
+ * - `onTaskRemoved`：未播放划卡收服务；播放中保留（FGS `mediaPlayback` 系统托管）。
+ * - 冷启：`attachPlayer` → `restoreSnapshot`（恢复后不自动播，§9.6）+ 持久化倍速恢复（§8.2）。
+ */
+@AndroidEntryPoint
+class MeowSyncPlaybackService : MediaSessionService() {
+
+    @Inject lateinit var exoPlayer: ExoPlayer
+    @Inject lateinit var queueManager: QueueManager
+    @Inject lateinit var playbackErrorHandler: PlaybackErrorHandler
+    @Inject lateinit var mediaItemMapper: MediaItemMapper
+    @Inject lateinit var settings: SettingsRepository
+
+    private var mediaSession: MediaSession? = null
+
+    /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    override fun onCreate() {
+        super.onCreate()
+        setMediaNotificationProvider(
+            androidx.media3.session.DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(NOTIFICATION_CHANNEL_ID)
+                .setChannelName(R.string.app_name)
+                .build()
+                .apply { setSmallIcon(R.drawable.ic_launcher_foreground) },
+        )
+        val session = MediaSession.Builder(this, exoPlayer)
+            .setId(SESSION_ID)
+            .build()
+        mediaSession = session
+        exoPlayer.addListener(playbackErrorHandler)
+        queueManager.attachPlayer(ExoQueuePlayer(exoPlayer, mediaItemMapper))
+        serviceScope.launch {
+            // 快照恢复在 attachPlayer 之后；不自动播（§9.6）
+            runCatching { queueManager.restoreSnapshot() }
+            // §8.2 playbackParameters.speed 持久化恢复
+            runCatching { exoPlayer.setPlaybackSpeed(settings.playbackSpeed.first()) }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        serviceScope.launch { queueManager.persistSnapshot() }
+        if (exoPlayer.playWhenReady) {
+            // 播放中：FGS 由系统托管，保活
+            return
+        }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        queueManager.detachPlayer()
+        mediaSession?.release()
+        mediaSession = null
+        exoPlayer.removeListener(playbackErrorHandler)
+        exoPlayer.release()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val SESSION_ID = "meowsync-main"
+        const val NOTIFICATION_CHANNEL_ID = "meowsync_playback"
+    }
+}
