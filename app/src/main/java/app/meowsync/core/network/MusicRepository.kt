@@ -37,7 +37,9 @@ fun JsonObject.unwrap200(context: String): JsonObject {
     if (code != 200) {
         throw ApiException(
             code = code,
-            message = (this["message"] as? JsonPrimitive)?.contentOrNull ?: "$context failed",
+            message = (this["message"] as? JsonPrimitive)?.contentOrNull
+                ?: (this["msg"] as? JsonPrimitive)?.contentOrNull
+                ?: "$context failed",
             httpStatus = 200,
         )
     }

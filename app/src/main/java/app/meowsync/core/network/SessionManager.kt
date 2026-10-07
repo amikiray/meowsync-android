@@ -3,6 +3,7 @@ package app.meowsync.core.network
 import app.meowsync.core.model.AuthStatus
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,43 +22,63 @@ class SessionManager @Inject constructor(private val cookieJar: SessionCookieJar
 
     private val _state = MutableStateFlow(SessionState.UNKNOWN)
     val state: StateFlow<SessionState> = _state
-    val username = MutableStateFlow<String?>(null)
 
-    /** 按 /auth/status 三态判定写 _state/username（§4.2 部署形态三态） */
+    private val _username = MutableStateFlow<String?>(null)
+    val username: StateFlow<String?> = _username
+
+    /**
+     * 按 /auth/status 三态判定写 _state/username（§4.2 部署形态三态）。
+     * `setupRequired` 必须先判——服务端 `setupRequired = !authEnabled` 严格互反，
+     * 新部署回 `{authEnabled:false, setupRequired:true}`，先判 `!authEnabled` 会错判 OPEN。
+     */
     fun applyStatus(s: AuthStatus) {
         when {
-            !s.authEnabled -> _state.value = SessionState.OPEN
-            s.setupRequired -> _state.value = SessionState.SETUP_REQUIRED
+            s.setupRequired -> {
+                _state.value = SessionState.SETUP_REQUIRED
+                _username.value = null
+            }
+            !s.authEnabled -> {
+                _state.value = SessionState.OPEN
+                _username.value = null
+            }
             s.authenticated -> {
                 _state.value = SessionState.LOGGED_IN
-                username.value = s.username
+                _username.value = s.username
             }
             else -> {
                 _state.value = SessionState.LOGGED_OUT
-                username.value = null
+                _username.value = null
             }
         }
     }
 
-    /** 拦截器/播放器线程同步入口（tryEmit 不挂起） */
+    /** 拦截器/播放器线程同步入口（tryEmit 不挂起）；已是 LOGGED_OUT 时幂等，不重复发事件 */
     fun notifySessionExpired() {
+        if (_state.value == SessionState.LOGGED_OUT) return
         cookieJar.clear()
         _state.value = SessionState.LOGGED_OUT
-        username.value = null
+        _username.value = null
         _events.tryEmit(SessionEvent.SessionExpired)
     }
 
     suspend fun onSessionExpired() {
+        if (_state.value == SessionState.LOGGED_OUT) return
         cookieJar.clear()
         _state.value = SessionState.LOGGED_OUT
-        username.value = null
+        _username.value = null
         _events.emit(SessionEvent.SessionExpired)
     }
 
     suspend fun logout(api: MeowSyncApi) {
-        runCatching { api.authLogout() }
+        try {
+            api.authLogout()
+        } catch (e: CancellationException) {
+            throw e    // 协程取消不可吞——runCatching 会连带 CancellationException
+        } catch (_: Exception) {
+            // 服务端不可达等照常本地登出
+        }
         cookieJar.clear()
         _state.value = SessionState.LOGGED_OUT
-        username.value = null
+        _username.value = null
     }
 }

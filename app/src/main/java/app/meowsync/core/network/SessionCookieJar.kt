@@ -65,7 +65,8 @@ class SessionCookieJar(private val store: CookieStore) : CookieJar {
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val cookie = cache[url.host] ?: return emptyList()
+        // matches() 内含 secure（http 不回带 Secure cookie）与 path 匹配判定
+        val cookie = cache[url.host]?.takeIf { it.matches(url) } ?: return emptyList()
         if (cookie.expiresAt <= System.currentTimeMillis()) {
             cache.remove(url.host)
             persist()
