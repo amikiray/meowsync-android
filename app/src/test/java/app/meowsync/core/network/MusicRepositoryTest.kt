@@ -4,7 +4,6 @@ import app.meowsync.core.model.isPlayable
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.di.buildOkHttpClient
 import kotlinx.coroutines.test.runTest
-import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -20,16 +19,6 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
 /** §6.5 MusicRepository 类型化解包 + 请求参数透传 */
 class MusicRepositoryTest {
-
-    private class InMemoryCookieStore : CookieStore {
-        var raw: String? = null
-        override fun load(): String? = raw
-        override fun save(serialized: String?) { raw = serialized }
-    }
-
-    private class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
-        override fun currentHttpUrl(): HttpUrl? = url
-    }
 
     private val json = JsonUtil.json
     private lateinit var server: MockWebServer

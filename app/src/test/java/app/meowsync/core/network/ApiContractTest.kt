@@ -5,10 +5,12 @@ import app.meowsync.core.util.JsonUtil
 import app.meowsync.di.buildOkHttpClient
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
-import okhttp3.HttpUrl
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -29,16 +31,6 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
  */
 class ApiContractTest {
 
-    private class InMemoryCookieStore : CookieStore {
-        var raw: String? = null
-        override fun load(): String? = raw
-        override fun save(serialized: String?) { raw = serialized }
-    }
-
-    private class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
-        override fun currentHttpUrl(): HttpUrl? = url
-    }
-
     private val json = JsonUtil.json
     private lateinit var server: MockWebServer
     private lateinit var urlStore: FakeServerUrlStore
@@ -49,6 +41,7 @@ class ApiContractTest {
     private lateinit var music: MusicRepository
 
     private val testUa = "MeowSync-Android/0.1.0-test (Android 35)"
+    private var token: String? = null
 
     @Before
     fun setUp() {
@@ -60,7 +53,7 @@ class ApiContractTest {
         client = buildOkHttpClient(
             cookieJar = cookieJar,
             serverUrlStore = urlStore,
-            tokenProvider = { null },
+            tokenProvider = { token },
             onSessionExpired = sessionManager::notifySessionExpired,
             userAgent = testUa,
         )
@@ -212,6 +205,19 @@ class ApiContractTest {
     }
 
     @Test
+    fun `unwrap200 - message 缺省时 msg 兜底`() {
+        val body = JsonObject(
+            mapOf("code" to JsonPrimitive(500), "msg" to JsonPrimitive("上游错误")),
+        )
+        try {
+            body.unwrap200("t")
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals("上游错误", e.message)
+        }
+    }
+
+    @Test
     fun `x-ms-auth 大小写不敏感`() = runTest {
         sessionManager.events.test {
             server.enqueue(
@@ -221,5 +227,75 @@ class ApiContractTest {
             assertEquals(SessionManager.SessionEvent.SessionExpired, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    // ⑩ x-download-token 注入矩阵与 host 约束（§4.9）
+    private fun rawRequest(path: String, method: String = "GET"): Request =
+        Request.Builder().url(server.url(path))
+            .method(method, if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody() else null)
+            .build()
+
+    private fun enqueueOk() =
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+
+    @Test
+    fun `写请求命中受护段注入 x-download-token - 含 song-meta`() {
+        token = "tok-secret"
+        listOf("/sync/push", "/playlists/9", "/downloads/queue", "/song-meta/42").forEach { path ->
+            enqueueOk()
+            client.newCall(rawRequest(path, "POST")).execute().close()
+            assertEquals("tok-secret", server.takeRequest().getHeader("x-download-token"))
+        }
+    }
+
+    @Test
+    fun `GET qq-stream 与 bilibili-stream 注 token - prefer=best 档位要求`() {
+        token = "tok-secret"
+        enqueueOk()
+        client.newCall(rawRequest("/qq/stream?mid=m1&prefer=best")).execute().close()
+        assertEquals("tok-secret", server.takeRequest().getHeader("x-download-token"))
+        enqueueOk()
+        client.newCall(rawRequest("/bilibili/stream?bvid=BV1&p=1")).execute().close()
+        assertEquals("tok-secret", server.takeRequest().getHeader("x-download-token"))
+    }
+
+    @Test
+    fun `GET 白名单外路径与 HEAD 不注 token`() {
+        token = "tok-secret"
+        enqueueOk()
+        client.newCall(rawRequest("/youtube/stream?vid=v")).execute().close()   // youtube 不在 GET 注 token 集
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+        enqueueOk()
+        client.newCall(rawRequest("/playlists")).execute().close()             // GET 受护段不注
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+        enqueueOk()
+        client.newCall(rawRequest("/qq/stream?mid=m", "HEAD")).execute().close()
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+    }
+
+    @Test
+    fun `token 与 _t 只发给同 host - 直链到非服务端 host 均不注入`() {
+        token = "tok-secret"
+        urlStore.url = "http://192.0.0.9:3101/".toHttpUrl()   // 配置的服务端在别处
+        enqueueOk()
+        client.newCall(rawRequest("/sync/push", "POST")).execute().close()
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+        enqueueOk()
+        client.newCall(rawRequest("/auth/status")).execute().close()
+        val recorded = server.takeRequest()
+        assertNull(recorded.getHeader("x-download-token"))
+        assertNull(recorded.requestUrl!!.queryParameter("_t"))
+    }
+
+    @Test
+    fun `占位 host 经 BaseUrlInterceptor 重写后命中同 host 规则`() {
+        token = "tok-secret"
+        enqueueOk()
+        client.newCall(
+            Request.Builder()
+                .url("http://${BaseUrlInterceptor.PLACEHOLDER_HOST}/qq/stream?mid=m&prefer=best")
+                .build(),
+        ).execute().close()
+        assertEquals("tok-secret", server.takeRequest().getHeader("x-download-token"))
     }
 }

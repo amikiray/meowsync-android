@@ -3,7 +3,6 @@ package app.meowsync.core.network
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.di.buildOkHttpClient
 import java.io.IOException
-import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -18,16 +17,6 @@ import org.junit.Test
 
 /** §6.7 动态 base URL：尾斜杠归一、路径前缀保留、直链放行、未配置报错、vault 绝对化 */
 class BaseUrlInterceptorTest {
-
-    private class InMemoryCookieStore : CookieStore {
-        var raw: String? = null
-        override fun load(): String? = raw
-        override fun save(serialized: String?) { raw = serialized }
-    }
-
-    private class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
-        override fun currentHttpUrl(): HttpUrl? = url
-    }
 
     private lateinit var server: MockWebServer
     private lateinit var urlStore: FakeServerUrlStore

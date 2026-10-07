@@ -2,7 +2,9 @@ package app.meowsync.di
 
 import android.content.SharedPreferences
 import android.os.Build
+import android.util.Log
 import app.meowsync.BuildConfig
+import app.meowsync.core.model.ApiErrorBody
 import app.meowsync.core.network.AntiCacheInterceptor
 import app.meowsync.core.network.BaseUrlInterceptor
 import app.meowsync.core.network.CookieStore
@@ -26,6 +28,7 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
@@ -62,8 +65,14 @@ object NetworkModule {
         serverUrlStore = serverUrlStore,
         tokenProvider = tokenStore::token,
         onSessionExpired = sessionManager::notifySessionExpired,
+        onHttpError = { status, error ->
+            Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
+        },
         userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
     )
+
+    private const val TAG = "MeowSyncApi"
+    private const val LOG_BODY_MAX = 200
 
     @Provides
     @Singleton
@@ -82,7 +91,8 @@ object NetworkModule {
 /**
  * §6.1 装配（internal 供单测复用同一链路）：
  * BaseUrlInterceptor 注册在最先（§6.7），随后 UA → _t 反缓存 → 超时覆写 →
- * 写令牌 → 会话失效；不发 Origin/Sec-Fetch-* 头（§4.1）。
+ * 写令牌 → 会话失效 →（DEBUG）HTTP 日志；不发 Origin/Sec-Fetch-* 头（§4.1）。
+ * token/_t 注入均经 serverUrlStore 同 host 校验（拦截器在 BaseUrl 重写后运行）。
  */
 internal fun buildOkHttpClient(
     cookieJar: SessionCookieJar,
@@ -90,14 +100,26 @@ internal fun buildOkHttpClient(
     tokenProvider: () -> String?,
     onSessionExpired: () -> Unit,
     userAgent: String,
+    onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
 ): OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(BaseUrlInterceptor(serverUrlStore))
     .cookieJar(cookieJar)
     .addInterceptor(UserAgentInterceptor(userAgent))
-    .addInterceptor(AntiCacheInterceptor())
+    .addInterceptor(AntiCacheInterceptor(serverUrlStore))
     .addInterceptor(TimeoutOverrideInterceptor())
-    .addInterceptor(DownloadTokenInterceptor(tokenProvider))
-    .addInterceptor(SessionExpiryInterceptor(onSessionExpired))
+    .addInterceptor(DownloadTokenInterceptor(tokenProvider, serverUrlStore))
+    .addInterceptor(SessionExpiryInterceptor(onSessionExpired, onHttpError))
+    .apply {
+        if (BuildConfig.DEBUG) {
+            addInterceptor(
+                HttpLoggingInterceptor().apply {
+                    redactHeader("Cookie")
+                    redactHeader("Set-Cookie")
+                    level = HttpLoggingInterceptor.Level.BASIC
+                },
+            )
+        }
+    }
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(30, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)

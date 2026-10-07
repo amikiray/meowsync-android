@@ -25,7 +25,8 @@ data class Track(
     val duration: Long? = null,              // file_ 曲：媒体秒数；其他曲同 dt 兜底
     val fee: Int? = null,
     val privilege: TrackPrivilege? = null,
-    val neteaseId: String? = null,
+    @Serializable(with = FlexibleStringIdSerializer::class)
+    val neteaseId: String? = null,           // wire 上可能是数字——与 id 同走柔性 id 序列化
     val bilibili: BilibiliMeta? = null,
     val youtube: YoutubeMeta? = null,
     val qq: QqMeta? = null,

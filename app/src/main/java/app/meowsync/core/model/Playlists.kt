@@ -38,6 +38,7 @@ data class NeteasePlaylistBrief(
     @Serializable(with = FlexibleStringIdSerializer::class) val id: String,
     val name: String = "",
     val coverImgUrl: String? = null,
+    val picUrl: String? = null,                // personalized/toplist 上游用 picUrl 形态
     val playCount: Long? = null,
     val trackCount: Int? = null,
     val creator: Creator? = null,

@@ -14,15 +14,19 @@ class UserAgentInterceptor(private val userAgent: String) : Interceptor {
 }
 
 /**
- * §6.3 `_t=<epochMillis>` 反缓存：注入每个 GET API 请求；
+ * §6.3 `_t=<epochMillis>` 反缓存：注入每个发往当前服务端的 GET API 请求；
  * 媒体/文件流路径豁免——audio-proxy vault、downloads/songs 文件流、
  * bilibili/youtube/qq 的 stream 端点。encodedPath 含 base-path 前缀，
- * 故按路径片段包含判定。
+ * 故按路径片段包含判定。本拦截器在 BaseUrlInterceptor 之后运行，
+ * request.url.host 已是重写后的真实 host；直链（CDN 封面等）host 不匹配即放行。
  */
-class AntiCacheInterceptor : Interceptor {
+class AntiCacheInterceptor(private val serverUrlStore: ServerUrlStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (request.method != "GET" || isMediaPath(request.url.encodedPath)) {
+        if (request.method != "GET" ||
+            isMediaPath(request.url.encodedPath) ||
+            request.url.host != serverUrlStore.currentHttpUrl()?.host
+        ) {
             return chain.proceed(request)
         }
         val url = request.url.newBuilder()
@@ -106,22 +110,38 @@ class SessionExpiryInterceptor(
 }
 
 /**
- * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时，对 downloads、playlists、sync
- * 路由前缀的非 GET/HEAD 请求注入 `x-download-token`。token 缺省时照常请求。
+ * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时注入 `x-download-token`：
+ * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta 受护段；
+ * - GET 且路径末段为 `qq/stream`、`bilibili/stream`（`prefer=best` 档位要求 GET 也带 token）。
+ * token 只发给与当前 serverUrl 同 host 的请求（本拦截器在 BaseUrlInterceptor
+ * 重写之后运行，request.url.host 已是真实 host；直链 host 不匹配即放行）。
+ * token 缺省或请求已自带该头时照常放行。
  * （provider 钩子归 U1；写值由 U7 设置页经 DataStore 落到 DownloadTokenStore）
  */
-class DownloadTokenInterceptor(private val tokenProvider: () -> String?) : Interceptor {
+class DownloadTokenInterceptor(
+    private val tokenProvider: () -> String?,
+    private val serverUrlStore: ServerUrlStore,
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (request.method == "GET" || request.method == "HEAD") return chain.proceed(request)
+        if (request.url.host != serverUrlStore.currentHttpUrl()?.host) return chain.proceed(request)
         if (request.header(TOKEN_HEADER) != null) return chain.proceed(request)
-        if (request.url.pathSegments.none { it in PROTECTED_SEGMENTS }) return chain.proceed(request)
+        if (!needsToken(request.method, request.url.pathSegments)) return chain.proceed(request)
         val token = tokenProvider()?.takeIf { it.isNotBlank() } ?: return chain.proceed(request)
         return chain.proceed(request.newBuilder().header(TOKEN_HEADER, token).build())
     }
 
     private companion object {
         const val TOKEN_HEADER = "x-download-token"
-        val PROTECTED_SEGMENTS = setOf("downloads", "playlists", "sync")
+        val PROTECTED_SEGMENTS = setOf("downloads", "playlists", "sync", "song-meta")
+        val STREAM_TOKEN_OWNERS = setOf("qq", "bilibili")
+
+        fun needsToken(method: String, segments: List<String>): Boolean = when (method) {
+            "GET" -> segments.size >= 2 &&
+                segments.last() == "stream" &&
+                segments[segments.size - 2] in STREAM_TOKEN_OWNERS
+            "HEAD" -> false
+            else -> segments.any { it in PROTECTED_SEGMENTS }
+        }
     }
 }

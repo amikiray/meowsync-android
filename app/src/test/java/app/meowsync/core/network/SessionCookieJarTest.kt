@@ -9,13 +9,6 @@ import org.junit.Test
 /** §6.2 SessionCookieJar：ms_session 持久化 roundtrip（纯 JVM，CookieStore 内存 fake） */
 class SessionCookieJarTest {
 
-    /** 内存 CookieStore —— 替代 SharedPreferences（loadForRequest 同步接口所限） */
-    private class InMemoryCookieStore : CookieStore {
-        var raw: String? = null
-        override fun load(): String? = raw
-        override fun save(serialized: String?) { raw = serialized }
-    }
-
     private val url = "http://192.168.1.5:3101/".toHttpUrl()
     private val otherUrl = "http://10.0.0.2:3101/".toHttpUrl()
 
@@ -65,6 +58,25 @@ class SessionCookieJarTest {
         jar.saveFromResponse(url, listOf(msSession("abc")))
         jar.saveFromResponse(url, listOf(expiredCookie))
         assertTrue(jar.loadForRequest(url).isEmpty())
+    }
+
+    @Test
+    fun `Secure cookie 不回带到同 host 的 http 请求`() {
+        val httpsUrl = "https://192.168.1.5:3101/".toHttpUrl()
+        val jar = SessionCookieJar(InMemoryCookieStore())
+        val secure = Cookie.parse(httpsUrl, "ms_session=s; Path=/; Secure")!!
+        jar.saveFromResponse(httpsUrl, listOf(secure))
+        assertTrue(jar.loadForRequest(url).isEmpty())          // http 明文不外发
+        assertEquals("s", jar.loadForRequest(httpsUrl).single().value)
+    }
+
+    @Test
+    fun `path 不匹配的请求不回带`() {
+        val apiUrl = "http://192.168.1.5:3101/api/x".toHttpUrl()
+        val jar = SessionCookieJar(InMemoryCookieStore())
+        jar.saveFromResponse(apiUrl, listOf(Cookie.parse(apiUrl, "ms_session=p; Path=/api")!!))
+        assertEquals("p", jar.loadForRequest(apiUrl).single().value)
+        assertTrue(jar.loadForRequest(url).isEmpty())          // "/" 不在 /api 之下
     }
 
     @Test
