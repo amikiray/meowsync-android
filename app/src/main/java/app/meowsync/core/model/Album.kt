@@ -1,0 +1,12 @@
+package app.meowsync.core.model
+
+import app.meowsync.core.util.FlexibleStringIdSerializer
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Album(
+    @Serializable(with = FlexibleStringIdSerializer::class) val id: String? = null,
+    val name: String? = null,
+    val picUrl: String? = null,
+    val pic_str: String? = null,
+)
