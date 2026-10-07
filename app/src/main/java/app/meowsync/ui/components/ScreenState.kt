@@ -1,0 +1,45 @@
+package app.meowsync.ui.components
+
+import androidx.compose.runtime.Composable
+import app.meowsync.core.network.ApiException
+import java.io.IOException
+import java.net.SocketTimeoutException
+
+/**
+ * §13.5 屏级状态约定：`Loading` → 骨架/Spinner；`Error` → ErrorState+重试；
+ * `Ready` 空数据 → EmptyState（由调用侧判空）。
+ */
+sealed interface ScreenState<out T> {
+    data object Loading : ScreenState<Nothing>
+    data class Ready<T>(val data: T) : ScreenState<T>
+    data class Error(val message: String, val retryable: Boolean = true) : ScreenState<Nothing>
+}
+
+/** Throwable → 用户可读文案（§4.13/§6.6 归一：429 提示、超时、通用网络错误） */
+fun Throwable.userMessage(): String = when (this) {
+    is ApiException -> when {
+        code == 429 -> "请求太频繁，稍后再试"
+        !message.isNullOrBlank() -> message
+        else -> "请求失败 ($code)"
+    }
+    is SocketTimeoutException -> "请求超时，请重试"
+    is IOException -> "网络错误，请检查服务器连接"
+    else -> message?.takeIf { it.isNotBlank() } ?: "操作失败"
+}
+
+/**
+ * §13.5 三态分发辅助：Loading→[loading]、Error→[ErrorState]、Ready→[content]。
+ * Ready 数据为空的屏在 [content] 内自行落 EmptyState。
+ */
+@Composable
+fun <T> ScreenState<T>.Render(
+    onRetry: () -> Unit = {},
+    loading: @Composable () -> Unit = { LoadingBox() },
+    content: @Composable (T) -> Unit,
+) {
+    when (this) {
+        is ScreenState.Loading -> loading()
+        is ScreenState.Error -> ErrorState(message = message, onRetry = if (retryable) onRetry else null)
+        is ScreenState.Ready -> content(data)
+    }
+}

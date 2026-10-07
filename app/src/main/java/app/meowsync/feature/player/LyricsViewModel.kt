@@ -1,0 +1,200 @@
+package app.meowsync.feature.player
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.meowsync.core.lyrics.LyricLine
+import app.meowsync.core.lyrics.LyricsRepository
+import app.meowsync.core.lyrics.LyricsResult
+import app.meowsync.core.model.Track
+import app.meowsync.core.network.ServerUrlStore
+import app.meowsync.core.playback.PlaybackController
+import app.meowsync.core.playback.QueueState
+import app.meowsync.core.playback.PlaybackUiState
+import app.meowsync.core.util.coverUrl
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * §13.4 lyrics 屏 VM：监听 `queueState.current` 换曲 → `LyricsRepository.fetch`
+ * 取词链；行高亮由 `playback.positionMs` 驱动（UI 侧算 `currentLyricIndex`）。
+ * ±0.5s 校准写 `PUT /song-meta/<id>`（§4.10/§10.3 可选挂载——本屏已挂）。
+ */
+@HiltViewModel
+class LyricsViewModel @Inject constructor(
+    private val controller: PlaybackController,
+    private val lyrics: LyricsRepository,
+    private val serverUrlStore: ServerUrlStore,
+) : ViewModel() {
+
+    /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
+    data class LyricsUiState(
+        val trackId: String? = null,
+        val trackName: String = "",
+        val artistText: String = "",
+        val loading: Boolean = false,
+        val lines: List<LyricLine> = emptyList(),
+        val synced: Boolean = false,
+        val source: String? = null,
+        /** §4.10 song-meta 偏移（正值=歌词提前显示：displayTime = positionMs + offsetMs） */
+        val offsetMs: Int = 0,
+        val savingOffset: Boolean = false,
+        val offsetSaveFailed: Boolean = false,
+    )
+
+    val queueState: StateFlow<QueueState> = controller.queueState
+    val playback: StateFlow<PlaybackUiState> = controller.playback
+
+    private val _ui = MutableStateFlow(LyricsUiState())
+    val ui: StateFlow<LyricsUiState> = _ui.asStateFlow()
+
+    /**
+     * §17.6 歌词高亮 <200ms：`playback` 上游为 500ms 轮询（§8.3），
+     * 播放中按发射时刻内插推进显示位置；暂停/seek 跳变随新发射重置基准。
+     */
+    private val _lyricPositionMs = MutableStateFlow(0L)
+    val lyricPositionMs: StateFlow<Long> = _lyricPositionMs.asStateFlow()
+
+    @Volatile
+    private var lastEmitAt = 0L
+
+    init {
+        viewModelScope.launch {
+            playback.collect { p ->
+                lastEmitAt = System.currentTimeMillis()
+                _lyricPositionMs.value = p.positionMs
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(LYRIC_TICK_MS)
+                val p = playback.value
+                // 首个 emission 前 lastEmitAt=0：退化透传（守卫防天文偏移）
+                val elapsed = if (lastEmitAt > 0) {
+                    (System.currentTimeMillis() - lastEmitAt).coerceIn(0L, MAX_INTERP_MS)
+                } else {
+                    0L
+                }
+                _lyricPositionMs.value = if (p.isPlaying) p.positionMs + elapsed else p.positionMs
+            }
+        }
+
+        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）
+        viewModelScope.launch {
+            queueState
+                .map { it.current?.track }
+                .distinctUntilChanged { old, new -> old?.id == new?.id }
+                .collectLatest { track -> load(track) }
+        }
+    }
+
+    private suspend fun load(track: Track?) {
+        if (track == null) {
+            _ui.value = LyricsUiState()
+            return
+        }
+        _ui.value = LyricsUiState(
+            trackId = track.id,
+            trackName = track.name,
+            artistText = track.artistsText,
+            loading = true,
+        )
+        val result = runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
+        val offset = runCatching { lyrics.lyricOffsetMs(track.id) }.getOrDefault(0)
+        _ui.update {
+            if (it.trackId == track.id) {
+                it.copy(
+                    loading = false,
+                    lines = result.lines,
+                    synced = result.synced,
+                    source = result.source,
+                    offsetMs = offset,
+                )
+            } else it   // 取词返回时曲目已切换 → 丢弃
+        }
+    }
+
+    /** 点行跳播：显示时刻 - 用户偏移 = 媒体位置（仅 synced 行可调） */
+    fun seekToLine(line: LyricLine) = launch {
+        if (line.timeMs < 0) return@launch
+        controller.seekTo((line.timeMs - _ui.value.offsetMs).coerceAtLeast(0L))
+    }
+
+    fun togglePlayPause() = launch { controller.togglePlayPause() }
+
+    /** ±0.5s 校准：乐观更新 + PUT /song-meta；失败回滚并标 offsetSaveFailed */
+    fun adjustOffset(deltaMs: Int) {
+        val cur = _ui.value
+        val trackId = cur.trackId ?: return
+        val next = (cur.offsetMs + deltaMs).coerceIn(OFFSET_RANGE)
+        if (next == cur.offsetMs) return
+        _ui.update { it.copy(offsetMs = next, savingOffset = true, offsetSaveFailed = false) }
+        viewModelScope.launch {
+            val ok = lyrics.setLyricOffsetMs(trackId, next)
+            _ui.update {
+                if (it.trackId != trackId) it else it.copy(
+                    offsetMs = if (ok) it.offsetMs else cur.offsetMs,   // 失败回滚
+                    savingOffset = false,
+                    offsetSaveFailed = !ok,
+                )
+            }
+        }
+    }
+
+    /** 复位到 0（§10.3：PUT 0 = 复位） */
+    fun resetOffset() {
+        val cur = _ui.value
+        if (cur.offsetMs == 0) return
+        adjustOffset(-cur.offsetMs)
+    }
+
+    fun coverUrl(track: Track, sizePx: Int = 96): String? =
+        track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
+
+    private fun launch(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
+    }
+
+    companion object {
+        /** ±0.5s 步进 */
+        const val OFFSET_STEP_MS = 500
+
+        /** song-meta 取值域（LyricsRepository 同口径 ±300s） */
+        val OFFSET_RANGE = -300_000..300_000
+
+        /** 歌词位置内插节拍（高亮延迟 <200ms 达标余量） */
+        const val LYRIC_TICK_MS = 120L
+
+        /** 内插上限：发射间隔 500ms，超界视为发射异常不外推 */
+        private const val MAX_INTERP_MS = 1_500L
+    }
+}
+
+// ── 纯逻辑 helpers（JVM 可测，§15）──
+
+/**
+ * §13.4 高亮行：`lines.lastIndexWhere { timeMs <= positionMs + offsetMs }`。
+ * `timeMs=-1` 哨兵行（synced=false 纯文本）不参与高亮 → 加 `timeMs >= 0` 守卫
+ *（与 spec 公式等价：synced 行 timeMs 恒 ≥0）。
+ * 全部行都晚于 pos → -1（无高亮，首行前间奏段）。
+ */
+internal fun currentLyricIndex(
+    lines: List<LyricLine>,
+    positionMs: Long,
+    offsetMs: Long,
+): Int = lines.indexOfLast { it.timeMs >= 0L && it.timeMs <= positionMs + offsetMs }
+
+/** 偏移展示：+500→"+0.5s"、-1500→"-1.5s"、0→"0.0s" */
+internal fun formatOffsetMs(offsetMs: Int): String {
+    val sign = if (offsetMs < 0) "-" else "+"
+    val absMs = kotlin.math.abs(offsetMs)
+    return "$sign${absMs / 1000}.${absMs % 1000 / 100}s"
+}

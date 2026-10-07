@@ -1,0 +1,173 @@
+package app.meowsync.feature.search
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.TrackDownloadManager
+import app.meowsync.core.model.NeteasePlaylistBrief
+import app.meowsync.core.model.SearchHotItem
+import app.meowsync.core.model.SuggestItem
+import app.meowsync.core.model.Track
+import app.meowsync.core.network.MusicRepository
+import app.meowsync.core.playback.PlaybackController
+import app.meowsync.core.playback.QueueItemSourceType
+import app.meowsync.core.playback.QueueManager
+import app.meowsync.core.playback.QueueSource
+import app.meowsync.ui.components.ScreenState
+import app.meowsync.ui.components.userMessage
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * §13.4 search 屏 ViewModel：suggest 防抖联想 + hot 标签云 + 结果双 Tab
+ *（单曲 cloudsearch / 歌单 search）；单曲行动作 = 播/下一首播/加队列/下载。
+ */
+@OptIn(FlowPreview::class)
+@HiltViewModel
+class SearchViewModel @Inject constructor(
+    private val music: MusicRepository,
+    private val controller: PlaybackController,
+    private val queueManager: QueueManager,
+    private val downloads: TrackDownloadManager,
+    settings: SettingsRepository,
+) : ViewModel() {
+
+    val query = MutableStateFlow("")
+
+    /** suggest 联想（300ms 防抖；空串清空——不触发接口） */
+    private val _suggestions = MutableStateFlow<List<SuggestItem>>(emptyList())
+    val suggestions: StateFlow<List<SuggestItem>> = _suggestions.asStateFlow()
+
+    /** hot 标签云（search_hot，进屏拉一次） */
+    private val _hot = MutableStateFlow<List<SearchHotItem>>(emptyList())
+    val hot: StateFlow<List<SearchHotItem>> = _hot.asStateFlow()
+
+    /** 已提交过搜索才进结果态（否则展示 hot/suggest 引导区） */
+    private val _searched = MutableStateFlow(false)
+    val searched: StateFlow<Boolean> = _searched.asStateFlow()
+
+    private val _songs = MutableStateFlow<ScreenState<List<Track>>>(ScreenState.Loading)
+    val songs: StateFlow<ScreenState<List<Track>>> = _songs.asStateFlow()
+
+    private val _playlists =
+        MutableStateFlow<ScreenState<List<NeteasePlaylistBrief>>>(ScreenState.Loading)
+    val playlists: StateFlow<ScreenState<List<NeteasePlaylistBrief>>> =
+        _playlists.asStateFlow()
+
+    /** 最近一次提交的关键词（重试沿用；QueueSource.name 记录） */
+    private val _keyword = MutableStateFlow("")
+    val keyword: StateFlow<String> = _keyword.asStateFlow()
+
+    private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val notice: SharedFlow<String> = _notice.asSharedFlow()
+
+    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    init {
+        viewModelScope.launch {
+            runCatching { music.searchHot() }
+                .onSuccess { _hot.value = it }
+        }
+        viewModelScope.launch {
+            query.debounce(SUGGEST_DEBOUNCE_MS)
+                .distinctUntilChanged()
+                .collect { kw ->
+                    if (kw.isBlank()) {
+                        _suggestions.value = emptyList()
+                        return@collect
+                    }
+                    runCatching { music.searchSuggest(kw.trim()) }
+                        .onSuccess { _suggestions.value = it.take(SUGGEST_CAP) }
+                        .onFailure { _suggestions.value = emptyList() }
+                }
+        }
+    }
+
+    fun onQueryChange(value: String) {
+        query.value = value
+        if (value.isBlank()) _suggestions.value = emptyList()
+    }
+
+    /** 提交搜索：单曲/歌单两路并发，各自落三态（一路挂不影响另一路） */
+    fun submit(rawKeyword: String = query.value) {
+        val kw = rawKeyword.trim()
+        if (kw.isEmpty()) return
+        query.value = kw
+        _suggestions.value = emptyList()
+        _keyword.value = kw
+        _searched.value = true
+        viewModelScope.launch {
+            _songs.value = ScreenState.Loading
+            _playlists.value = ScreenState.Loading
+            val songsJob = async { runCatching { music.cloudSearch(kw, limit = 50) } }
+            val plJob = async { runCatching { music.searchPlaylists(kw, limit = 50) } }
+            songsJob.await().fold(
+                onSuccess = { _songs.value = ScreenState.Ready(it.songs) },
+                onFailure = { _songs.value = ScreenState.Error(it.userMessage()) },
+            )
+            plJob.await().fold(
+                onSuccess = { _playlists.value = ScreenState.Ready(it.playlists) },
+                onFailure = { _playlists.value = ScreenState.Error(it.userMessage()) },
+            )
+        }
+    }
+
+    fun retry() = submit(_keyword.value)
+
+    // ── 单曲行动作（§13.4：播/下一首播/加队列/下载）──
+
+    fun playAt(index: Int) = viewModelScope.launch {
+        val tracks = (_songs.value as? ScreenState.Ready)?.data ?: return@launch
+        runCatching {
+            controller.playQueue(
+                tracks,
+                index.coerceIn(0, tracks.size - 1),
+                QueueSource(
+                    QueueItemSourceType.SEARCH,
+                    null,
+                    "搜索：${_keyword.value.ifBlank { "结果" }}",
+                ),
+            )
+        }.onFailure { notify(it.userMessage()) }
+    }
+
+    fun addNext(track: Track) = viewModelScope.launch {
+        runCatching { queueManager.addNext(track) }
+            .onSuccess { notify("已添加到下一首播放") }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun addToQueue(track: Track) = viewModelScope.launch {
+        runCatching { queueManager.addToQueue(listOf(track)) }
+            .onSuccess { notify("已加入队列") }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun downloadTrack(track: Track) {
+        downloads.enqueue(track, null)
+        notify("已加入下载队列")
+    }
+
+    private fun notify(message: String) {
+        _notice.tryEmit(message)
+    }
+
+    private companion object {
+        const val SUGGEST_DEBOUNCE_MS = 300L
+        const val SUGGEST_CAP = 10
+    }
+}

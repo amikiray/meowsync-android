@@ -1,0 +1,215 @@
+package app.meowsync.feature.settings
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.network.MeowSyncApi
+import app.meowsync.core.network.PingRepository
+import app.meowsync.core.network.SessionManager
+import app.meowsync.core.network.apiCall
+import app.meowsync.feature.onboarding.NavTarget
+import coil3.SingletonImageLoader
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+
+/** §14 账号区展示态（authStatus + auth/me 聚合） */
+data class AccountInfo(
+    val authEnabled: Boolean,
+    val authenticated: Boolean,
+    val username: String? = null,
+    val role: String? = null,
+)
+
+/**
+ * §14 设置屏 ViewModel：DataStore 五档设置 + 账号信息 + 服务器测试/更换 +
+ * 缓存清理 + 退出登录。全部写操作走 `SettingsRepository`（双写 SP 同步口）。
+ *
+ * 缓存清理需要 `Context`（Coil `SingletonImageLoader` + `cacheDir`）——由
+ * Screen 侧在点击时传入，保持本 VM 可 JVM 构造。
+ */
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val settings: SettingsRepository,
+    private val api: MeowSyncApi,
+    private val sessionManager: SessionManager,
+    private val pingRepository: PingRepository,
+    private val json: Json,
+) : ViewModel() {
+
+    data class UiState(
+        val serverUrl: String = "",
+        val audioQuality: Int = SettingsRepository.DEFAULT_AUDIO_QUALITY,
+        val wifiOnly: Boolean = true,
+        val themeMode: String = SettingsRepository.DEFAULT_THEME_MODE,
+        /** null = 未配置 */
+        val downloadToken: String? = null,
+        val session: SessionManager.SessionState = SessionManager.SessionState.UNKNOWN,
+        /** 账号区；null = 尚未拉取 */
+        val account: AccountInfo? = null,
+        /** 「测试连接」/关于面板共享的 ping 结果文案 */
+        val pingResult: String? = null,
+        /** 一次性提示（缓存清理结果等），Screen snackbar 展示后 [consumeNotice] */
+        val notice: String? = null,
+    )
+
+    private data class Prefs(
+        val serverUrl: String,
+        val audioQuality: Int,
+        val wifiOnly: Boolean,
+        val themeMode: String,
+        val downloadToken: String?,
+    )
+
+    private data class Ephemeral(val pingResult: String? = null, val notice: String? = null)
+
+    private val _account = MutableStateFlow<AccountInfo?>(null)
+    private val _ephemeral = MutableStateFlow(Ephemeral())
+
+    private val _navEvents = MutableSharedFlow<NavTarget>(extraBufferCapacity = 4)
+    val navEvents: SharedFlow<NavTarget> = _navEvents
+
+    private val prefsFlow = combine(
+        settings.serverUrl,
+        settings.audioQuality,
+        settings.wifiOnly,
+        settings.themeMode,
+        settings.downloadToken,
+    ) { url, quality, wifi, theme, token -> Prefs(url, quality, wifi, theme, token) }
+
+    val uiState: StateFlow<UiState> = combine(
+        prefsFlow, sessionManager.state, _account, _ephemeral,
+    ) { prefs, session, account, ep ->
+        UiState(
+            serverUrl = prefs.serverUrl,
+            audioQuality = prefs.audioQuality,
+            wifiOnly = prefs.wifiOnly,
+            themeMode = prefs.themeMode,
+            downloadToken = prefs.downloadToken,
+            session = session,
+            account = account,
+            pingResult = ep.pingResult,
+            notice = ep.notice,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+
+    init {
+        refreshAccount()
+    }
+
+    /** §14 账号信息：authStatus 定部署态；已登录时补 /auth/me 的 role */
+    fun refreshAccount() {
+        viewModelScope.launch {
+            val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+            if (status != null) {
+                sessionManager.applyStatus(status)
+                if (status.authEnabled && status.authenticated) {
+                    val me = runCatching { apiCall(json) { api.authMe() } }.getOrNull()?.data
+                    _account.value = AccountInfo(
+                        authEnabled = true,
+                        authenticated = true,
+                        username = me?.username ?: status.username,
+                        role = me?.role,
+                    )
+                } else {
+                    _account.value = AccountInfo(
+                        authEnabled = status.authEnabled,
+                        authenticated = false,
+                    )
+                }
+            } else {
+                // 拉取失败（离线/服务不可达）——不落死态，按 SessionManager 现状兜底显示
+                val session = sessionManager.state.value
+                _account.value = AccountInfo(
+                    authEnabled = session != SessionManager.SessionState.OPEN,
+                    authenticated = session == SessionManager.SessionState.LOGGED_IN,
+                    username = sessionManager.username.value,
+                )
+            }
+        }
+    }
+
+    // ── §14 设置项写口 ─────────────────────────────────────────
+
+    fun setAudioQuality(br: Int) {
+        viewModelScope.launch { runCatching { settings.setAudioQuality(br) } }
+    }
+
+    fun setWifiOnly(enabled: Boolean) {
+        viewModelScope.launch { settings.setWifiOnly(enabled) }
+    }
+
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch { runCatching { settings.setThemeMode(mode) } }
+    }
+
+    /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */
+    fun setDownloadToken(token: String?) {
+        viewModelScope.launch { settings.setDownloadToken(token) }
+    }
+
+    // ── §14 服务器行：测试连接 + 更换（跳 onboarding） ──────────
+
+    /** 「测试连接」：ping 当前已配 base URL（根级 /ping，§4.3） */
+    fun testConnection() {
+        viewModelScope.launch {
+            _ephemeral.value = _ephemeral.value.copy(pingResult = "检测中…")
+            val url = settings.serverUrl.first()
+            val ok = url.isNotBlank() && runCatching { pingRepository.ping(url) }.getOrDefault(false)
+            _ephemeral.value = _ephemeral.value.copy(
+                pingResult = if (ok) "连接正常" else "无法连接服务器",
+            )
+        }
+    }
+
+    /** 「更换」：跳 onboarding 重新配置（保存时若地址变更会清会话，见 OnboardingViewModel） */
+    fun changeServer() {
+        viewModelScope.launch { _navEvents.emit(NavTarget("onboarding")) }
+    }
+
+    /** 关于面板 ping（与测试连接同通道，结果文案复用） */
+    fun refreshPing() = testConnection()
+
+    // ── §14 退出登录：/auth/logout + CookieJar.clear → 回 login ──
+
+    fun logout() {
+        viewModelScope.launch {
+            // SessionManager.logout 内部：api.authLogout（容错）+ cookieJar.clear + LOGGED_OUT
+            sessionManager.logout(api)
+            _navEvents.emit(NavTarget("login", clearBackStack = true))
+        }
+    }
+
+    // ── §14 清除缓存：Coil memory+disk + 应用 cacheDir（不下歌、不登出） ──
+
+    fun clearCaches(context: Context) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                SingletonImageLoader.get(context).memoryCache?.clear()
+                withContext(Dispatchers.IO) {
+                    SingletonImageLoader.get(context).diskCache?.clear()
+                    context.cacheDir?.listFiles()?.forEach { it.deleteRecursively() }
+                }
+            }.isSuccess
+            _ephemeral.value = _ephemeral.value.copy(
+                notice = if (ok) "缓存已清理" else "缓存清理失败",
+            )
+        }
+    }
+
+    fun consumeNotice() {
+        _ephemeral.value = _ephemeral.value.copy(notice = null)
+    }
+}
