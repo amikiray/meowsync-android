@@ -32,9 +32,6 @@ interface SyncedPlaylistDao {
     @Query("SELECT * FROM synced_playlist WHERE deleted = 0 ORDER BY updatedAt DESC")
     suspend fun alive(): List<SyncedPlaylistEntity>
 
-    @Query("SELECT * FROM synced_playlist ORDER BY updatedAt DESC")
-    fun observeAll(): Flow<List<SyncedPlaylistEntity>>
-
     @Query("DELETE FROM synced_playlist WHERE playlistId = :id")
     suspend fun deleteById(id: String)
 
@@ -53,12 +50,15 @@ interface SyncedKvDao {
     @Query("SELECT * FROM synced_kv WHERE `key` = :key")
     fun observe(key: String): Flow<SyncedKvEntity?>
 
-    /** doc:* 命名空间流（history 屏 §13.6）；prefix 形如 "doc:%" */
-    @Query("SELECT * FROM synced_kv WHERE `key` LIKE :prefix ORDER BY `key`")
-    fun observeByPrefix(prefix: String): Flow<List<SyncedKvEntity>>
-
     @Query("UPDATE synced_kv SET localDirty = :dirty WHERE `key` = :key")
     suspend fun setLocalDirty(key: String, dirty: Boolean)
+
+    /**
+     * §12.2 reset 自愈清表用：只清干净行——localDirty=1 的待推值
+     * （lib:index 本地未推变更）跨 reset 留存，否则回推知识丢失
+     */
+    @Query("DELETE FROM synced_kv WHERE localDirty = 0")
+    suspend fun clearPristine()
 
     @Query("DELETE FROM synced_kv")
     suspend fun clear()
@@ -130,7 +130,11 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE trackId = :trackId AND state = 'COMPLETED'")
     suspend fun completed(trackId: String): DownloadEntity?
 
-    @Query("SELECT * FROM downloads WHERE state IN (:states) ORDER BY updatedAt DESC")
+    /**
+     * FIFO（updatedAt 升序）：QUEUED 取行由 pump `.firstOrNull` 摘头——
+     * DESC 会让最新入队插队、老任务饿死；PAUSED/FAILED 调用方全量迭代无序要求
+     */
+    @Query("SELECT * FROM downloads WHERE state IN (:states) ORDER BY updatedAt ASC")
     suspend fun byState(states: List<String>): List<DownloadEntity>
 
     @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
@@ -139,22 +143,64 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
     suspend fun all(): List<DownloadEntity>
 
-    @Query(
-        "UPDATE downloads SET state = :state, progress = :progress, bytes = :bytes, " +
-            "error = :error, updatedAt = :updatedAt WHERE trackId = :trackId",
-    )
-    suspend fun updateProgress(
-        trackId: String,
-        state: String,
-        progress: Float,
-        bytes: Long,
-        error: String?,
-        updatedAt: Long,
-    )
-
     /** 冷启动恢复：RUNNING 残留一律回 QUEUED（§11.4 recoverStaleStates） */
     @Query("UPDATE downloads SET state = 'QUEUED', updatedAt = :updatedAt WHERE state = 'RUNNING'")
     suspend fun recoverStaleRunning(updatedAt: Long)
+
+    // ── 条件更新（§11.4 状态机 CAS 面）：WHERE 钉死前置状态，返回影响行数——
+    // 0 = 行已被外部转移（pause/cancel/他 worker），调用方据此放弃落位 ──
+
+    /** QUEUED→RUNNING 夺行：pump 摘头与 worker 起跑间的 pause/cancel 竞态收口 */
+    @Query(
+        "UPDATE downloads SET state = 'RUNNING', error = NULL, updatedAt = :now " +
+            "WHERE trackId = :trackId AND state = 'QUEUED'",
+    )
+    suspend fun markRunningIfQueued(trackId: String, now: Long): Int
+
+    /** RUNNING 中进度落库：totalBytes 未知（null）时保留已学到的长度不清零 */
+    @Query(
+        "UPDATE downloads SET progress = :progress, bytes = :bytes, " +
+            "totalBytes = COALESCE(:totalBytes, totalBytes), updatedAt = :now " +
+            "WHERE trackId = :trackId AND state = 'RUNNING'",
+    )
+    suspend fun updateProgressIfRunning(
+        trackId: String,
+        progress: Float,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int
+
+    /** RUNNING→COMPLETED 收口：三件式路径 + 完成戳；totalBytes 缺省回退实收 bytes */
+    @Query(
+        "UPDATE downloads SET state = 'COMPLETED', progress = 1.0, filePath = :filePath, " +
+            "coverPath = :coverPath, lyricsPath = :lyricsPath, bytes = :bytes, " +
+            "totalBytes = COALESCE(:totalBytes, :bytes), downloadedAt = :now, updatedAt = :now " +
+            "WHERE trackId = :trackId AND state = 'RUNNING'",
+    )
+    suspend fun completeIfRunning(
+        trackId: String,
+        filePath: String,
+        coverPath: String?,
+        lyricsPath: String?,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int
+
+    /** 活跃态（QUEUED/RUNNING）→ :state 记账（FAILED 或断网 PAUSED）；非活跃不盖 */
+    @Query(
+        "UPDATE downloads SET state = :state, error = :error, updatedAt = :now " +
+            "WHERE trackId = :trackId AND state IN ('QUEUED', 'RUNNING')",
+    )
+    suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int
+
+    /** 活跃态（QUEUED/RUNNING）→ PAUSED；COMPLETED/FAILED 行不被回拨 */
+    @Query(
+        "UPDATE downloads SET state = 'PAUSED', updatedAt = :now " +
+            "WHERE trackId = :trackId AND state IN ('QUEUED', 'RUNNING')",
+    )
+    suspend fun pauseIfActive(trackId: String, now: Long): Int
 
     @Query("DELETE FROM downloads WHERE trackId = :trackId")
     suspend fun deleteById(trackId: String)
@@ -218,7 +264,11 @@ interface SyncStore {
     suspend fun since(): Long
     suspend fun putSince(value: Long)
 
-    /** §12.2 reset=true 自愈：清空三张同步表 + 水位线归零 */
+    /**
+     * §12.2 reset=true 自愈：清 synced_playlist + synced_kv 干净行 + 水位归零。
+     * **保留** `playlist_tombstone` 整表与 `localDirty=1` 行（Web plTomb 跨 reset
+     * 留存同口径）——本端未推删除/变更不丢，防已删歌单借全量页复活。
+     */
     suspend fun clearSyncTables()
 }
 
@@ -278,8 +328,8 @@ class RoomSyncStore(private val db: AppDatabase) : SyncStore {
 
     override suspend fun clearSyncTables() {
         db.syncedPlaylistDao().clear()
-        db.syncedKvDao().clear()
-        db.playlistTombstoneDao().clear()
+        db.syncedKvDao().clearPristine()
+        // playlist_tombstone 不清：本端删除知识跨 reset 续推/防复活
         db.syncMetaDao().delete(SyncMetaDao.KEY_SINCE)
     }
 }

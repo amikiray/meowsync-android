@@ -1,5 +1,6 @@
 package app.meowsync.core.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -12,6 +13,8 @@ data class SyncedPlaylistEntity(
     val coverImgUrl: String?,
     val trackCount: Int,
     val updatedAt: Long,                       // LWW 戳（value.updatedAt/行 seq 兜底）
+    // 规格保留列（§7.1 DDL 字段）：当前恒 false——墓碑事实由 playlist_tombstone
+    // 表承载，行一删即物理移除；本列仅为与规格表形对齐，勿以它为删判据
     val deleted: Boolean,
     val rawJson: String,                       // value 原文——渲染层再展开 tracks
 )
@@ -43,6 +46,10 @@ data class QueueSnapshotEntity(
 data class DownloadEntity(
     @PrimaryKey val trackId: String,
     val playlistId: String?,                   // 发起下载的歌单上下文（可为 null）
+    // v2 新增（MIGRATION_1_2）：曲名/艺人快照——下载屏渲染在行级自足，
+    // 不依赖进程内 trackRefs（冷启后仍有据可渲）
+    @ColumnInfo(defaultValue = "") val title: String = "",
+    @ColumnInfo(defaultValue = "") val artist: String = "",
     val state: String,                         // QUEUED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED
     val progress: Float,                       // 0..1
     val filePath: String?,                     // 音频工件相对路径

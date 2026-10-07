@@ -1,11 +1,25 @@
 package app.meowsync.core.data
 
+import app.meowsync.core.model.AuthMeResponse
+import app.meowsync.core.model.AuthStatusResponse
+import app.meowsync.core.model.AuthUserResponse
+import app.meowsync.core.model.CredentialsBody
+import app.meowsync.core.model.ExternalLyricResponse
+import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.OkResponse
+import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.ServerPlaylistResponse
+import app.meowsync.core.model.ServerPlaylistsResponse
+import app.meowsync.core.model.SongMetaBody
+import app.meowsync.core.model.SongMetaResponse
 import app.meowsync.core.model.SyncPullResponse
 import app.meowsync.core.model.SyncPushRequest
+import app.meowsync.core.model.SyncPushResponse
+import app.meowsync.core.network.MeowSyncApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonObject
 
 /** 内存版 SyncStore——合并决策断言面；事务即直跑（合并原子性由 RoomSyncStore 保证） */
 class FakeSyncStore : SyncStore {
@@ -77,37 +91,68 @@ class FakeSyncStore : SyncStore {
         metas[SyncMetaDao.KEY_SINCE] = value.coerceAtLeast(0L).toString()
     }
 
+    /** 与 RoomSyncStore 同口径：墓碑整表与 localDirty 行跨 reset 留存 */
     override suspend fun clearSyncTables() {
         playlists.clear()
-        kvs.clear()
-        tombs.clear()
+        kvs.entries.removeIf { !it.value.localDirty }
         metas.remove(SyncMetaDao.KEY_SINCE)
     }
 }
 
-/** sync wire fake：pull 页队列 + push 请求记录/可编程回包 */
-class FakeSyncWireApi : SyncWireApi {
+/**
+ * sync 面 MeowSyncApi fake：pull 页队列 + push 请求记录/可编程回包；
+ * 非 sync 端点一律 error（本域不触达）。
+ * 默认回包仿真实服务端：applied=key 串数组（`["playlist:x"]`）。
+ */
+class FakeSyncApi : MeowSyncApi {
     val pullPages = ArrayDeque<SyncPullResponse>()
     val pullSinceLog = mutableListOf<Long>()
     val pushedBodies = mutableListOf<SyncPushRequest>()
-    var pushResponse: SyncPushWireResponse = SyncPushWireResponse(code = 200)
     // 默认回包仿真实服务端：applied=key 串数组
-    var pushResponder: (SyncPushRequest) -> SyncPushWireResponse = { req ->
-        SyncPushWireResponse(
+    var pushResponder: suspend (SyncPushRequest) -> SyncPushResponse = { req ->
+        SyncPushResponse(
             code = 200,
-            applied = req.changes.map { JsonPrimitive(it.key) },
+            applied = req.changes.map { it.key },
         )
     }
 
-    override suspend fun pull(since: Long): SyncPullResponse {
+    override suspend fun syncPull(since: Long): SyncPullResponse {
         pullSinceLog += since
         return pullPages.removeFirstOrNull() ?: SyncPullResponse(code = 200)
     }
 
-    override suspend fun push(body: SyncPushRequest): SyncPushWireResponse {
+    override suspend fun syncPush(body: SyncPushRequest): SyncPushResponse {
         pushedBodies += body
         return pushResponder(body)
     }
+
+    override suspend fun authStatus(): AuthStatusResponse = error("unused")
+    override suspend fun authMe(): AuthMeResponse = error("unused")
+    override suspend fun authSetup(body: CredentialsBody): AuthUserResponse = error("unused")
+    override suspend fun authLogin(body: CredentialsBody): AuthUserResponse = error("unused")
+    override suspend fun authLogout(): OkResponse = error("unused")
+    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject =
+        error("unused")
+
+    override suspend fun externalLyric(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+    ): ExternalLyricResponse = error("unused")
+
+    override suspend fun serverPlaylists(): ServerPlaylistsResponse = error("unused")
+    override suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse = error("unused")
+    override suspend fun importPlaylist(body: ImportPlaylistBody): ServerPlaylistResponse =
+        error("unused")
+
+    override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
+    override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
+    override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
+        error("unused")
+
+    override suspend fun qqStatus(): QqStatusResponse = error("unused")
 }
 
 /** 在线态 fake */
@@ -130,7 +175,6 @@ class FakeSyncedPlaylistDao(
     override suspend fun upsert(entity: SyncedPlaylistEntity) = error("unused")
     override suspend fun byId(id: String): SyncedPlaylistEntity? = error("unused")
     override suspend fun alive(): List<SyncedPlaylistEntity> = error("unused")
-    override fun observeAll(): Flow<List<SyncedPlaylistEntity>> = error("unused")
     override suspend fun deleteById(id: String) = error("unused")
     override suspend fun clear() = error("unused")
 }
@@ -139,12 +183,9 @@ class FakeSyncedKvDao(
     val kvFlow: MutableStateFlow<Map<String, SyncedKvEntity>> = MutableStateFlow(emptyMap()),
 ) : SyncedKvDao {
     override fun observe(key: String): Flow<SyncedKvEntity?> = kvFlow.map { it[key] }
-    override fun observeByPrefix(prefix: String): Flow<List<SyncedKvEntity>> =
-        kvFlow.map { m ->
-            m.values.filter { it.key.startsWith(prefix.removeSuffix("%")) }
-        }
     override suspend fun upsert(entity: SyncedKvEntity) = error("unused")
     override suspend fun get(key: String): SyncedKvEntity? = error("unused")
     override suspend fun setLocalDirty(key: String, dirty: Boolean) = error("unused")
+    override suspend fun clearPristine() = error("unused")
     override suspend fun clear() = error("unused")
 }

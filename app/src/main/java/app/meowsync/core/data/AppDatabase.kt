@@ -2,10 +2,14 @@ package app.meowsync.core.data
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
- * §7.1 `meowsync.db` version 1——六表：
+ * `meowsync.db` ——六表：
  * synced_playlist / synced_kv / playlist_tombstone / queue_snapshot / downloads / sync_meta。
+ *
+ * v1（§7.1 初版）→ v2：downloads +title/+artist 展示快照列。
  */
 @Database(
     entities = [
@@ -16,7 +20,7 @@ import androidx.room.RoomDatabase
         DownloadEntity::class,
         SyncMetaEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,5 +33,13 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val NAME = "meowsync.db"
+
+        /** v1→v2：downloads 增 title/artist TEXT NOT NULL DEFAULT ''（存量行补空串） */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
+            }
+        }
     }
 }

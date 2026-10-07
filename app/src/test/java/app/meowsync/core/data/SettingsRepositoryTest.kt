@@ -129,9 +129,19 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun `SP 兜底读口：外部先写 SP 而 DS 无键时 Flow 仍见`() = runTest {
+    fun `SP 兜底读口：外部先写 SP 而 DS 无键时 Flow 仍见——原始串形态（不补尾斜杠）`() = runTest {
         SharedPrefsServerUrlStore(prefs).set("http://10.0.0.2:3199/")
         assertEquals("http://10.0.0.2:3199/", repo.serverUrl.first())
+    }
+
+    @Test
+    fun `SP 兜底回原始串而非 HttpUrl 归一形（无尾斜杠输入不补杠）`() = runTest {
+        // DS 存 trim 后原文；若兜底回 HttpUrl.toString() 会补尾斜杠——两读口形态不一
+        SharedPrefsServerUrlStore(prefs).set("http://10.0.0.2:3199")
+        assertEquals("http://10.0.0.2:3199", repo.serverUrl.first())
+        // DS 有值时 DS 为准，不回退 SP
+        repo.setServerUrl("http://192.168.1.5:3101/meowsync")
+        assertEquals("http://192.168.1.5:3101/meowsync", repo.serverUrl.first())
     }
 
     @Test

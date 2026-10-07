@@ -1,6 +1,5 @@
 package app.meowsync.core.data
 
-import app.meowsync.core.model.SyncItem
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
@@ -111,16 +110,14 @@ object LibIndexCodec {
 }
 
 /**
- * §7.3 同步歌单→库视图仓库：synced_playlist / synced_kv 的查询面与 LWW 应用口。
- * `applyRemote` 委托 SyncApplier——SyncRepository 的 pull/push-conflicts
- * 亦经此同一决策路径（调用方包事务）。
+ * §7.3 同步歌单→库视图仓库：synced_playlist / synced_kv 的查询面。
+ * LWW 应用口不在此层——SyncRepository 的 pull/push-conflicts 直调
+ * `SyncApplier.applyItem`（调用方包事务）。
  */
 @Singleton
 class PlaylistCacheRepository @Inject constructor(
     private val playlistDao: SyncedPlaylistDao,
     private val kvDao: SyncedKvDao,
-    private val store: SyncStore,
-    private val applier: SyncApplier,
     private val json: Json,
 ) {
     /**
@@ -137,15 +134,8 @@ class PlaylistCacheRepository @Inject constructor(
     fun observePlaylist(playlistId: String): Flow<SyncedPlaylistEntity?> =
         playlistDao.observeById(playlistId)
 
-    fun observeKv(key: String): Flow<SyncedKvEntity?> = kvDao.observe(key)
-
     /** `doc:<lsKey>` 观察口（history 屏 doc:meowsync-play-history 等） */
     fun observeDoc(lsKey: String): Flow<SyncedKvEntity?> = kvDao.observe("$DOC_PREFIX$lsKey")
-
-    fun observeDocs(): Flow<List<SyncedKvEntity>> = kvDao.observeByPrefix("$DOC_PREFIX%")
-
-    /** §7.3 LWW 应用口：pull 来的值/推送 conflicts 统一进此路径 */
-    suspend fun applyRemote(item: SyncItem) = applier.applyItem(store, item)
 
     companion object {
         const val KEY_LIB_INDEX = "lib:index"

@@ -1,6 +1,8 @@
 package app.meowsync
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.network.SessionCookieJar
 import coil3.ImageLoader
@@ -22,6 +24,9 @@ class MeowSyncApp : Application() {
     /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
     @Inject lateinit var syncRepository: SyncRepository
 
+    /** started activity 计数——0→1 沿即「回前台」事件（不引 lifecycle-process） */
+    private var startedActivities = 0
+
     override fun onCreate() {
         super.onCreate()
         SingletonImageLoader.setSafe { ctx ->
@@ -32,6 +37,23 @@ class MeowSyncApp : Application() {
                 .build()
         }
         syncRepository.start()
+        // §12.3 回前台补拉：started 计数 0→1 沿调 onForeground（内部 >60s 节流，
+        // 冷启动首 activity 也走此口——与 start() 首拉由 lastPullTry 闸去重）
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                if (++startedActivities == 1) syncRepository.onForeground()
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                if (startedActivities > 0) startedActivities--
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         // QueueManager 无需 app 级启动：快照写跑在注入的 @ApplicationScope，
         // 播放器挂接由 MeowSyncPlaybackService 生命周期驱动（§8.1）。
     }

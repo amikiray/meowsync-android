@@ -33,12 +33,25 @@ data class SyncChange(
     val deleted: Boolean = false,
 )
 
+/**
+ * §5.6 push 响应——按**实线**形态建模（契约核查：服务端实际回包
+ * `applied` 是 key 字符串数组，`conflicts` 是 `{key, item:SyncItem}`
+ * 嵌套形；与 §5.6 文档声明的 `List<SyncItem>` 平铺形态不符，以实线为准）。
+ * conflicts 采纳一律以外层 `key` 为准铺平 item（参照 Web `sync.js`）。
+ */
 @Serializable
 data class SyncPushResponse(
     val code: Int,
-    val applied: List<SyncItem> = emptyList(),
-    val conflicts: List<SyncItem> = emptyList(),
+    val applied: List<String> = emptyList(),
+    val conflicts: List<PushConflict> = emptyList(),
     val rejected: List<RejectedItem> = emptyList(),
+)
+
+/** push conflicts 实线嵌套行：外层 key 权威，item 为服务端现值 */
+@Serializable
+data class PushConflict(
+    val key: String,
+    val item: SyncItem,
 )
 
 @Serializable

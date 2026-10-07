@@ -4,6 +4,7 @@ import app.meowsync.core.model.SyncItem
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -112,7 +113,7 @@ class SyncApplier @Inject constructor() {
             store.upsertKv(
                 SyncedKvEntity(
                     key = item.key,
-                    valueJson = if (item.deleted) null else item.value?.toString(),
+                    valueJson = if (item.deleted) null else kvValueText(item.value),
                     updatedAt = ts,
                     deleted = item.deleted,
                     localDirty = false,
@@ -123,6 +124,18 @@ class SyncApplier @Inject constructor() {
             store.setKvDirty(item.key, true)
         }
         // doc:* 本地赢 → 不推（§12.1 禁推 doc），仅留存
+    }
+
+    /**
+     * wire 上 `doc:*` 的 `value` 是 **JSON 字符串**（`"value":"[{\"id\":\"1\"}]"`），
+     * `lib:index`/`playlist:` 才是对象。字符串原语须存解包后的 `.content` 原文，
+     * 否则 valueJson 落成带引号的串中串，渲染层（HistoryDocCodec 等）parse 出
+     * JsonPrimitive 而非 JsonArray → 恒空。非串值（对象/数组/数字）照旧 toString。
+     */
+    private fun kvValueText(value: JsonElement?): String? = when (value) {
+        null -> null
+        is JsonPrimitive -> if (value.isString) value.content else value.toString()
+        else -> value.toString()
     }
 
     private companion object {
