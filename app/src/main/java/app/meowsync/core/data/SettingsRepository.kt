@@ -34,7 +34,7 @@ internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDat
 @Singleton
 class SettingsRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
-    prefs: SharedPreferences,
+    private val prefs: SharedPreferences,
 ) {
     /** 同步读口的 SP 委托载体（与 U1 NetworkModule 绑定的同一 prefs 文件） */
     private val serverUrlStore = SharedPrefsServerUrlStore(prefs)
@@ -55,15 +55,24 @@ class SettingsRepository @Inject constructor(
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_LYRIC_FONT_SCALE = 1.0f
+
+        /** SP 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
+        private const val SP_KEY_SERVER_URL = "server_url"
         const val QUALITY_HIGH = 320000
         const val QUALITY_STANDARD = 192000
         val THEME_MODES = setOf("system", "dark", "light")
         val SPEED_RANGE = 0.5f..3.0f
     }
 
-    /** 带前缀的完整 base URL；未配置为空串。SP 兜底覆盖「外部先写 SP」场景 */
+    /**
+     * 带前缀的完整 base URL；未配置为空串。SP 兜底覆盖「外部先写 SP」场景——
+     * 回 SP 原始串而非 HttpUrl.toString()：DS 存的就是 trim 后原文，HttpUrl
+     * 归一会补尾斜杠/编码，两读口形态须一致（否则设置页显示抖动）。
+     */
     val serverUrl: Flow<String> = dataStore.data.map { p ->
-        p[KEY_SERVER_URL] ?: serverUrlStore.currentHttpUrl()?.toString() ?: ""
+        p[KEY_SERVER_URL]?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(SP_KEY_SERVER_URL, null)?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
     }
 
     /** `br` 参数映射：320000 高音质 / 192000 标准 */

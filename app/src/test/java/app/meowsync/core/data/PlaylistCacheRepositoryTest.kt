@@ -42,8 +42,6 @@ class PlaylistCacheRepositoryTest {
         return PlaylistCacheRepository(
             playlistDao = playlistDao,
             kvDao = kvDao,
-            store = FakeSyncStore(),
-            applier = SyncApplier(),
             json = json,
         )
     }

@@ -1,6 +1,8 @@
 package app.meowsync.core.data
 
 import app.meowsync.core.model.SyncItem
+import app.meowsync.core.util.JsonUtil
+import app.meowsync.feature.history.HistoryDocCodec
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -164,7 +166,7 @@ class SyncApplierTest {
     }
 
     @Test
-    fun `doc 键整文档落库；墓碑行保留（deleted=1 valueJson=null）`() = runTest {
+    fun `doc 键整文档落库——字符串载荷解包存原文；墓碑行保留`() = runTest {
         applier.applyItem(
             store,
             SyncItem(
@@ -174,7 +176,9 @@ class SyncApplierTest {
                 seq = 3,
             ),
         )
-        assertEquals("\"[\\\"t1\\\"]\"", store.kvs["doc:meowsync-play-history"]!!.valueJson)
+        // wire 上 doc 值是 JSON 字符串：valueJson 须存解包后原文（可再 parse 为 JsonArray），
+        // 不能是 toString() 的带引号串中串（修复前存 "\"[..]\"" → HistoryDocCodec 恒空）
+        assertEquals("[\"t1\"]", store.kvs["doc:meowsync-play-history"]!!.valueJson)
         applier.applyItem(
             store,
             SyncItem(key = "doc:meowsync-play-history", value = null, updatedAt = 200, deleted = true, seq = 4),
@@ -183,6 +187,33 @@ class SyncApplierTest {
         assertTrue(tomb.deleted)
         assertNull(tomb.valueJson)
         assertEquals(200L, tomb.updatedAt)
+    }
+
+    @Test
+    fun `doc 值 push-pull 往返：wire JSON 串 → 落库原文 → HistoryDocCodec 解出 Track`() =
+        runTest {
+            // 实线包：value 字段是「装着 JSON 数组的字符串」（与 lib:index 对象形不同）
+            val wireJson = """
+                {"key":"doc:meowsync-play-history",
+                 "value":"[{\"id\":\"t1\",\"name\":\"晴天\",\"dt\":1000}]",
+                 "updatedAt":100,"deleted":false,"seq":3}
+            """.trimIndent()
+            val item = JsonUtil.json.decodeFromString(SyncItem.serializer(), wireJson)
+            applier.applyItem(store, item)
+            val stored = store.kvs["doc:meowsync-play-history"]!!.valueJson!!
+            assertEquals("""[{"id":"t1","name":"晴天","dt":1000}]""", stored)
+            // 渲染层链路末端：HistoryDocCodec 能解出曲目（修复前恒空——历史屏空屏根因）
+            val tracks = HistoryDocCodec.tracks(stored, JsonUtil.json)
+            assertEquals(listOf("t1"), tracks.map { it.id })
+        }
+
+    @Test
+    fun `kv 非字符串原语值照原样 toString 落库（数字布尔不解包）`() = runTest {
+        applier.applyItem(
+            store,
+            SyncItem(key = "doc:counter", value = JsonPrimitive(42), updatedAt = 1),
+        )
+        assertEquals("42", store.kvs["doc:counter"]!!.valueJson)
     }
 
     @Test

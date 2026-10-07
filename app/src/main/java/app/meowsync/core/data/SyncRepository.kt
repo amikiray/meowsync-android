@@ -1,16 +1,17 @@
 package app.meowsync.core.data
 
-import app.meowsync.core.model.RejectedItem
 import app.meowsync.core.model.SyncChange
-import app.meowsync.core.model.SyncItem
 import app.meowsync.core.model.SyncPullResponse
 import app.meowsync.core.model.SyncPushRequest
+import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.network.ApiException
+import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.di.ApplicationScope
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -18,93 +19,27 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
-import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.POST
-import retrofit2.http.Query
-
-/**
- * §4.11/§5.6 push 响应的**实线**模型。
- *
- * ⚠ 契约核查（与规格偏差，已上报）：服务端实际回包
- * `applied` 是 key 字符串数组（`["playlist:x"]`），`conflicts` 是
- * `{key, item:{key,value,updatedAt,deleted,seq}}` 嵌套形——与 §5.6 声明的
- * `List<SyncItem>` 平铺形态不符（U1 `SyncPushResponse` 在真实 wire 上会
- * 反序列化失败）。本仓库侧做兼容归一：两种形态都吃得下。
- * 参照 Web `sync.js`：conflicts 采纳一律以外层 `key` 为准铺平 item。
- */
-@Serializable
-data class SyncPushWireResponse(
-    val code: Int,
-    val applied: List<JsonElement> = emptyList(),
-    val conflicts: List<JsonElement> = emptyList(),
-    val rejected: List<RejectedItem> = emptyList(),
-)
-
-/** sync 拉/推的 wire 面（与 MeowSyncApi 同端点，push 回包用实线形态模型） */
-interface SyncWireApi {
-    @GET("/sync/pull")
-    suspend fun pull(@Query("since") since: Long): SyncPullResponse
-
-    @POST("/sync/push")
-    suspend fun push(@Body body: SyncPushRequest): SyncPushWireResponse
-}
-
-object SyncWire {
-    /** applied 归一：实线串数组 / 规格行形态（{key,...}）都提取 key */
-    fun appliedKeys(applied: List<JsonElement>): List<String> =
-        applied.mapNotNull { el ->
-            when (el) {
-                is JsonPrimitive -> el.contentOrNull
-                is JsonObject -> (el["key"] as? JsonPrimitive)?.contentOrNull
-                else -> null
-            }
-        }
-
-    /**
-     * conflicts 归一为 SyncItem：实线 `{key, item:{…}}` 嵌套 → 内层 item
-     * 以外层 key 为准铺平；规格平铺行形态（无 item 字段）→ 整对象 decode。
-     */
-    fun conflictItems(conflicts: List<JsonElement>, json: Json): List<SyncItem> =
-        conflicts.mapNotNull { el ->
-            val outer = el as? JsonObject ?: return@mapNotNull null
-            val outerKey = (outer["key"] as? JsonPrimitive)?.contentOrNull
-            val inner = outer["item"] as? JsonObject
-            when {
-                inner != null -> runCatching {
-                    json.decodeFromJsonElement<SyncItem>(inner)
-                }.getOrNull()?.let { item ->
-                    if (outerKey != null) item.copy(key = outerKey) else item
-                }
-                else -> runCatching {
-                    json.decodeFromJsonElement<SyncItem>(outer)
-                }.getOrNull()
-            }
-        }
-}
 
 /**
  * §12 `SyncRepository`：seq 分页拉取 + 最小集推送（`playlist:<id>` 墓碑 +
  * `lib:index`——**无 doc: push 路径**，§12.1 硬边界）。
  *
  * 拉取（§12.2）：`since` 持久水位线（服务端 seq 域，只进不出）；`hasMore`
- * 以页内最大 seq 续拉；`reset=true`（水位越顶自愈）清三张同步表后按全量
- * 应用；零进展页断连防空转；`serverTime` 不回喂。
- * 推送（§12.3）：未推墓碑 + dirty `lib:index`；`conflicts` 采纳服务端现值；
+ * 以页内最大 seq 续拉；`reset=true`（水位越顶自愈）清同步表后按全量应用——
+ * 清表与本页应用同一事务收口，墓碑表/localDirty 行跨 reset 留存；
+ * 零进展页断连防空转；`serverTime` 不回喂。
+ * 推送（§12.3）：未推墓碑 + dirty `lib:index`，按 ≤450/批切块（服务端
+ * MAX_CHANGES=500 硬顶）；`conflicts` 采纳服务端现值（外层 key 权威）；
  * `applied` 标墓碑已推/清 lib 脏；`rejected` 记日志不静默重试。
- * 触发（§12.3）：`start()` 启动一次 + 网络恢复回调；`onForeground()`
- * >60s 补拉；`deleteSyncedPlaylist` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
+ * 触发（§12.3）：`start()` 由 connectivity 首值驱动首拉 + 网络恢复补拉；
+ * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
+ * `deleteSyncedPlaylist` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
  */
 @Singleton
 class SyncRepository @Inject constructor(
-    private val wire: SyncWireApi,
+    private val api: MeowSyncApi,
     private val store: SyncStore,
     private val applier: SyncApplier,
     private val json: Json,
@@ -123,12 +58,16 @@ class SyncRepository @Inject constructor(
     internal var retryBaseMs: Long = RETRY_BASE_MS
     internal var pullRetryMs: Long = PULL_RETRY_MS
     internal var foregroundPullMs: Long = FOREGROUND_PULL_MS
+    internal var pushBatchSize: Int = PUSH_BATCH_SIZE
     internal var log: (String) -> Unit = {}
 
-    /** §3.6 应用启动挂接（MeowSyncApp.onCreate 调用）：首拉 + 网络恢复补拉 */
+    /**
+     * §3.6 应用启动挂接（MeowSyncApp.onCreate 调用）：首拉由 connectivity
+     * 流初值驱动（在线即拉，离线在网回时补）——不再显式 launch 一发，
+     * 避免与流初值重复拉取；网络恢复（false→true 沿）续拉。
+     */
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        appScope.launch { syncSafely() }
         appScope.launch {
             connectivity.isOnline.distinctUntilChanged().collect { online ->
                 if (online) syncSafely()
@@ -174,13 +113,14 @@ class SyncRepository @Inject constructor(
         var since = store.since().coerceAtLeast(0L)   // 非法 since 防呆
         var guard = 0
         while (true) {
-            val page = checkedPull { wire.pull(since) }
-            if (page.reset == true) {
-                // 水位越顶自愈：清三张同步表 + 水位归零，本页即全量第一页
-                store.inTransaction { store.clearSyncTables() }
-                since = 0
-            }
+            val page = checkedPull { api.syncPull(since) }
+            // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
+            // 收口——清表与落项不分离，两半间不留残态
             store.inTransaction {
+                if (page.reset == true) {
+                    store.clearSyncTables()
+                    since = 0
+                }
                 for (item in page.items) applier.applyItem(store, item)
                 // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
                 page.items.maxOfOrNull { it.seq }
@@ -239,25 +179,31 @@ class SyncRepository @Inject constructor(
             }
         }
         if (sendable.isEmpty()) return
-        val resp = checkedPush { wire.push(SyncPushRequest(sendable)) }
-        store.inTransaction {
-            // conflicts 回包=服务端现值：采纳对齐（同 pull 应用路径）
-            for (item in SyncWire.conflictItems(resp.conflicts, json)) {
-                applier.applyItem(store, item)
-            }
-            for (key in SyncWire.appliedKeys(resp.applied)) {
-                if (key.startsWith(PlaylistCacheRepository.PLAYLIST_PREFIX)) {
-                    store.markTombstonePushed(
-                        key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX),
-                    )
+        // 服务端 MAX_CHANGES=500 整批硬顶：按 ≤450/批切块续推——墓碑洪峰
+        // （如整库清歌单）不撞确定性 400 永败；批内 applied/conflicts 独立收口，
+        // 中途失败时未走到的块留着下趟续推
+        for (chunk in sendable.chunked(pushBatchSize)) {
+            val resp = checkedPush { api.syncPush(SyncPushRequest(chunk)) }
+            store.inTransaction {
+                // conflicts 回包=服务端现值：采纳对齐（外层 key 权威铺平 item，
+                // 同 pull 应用路径）
+                for (c in resp.conflicts) {
+                    applier.applyItem(store, c.item.copy(key = c.key))
                 }
-                if (key == PlaylistCacheRepository.KEY_LIB_INDEX) {
-                    store.setKvDirty(key, false)
+                for (key in resp.applied) {
+                    if (key.startsWith(PlaylistCacheRepository.PLAYLIST_PREFIX)) {
+                        store.markTombstonePushed(
+                            key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX),
+                        )
+                    }
+                    if (key == PlaylistCacheRepository.KEY_LIB_INDEX) {
+                        store.setKvDirty(key, false)
+                    }
                 }
-            }
-            // rejected：invalid key/future-ts 是客户端 bug——记日志，不静默重试
-            for (r in resp.rejected) {
-                log("[sync] 服务端拒绝变更: key=${r.key} reason=${r.reason}")
+                // rejected：invalid key/future-ts 是客户端 bug——记日志，不静默重试
+                for (r in resp.rejected) {
+                    log("[sync] 服务端拒绝变更: key=${r.key} reason=${r.reason}")
+                }
             }
         }
         store.putMeta(SyncMetaDao.KEY_LAST_PUSH_AT, clock().toString())
@@ -292,7 +238,7 @@ class SyncRepository @Inject constructor(
         return resp
     }
 
-    private suspend fun checkedPush(block: suspend () -> SyncPushWireResponse): SyncPushWireResponse {
+    private suspend fun checkedPush(block: suspend () -> SyncPushResponse): SyncPushResponse {
         val resp = block()
         if (resp.code != 200) throw ApiException(resp.code, "sync push failed", 200)
         return resp
@@ -308,7 +254,9 @@ class SyncRepository @Inject constructor(
         syncMutex.withLock {
             runCatching { pullAllLocked() }
                 .onFailure { schedulePullRetry() }
+            // push 失败走同一退避链（requestPush 的防抖+重试 job），与 pull 对称
             runCatching { pushPendingLocked() }
+                .onFailure { requestPush() }
         }
     }
 
@@ -316,19 +264,26 @@ class SyncRepository @Inject constructor(
     internal fun requestPush() {
         if (pushJob?.isActive == true) return
         pushJob = appScope.launch {
-            delay(pushDebounceMs)
-            var fails = 0
-            while (true) {
-                try {
-                    pushPending()
-                    return@launch
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    fails++
-                    delay(min(RETRY_MAX_MS, retryBaseMs shl min(fails - 1, 5)))
+            try {
+                delay(pushDebounceMs)
+                var fails = 0
+                while (true) {
+                    try {
+                        pushPending()
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        fails++
+                        delay(min(RETRY_MAX_MS, retryBaseMs shl min(fails - 1, 5)))
+                    }
                 }
+            } finally {
+                // 自摘后才收尾复查：本 job 在途窗内写入的 pending 无人续排——
+                // isActive 自己把自己压住会是死锁式漏推，先清引用再查再排
+                pushJob = null
             }
+            if (hasPendingPush()) requestPush()
         }
     }
 
@@ -337,6 +292,9 @@ class SyncRepository @Inject constructor(
         if (pullRetryJob?.isActive == true) return
         pullRetryJob = appScope.launch {
             delay(pullRetryMs)
+            // 先自摘再跑：本趟 syncSafely 内 pull 再失败时 schedulePullRetry
+            // 看到的 pullRetryJob 还是自己（isActive）→ 重试链断
+            pullRetryJob = null
             syncSafely()
         }
     }
@@ -351,6 +309,8 @@ class SyncRepository @Inject constructor(
         const val PL_TOMB_CAP = 512
         /** 服务端单条 value 硬顶 256KB（routes/sync.js MAX_VALUE_BYTES 同源） */
         const val MAX_VALUE_BYTES = 256 * 1024
+        /** 服务端整批 MAX_CHANGES=500，留 50 余量切块（routes/sync.js 同源） */
+        const val PUSH_BATCH_SIZE = 450
         private const val PAGE_GUARD = 100
     }
 }

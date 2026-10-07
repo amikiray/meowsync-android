@@ -1,11 +1,15 @@
 package app.meowsync.core.data
 
+import app.meowsync.core.model.PushConflict
+import app.meowsync.core.model.RejectedItem
 import app.meowsync.core.model.SyncItem
+import app.meowsync.core.model.SyncPullResponse
+import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -15,7 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import app.meowsync.core.model.SyncPullResponse
 
 /**
  * §15 SyncRepositoryTest（§12 验收）：
@@ -23,12 +26,15 @@ import app.meowsync.core.model.SyncPullResponse
  * ④ 本地删单 → push 仅 playlist: 墓碑 + lib:index（断言无 doc:）；
  * ⑤ conflicts 回包采纳（实线 {key,item} 嵌套形）；⑥ reset=true 清表全量；
  * ⑦ 持久墓碑拒收滞后复活 + 复活写。
+ * 排程回归：启动不重复拉 / pull 退避链自摘续排 / push 在途窗续排 / 450 切块。
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SyncRepositoryTest {
 
     private val json = JsonUtil.json
     private lateinit var store: FakeSyncStore
-    private lateinit var wire: FakeSyncWireApi
+    private lateinit var api: FakeSyncApi
+    private lateinit var connectivity: FakeConnectivityObserver
     private lateinit var repo: SyncRepository
     private lateinit var scope: TestScope
     private var now = 1_700_000_000_000L
@@ -37,16 +43,17 @@ class SyncRepositoryTest {
     @Before
     fun setUp() {
         store = FakeSyncStore()
-        wire = FakeSyncWireApi()
+        api = FakeSyncApi()
+        connectivity = FakeConnectivityObserver()
         val applier = SyncApplier()
         applier.clock = { now }
         scope = TestScope()
         repo = SyncRepository(
-            wire = wire,
+            api = api,
             store = store,
             applier = applier,
             json = json,
-            connectivity = FakeConnectivityObserver(),
+            connectivity = connectivity,
             appScope = scope,
         )
         repo.clock = { now }
@@ -69,17 +76,17 @@ class SyncRepositoryTest {
 
     @Test
     fun `① since 水位续拉：hasMore 翻页以页末 seq 续拉`() = runTest {
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", 10, seq = 1), playlistItem("b", 20, seq = 2)),
             hasMore = true,
         )
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("c", 30, seq = 3)),
         )
         repo.pullAll()
-        assertEquals(listOf(0L, 2L), wire.pullSinceLog)
+        assertEquals(listOf(0L, 2L), api.pullSinceLog)
         assertEquals(3L, store.since())
         assertEquals(setOf("a", "b", "c"), store.playlists.keys)
         assertNotNull(store.metas[SyncMetaDao.KEY_LAST_PULL_AT])
@@ -89,14 +96,21 @@ class SyncRepositoryTest {
     fun `拉取零进展页断连防空转`() = runTest {
         // 页内项 seq 不推进且 hasMore=true → 契约违背防原地重发
         repeat(3) {
-            wire.pullPages += SyncPullResponse(
+            api.pullPages += SyncPullResponse(
                 code = 200,
-                items = listOf(SyncItem(key = "doc:x", value = JsonPrimitive("v"), updatedAt = 1, seq = 0)),
+                items = listOf(
+                    SyncItem(
+                        key = "doc:x",
+                        value = kotlinx.serialization.json.JsonPrimitive("v"),
+                        updatedAt = 1,
+                        seq = 0,
+                    ),
+                ),
                 hasMore = true,
             )
         }
         repo.pullAll()
-        assertEquals(1, wire.pullSinceLog.size)   // 只拉了一页即断
+        assertEquals(1, api.pullSinceLog.size)   // 只拉了一页即断
         assertEquals(0L, store.since())
     }
 
@@ -105,7 +119,7 @@ class SyncRepositoryTest {
         store.upsertPlaylist(
             SyncedPlaylistEntity("a", "本地新", null, 1, updatedAt = 500, deleted = false, rawJson = "{}"),
         )
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", updatedAt = 100, seq = 1, name = "远端旧")),
         )
@@ -118,7 +132,7 @@ class SyncRepositoryTest {
         store.upsertPlaylist(
             SyncedPlaylistEntity("a", "x", null, 1, updatedAt = 100, deleted = false, rawJson = "{}"),
         )
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", updatedAt = 200, seq = 5, deleted = true)),
         )
@@ -140,7 +154,7 @@ class SyncRepositoryTest {
             SyncedKvEntity("lib:index", "{\"order\":[\"a\",\"b\"]}", 100, deleted = false),
         )
         store.upsertKv(
-            SyncedKvEntity("doc:meowsync-play-history", "\"[]\"", 100, deleted = false),
+            SyncedKvEntity("doc:meowsync-play-history", "[]", 100, deleted = false),
         )
 
         repo.deleteSyncedPlaylist("a")
@@ -148,7 +162,7 @@ class SyncRepositoryTest {
         // pushPending 可能被 requestPush 触发了一次；显式再推一次必须为空（已清干净）
         repo.pushPending()
 
-        val sent = wire.pushedBodies.flatMap { it.changes }
+        val sent = api.pushedBodies.flatMap { it.changes }
         assertTrue(sent.isNotEmpty())
         // 推送最小集：只允许 playlist: 墓碑 + lib:index
         for (ch in sent) {
@@ -179,24 +193,21 @@ class SyncRepositoryTest {
     @Test
     fun `⑤ push conflicts 回包采纳服务端现值（实线嵌套形）`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
-        wire.pushResponder = {
-            SyncPushWireResponse(
+        api.pushResponder = {
+            SyncPushResponse(
                 code = 200,
                 applied = emptyList(),
                 conflicts = listOf(
-                    buildJsonObject {
-                        put("key", "playlist:a")
-                        put(
-                            "item",
-                            buildJsonObject {
-                                put("key", "playlist:a")
-                                put("value", buildJsonObject { put("id", "a"); put("name", "远端新") })
-                                put("updatedAt", 300)
-                                put("deleted", false)
-                                put("seq", 9)
-                            },
-                        )
-                    },
+                    PushConflict(
+                        key = "playlist:a",
+                        item = SyncItem(
+                            key = "playlist:a",
+                            value = buildJsonObject { put("id", "a"); put("name", "远端新") },
+                            updatedAt = 300,
+                            deleted = false,
+                            seq = 9,
+                        ),
+                    ),
                 ),
                 rejected = emptyList(),
             )
@@ -211,11 +222,8 @@ class SyncRepositoryTest {
     @Test
     fun `⑤b applied 实线串数组形态解析`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
-        wire.pushResponder = {
-            SyncPushWireResponse(
-                code = 200,
-                applied = listOf(JsonPrimitive("playlist:a")),
-            )
+        api.pushResponder = {
+            SyncPushResponse(code = 200, applied = listOf("playlist:a"))
         }
         repo.pushPending()
         assertTrue(store.tombs["a"]!!.pushed)
@@ -224,15 +232,34 @@ class SyncRepositoryTest {
     @Test
     fun `⑤c rejected 记日志不留静默重试`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
-        wire.pushResponder = {
-            SyncPushWireResponse(
+        api.pushResponder = {
+            SyncPushResponse(
                 code = 200,
-                rejected = listOf(app.meowsync.core.model.RejectedItem(key = "playlist:a", reason = "future-timestamp")),
+                rejected = listOf(RejectedItem(key = "playlist:a", reason = "future-timestamp")),
             )
         }
         repo.pushPending()
         assertTrue(logs.any { it.contains("playlist:a") })
         assertFalse(store.tombs["a"]!!.pushed)   // 未 applied → 仍是未推态（后续正常 flush 带上）
+    }
+
+    @Test
+    fun `⑤d SyncPushResponse 实线 JSON decode（applied 串数组+conflicts 嵌套+rejected）`() {
+        val resp = json.decodeFromString(
+            SyncPushResponse.serializer(),
+            """
+            {"code":200,
+             "applied":["playlist:a","lib:index"],
+             "conflicts":[{"key":"playlist:b","item":{"key":"playlist:b",
+                 "value":{"id":"b","name":"srv"},"updatedAt":5,"deleted":false,"seq":7}}],
+             "rejected":[{"key":"doc:x","reason":"bad-key"}]}
+            """.trimIndent(),
+        )
+        assertEquals(listOf("playlist:a", "lib:index"), resp.applied)
+        assertEquals("playlist:b", resp.conflicts[0].key)
+        assertEquals("playlist:b", resp.conflicts[0].item.key)
+        assertEquals(7L, resp.conflicts[0].item.seq)
+        assertEquals("doc:x", resp.rejected[0].key)
     }
 
     @Test
@@ -242,7 +269,7 @@ class SyncRepositoryTest {
         )
         store.upsertKv(SyncedKvEntity("doc:old", "\"x\"", 1, deleted = false))
         store.putSince(999_999)   // 越顶水位（服务端 seq 重启场景）
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("fresh", 10, seq = 1)),
             reset = true,
@@ -255,9 +282,36 @@ class SyncRepositoryTest {
     }
 
     @Test
+    fun `⑥b reset 保留 playlist_tombstone 与 localDirty 行（未推变更不丢）`() = runTest {
+        // 本端已删未推的墓碑 + 标脏 lib:index——Web plTomb 跨 reset 留存同口径：
+        // 全量页里服务端仍下发「已删」歌单时，墓碑防复活 + 续推收口
+        store.putTombstone(PlaylistTombstoneEntity("gone", deletedAt = 50, pushed = false))
+        store.upsertKv(
+            SyncedKvEntity("lib:index", "{\"order\":[]}", 100, deleted = false, localDirty = true),
+        )
+        store.upsertKv(SyncedKvEntity("doc:old", "\"x\"", 1, deleted = false, localDirty = false))
+        api.pullPages += SyncPullResponse(
+            code = 200,
+            items = listOf(
+                playlistItem("gone", updatedAt = 40, seq = 1),   // 滞后于墓碑戳 → 应被拒收
+                playlistItem("fresh", updatedAt = 10, seq = 2),
+            ),
+            reset = true,
+        )
+        repo.pullAll()
+        assertNull(store.playlists["gone"])          // 墓碑防复活
+        assertFalse(store.tombs["gone"]!!.pushed)    // 留存且续标回推
+        assertTrue(store.kvs["lib:index"]!!.localDirty)  // 待推行未丢
+        assertNull(store.kvs["doc:old"])             // 干净行被清
+        assertEquals(setOf("fresh"), store.playlists.keys)
+        assertEquals(2L, store.since())
+        // 留存墓碑 + 脏 lib:index → pull 尾自动排 push（已在 pullAll 内触发）
+    }
+
+    @Test
     fun `⑦ 墓碑拒收滞后复活：远端旧值不进库且墓碑重标回推`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 200, pushed = true))
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", updatedAt = 100, seq = 3)),
         )
@@ -270,7 +324,7 @@ class SyncRepositoryTest {
     @Test
     fun `⑦b 远端戳盖过墓碑 → 复活合法`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 200, pushed = true))
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", updatedAt = 300, seq = 3, name = "复活")),
         )
@@ -283,25 +337,22 @@ class SyncRepositoryTest {
     fun `pull 后存在待推项自动排程 push`() = runTest {
         // 远端滞后旧值触发墓碑回推标记 → pull 结束应排 push
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 200, pushed = true))
-        wire.pullPages += SyncPullResponse(
+        api.pullPages += SyncPullResponse(
             code = 200,
             items = listOf(playlistItem("a", updatedAt = 100, seq = 3)),
         )
-        wire.pushResponder = {
-            SyncPushWireResponse(code = 200, applied = it.changes.map { c -> JsonPrimitive(c.key) })
-        }
         repo.pullAll()
         scope.testScheduler.advanceUntilIdle()
-        assertTrue(wire.pushedBodies.isNotEmpty())
+        assertTrue(api.pushedBodies.isNotEmpty())
         assertTrue(store.tombs["a"]!!.pushed)
     }
 
     @Test
     fun `非法 since 存量防呆（负数归零）`() = runTest {
         store.putMeta(SyncMetaDao.KEY_SINCE, "-5")
-        wire.pullPages += SyncPullResponse(code = 200)
+        api.pullPages += SyncPullResponse(code = 200)
         repo.pullAll()
-        assertEquals(listOf(0L), wire.pullSinceLog)
+        assertEquals(listOf(0L), api.pullSinceLog)
     }
 
     @Test
@@ -325,5 +376,117 @@ class SyncRepositoryTest {
         assertTrue(obj["playlists"].toString().contains("\"a\""))
         assertEquals("42", obj["customField"].toString())   // 未知字段透传
         assertEquals("[\"d1\"]", obj["removedDefaultPlaylists"].toString())
+    }
+
+    // ── 排程回归 ────────────────────────────────────────────────
+
+    @Test
+    fun `start() 首拉由 connectivity 初值驱动——不重复拉取`() = runTest {
+        api.pullPages += SyncPullResponse(code = 200)
+        repo.start()
+        scope.testScheduler.advanceUntilIdle()
+        assertEquals(listOf(0L), api.pullSinceLog)   // 恰好一次（旧实现显式 launch+流初值=2 次）
+    }
+
+    @Test
+    fun `start() 离线初值不拉；回网沿补拉`() = runTest {
+        connectivity.onlineFlow.value = false
+        repo.start()
+        scope.testScheduler.advanceUntilIdle()
+        assertTrue(api.pullSinceLog.isEmpty())       // 离线不空打
+        connectivity.onlineFlow.value = true
+        scope.testScheduler.advanceUntilIdle()
+        assertEquals(listOf(0L), api.pullSinceLog)
+    }
+
+    @Test
+    fun `pull 退避链自摘：连败续排直到成功（不自抑制）`() = runTest {
+        repo.pullRetryMs = 1_000
+        repeat(2) { api.pullPages += SyncPullResponse(code = 500) }
+        api.pullPages += SyncPullResponse(code = 200, items = listOf(playlistItem("a", 10, seq = 1)))
+        repo.start()
+        scope.testScheduler.runCurrent()             // 首拉 500 → 排 1s 退避（未到点不拉）
+        assertEquals(1, api.pullSinceLog.size)
+        scope.testScheduler.advanceTimeBy(1_000)     // 第 2 拉仍 500 → 退避 job 自身须能再排
+        scope.testScheduler.runCurrent()
+        assertEquals(2, api.pullSinceLog.size)
+        scope.testScheduler.advanceTimeBy(1_000)     // 第 3 拉成功——链条未断
+        scope.testScheduler.runCurrent()
+        assertEquals(3, api.pullSinceLog.size)
+        assertEquals(1L, store.since())
+    }
+
+    @Test
+    fun `push job 在途窗内新写的 pending 收尾续排（不漏推）`() = runTest {
+        store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
+        var calls = 0
+        api.pushResponder = { req ->
+            calls++
+            if (calls == 1) {
+                // 第一趟 push 在途期间本地又删了一单——模拟 job 执行窗口写入
+                store.putTombstone(PlaylistTombstoneEntity("b", deletedAt = 200, pushed = false))
+            }
+            SyncPushResponse(code = 200, applied = req.changes.map { it.key })
+        }
+        repo.requestPush()
+        scope.testScheduler.advanceUntilIdle()
+        assertEquals(2, calls)                        // 收尾复查补推了 b
+        assertEquals("playlist:a", api.pushedBodies[0].changes[0].key)
+        assertEquals("playlist:b", api.pushedBodies[1].changes[0].key)
+        assertTrue(store.tombs["b"]!!.pushed)
+    }
+
+    @Test
+    fun `push 按批切块：墓碑洪峰不撞 MAX_CHANGES 永败`() = runTest {
+        repo.pushBatchSize = 3
+        repeat(7) { i ->
+            store.putTombstone(PlaylistTombstoneEntity("p$i", deletedAt = 100L + i, pushed = false))
+        }
+        repo.pushPending()
+        assertEquals(listOf(3, 3, 1), api.pushedBodies.map { it.changes.size })
+        assertTrue(api.pushedBodies.size == 3)
+        assertTrue(store.unpushedTombstones().isEmpty())
+        assertEquals(7, store.tombs.values.count { it.pushed })
+    }
+
+    @Test
+    fun `push 中途失败：已应用批收口、未走到的块留下趟`() = runTest {
+        repo.pushBatchSize = 2
+        repeat(5) { i ->
+            store.putTombstone(PlaylistTombstoneEntity("p$i", deletedAt = 100L + i, pushed = false))
+        }
+        var calls = 0
+        api.pushResponder = { req ->
+            calls++
+            if (calls == 2) throw RuntimeException("boom")   // 第二批挂掉
+            SyncPushResponse(code = 200, applied = req.changes.map { it.key })
+        }
+        try {
+            repo.pushPending()
+        } catch (_: RuntimeException) {
+        }
+        assertEquals(2, api.pushedBodies.size)            // 只发出 2 批
+        assertEquals(2, store.tombs.values.count { it.pushed })   // 批1 已收口
+        assertEquals(3, store.unpushedTombstones().size)  // 批2/3 未应用：留待续推
+    }
+
+    @Test
+    fun `syncSafely 内 push 失败转退避链（与 pull 对称）`() = runTest {
+        repo.pushDebounceMs = 500
+        repo.retryBaseMs = 100
+        store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
+        var calls = 0
+        api.pushResponder = { req ->
+            calls++
+            if (calls == 1) throw RuntimeException("push boom")
+            SyncPushResponse(code = 200, applied = req.changes.map { it.key })
+        }
+        api.pullPages += SyncPullResponse(code = 200)    // pull 成功
+        repo.start()
+        scope.testScheduler.runCurrent()                 // syncSafely: pull ok, push 抛 → 排退避
+        assertEquals(1, calls)
+        scope.testScheduler.advanceUntilIdle()           // 防抖+退避窗内重推成功
+        assertTrue(calls >= 2)
+        assertTrue(store.tombs["a"]!!.pushed)
     }
 }
