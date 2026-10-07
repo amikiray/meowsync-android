@@ -77,13 +77,16 @@ class DownloadNotifier @Inject constructor(
         }
     }
 
-    /** 聚合进度通知：x = 已下载完成数，y = 本批活跃+完成总数口径见 contentText */
-    fun build(rows: List<DownloadEntity>): Notification {
+    /**
+     * 聚合进度通知：x = 活跃数，y = 本批活跃+完成总数口径见 contentText。
+     *
+     * - rows 空：FGS 启动占位帧（首帧数据未达）——不报 "0/0" 假数，
+     *   挂不定进度条占位，真实数据到达后立即被 collect 侧覆盖。
+     * - [sessionStartMs]：本批起点（service 存活期≈一次活跃批）——done
+     *   只计此戳之后完成的行，全历史 COMPLETED 不进分母。
+     */
+    fun build(rows: List<DownloadEntity>, sessionStartMs: Long? = null): Notification {
         ensureChannel()
-        val active = rows.count { it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED }
-        val done = rows.count { it.state == DownloadStates.COMPLETED }
-        val total = active + done
-        val progressPct = aggregatePercent(rows, active)
         val intent = PendingIntent.getActivity(
             context,
             0,
@@ -91,15 +94,31 @@ class DownloadNotifier @Inject constructor(
                 .putExtra(EXTRA_NAVIGATE_TO, ROUTE_DOWNLOADS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            // res/strings 归 U1/U5 域——通知文案本类内联，避免跨域改动
-            .setContentTitle("正在下载 $active/$total")
-            .setContentText("已完成 $done · 共 $total 首")
-            .setProgress(100, progressPct, progressPct < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(intent)
+        if (rows.isEmpty()) {
+            return builder
+                // res/strings 归 U1/U5 域——通知文案本类内联，避免跨域改动
+                .setContentTitle("准备下载…")
+                .setProgress(0, 0, true)
+                .build()
+        }
+        val active = rows.count {
+            it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+        }
+        val done = rows.count {
+            it.state == DownloadStates.COMPLETED &&
+                (sessionStartMs == null || (it.downloadedAt ?: Long.MIN_VALUE) >= sessionStartMs)
+        }
+        val total = active + done
+        val progressPct = aggregatePercent(rows, active)
+        return builder
+            .setContentTitle("正在下载 $active/$total")
+            .setContentText("已完成 $done · 共 $total 首")
+            .setProgress(100, progressPct, progressPct < 0)
             .build()
     }
 

@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -38,10 +39,14 @@ class DownloadExecutorService : Service() {
     private var collectJob: Job? = null
     private var foreground = false
 
+    /** 本服务存活期≈一次活跃批——通知 done 计数只计此点之后完成的行 */
+    private var sessionStartMs = 0L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        sessionStartMs = System.currentTimeMillis()
         notifier.ensureChannel()
         enterForeground()
         collectJob = serviceScope.launch {
@@ -52,7 +57,7 @@ class DownloadExecutorService : Service() {
                 if (active == 0) {
                     stopSelf()
                 } else {
-                    notifier.notify(notifier.build(rows))
+                    notifier.notify(notifier.build(rows, sessionStartMs))
                 }
             }
         }
@@ -60,7 +65,14 @@ class DownloadExecutorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopSelf()
+            // 与新 worker 的 ACTION_RUN intent 竞序：查最新行快照，仍有活跃
+            // （含排队中）则忽略本次 STOP——活跃下载中被旧 STOP 误杀前台
+            serviceScope.launch {
+                val stillActive = downloads.downloads.first().any {
+                    it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+                }
+                if (!stillActive) stopSelf()
+            }
             return START_NOT_STICKY
         }
         enterForeground()
@@ -87,7 +99,12 @@ class DownloadExecutorService : Service() {
                 notifier.build(emptyList()),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
-        }.onSuccess { foreground = true }
+        }.onSuccess {
+            foreground = true
+        }.onFailure {
+            // startForeground 失败不可裸奔（ANR/后台限制）——直接收尾
+            stopSelf()
+        }
     }
 
     companion object {
