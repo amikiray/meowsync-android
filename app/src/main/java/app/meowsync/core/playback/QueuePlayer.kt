@@ -117,9 +117,12 @@ class ExoQueuePlayer(
         }
 
     override fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long) {
+        // startIndex 双侧夹取（QueueManager 侧已先行夹取，此为播放器兜底）——
+        // 越界上界会抛 IllegalSeekPositionException；空列须传 INDEX_UNSET
+        val index = if (items.isEmpty()) C.INDEX_UNSET else startIndex.coerceIn(0, items.size - 1)
         player.setMediaItems(
             items.map { mapper.toMediaItem(it.track) },
-            startIndex.coerceAtLeast(0),
+            index,
             startPositionMs,
         )
     }

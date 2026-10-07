@@ -1296,7 +1296,7 @@ class QueueManager @Inject constructor(
 
 ### 9.4 关键算法语义（全部 JVM 可测）
 
-**shuffle 开启**（`setPlaybackOrder(SHUFFLED)`）：先取 `nextUpItems = items[currentIndex+1 .. currentIndex+nextUpCount]`；新 `items = listOf(current) + nextUpItems + items.minus(current).minus(nextUpItems.toSet()).shuffled()`，`currentIndex := 0`，`nextUpCount` 不变（**有意偏离 Finamp**：Finamp 把 NextUp 项也洗进尾段打散——NextUp 是用户明确的「紧接着播」承诺，打散违背语义，故本端将 NextUp 区整体锚在播放序头部、其余重排）。`player.setMediaItems(newItems.map{toMediaItem}, 0, positionMs)`。
+**shuffle 开启**（`setPlaybackOrder(SHUFFLED)`）：先取 `nextUpItems = items[currentIndex+1 .. currentIndex+nextUpCount]`；新 `items = listOf(current) + nextUpItems + items.minus(current).minus(nextUpItems.toSet()).shuffled()`，`currentIndex := 0`，`nextUpCount` 不变（NextUp 区段保序不打散——与 Finamp `NextUpShuffleOrder` 语义一致：NextUp 是用户明确的「紧接着播」承诺；previous+main 重排）。`player.setMediaItems(newItems.map{toMediaItem}, 0, positionMs)`。
 
 **shuffle 关闭**：`items := items.sortedBy(seq)`，`currentIndex := items.indexOfFirst { it.queueId == current.queueId }`，`player.setMediaItems(...)`。
 

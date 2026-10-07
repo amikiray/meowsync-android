@@ -39,7 +39,6 @@ class StreamUrlResolverTest {
 
     private val resolver: StreamUrlResolver
         get() = StreamUrlResolver(
-            api = api,
             music = music,
             downloads = downloads,
             settings = testSettingsRepository(

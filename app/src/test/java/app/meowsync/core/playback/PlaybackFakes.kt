@@ -39,6 +39,29 @@ class FakeQueuePlayer : QueuePlayer {
     val ops = mutableListOf<String>()
     var items: List<QueueItem> = emptyList()
 
+    /** 调用线程记录（`<op>@<线程名>`）——QueuePlayer 应用-looper 违归回归断言用 */
+    val opThreads = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /**
+     * 与 [opThreads] 等长对齐的调用线程引用——线程名不可用于归属断言：协程调试
+     * 探针（`kotlinx-coroutines-debug`，全量跑时由 runTest 链路装入）会把执行中
+     * 线程名改写成 `fake-main @coroutine#N`，归属只能比 `Thread` 引用同一性。
+     */
+    val opThreadRefs = java.util.concurrent.ConcurrentLinkedQueue<Thread>()
+    private val opLatches =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
+
+    /** 断言辅助：等指定前缀的 player 调用出现（跨线程事件通道，await 须带超时防挂死） */
+    fun expect(opPrefix: String): java.util.concurrent.CountDownLatch =
+        java.util.concurrent.CountDownLatch(1).also { opLatches[opPrefix] = it }
+
+    private fun rec(op: String) {
+        val thread = Thread.currentThread()
+        opThreads += "$op@${thread.name}"
+        opThreadRefs += thread
+        opLatches.forEach { (prefix, latch) -> if (op.startsWith(prefix)) latch.countDown() }
+    }
+
     override var listener: QueuePlayerListener? = null
     override var currentIndex: Int = -1
     override var positionMs: Long = 0
@@ -53,6 +76,7 @@ class FakeQueuePlayer : QueuePlayer {
 
     override fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long) {
         ops += "setQueue(${items.size},$startIndex,$startPositionMs)"
+        rec("setQueue")
         this.items = items
         val old = currentIndex
         currentIndex = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.size - 1)
@@ -63,6 +87,7 @@ class FakeQueuePlayer : QueuePlayer {
 
     override fun insertItems(index: Int, items: List<QueueItem>) {
         ops += "insertItems($index,${items.size})"
+        rec("insertItems")
         this.items = this.items.toMutableList().apply { addAll(index, items) }
         if (currentIndex < 0 && this.items.isNotEmpty()) {
             currentIndex = 0
@@ -72,6 +97,7 @@ class FakeQueuePlayer : QueuePlayer {
 
     override fun removeItems(fromIndex: Int, count: Int) {
         ops += "removeItems($fromIndex,$count)"
+        rec("removeItems")
         val old = currentIndex
         val removedCurrent = currentIndex in fromIndex until (fromIndex + count)
         items = items.toMutableList().apply {
@@ -88,11 +114,13 @@ class FakeQueuePlayer : QueuePlayer {
 
     override fun moveItem(fromIndex: Int, toIndex: Int) {
         ops += "moveItem($fromIndex,$toIndex)"
+        rec("moveItem")
         items = items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
     }
 
     override fun seekToIndex(index: Int, positionMs: Long) {
         ops += "seekToIndex($index,$positionMs)"
+        rec("seekToIndex")
         val old = currentIndex
         currentIndex = index
         this.positionMs = positionMs
@@ -101,39 +129,46 @@ class FakeQueuePlayer : QueuePlayer {
 
     override fun seekToPosition(positionMs: Long) {
         ops += "seekToPosition($positionMs)"
+        rec("seekToPosition")
         this.positionMs = positionMs
     }
 
     override fun seekCurrentToEnd() {
         ops += "seekToEnd"
+        rec("seekToEnd")
         positionMs = durationMs
     }
 
     override fun clear() {
         ops += "clear"
+        rec("clear")
         items = emptyList()
         currentIndex = -1
     }
 
     override fun setSpeed(speed: Float) {
         ops += "setSpeed($speed)"
+        rec("setSpeed")
         _speed = speed
     }
 
     override fun play() {
         ops += "play"
+        rec("play")
         playWhenReady = true
         isPlaying = true
     }
 
     override fun pause() {
         ops += "pause"
+        rec("pause")
         playWhenReady = false
         isPlaying = false
     }
 
     override fun stop() {
         ops += "stop"
+        rec("stop")
         playWhenReady = false
         isPlaying = false
         playbackState = QueuePlayer.STATE_IDLE

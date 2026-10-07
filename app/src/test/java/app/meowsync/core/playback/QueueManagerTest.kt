@@ -350,4 +350,114 @@ class QueueManagerTest {
         assertTrue(late.ops.contains("setQueue(3,1,0)"))
         assertTrue(late.isPlaying)                            // playWhenReady 语义回放
     }
+
+    // ── 评审回归 ──
+
+    @Test
+    fun `自动连播 - 前进 transition 消费 NextUp 窗口`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 0, source = src)
+        qm.addNext(listOf(track("x1"), track("x2")))
+        var s = qm.queueState.value
+        assertEquals(listOf("n1", "x1", "x2", "n2"), s.ids())
+        assertEquals(2, s.nextUpCount)
+
+        // 模拟 ExoPlayer 自动连播：fake 侧推进（与播放器事件同通道）
+        player.seekToIndex(1, 0)
+        s = qm.queueState.value
+        assertEquals(1, s.currentIndex)
+        assertEquals(1, s.nextUpCount)                        // x1 播完 → 窗口收缩为 [x2]
+        assertEquals(listOf("x2"), s.nextUp.map { it.track.id })
+        assertEquals(listOf("n2"), s.mainQueue.map { it.track.id })
+
+        player.seekToIndex(2, 0)
+        s = qm.queueState.value
+        assertEquals(2, s.currentIndex)
+        assertEquals(0, s.nextUpCount)                        // 窗口耗尽——主队列未被吸入
+        assertEquals(listOf("n2"), s.mainQueue.map { it.track.id })
+
+        // 窗口已空：clearNextUp 不得误删 main 项 n2
+        qm.clearNextUp()
+        assertEquals(listOf("n1", "x1", "x2", "n2"), qm.queueState.value.ids())
+        assertEquals("n2", qm.queueState.value.items.last().track.id)
+    }
+
+    @Test
+    fun `replaceUpcoming - 空队列首项提升为 current`() = runTest {
+        qm = newManager()
+        qm.replaceUpcoming(tracks("r", 2), src)
+        val s = qm.queueState.value
+        assertEquals(listOf("r1", "r2"), s.ids())
+        assertEquals(0, s.currentIndex)                       // 不变式：items 非空则 current 非 null
+        assertEquals("r1", s.current?.track?.id)
+        assertEquals(0, s.nextUpCount)
+        assertFalse(player.isPlaying)                         // 提升不自动播
+    }
+
+    @Test
+    fun `playQueue - LINEAR startIndex 越界双侧夹取`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 99, source = src)
+        var s = qm.queueState.value
+        assertEquals(2, s.currentIndex)
+        assertEquals("n3", s.current?.track?.id)
+        assertTrue(player.ops.contains("setQueue(3,2,0)"))    // 播放器收到的同为夹取值
+        qm.playQueue(tracks("n", 3), startIndex = -5, source = src)
+        s = qm.queueState.value
+        assertEquals(0, s.currentIndex)
+        assertTrue(player.ops.contains("setQueue(3,0,0)"))
+    }
+
+    @Test
+    fun `playAt - 未挂接期落定 currentIndex 意图不丢`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, this) // 不 attach
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.playAt(2)
+        assertEquals(2, qm.queueState.value.currentIndex)
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.ops.contains("setQueue(3,2,0)"))      // attach 按落定位置续播
+        assertTrue(late.isPlaying)
+    }
+
+    @Test
+    fun `skipByOffset - 未挂接期推进 currentIndex`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, this)
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.skipToNext()
+        assertEquals(1, qm.queueState.value.currentIndex)
+        qm.skipToPrevious()
+        assertEquals(0, qm.queueState.value.currentIndex)
+    }
+
+    @Test
+    fun `playAtQueueId - queueId 实时解析跳播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
+        val target = qm.queueState.value.items[2].queueId
+        qm.playAtQueueId(target)
+        assertEquals(2, qm.queueState.value.currentIndex)
+        assertTrue(player.ops.contains("seekToIndex(2,0)"))
+        // 未知 queueId → no-op
+        qm.playAtQueueId(Long.MAX_VALUE)
+        assertEquals(2, qm.queueState.value.currentIndex)
+    }
+
+    @Test
+    fun `detachPlayer - 解挂前采样位置进快照且 playback 归零`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        player.positionMs = 42_000
+        qm.detachPlayer()
+        qm.writeSnapshot()
+        val snap = JsonUtil.json.decodeFromString<QueueSnapshot>(dao.stored!!.json)
+        assertEquals(42_000, snap.positionMs)                 // 采样到的末位置落盘
+        val p = qm.playback.value
+        assertEquals(QueuePlayer.STATE_IDLE, p.playbackState)
+        assertEquals(0, p.durationMs)
+        assertEquals(0, p.bufferedMs)
+        assertEquals(1f, p.speed, 0.001f)
+        assertFalse(p.isPlaying)
+        assertEquals(42_000, p.positionMs)                    // 位置镜像保留供恢复
+    }
 }
