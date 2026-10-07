@@ -1,0 +1,119 @@
+package app.meowsync.feature.playlist
+
+import app.meowsync.core.model.Artist
+import app.meowsync.core.model.Track
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * `synced_playlist.rawJson`（Web `userPlaylists` 元素、`playlist:<id>` 文档值）
+ * 的渲染层展开——与 Web `usePlaylistLibrary` 的合并链同口径：
+ *
+ * ```
+ * visibleTracks = tracks − removedTrackIds
+ * merged        = [...visibleTracks, ...addedTracks].map(applyTrackOverrides)
+ * out           = applyTrackOrder(merged, trackOrder)
+ * ```
+ *
+ * 本地单（local_pl_/saved_queue_）无覆盖层字段——各层缺省即恒等返回。
+ * 全纯函数（JVM 可测）。
+ */
+object PlaylistDoc {
+
+    data class Parsed(
+        val name: String,
+        val coverImgUrl: String?,
+        val description: String?,
+        val tracks: List<Track>,
+    )
+
+    fun parse(rawJson: String?, json: Json): Parsed? {
+        if (rawJson.isNullOrBlank()) return null
+        val obj = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject
+            ?: return null
+        return parse(obj, json)
+    }
+
+    fun parse(doc: JsonObject, json: Json): Parsed {
+        val removed = stringIdSet(doc["removedTrackIds"])
+        val fetched = trackArray(doc["tracks"], json)
+        val fetchedIds = fetched.mapTo(HashSet(fetched.size)) { it.id }
+        val base = fetched.filter { it.id !in removed }
+        // Web 同口径：追加曲撞远端成员 id 以远端为准丢弃（fetchedIds 判——含已墓碑项）
+        val added = trackArray(doc["addedTracks"], json)
+            .filter { it.id !in removed && it.id !in fetchedIds }
+        val overrides = doc["trackOverrides"] as? JsonObject
+        val merged = (base + added).map { applyTrackOverrides(it, overrides?.get(it.id)) }
+        val ordered = applyTrackOrder(merged, stringIdList(doc["trackOrder"]))
+        return Parsed(
+            name = (doc["name"] as? JsonPrimitive)?.contentOrNull ?: "",
+            coverImgUrl = (doc["coverImgUrl"] as? JsonPrimitive)?.contentOrNull,
+            description = (doc["description"] as? JsonPrimitive)?.contentOrNull,
+            tracks = ordered,
+        )
+    }
+
+    /**
+     * Web `applyTrackOrder` 逐语义移植：登记在 order 里的成员按登记序排前，
+     * 未登记成员保持原相对序坠尾；重复 id 以首登记位为准；
+     * order 为空/非数组 → 原样返回。
+     */
+    fun applyTrackOrder(list: List<Track>, order: List<String>?): List<Track> {
+        if (order.isNullOrEmpty()) return list
+        val pos = HashMap<String, Int>(order.size)
+        order.forEachIndexed { i, id -> pos.putIfAbsent(id, i) }
+        val listed = ArrayList<Pair<Track, Int>>(list.size)
+        val unlisted = ArrayList<Track>()
+        for (t in list) {
+            val p = pos[t.id]
+            if (p == null) unlisted += t else listed += t to p
+        }
+        listed.sortBy { it.second }
+        return listed.map { it.first } + unlisted
+    }
+
+    /**
+     * Web `applyTrackOverrides` 逐字段移植（覆盖层键全字段 != null 才生效——
+     * ''=显式清空、0=显式清零）：
+     * name→name；artist→ar=[{name||(未知)}]；album→al.name（保留 al 其余字段）；
+     * durationMs→dt；coverUrl→picUrl。
+     */
+    fun applyTrackOverrides(track: Track, override: JsonElement?): Track {
+        val o = override as? JsonObject ?: return track
+        var out = track
+        (o["name"] as? JsonPrimitive)?.contentOrNull?.let { out = out.copy(name = it) }
+        (o["artist"] as? JsonPrimitive)?.contentOrNull?.let {
+            out = out.copy(ar = listOf(Artist(name = it.ifEmpty { "未知艺术家" })))
+        }
+        (o["album"] as? JsonPrimitive)?.contentOrNull?.let { albumName ->
+            val base = (out.al as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            base["name"] = JsonPrimitive(albumName)
+            out = out.copy(al = JsonObject(base))
+        }
+        (o["durationMs"] as? JsonPrimitive)?.longOrNull?.let { out = out.copy(dt = it) }
+        (o["coverUrl"] as? JsonPrimitive)?.contentOrNull?.let { out = out.copy(picUrl = it) }
+        return out
+    }
+
+    private fun trackArray(el: JsonElement?, json: Json): List<Track> =
+        (el as? JsonArray).orEmpty().mapNotNull {
+            runCatching { json.decodeFromJsonElement<Track>(it) }.getOrNull()
+        }
+
+    /** id 集合：数字/字符串元素一律归一为串（`String(id)` 口径） */
+    private fun stringIdSet(el: JsonElement?): Set<String> =
+        (el as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .toSet()
+
+    private fun stringIdList(el: JsonElement?): List<String>? =
+        (el as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotEmpty() }
+}
