@@ -1,0 +1,285 @@
+package app.meowsync.core.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * §7.1 DAO 面：常规 REPLACE upsert + Flow 查询。
+ * 合并/LWW 决策全部在 SyncApplier（纯逻辑，JVM 可测），DAO 只留 CRUD；
+ * SyncStore 是合并引擎对持久层的最小依赖口，单测用 fake 实现。
+ */
+
+@Dao
+interface SyncedPlaylistDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncedPlaylistEntity)
+
+    @Query("SELECT * FROM synced_playlist WHERE playlistId = :id")
+    suspend fun byId(id: String): SyncedPlaylistEntity?
+
+    @Query("SELECT * FROM synced_playlist WHERE playlistId = :id")
+    fun observeById(id: String): Flow<SyncedPlaylistEntity?>
+
+    /** 存活集（未墓碑化）——lib:index 重建与 library tab 用 */
+    @Query("SELECT * FROM synced_playlist WHERE deleted = 0 ORDER BY updatedAt DESC")
+    fun observeAlive(): Flow<List<SyncedPlaylistEntity>>
+
+    @Query("SELECT * FROM synced_playlist WHERE deleted = 0 ORDER BY updatedAt DESC")
+    suspend fun alive(): List<SyncedPlaylistEntity>
+
+    @Query("SELECT * FROM synced_playlist ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<SyncedPlaylistEntity>>
+
+    @Query("DELETE FROM synced_playlist WHERE playlistId = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM synced_playlist")
+    suspend fun clear()
+}
+
+@Dao
+interface SyncedKvDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncedKvEntity)
+
+    @Query("SELECT * FROM synced_kv WHERE `key` = :key")
+    suspend fun get(key: String): SyncedKvEntity?
+
+    @Query("SELECT * FROM synced_kv WHERE `key` = :key")
+    fun observe(key: String): Flow<SyncedKvEntity?>
+
+    /** doc:* 命名空间流（history 屏 §13.6）；prefix 形如 "doc:%" */
+    @Query("SELECT * FROM synced_kv WHERE `key` LIKE :prefix ORDER BY `key`")
+    fun observeByPrefix(prefix: String): Flow<List<SyncedKvEntity>>
+
+    @Query("UPDATE synced_kv SET localDirty = :dirty WHERE `key` = :key")
+    suspend fun setLocalDirty(key: String, dirty: Boolean)
+
+    @Query("DELETE FROM synced_kv")
+    suspend fun clear()
+}
+
+@Dao
+interface PlaylistTombstoneDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PlaylistTombstoneEntity)
+
+    @Query("SELECT * FROM playlist_tombstone WHERE playlistId = :id")
+    suspend fun byId(id: String): PlaylistTombstoneEntity?
+
+    @Query("SELECT * FROM playlist_tombstone WHERE pushed = 0")
+    suspend fun unpushed(): List<PlaylistTombstoneEntity>
+
+    @Query("UPDATE playlist_tombstone SET pushed = 1 WHERE playlistId = :id")
+    suspend fun markPushed(id: String)
+
+    @Query("DELETE FROM playlist_tombstone WHERE playlistId = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("SELECT COUNT(*) FROM playlist_tombstone")
+    suspend fun count(): Int
+
+    @Query(
+        "DELETE FROM playlist_tombstone WHERE playlistId IN (" +
+            "SELECT playlistId FROM playlist_tombstone ORDER BY deletedAt ASC, playlistId ASC LIMIT :excess)",
+    )
+    suspend fun deleteOldest(excess: Int)
+
+    @Query("DELETE FROM playlist_tombstone")
+    suspend fun clear()
+
+    /** §12.4 表有界 cap：超出挤最旧戳（与 Web PL_TOMB_CAP 同口径） */
+    @Transaction
+    suspend fun trimTo(cap: Int) {
+        val excess = count() - cap
+        if (excess > 0) deleteOldest(excess)
+    }
+}
+
+@Dao
+interface QueueSnapshotDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: QueueSnapshotEntity)
+
+    @Query("SELECT * FROM queue_snapshot WHERE id = 1")
+    suspend fun get(): QueueSnapshotEntity?
+
+    /** §7.1 写路径事务收口：单快照恒 id=1 */
+    @Transaction
+    suspend fun save(json: String, updatedAt: Long) {
+        upsert(QueueSnapshotEntity(id = 1, json = json, updatedAt = updatedAt))
+    }
+
+    @Query("DELETE FROM queue_snapshot")
+    suspend fun clear()
+}
+
+@Dao
+interface DownloadDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DownloadEntity)
+
+    @Query("SELECT * FROM downloads WHERE trackId = :trackId")
+    suspend fun byTrackId(trackId: String): DownloadEntity?
+
+    @Query("SELECT * FROM downloads WHERE trackId = :trackId AND state = 'COMPLETED'")
+    suspend fun completed(trackId: String): DownloadEntity?
+
+    @Query("SELECT * FROM downloads WHERE state IN (:states) ORDER BY updatedAt DESC")
+    suspend fun byState(states: List<String>): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
+    suspend fun all(): List<DownloadEntity>
+
+    @Query(
+        "UPDATE downloads SET state = :state, progress = :progress, bytes = :bytes, " +
+            "error = :error, updatedAt = :updatedAt WHERE trackId = :trackId",
+    )
+    suspend fun updateProgress(
+        trackId: String,
+        state: String,
+        progress: Float,
+        bytes: Long,
+        error: String?,
+        updatedAt: Long,
+    )
+
+    /** 冷启动恢复：RUNNING 残留一律回 QUEUED（§11.4 recoverStaleStates） */
+    @Query("UPDATE downloads SET state = 'QUEUED', updatedAt = :updatedAt WHERE state = 'RUNNING'")
+    suspend fun recoverStaleRunning(updatedAt: Long)
+
+    @Query("DELETE FROM downloads WHERE trackId = :trackId")
+    suspend fun deleteById(trackId: String)
+
+    @Query("DELETE FROM downloads")
+    suspend fun clear()
+}
+
+@Dao
+interface SyncMetaDao {
+    @Query("SELECT value FROM sync_meta WHERE `key` = :key")
+    suspend fun get(key: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(entity: SyncMetaEntity)
+
+    @Query("DELETE FROM sync_meta WHERE `key` = :key")
+    suspend fun delete(key: String)
+
+    /** §12.2 since 水位线事务收口；非法存量（负数/非数字）按 0 兜底 */
+    @Transaction
+    suspend fun getSince(): Long = get(KEY_SINCE)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+
+    @Transaction
+    suspend fun setSince(value: Long) {
+        put(SyncMetaEntity(KEY_SINCE, value.coerceAtLeast(0L).toString()))
+    }
+
+    companion object {
+        const val KEY_SINCE = "since"
+        const val KEY_LAST_PULL_AT = "lastPullAt"
+        const val KEY_LAST_PUSH_AT = "lastPushAt"
+    }
+}
+
+/**
+ * SyncApplier/SyncRepository 对持久层的最小依赖面。
+ * RoomSyncStore 委托 DAO + db.withTransaction；单测用内存 fake。
+ */
+interface SyncStore {
+    suspend fun <T> inTransaction(block: suspend () -> T): T
+
+    suspend fun playlist(playlistId: String): SyncedPlaylistEntity?
+    suspend fun upsertPlaylist(entity: SyncedPlaylistEntity)
+    suspend fun deletePlaylistRow(playlistId: String)
+    suspend fun alivePlaylists(): List<SyncedPlaylistEntity>
+
+    suspend fun kv(key: String): SyncedKvEntity?
+    suspend fun upsertKv(entity: SyncedKvEntity)
+    suspend fun setKvDirty(key: String, dirty: Boolean)
+
+    suspend fun tombstone(playlistId: String): PlaylistTombstoneEntity?
+    suspend fun putTombstone(entity: PlaylistTombstoneEntity)
+    suspend fun dropTombstone(playlistId: String)
+    suspend fun unpushedTombstones(): List<PlaylistTombstoneEntity>
+    suspend fun markTombstonePushed(playlistId: String)
+    suspend fun trimTombstones(cap: Int)
+
+    suspend fun meta(key: String): String?
+    suspend fun putMeta(key: String, value: String)
+    suspend fun since(): Long
+    suspend fun putSince(value: Long)
+
+    /** §12.2 reset=true 自愈：清空三张同步表 + 水位线归零 */
+    suspend fun clearSyncTables()
+}
+
+/** Room 持久层实现——DB 事务边界即合并原子性边界。 */
+class RoomSyncStore(private val db: AppDatabase) : SyncStore {
+    override suspend fun <T> inTransaction(block: suspend () -> T): T =
+        db.withTransaction(block)
+
+    override suspend fun playlist(playlistId: String): SyncedPlaylistEntity? =
+        db.syncedPlaylistDao().byId(playlistId)
+
+    override suspend fun upsertPlaylist(entity: SyncedPlaylistEntity) =
+        db.syncedPlaylistDao().upsert(entity)
+
+    override suspend fun deletePlaylistRow(playlistId: String) =
+        db.syncedPlaylistDao().deleteById(playlistId)
+
+    override suspend fun alivePlaylists(): List<SyncedPlaylistEntity> =
+        db.syncedPlaylistDao().alive()
+
+    override suspend fun kv(key: String): SyncedKvEntity? =
+        db.syncedKvDao().get(key)
+
+    override suspend fun upsertKv(entity: SyncedKvEntity) =
+        db.syncedKvDao().upsert(entity)
+
+    override suspend fun setKvDirty(key: String, dirty: Boolean) =
+        db.syncedKvDao().setLocalDirty(key, dirty)
+
+    override suspend fun tombstone(playlistId: String): PlaylistTombstoneEntity? =
+        db.playlistTombstoneDao().byId(playlistId)
+
+    override suspend fun putTombstone(entity: PlaylistTombstoneEntity) =
+        db.playlistTombstoneDao().upsert(entity)
+
+    override suspend fun dropTombstone(playlistId: String) =
+        db.playlistTombstoneDao().deleteById(playlistId)
+
+    override suspend fun unpushedTombstones(): List<PlaylistTombstoneEntity> =
+        db.playlistTombstoneDao().unpushed()
+
+    override suspend fun markTombstonePushed(playlistId: String) =
+        db.playlistTombstoneDao().markPushed(playlistId)
+
+    override suspend fun trimTombstones(cap: Int) =
+        db.playlistTombstoneDao().trimTo(cap)
+
+    override suspend fun meta(key: String): String? =
+        db.syncMetaDao().get(key)
+
+    override suspend fun putMeta(key: String, value: String) =
+        db.syncMetaDao().put(SyncMetaEntity(key, value))
+
+    override suspend fun since(): Long = db.syncMetaDao().getSince()
+
+    override suspend fun putSince(value: Long) = db.syncMetaDao().setSince(value)
+
+    override suspend fun clearSyncTables() {
+        db.syncedPlaylistDao().clear()
+        db.syncedKvDao().clear()
+        db.playlistTombstoneDao().clear()
+        db.syncMetaDao().delete(SyncMetaDao.KEY_SINCE)
+    }
+}
