@@ -1,0 +1,145 @@
+package app.meowsync.core.download
+
+import android.os.StatFs
+import java.io.File
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/**
+ * §11.3 下载工件布局与命名（纯文件逻辑，JVM 可测）：
+ *
+ * ```text
+ * <filesDir>/downloads/<trackId>.<ext>          # 音频
+ * <filesDir>/downloads/<trackId>.<ext>.cover    # 封面副件
+ * <filesDir>/downloads/<trackId>.<ext>.lrc      # 歌词副件（LRC 或纯文本）
+ * <filesDir>/downloads/.tmp/<trackId>.part      # 音频下载中
+ * ```
+ *
+ * `trackId` 形态多样（`file_…`/`bv_…` 等，可能含非文件名字符）——
+ * 文件名一律经 [safeName] 归一。DB `filePath` 存相对 `filesDir` 的路径。
+ *
+ * 构造收 `filesDir` 而非 `Context`：DI 侧 `DownloadLayout(context.filesDir)`，
+ * 单测传临时目录；`StatFs` 经 [availableBytes] lambda 注入，测试可替换。
+ */
+class DownloadLayout(
+    private val filesDir: File,
+    private val availableBytes: () -> Long = { StatFs(filesDir.absolutePath).availableBytes },
+) {
+    /** `<filesDir>/downloads` */
+    val rootDir: File = File(filesDir, DIR_NAME)
+
+    /** `<filesDir>/downloads/.tmp` */
+    val tmpDir: File = File(rootDir, TMP_DIR_NAME)
+
+    /**
+     * 文件名安全化：路径分隔/控制/空白等非常规字符→`_`；
+     * `.`/`..` 独占名（相对路径解析陷阱）加前缀防穿越。
+     */
+    fun safeName(trackId: String): String =
+        trackId.replace(UNSAFE_NAME_CHARS, "_").let {
+            if (it == "." || it == "..") "_$it" else it
+        }
+
+    fun audioFile(trackId: String, ext: String): File =
+        File(rootDir, "${safeName(trackId)}.$ext")
+
+    fun coverFile(trackId: String, ext: String): File =
+        File(rootDir, "${safeName(trackId)}.$ext.cover")
+
+    fun lyricsFile(trackId: String, ext: String): File =
+        File(rootDir, "${safeName(trackId)}.$ext.lrc")
+
+    fun partFile(trackId: String): File =
+        File(tmpDir, "${safeName(trackId)}.part")
+
+    fun coverPartFile(trackId: String): File =
+        File(tmpDir, "${safeName(trackId)}.cover.part")
+
+    fun lyricsPartFile(trackId: String): File =
+        File(tmpDir, "${safeName(trackId)}.lrc.part")
+
+    /** DB 相对路径 → 绝对 File（`filePath`/`coverPath`/`lyricsPath` 列的解析口） */
+    fun resolve(relPath: String): File = File(filesDir, relPath)
+
+    /** 绝对 File → DB 相对路径（仅接受 filesDir 下文件） */
+    fun relative(file: File): String = file.relativeTo(filesDir).path
+
+    fun ensureDirs() {
+        tmpDir.mkdirs()
+    }
+
+    /**
+     * §11.4 孤儿 .part 清理：`.tmp` 下 `lastModified` 超龄的残件删除（默认 >24h）。
+     * 返回删除数。
+     */
+    fun reapOrphanParts(nowMs: Long, maxAgeMs: Long = ORPHAN_MAX_AGE_MS): Int =
+        tmpDir.listFiles()
+            ?.filter { it.name.endsWith(PART_SUFFIX) && nowMs - it.lastModified() > maxAgeMs }
+            ?.count { it.delete() }
+            ?: 0
+
+    /** §11.4 存储门：可用空间 < 预期大小 + 64MB 余量 → 不足；预期未知(null) 放行 */
+    fun hasSpaceFor(expectedBytes: Long?): Boolean =
+        hasEnoughSpace(runCatching { availableBytes() }.getOrDefault(Long.MAX_VALUE), expectedBytes)
+
+    /**
+     * §11.3 音频扩展名推导（响应 Content-Disposition → Content-Type → URL 尾缀 → mp3）。
+     * `Content-Disposition` 先取：服务端显式 filename 比泛化 MIME（如
+     * `application/octet-stream`）信息量更大；`kind=audio` 工件端点靠它带真实扩展名。
+     */
+    fun audioExt(contentType: String?, contentDisposition: String?, url: String?): String =
+        extFromDisposition(contentDisposition)
+            ?: extFromMime(contentType)
+            ?: extFromUrl(url)
+            ?: DEFAULT_EXT
+
+    private fun extFromDisposition(header: String?): String? {
+        header ?: return null
+        val m = FILENAME_RE.find(header) ?: return null
+        // filename*=UTF-8''<pct-encoded> / filename="x.mp3" / filename=x.mp3 三形
+        val raw = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim().trim('"')
+        val name = raw.substringAfterLast('/').substringAfterLast('\\')
+        return name.substringAfterLast('.', "")
+            .lowercase()
+            .takeIf { it.matches(EXT_RE) }
+    }
+
+    private fun extFromMime(contentType: String?): String? =
+        contentType?.substringBefore(';')?.trim()?.lowercase()?.let(MIME_EXT::get)
+
+    private fun extFromUrl(url: String?): String? {
+        val last = url?.toHttpUrlOrNull()?.pathSegments?.lastOrNull() ?: return null
+        if ('.' !in last) return null
+        return last.substringAfterLast('.').lowercase().takeIf { it.matches(EXT_RE) }
+    }
+
+    companion object {
+        const val DIR_NAME = "downloads"
+        const val TMP_DIR_NAME = ".tmp"
+        const val PART_SUFFIX = ".part"
+        const val DEFAULT_EXT = "mp3"
+        const val MIN_FREE_MARGIN = 64L * 1024 * 1024         // §11.4 存储余量
+        const val ORPHAN_MAX_AGE_MS = 24L * 60 * 60 * 1000    // §11.4 残件超龄阈值
+
+        private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._-]")
+        private val EXT_RE = Regex("[a-z0-9]{1,5}")
+        private val FILENAME_RE =
+            Regex("""filename\*=(?:UTF-8''|utf-8'')?([^;]+)|filename=("[^"]*"|[^;]+)""")
+
+        /** expectedBytes 未知(null) → true；available 为负/零恒不足 */
+        fun hasEnoughSpace(available: Long, expectedBytes: Long?): Boolean =
+            expectedBytes == null || available >= expectedBytes + MIN_FREE_MARGIN
+
+        private val MIME_EXT = mapOf(
+            "audio/mpeg" to "mp3", "audio/mp3" to "mp3", "audio/mpeg3" to "mp3",
+            "audio/flac" to "flac", "audio/x-flac" to "flac", "application/flac" to "flac",
+            "audio/mp4" to "m4a", "audio/x-m4a" to "m4a", "audio/m4a" to "m4a",
+            "audio/aac" to "aac", "audio/x-aac" to "aac", "audio/mp4a-latm" to "m4a",
+            "audio/ogg" to "ogg", "audio/vorbis" to "ogg", "application/ogg" to "ogg",
+            "audio/wav" to "wav", "audio/x-wav" to "wav", "audio/wave" to "wav",
+            "audio/vnd.wave" to "wav",
+            "audio/webm" to "webm", "video/webm" to "webm",
+            "audio/opus" to "opus",
+            "audio/x-ms-wma" to "wma",
+        )
+    }
+}

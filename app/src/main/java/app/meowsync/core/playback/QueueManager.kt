@@ -1,0 +1,578 @@
+package app.meowsync.core.playback
+
+import app.meowsync.core.data.QueueSnapshotDao
+import app.meowsync.core.model.Track
+import app.meowsync.di.ApplicationScope
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** §9.2 队列容量上限——超限抛 `QueueFullException`（UI toast「队列已满 5000」） */
+class QueueFullException(message: String = "队列已满 ${QueueManager.MAX_QUEUE_SIZE}") : Exception(message)
+
+/**
+ * §9 队列系统（Finamp 语义移植）：`QueueManager` 是播放队列唯一事实源。
+ *
+ * - `items` 为**有效播放序**，与 ExoPlayer media item 列表一一对应（单一索引空间，
+ *   `shuffleModeEnabled` 恒 false，乱序=整列重建，§9.2）。
+ * - 可判逻辑全部委托 `QueueOps` 纯函数（§15 口径）；本类只做状态搬运、`QueuePlayer`
+ *   调用与快照防抖持久化。
+ * - 线程约定：`QueuePlayer` 调用须在播放器应用线程（主线程）——公开 API 不切换
+ *   dispatcher，调用方（service/UI/controller 链路）保证主线程进入；
+ *   快照防抖写跑在注入的 `@ApplicationScope`（只碰 state/dao，不碰 player）。
+ */
+@Singleton
+class QueueManager @Inject constructor(
+    private val snapshotDao: QueueSnapshotDao,
+    private val json: Json,
+    private val registry: TrackRegistry,
+    @ApplicationScope private val scope: CoroutineScope,
+) {
+    companion object {
+        const val MAX_QUEUE_SIZE = 5000
+        const val MAX_CONSECUTIVE_FAILURES = 3
+        const val SNAPSHOT_DEBOUNCE_MS = 500L
+    }
+
+    private val mutex = Mutex()
+
+    private var player: QueuePlayer? = null
+    private var nextQueueId = 1L
+    private var nextSeq = 1L
+    private var persistJob: Job? = null
+    private var consecutiveFailures = 0
+    private var shouldBePlaying = false
+    private var lastPositionMs = 0L
+
+    private val _queueState = MutableStateFlow(QueueState.EMPTY)
+    val queueState: StateFlow<QueueState> = _queueState.asStateFlow()
+
+    private val _playback = MutableStateFlow(PlaybackUiState.IDLE)
+    val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
+
+    // ── 播放器挂接（由 MeowSyncPlaybackService 生命周期驱动）──
+
+    private val playerListener = object : QueuePlayerListener {
+        override fun onItemTransition(newIndex: Int) {
+            val s = _queueState.value
+            val idx = if (s.items.isEmpty()) -1 else newIndex.coerceIn(0, s.items.size - 1)
+            if (idx != s.currentIndex) {
+                _queueState.value = s.copy(currentIndex = idx, revision = s.revision + 1)
+            }
+            refreshPlayback()
+            schedulePersist()
+        }
+
+        override fun onStateChanged() {
+            val p = player ?: return
+            // §8.8 连续失败计数：成功进入 READY（媒体实际加载完成）才归零
+            if (p.playbackState == QueuePlayer.STATE_READY) consecutiveFailures = 0
+            refreshPlayback()
+            schedulePersist()
+        }
+    }
+
+    /**
+     * 注入播放器实体（service onCreate）。若队列在 detach/未挂接期间已被建立
+     *（UI 先行 `playQueue`），挂接时把现有状态推给播放器并按原意续播/保持暂停。
+     */
+    fun attachPlayer(player: QueuePlayer) {
+        this.player = player
+        player.listener = playerListener
+        player.repeatMode = repeatModeFor(_queueState.value.loopMode)
+        val s = _queueState.value
+        if (s.items.isNotEmpty() && s.currentIndex >= 0) {
+            player.setQueue(s.items, s.currentIndex, lastPositionMs)
+            if (shouldBePlaying) player.play() else player.pause()
+        }
+        refreshPlayback()
+    }
+
+    /** service onDestroy：先立即落盘一次快照（防抖旁路），再解挂 */
+    fun detachPlayer() {
+        player?.listener = null
+        player = null
+        persistJob?.cancel()
+        scope.launch { runCatching { writeSnapshot() } }
+    }
+
+    // ── 队列建立/替换 ──
+
+    suspend fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        source: QueueSource,
+        order: PlaybackOrder = PlaybackOrder.LINEAR,
+        startPositionMs: Long = 0,
+        playWhenReady: Boolean = true,
+    ) = mutex.withLock {
+        if (tracks.size > MAX_QUEUE_SIZE) throw QueueFullException()
+        val newItems = tracks.map { QueueItem(nextQueueId++, nextSeq++, it, source) }
+        val (ordered, idx) = when {
+            newItems.isEmpty() -> newItems to -1
+            order == PlaybackOrder.SHUFFLED ->
+                QueueOps.shuffledOrder(newItems, startIndex, nextUpCount = 0, Random) to 0
+            else -> newItems to startIndex
+        }
+        _queueState.value = _queueState.value.copy(
+            items = ordered,
+            currentIndex = idx,
+            nextUpCount = 0,
+            order = order,
+            source = source,
+            revision = _queueState.value.revision + 1,
+        )
+        replaceRegistryTracks(ordered)
+        consecutiveFailures = 0                        // 新队列清零连失败计数（§8.8）
+        lastPositionMs = startPositionMs
+        shouldBePlaying = playWhenReady && idx >= 0
+        player?.let { p ->
+            p.setQueue(ordered, idx, startPositionMs)
+            if (shouldBePlaying) p.play() else p.pause()
+        }
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    /** §9.3 保留 previous+current，清掉 nextUp+main，追加新曲目（乱序亦尾随播放序尾） */
+    suspend fun replaceUpcoming(tracks: List<Track>, source: QueueSource) = mutex.withLock {
+        ensureCapacity(tracks.size, replacingUpcoming = true)
+        val s = _queueState.value
+        val added = tracks.map { QueueItem(nextQueueId++, nextSeq++, it, source) }
+        val keep = s.items.take(s.currentIndex + 1)
+        player?.let { p ->
+            val dropCount = s.items.size - keep.size
+            if (dropCount > 0) p.removeItems(keep.size, dropCount)
+            if (added.isNotEmpty()) p.insertItems(keep.size, added)
+        }
+        _queueState.value = s.copy(
+            items = keep + added,
+            nextUpCount = 0,
+            source = source,
+            revision = s.revision + 1,
+        )
+        registry.putAll(tracks)
+        schedulePersist()
+    }
+
+    suspend fun clearAll() = mutex.withLock {
+        clearAllLocked()
+    }
+
+    // ── 追加/插入 ──
+
+    suspend fun addNext(track: Track) = addNext(listOf(track))
+
+    /** 插到 `currentIndex+1`（成为 NextUp 头部；乱序下同为播放序紧跟位） */
+    suspend fun addNext(tracks: List<Track>) = mutex.withLock {
+        if (tracks.isEmpty()) return@withLock
+        ensureCapacity(tracks.size)
+        insertAtLocked(tracks, insertAt = nextInsertIndex(), countsAsNextUp = true)
+    }
+
+    /** 插到 `currentIndex+1+nextUpCount`（NextUp 尾部） */
+    suspend fun appendToNextUp(tracks: List<Track>) = mutex.withLock {
+        if (tracks.isEmpty()) return@withLock
+        ensureCapacity(tracks.size)
+        val s = _queueState.value
+        insertAtLocked(tracks, insertAt = s.currentIndex + 1 + s.nextUpCount, countsAsNextUp = true)
+    }
+
+    /** 追加到末尾（Main queue 尾） */
+    suspend fun addToQueue(tracks: List<Track>) = mutex.withLock {
+        if (tracks.isEmpty()) return@withLock
+        ensureCapacity(tracks.size)
+        insertAtLocked(tracks, insertAt = _queueState.value.items.size, countsAsNextUp = false)
+    }
+
+    // ── 导航 ──
+
+    suspend fun playAt(index: Int, positionMs: Long = 0) = mutex.withLock {
+        require(index in _queueState.value.items.indices) { "playAt out of bounds: $index" }
+        player?.seekToIndex(index, positionMs)
+        shouldBePlaying = true
+        player?.play()
+        refreshPlayback()
+    }
+
+    /** §9.3 不走 player.seekToNext（loop ONE 下原生 next 语义漂移） */
+    suspend fun skipToNext() = skipByOffset(1)
+
+    suspend fun skipToPrevious() = skipByOffset(-1)
+
+    /** §9.4 边界语义见 `QueueOps.skipTarget` */
+    suspend fun skipByOffset(offset: Int) = mutex.withLock {
+        skipByOffsetLocked(offset)
+    }
+
+    suspend fun seekTo(positionMs: Long) = mutex.withLock {
+        lastPositionMs = positionMs
+        player?.seekToPosition(positionMs)
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    suspend fun setSpeed(speed: Float) = mutex.withLock {
+        player?.setSpeed(speed)
+        refreshPlayback()
+    }
+
+    // ── 结构编辑 ──
+
+    /** §9.4 合法域 `from,to ∈ [currentIndex+1, size)`——previous/current 禁拖 */
+    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) = mutex.withLock {
+        val s = _queueState.value
+        require(QueueOps.moveInBounds(fromIndex, toIndex, s.currentIndex, s.items.size)) {
+            "moveQueueItem out of bounds: $fromIndex -> $toIndex (current=${s.currentIndex}, size=${s.items.size})"
+        }
+        val items = s.items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+        val nextUp = QueueOps.nextUpCountAfterMove(s.currentIndex, s.nextUpCount, fromIndex, toIndex)
+        player?.moveItem(fromIndex, toIndex)
+        _queueState.value = s.copy(items = items, nextUpCount = nextUp, revision = s.revision + 1)
+        schedulePersist()
+    }
+
+    /** 允许移除非当前项；index==currentIndex 时 ExoPlayer 自动接下一项（§9.4） */
+    suspend fun removeQueueItem(index: Int) = mutex.withLock {
+        val s = _queueState.value
+        require(index in s.items.indices) { "removeQueueItem out of bounds: $index" }
+        val items = s.items.toMutableList().apply { removeAt(index) }
+        player?.removeItems(index, 1)
+        if (items.isEmpty()) {
+            clearAllLocked()
+            return@withLock
+        }
+        val (cur, nextUp) = QueueOps.afterRemove(index, s.currentIndex, s.nextUpCount, items.size)
+        _queueState.value = s.copy(
+            items = items,
+            currentIndex = cur,
+            nextUpCount = nextUp,
+            revision = s.revision + 1,
+        )
+        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+        schedulePersist()
+    }
+
+    suspend fun clearNextUp() = mutex.withLock {
+        val s = _queueState.value
+        if (s.nextUpCount <= 0) return@withLock
+        val from = s.currentIndex + 1
+        val items = s.items.toMutableList().apply { subList(from, from + s.nextUpCount).clear() }
+        player?.removeItems(from, s.nextUpCount)
+        _queueState.value = s.copy(items = items, nextUpCount = 0, revision = s.revision + 1)
+        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+        schedulePersist()
+    }
+
+    /** nextUp + main 全清（保留 previous+current） */
+    suspend fun clearUpcoming() = mutex.withLock {
+        val s = _queueState.value
+        val from = s.currentIndex + 1
+        if (from >= s.items.size) return@withLock
+        val items = s.items.take(from)
+        player?.removeItems(from, s.items.size - from)
+        _queueState.value = s.copy(items = items, nextUpCount = 0, revision = s.revision + 1)
+        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+        schedulePersist()
+    }
+
+    // ── 模式 ──
+
+    /** §9.4 乱序/还原均为整列重建（物理序=播放序），当前曲续点 positionMs */
+    suspend fun setPlaybackOrder(order: PlaybackOrder) = mutex.withLock {
+        val s = _queueState.value
+        if (order == s.order) return@withLock
+        if (s.items.isEmpty() || s.current == null) {
+            _queueState.value = s.copy(order = order, revision = s.revision + 1)
+            schedulePersist()
+            return@withLock
+        }
+        val positionMs = player?.positionMs ?: lastPositionMs
+        when (order) {
+            PlaybackOrder.SHUFFLED -> {
+                val newItems = QueueOps.shuffledOrder(s.items, s.currentIndex, s.nextUpCount, Random)
+                _queueState.value = s.copy(
+                    items = newItems,
+                    currentIndex = 0,
+                    order = order,
+                    revision = s.revision + 1,
+                )
+                player?.setQueue(newItems, 0, positionMs)
+            }
+            PlaybackOrder.LINEAR -> {
+                val current = s.current ?: return@withLock
+                val newItems = QueueOps.linearOrder(s.items)
+                val newIndex = newItems.indexOfFirst { it.queueId == current.queueId }
+                    .takeIf { it >= 0 } ?: s.currentIndex
+                _queueState.value = s.copy(
+                    items = newItems,
+                    currentIndex = newIndex,
+                    order = order,
+                    revision = s.revision + 1,
+                )
+                player?.setQueue(newItems, newIndex, positionMs)
+            }
+        }
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    suspend fun togglePlaybackOrder() = setPlaybackOrder(
+        if (_queueState.value.order == PlaybackOrder.LINEAR) PlaybackOrder.SHUFFLED else PlaybackOrder.LINEAR,
+    )
+
+    suspend fun setLoopMode(mode: LoopMode) = mutex.withLock {
+        val s = _queueState.value
+        if (s.loopMode == mode) return@withLock
+        _queueState.value = s.copy(loopMode = mode, revision = s.revision + 1)
+        player?.repeatMode = repeatModeFor(mode)
+        schedulePersist()
+    }
+
+    /** §9.3 Finamp 次序：NONE→ALL→ONE→NONE */
+    suspend fun toggleLoopMode() = setLoopMode(
+        when (_queueState.value.loopMode) {
+            LoopMode.NONE -> LoopMode.ALL
+            LoopMode.ALL -> LoopMode.ONE
+            LoopMode.ONE -> LoopMode.NONE
+        },
+    )
+
+    // ── 播放态（非挂起——透传播放器 + 标志位，主线程调用）──
+
+    fun play() {
+        shouldBePlaying = true
+        player?.play()
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    fun pause() {
+        shouldBePlaying = false
+        player?.pause()
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    fun togglePlayPause() {
+        if (player?.isPlaying == true) pause() else play()
+    }
+
+    // ── 播放错误面（PlaybackErrorHandler 调用，§8.8）──
+
+    /**
+     * 标记当前项失败并按策略跳下一首。
+     * @return true=已跳下一首；false=连续失败达上限，已停播（调用方负责提示）
+     */
+    suspend fun noteFailureAndSkip(reason: String): Boolean = mutex.withLock {
+        val s = _queueState.value
+        val cur = s.current ?: return@withLock false
+        consecutiveFailures++
+        val items = s.items.toMutableList()
+        items[s.currentIndex] = cur.copy(failedReason = reason)
+        _queueState.value = s.copy(items = items, revision = s.revision + 1)
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            shouldBePlaying = false
+            player?.pause()
+            refreshPlayback()
+            schedulePersist()
+            false
+        } else {
+            skipByOffsetLocked(1)
+            true
+        }
+    }
+
+    /** 播放错误提示出口（snackbar 文案由 UI 消费后 `clearPlaybackError`） */
+    fun reportPlaybackError(message: String) {
+        _playback.value = _playback.value.copy(error = message)
+    }
+
+    fun clearPlaybackError() {
+        if (_playback.value.error != null) _playback.value = _playback.value.copy(error = null)
+    }
+
+    // ── 快照 ──
+
+    /** §9.6 防抖 500ms 汇聚为一次 `queue_snapshot` upsert */
+    suspend fun persistSnapshot() {
+        schedulePersist()
+    }
+
+    /**
+     * 冷启恢复（attachPlayer 后由 service 调用）：恢复后不自动播（Finamp 行为），
+     * UI 进 miniplayer「上次队列」态。队列非空返回 true。
+     * 恢复失败（json 解析失败/版本不符）→ 删行返回 false。
+     */
+    suspend fun restoreSnapshot(): Boolean = mutex.withLock {
+        if (_queueState.value.items.isNotEmpty()) return@withLock true   // 活队列优先于冷快照
+        val row = runCatching { snapshotDao.get() }.getOrNull() ?: return@withLock false
+        val snap = runCatching { json.decodeFromString<QueueSnapshot>(row.json) }.getOrNull()
+        if (snap == null || snap.version != QueueSnapshot.VERSION) {
+            runCatching { snapshotDao.clear() }
+            return@withLock false
+        }
+        if (snap.items.isEmpty()) return@withLock false
+        val items = snap.items.map { QueueItem(it.queueId, it.seq, it.track, it.source) }
+        nextQueueId = maxOf(nextQueueId, items.maxOf { it.queueId } + 1)
+        nextSeq = maxOf(nextSeq, items.maxOf { it.seq } + 1)
+        val idx = snap.currentIndex.takeIf { it in items.indices } ?: 0
+        _queueState.value = _queueState.value.copy(
+            items = items,
+            currentIndex = idx,
+            nextUpCount = snap.nextUpCount.coerceIn(0, items.size),
+            order = snap.order,
+            loopMode = snap.loopMode,
+            source = snap.source,
+            revision = _queueState.value.revision + 1,
+        )
+        replaceRegistryTracks(items)
+        lastPositionMs = snap.positionMs
+        shouldBePlaying = false                        // 恢复后不自动播（§9.6）
+        player?.let { p ->
+            p.setQueue(items, idx, snap.positionMs)
+            p.repeatMode = repeatModeFor(snap.loopMode)
+            p.pause()
+        }
+        refreshPlayback()
+        true
+    }
+
+    // ── 内部 ──
+
+    private fun skipByOffsetLocked(offset: Int) {
+        val s = _queueState.value
+        when (val target = QueueOps.skipTarget(s.currentIndex, offset, s.items.size, s.loopMode)) {
+            null -> Unit
+            QueueOps.SkipTarget.ToEnd -> player?.seekCurrentToEnd()
+            is QueueOps.SkipTarget.Index -> player?.seekToIndex(target.index, 0)
+        }
+    }
+
+    private fun nextInsertIndex(): Int =
+        (_queueState.value.currentIndex + 1).coerceAtLeast(0)
+
+    /**
+     * 统一插入实现。空队列（currentIndex=-1）时首项提升为 current（不自动播），
+     * `countsAsNextUp` 语义下其余项留在 NextUp（nextUpCount = n-1）。
+     */
+    private fun insertAtLocked(tracks: List<Track>, insertAt: Int, countsAsNextUp: Boolean) {
+        val s = _queueState.value
+        val source = s.source ?: QueueSource(QueueItemSourceType.QUEUE, null, "队列")
+        val newItems = tracks.map { QueueItem(nextQueueId++, nextSeq++, it, source) }
+        val at = insertAt.coerceIn(0, s.items.size)
+        val items = s.items.toMutableList().apply { addAll(at, newItems) }
+        val emptyQueue = s.currentIndex < 0
+        _queueState.value = s.copy(
+            items = items,
+            currentIndex = if (emptyQueue) 0 else s.currentIndex,
+            nextUpCount = when {
+                !countsAsNextUp -> s.nextUpCount
+                emptyQueue -> newItems.size - 1          // 首项提升为 current
+                else -> s.nextUpCount + newItems.size
+            },
+            revision = s.revision + 1,
+        )
+        registry.putAll(tracks)
+        player?.insertItems(at, newItems)
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    private fun clearAllLocked() {
+        _queueState.value = _queueState.value.copy(
+            items = emptyList(),
+            currentIndex = -1,
+            nextUpCount = 0,
+            revision = _queueState.value.revision + 1,
+        )
+        shouldBePlaying = false
+        lastPositionMs = 0
+        consecutiveFailures = 0
+        registry.clear()                               // §9.5 队列清空即全清
+        player?.stop()
+        player?.clear()
+        refreshPlayback()
+        schedulePersist()
+    }
+
+    private fun ensureCapacity(add: Int, replacingUpcoming: Boolean = false) {
+        val base = if (replacingUpcoming) {
+            val s = _queueState.value
+            s.currentIndex + 1                            // replaceUpcoming 只保留 previous+current
+        } else {
+            _queueState.value.items.size
+        }
+        if (base + add > MAX_QUEUE_SIZE) throw QueueFullException()
+    }
+
+    private fun replaceRegistryTracks(items: List<QueueItem>) {
+        registry.putAll(items.map { it.track })
+        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+    }
+
+    private fun repeatModeFor(mode: LoopMode): Int = when (mode) {
+        LoopMode.NONE -> QueuePlayer.REPEAT_OFF
+        LoopMode.ALL -> QueuePlayer.REPEAT_ALL
+        LoopMode.ONE -> QueuePlayer.REPEAT_ONE
+    }
+
+    private fun refreshPlayback() {
+        val p = player
+        if (p == null) {
+            _playback.value = _playback.value.copy(
+                isPlaying = false,
+                playWhenReady = false,
+                positionMs = lastPositionMs,
+            )
+            return
+        }
+        lastPositionMs = p.positionMs
+        _playback.value = _playback.value.copy(
+            isPlaying = p.isPlaying,
+            playWhenReady = p.playWhenReady,
+            playbackState = p.playbackState,
+            positionMs = p.positionMs,
+            durationMs = p.durationMs,
+            bufferedMs = p.bufferedPositionMs,
+            speed = p.speed,
+        )
+    }
+
+    private fun schedulePersist() {
+        // 位置采样须在调度时（主线程）——player getter 受应用 looper 约束，防抖任务跑在 Default
+        lastPositionMs = player?.positionMs ?: lastPositionMs
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(SNAPSHOT_DEBOUNCE_MS)
+            runCatching { writeSnapshot() }
+        }
+    }
+
+    /** 立即写快照（防抖任务与 detach 路径共用；internal 供单测等待-free roundtrip） */
+    internal suspend fun writeSnapshot() {
+        val s = _queueState.value
+        val snapshot = QueueSnapshot(
+            savedAt = System.currentTimeMillis(),
+            items = s.items.map { QueueSnapshot.SnapshotItem(it.queueId, it.seq, it.track, it.source) },
+            currentIndex = s.currentIndex,
+            nextUpCount = s.nextUpCount,
+            order = s.order,
+            loopMode = s.loopMode,
+            source = s.source,
+            positionMs = lastPositionMs.coerceAtLeast(0),
+        )
+        snapshotDao.save(json.encodeToString(snapshot), snapshot.savedAt)
+    }
+}
