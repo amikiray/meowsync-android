@@ -35,5 +35,12 @@
         <service android:name=".core.download.DownloadExecutorService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <!-- D-10 round-3：通知点击透明跳板（HyperOS 存活态直达 PI 被吞；
+             broadcast 间接层受 trampoline 限制+BAL 拦截——Activity 跳板合法） -->
+        <activity android:name=".ui.nav.NavTrampolineActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
     </application>
 </manifest>

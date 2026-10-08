@@ -24,6 +24,7 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.ui.components.AppScaffold
 import app.meowsync.ui.components.LoadingBox
 import app.meowsync.ui.components.LocalServerUrlStore
+import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.theme.MeowSyncTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -40,8 +41,8 @@ import kotlinx.serialization.json.Json
  * - `MeowSyncTheme`（theme_mode 三态直通 SettingsRepository）+ `AppScaffold`；
  * - 启动路由决策（§13.1）：serverUrl 空 → `onboarding`；`/auth/status`
  *   setupRequired → `login?setup=true`；authEnabled 未认证 → `login`；
- *   其余/探针失败（离线）→ `home`；通知 intent `navigate_to=downloads`
- *   在 home 决策成立时改写为 `downloads` 起步（回退兜底见 DownloadsScreen）；
+ *   其余/探针失败（离线）→ `home`；通知 intent `navigate_to`（downloads/
+ *   player）在 home 决策成立时改写为对应路由起步（回退兜底见 DownloadsScreen）；
  * - `SessionManager.events` 的 SessionExpired 全局收口在 AppScaffold 内消费；
  * - API 33+ `POST_NOTIFICATIONS`：session 转入 OPEN/LOGGED_IN（≈home 首达，
  *   navController 归 AppScaffold 内部——目的流取不到，session 为域内最近似信号）
@@ -60,7 +61,7 @@ class MainActivity : ComponentActivity() {
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)
 
-    /** §11.2 下载通知 intent extra（`navigate_to=downloads`），启动决策时消费 */
+    /** 通知 intent extra（`navigate_to=downloads|player`），启动决策时消费 */
     private var pendingNavigateTo: String? = null
 
     /** 通知权限本进程只申请一次（session 翻转与直达 home 两路共用去重） */
@@ -80,8 +81,33 @@ class MainActivity : ComponentActivity() {
             ?.getString(KEY_START_DESTINATION)
             ?.let(::decodeDestination)
         if (restoredDest != null) {
-            // config change/回收重建：复用已决路由，不重复 authStatus 探针
+            // config change/回收重建：复用已决路由，不重复 authStatus 探针。
+            // icicle 残留而进程已杀（HyperOS 后台回收）时通知 tap 亦走此分支。
+            // 注意：改写 startDestination 为 PI 目标无效——rememberNavController
+            // 恢复的 back stack 会遮蔽它（onGraphCreated 忽略 startDestination），
+            // 故鉴权后路径把 PI 目标挂起到 PendingNavigation，由 AppScaffold
+            // collector 订阅激活时 drain，navigate 叠在恢复栈顶（可 back 回恢复屏）
+            val pending = pendingNavigateTo
+            pendingNavigateTo = null   // 消费即清，防残留目标在后续重建中被二次消费
             startDestination.value = restoredDest
+            // auth 门槛（与 decideStartDestination 同义：未认证落地不劫持）取
+            // SessionManager 活态而非 restoredDest——后者只是启动时刻决策的
+            // icicle 残影：冷启未登录存 "login" → 用户登录（Login 已弹出栈）
+            // → 被杀重建后恢复路由仍解码为 Login，旧门槛误拦 PI（S3 假阴性）。
+            // OPEN/LOGGED_IN 放行；SETUP_REQUIRED/LOGGED_OUT 拦截；UNKNOWN
+            // （进程被杀重建、本帧尚无探针结果——onCreate 不能挂起补探）回退
+            // restoredDest 代理门槛，保守宁丢 PI 不把 PI 目标叠上未认证栈。
+            val sessionAuthed = when (sessionManager.state.value) {
+                SessionManager.SessionState.OPEN,
+                SessionManager.SessionState.LOGGED_IN -> true
+                SessionManager.SessionState.SETUP_REQUIRED,
+                SessionManager.SessionState.LOGGED_OUT -> false
+                SessionManager.SessionState.UNKNOWN ->
+                    restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
+            }
+            if (sessionAuthed) {
+                PendingNavigation.routeFor(pending)?.let(PendingNavigation::holdForRestore)
+            }
         } else {
             lifecycleScope.launch {
                 startDestination.value = decideStartDestination()
@@ -127,10 +153,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        consumeNavigateExtra(intent)
-        // 已装配后到达的 navigate_to：navController 归 AppScaffold 内部（ui 域外
-        // 不可达）——当前 PendingIntent 按默认 launchMode 恒走新实例 onCreate；
-        // 若未来 manifest 改 singleTask，需要 ui 层提供目的流/导航句柄收口
+        // delivered-to-top 送达的 navigate_to（U-REG9 实测：icicle 重建时
+        // 新 PI intent 只进 newIntents、不替换 r.intent——onCreate 拿到的
+        // 是无 extra 的陈旧 intent，真实目标由此到达）。与
+        // consumeNavigateExtra 同一 from-history 门槛（S2）；跳板转发的
+        // 全新 intent 永不携带该 flag，防御性保留。经 dispatchTarget
+        // 分流：有存活 AppScaffold collector 即时 navigate；重建帧中尚无
+        // collector 则挂起 held 槽，由订阅激活时 drain 叠栈。
+        // 不 seed pendingNavigateTo——该字段仅 onCreate 消费，此处 seed
+        // 会残留至下次重建被误消费（陈旧目标误导航）。
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val target = intent.getStringExtra(DownloadNotifier.EXTRA_NAVIGATE_TO)
+        intent.removeExtra(DownloadNotifier.EXTRA_NAVIGATE_TO)
+        PendingNavigation.dispatchTarget(target)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -139,8 +174,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeNavigateExtra(intent: Intent?) {
-        intent?.getStringExtra(DownloadNotifier.EXTRA_NAVIGATE_TO)
-            ?.let { pendingNavigateTo = it }
+        // S2：recents/任务恢复的 from-history 重投整体跳过——removeExtra 只改
+        // 本端 Intent parcel，system_server 的 ActivityRecord 保留原 extras，
+        // 每次杀进程后从 recents 重开都会把陈旧 navigate_to 重投回来；
+        // 这类重投由系统打 FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY，而真实通知
+        // tap（NavTrampolineActivity 显式 startActivity / onNewIntent 送达的
+        // 全新 intent）永不携带——据此区分，seed 一并跳过。
+        if (intent == null ||
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        ) return
+        intent.getStringExtra(DownloadNotifier.EXTRA_NAVIGATE_TO)?.let { target ->
+            pendingNavigateTo = target
+            // 消费即从本 Activity intent 摘除：config-change relaunch 重投的是
+            // 同一 Intent 对象，摘除防止陈旧 navigate_to 在后续重建中被二次消费
+            // （通知再点经跳板投递的是全新 intent，不受影响）
+            intent.removeExtra(DownloadNotifier.EXTRA_NAVIGATE_TO)
+            // 此处只 seed 不投递：onCreate 阶段 AppScaffold 必然尚未订阅
+            // （emit 直丢），且挂起 held 槽会绕过 decideStartDestination
+            // 的鉴权门槛（未认证冷启也把 PI 目标叠上 login）——投递统一
+            // 收口在 onNewIntent/NavTrampolineActivity 的 dispatchTarget
+        }
     }
 
     /**
@@ -165,12 +218,12 @@ class MainActivity : ComponentActivity() {
             status.authEnabled && !status.authenticated -> Routes.Login()
             else -> Routes.Home
         }
-        // §11.2 通知落地：决策为 home（即鉴权门已过）才消费 navigate_to，
+        // 通知落地：决策为 home（即鉴权门已过）才消费 navigate_to，
         // auth 门控优先——login/onboarding 落地时不劫持
-        return if (decided == Routes.Home &&
-            pendingNavigateTo == DownloadNotifier.ROUTE_DOWNLOADS
-        ) {
-            Routes.Downloads
+        return if (decided == Routes.Home) {
+            val pending = pendingNavigateTo
+            pendingNavigateTo = null   // 消费即清——残留目标会在 icicle 重建分支被二次消费
+            PendingNavigation.routeFor(pending) ?: decided
         } else {
             decided
         }
@@ -191,12 +244,14 @@ class MainActivity : ComponentActivity() {
         Routes.Onboarding -> "onboarding"
         is Routes.Login -> "login?setup=${dest.setup}"
         Routes.Downloads -> "downloads"
+        Routes.Player -> "player"
         else -> "home"
     }
 
     private fun decodeDestination(raw: String): Any = when (raw) {
         "onboarding" -> Routes.Onboarding
         "downloads" -> Routes.Downloads
+        "player" -> Routes.Player
         "home" -> Routes.Home
         else -> Routes.Login(setup = raw.substringAfter("setup=", "false") == "true")
     }
