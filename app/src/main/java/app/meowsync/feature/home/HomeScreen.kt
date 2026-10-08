@@ -1,6 +1,7 @@
 package app.meowsync.feature.home
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -89,6 +90,7 @@ fun HomeScreen(
                         Icon(Icons.Filled.Settings, contentDescription = "设置")
                     }
                 },
+                windowInsets = WindowInsets(),
             )
         },
         floatingActionButton = {
