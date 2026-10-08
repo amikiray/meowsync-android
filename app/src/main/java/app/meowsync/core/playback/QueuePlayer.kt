@@ -125,6 +125,8 @@ class ExoQueuePlayer(
             index,
             startPositionMs,
         )
+        // 换队列即加载：prepare 不含播放语义；空列跳过（空 timeline 会置 ENDED），非 IDLE 为 no-op
+        if (items.isNotEmpty()) player.prepare()
     }
 
     override fun insertItems(index: Int, items: List<QueueItem>) {
@@ -168,7 +170,11 @@ class ExoQueuePlayer(
         player.setPlaybackSpeed(speed)
     }
 
-    override fun play() = player.play()
+    override fun play() {
+        // IDLE 兜备：items 经 insertItems 进未备播放器（清后追加/挂接期插队）时补备，已备则短路
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+        player.play()
+    }
     override fun pause() = player.pause()
     override fun stop() = player.stop()
 }

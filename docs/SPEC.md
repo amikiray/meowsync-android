@@ -363,7 +363,7 @@ album, artists, banner, personalized
 |---|---|---|
 | `cloudsearch` | `keywords=<kw>&type=1&limit=30&offset=<n>` | `result:{songs:[Track], songCount:Int}` |
 | `search` | `keywords=<kw>&type=1000&limit=100&offset?=` | `result:{playlists:[NeteasePlaylistBrief], playlistCount:Int}` |
-| `search_suggest` | `keywords=<kw>` | `result:{allMatch:[{keyword:String,type:Int}]}` |
+| `search_suggest` | `keywords=<kw>&type=mobile` | `result:{allMatch:[{keyword:String,type:Int}]}` |
 | `search_hot` | – | `result:{hots:[{first:String}]}`（`first` 为热搜词） |
 | `playlist_detail` | `id=<neteaseId>` | `playlist:{id,name,coverImgUrl,creator:{nickname},trackCount,trackIds:[{id}],description?,…}`；不存在时 `code:200` 但 `playlist:null` |
 | `playlist_track_all` | `id=&limit=<trackIds.length>&offset=0` | `songs:[Track]` |
