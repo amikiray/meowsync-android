@@ -8,9 +8,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import app.meowsync.MainActivity
 import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
+import app.meowsync.ui.nav.NavTrampolineActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -87,11 +87,17 @@ class DownloadNotifier @Inject constructor(
      */
     fun build(rows: List<DownloadEntity>, sessionStartMs: Long? = null): Notification {
         ensureChannel()
+        // D-10 round-3：getActivity 直达透明跳板 NavTrampolineActivity——
+        // HyperOS 存活态直达 MainActivity 的 PI 被 delivered-to-top 吞掉；
+        // broadcast 间接层是 Android 12+ trampoline 限制对象且 HyperOS BAL 拦截，
+        // Activity 跳板是合规收口（与播放会话 sessionActivity 同一路径）
         val intent = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java)
-                .putExtra(EXTRA_NAVIGATE_TO, ROUTE_DOWNLOADS),
+            Intent(context, NavTrampolineActivity::class.java)
+                .setAction(ACTION_NAVIGATE)
+                .putExtra(EXTRA_NAVIGATE_TO, ROUTE_DOWNLOADS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -142,6 +148,9 @@ class DownloadNotifier @Inject constructor(
         const val CHANNEL_ID = "meowsync_downloads"
         const val CHANNEL_NAME = "下载"
         const val NOTIFICATION_ID = 4104
+
+        /** 通知导航 intent action（PI → NavTrampolineActivity → MainActivity 共用） */
+        const val ACTION_NAVIGATE = "app.meowsync.action.NAVIGATE"
         const val EXTRA_NAVIGATE_TO = "navigate_to"
         const val ROUTE_DOWNLOADS = "downloads"
     }

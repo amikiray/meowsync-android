@@ -1,5 +1,6 @@
 package app.meowsync.core.playback
 
+import android.app.PendingIntent
 import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -8,6 +9,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.meowsync.R
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.DownloadNotifier
+import app.meowsync.ui.nav.NavTrampolineActivity
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +54,22 @@ class MeowSyncPlaybackService : MediaSessionService() {
         )
         val session = MediaSession.Builder(this, exoPlayer)
             .setId(SESSION_ID)
+            // 通知体点击 → NavTrampolineActivity 收口 → MainActivity(player 起步路由)，
+            // 与 §11.2 下载通知同约定（D-10 round-3：media3 强制 activity 型 PI——
+            // Api31.isActivity checkArgument，broadcast PI 在 Builder 直接崩溃；
+            // HyperOS 存活态直达 MainActivity 的 PI 又被 delivered-to-top 吞掉，
+            // 透明 Activity 跳板是唯一合规可达路径）
+            .setSessionActivity(
+                PendingIntent.getActivity(
+                    this,
+                    REQUEST_CODE_SESSION_ACTIVITY,
+                    Intent(this, NavTrampolineActivity::class.java)
+                        .setAction(DownloadNotifier.ACTION_NAVIGATE)
+                        .putExtra(DownloadNotifier.EXTRA_NAVIGATE_TO, ROUTE_PLAYER)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
             .build()
         mediaSession = session
         exoPlayer.addListener(playbackErrorHandler)
@@ -90,5 +109,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
     companion object {
         const val SESSION_ID = "meowsync-main"
         const val NOTIFICATION_CHANNEL_ID = "meowsync_playback"
+
+        /** 通知体落地路由值——`navigate_to=player`，MainActivity 启动决策消费 */
+        const val ROUTE_PLAYER = "player"
+
+        // 须与 DownloadNotifier 的 0 不同：PendingIntent 等价判定不含 extras，
+        // 同 requestCode + FLAG_UPDATE_CURRENT 会覆写下载通知的 intent extras
+        private const val REQUEST_CODE_SESSION_ACTIVITY = 1
     }
 }

@@ -1,0 +1,80 @@
+package app.meowsync.ui.nav
+
+import app.meowsync.core.download.DownloadNotifier
+import app.meowsync.core.playback.MeowSyncPlaybackService
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+/**
+ * 通知热路径导航事件总线：`NavTrampolineActivity`/`MainActivity` 收到的
+ * `navigate_to`（通知点击）触达不到 `AppScaffold` 内部的 navController——经此
+ * 投递 route 对象，由 AppScaffold 收集执行 `navigate`（D-10 收口点）。
+ *
+ * `SharedFlow`（非 StateFlow）——一次性事件语义、无重放：无 collector
+ * 时 emit 自然丢弃，故投递统一走 [dispatchTarget]（有存活订阅即 emit，
+ * 无则挂起 held 槽，由 AppScaffold 订阅激活时经 onSubscription drain）；
+ * 冷路径仍由 `decideStartDestination` 读 `pendingNavigateTo` 兜底起步
+ * 路由，无双导航。
+ *
+ * 载荷直传 `Routes` 对象（`navigate(Any)` 类型安全路由重载），免字符串映射。
+ */
+object PendingNavigation {
+    private val _events = MutableSharedFlow<Any>(
+        extraBufferCapacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val events: SharedFlow<Any> = _events.asSharedFlow()
+
+    /**
+     * `navigate_to` 目标串 → 路由对象的唯一映射（[dispatchTarget] 投递链 /
+     * `consumeNavigateExtra` seed 后的 `decideStartDestination`、icicle
+     * 恢复分支共用）；未识别目标返回 null（调用侧按忽略处理）。
+     */
+    fun routeFor(target: String?): Any? = when (target) {
+        DownloadNotifier.ROUTE_DOWNLOADS -> Routes.Downloads
+        MeowSyncPlaybackService.ROUTE_PLAYER -> Routes.Player
+        else -> null
+    }
+
+    /**
+     * 投递 navigate_to 目标串（onNewIntent/NavTrampoline 的 PI 热路径收口）：
+     * 映射路由后按订阅态分流——有存活 collector（AppScaffold 已订阅）即时
+     * emit navigate；无 collector（delivered-to-top 重建帧中 AppScaffold
+     * 尚未订阅——U-REG9 实测 replay=0 下 emit 即丢）挂起 held 槽，由
+     * AppScaffold 订阅激活时 drain 叠栈。未识别目标不投递。
+     */
+    fun dispatchTarget(target: String?) {
+        routeFor(target)?.let { route ->
+            if (_events.subscriptionCount.value > 0) emit(route) else holdForRestore(route)
+        }
+    }
+
+    /** 投递一条导航事件；buffer 满时丢弃最旧一条（连击场景旧事件让位新事件） */
+    private fun emit(route: Any) {
+        _events.tryEmit(route)
+    }
+
+    /**
+     * icicle 恢复路径的一次性挂起槽。icicle+navigate_to 同帧时改写
+     * startDestination 无效——rememberNavController 恢复的 back stack
+     * 遮蔽之（onGraphCreated 忽略 startDestination）；改为挂起 PI 目标，
+     * 由 AppScaffold collector 订阅激活时以 onSubscription drain，叠一条
+     * navigate 到恢复栈顶（用户可 back 回恢复屏——正确语义）。
+     */
+    private val held = AtomicReference<Any?>(null)
+
+    /**
+     * 挂起恢复后待叠栈的路由（MainActivity icicle 分支与
+     * [dispatchTarget] 无订阅分支共用；AtomicReference 单槽，同帧/并发
+     * 只留最后一笔——等价 DROP_OLDEST）
+     */
+    fun holdForRestore(route: Any) {
+        held.set(route)
+    }
+
+    /** 取走挂起路由（getAndSet null）——一次性消费；无挂起返回 null */
+    fun consumeHeld(): Any? = held.getAndSet(null)
+}

@@ -20,9 +20,11 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.feature.home.HomeTab
 import app.meowsync.feature.home.HomeTabBar
 import app.meowsync.ui.nav.MeowSyncNavHost
+import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.nav.routeBase
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.onSubscription
 
 /**
  * §13.2 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）`HomeTabBar`；
@@ -74,6 +76,19 @@ fun AppScaffold(
     // 跨屏提示总线（pop 后置提示——屏级 snackbar 随销毁丢消息）
     LaunchedEffect(snackbarHostState) {
         AppNotices.events.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    // D-10 通知热路径：App 存活时点通知 → MainActivity.onNewIntent →
+    // PendingNavigation → 此处 navigate；singleTop 防同路由连击叠栈。
+    // onSubscription drain 恢复挂起槽：icicle+navigate_to 同帧时
+    // MainActivity 先 holdForRestore，此处订阅激活即放出——恢复栈就位后
+    // 叠栈顶（改写 startDestination 会被恢复栈遮蔽，故走 navigate）
+    LaunchedEffect(navController) {
+        PendingNavigation.events
+            .onSubscription { PendingNavigation.consumeHeld()?.let { emit(it) } }
+            .collect { route ->
+                navController.navigate(route) { launchSingleTop = true }
+            }
     }
 
     Scaffold(
