@@ -81,7 +81,7 @@ class MusicRepository @Inject constructor(
             .let { json.decodeFromJsonElement<PlaylistSearchResponse>(it).result ?: SearchPlaylistsResult() }
 
     suspend fun searchSuggest(kw: String): List<SuggestItem> =
-        call("search_suggest", mapOf("keywords" to kw))
+        call("search_suggest", mapOf("keywords" to kw, "type" to "mobile"))
             .let { json.decodeFromJsonElement<SuggestResponse>(it).result?.allMatch ?: emptyList() }
 
     suspend fun searchHot(): List<SearchHotItem> =
