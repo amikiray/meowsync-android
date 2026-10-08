@@ -17,6 +17,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** 极简 Map 版 SharedPreferences——仅 SettingsRepository 双写路径用到的方法有实现 */
 private class MapSharedPreferences : SharedPreferences {
@@ -63,6 +66,10 @@ private class MapSharedPreferences : SharedPreferences {
  * §7.2 SettingsRepository：DataStore 默认值/写读 + server_url/download_token
  * 双写 SharedPrefsServerUrlStore/DownloadTokenStore（拦截器同步读口）协调点。
  */
+// sdk>=26 使 datastore atomicMoveTo 走 Files.move(REPLACE_EXISTING)；JVM stub SDK_INT=0 的
+// renameTo 分支在 Windows 无法覆盖既有文件
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26])
 class SettingsRepositoryTest {
 
     private lateinit var dir: File
