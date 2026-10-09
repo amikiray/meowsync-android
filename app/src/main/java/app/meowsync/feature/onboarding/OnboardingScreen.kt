@@ -10,29 +10,36 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
+import app.meowsync.ui.pixel.PixelBadge
+import app.meowsync.ui.pixel.PixelButton
+import app.meowsync.ui.pixel.PixelButtonSize
+import app.meowsync.ui.pixel.PixelButtonVariant
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelLoader
+import app.meowsync.ui.pixel.PixelLoaderStyle
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTextField
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
  * §13.1 路由跳转统一收口（U7 各屏共用）：
@@ -54,6 +61,12 @@ internal fun NavController.navigateTo(target: NavTarget) {
  *
  * 导航契约（U5 NavHost）：`onboarding` 路由挂本屏；
  * VM 发出 [NavTarget] 由本屏转 `NavController.navigate`。
+ *
+ * W2 像素换皮（§6.1，参照 Finamp `login_screen.dart` 层级 hero→说明→表单
+ * →状态→CTA）：`PixelTextField` + `PixelButton(Huge, Filled)` +
+ * `PixelBadge` 状态徽标 + `PixelLoader`；`imePadding`/`verticalScroll`
+ * 原样保留（D-7）。屏底色沿用 AppScaffold 的 `pxBg`+CRT 扫描线底衬
+ * （本屏保持透明，不叠底色防遮掉扫描线层）。
  */
 @Composable
 fun OnboardingScreen(
@@ -80,47 +93,61 @@ private fun OnboardingContent(
     onSubmit: () -> Unit,
 ) {
     val normalized = uiState.normalized
+    // §6.1 小屏（372×428 外屏）：hero 降 title 档、横 padding 28→16；
+    // 竖直滚动 + imePadding 兜底小视口可用性（D-7）。
+    // 视口高取 LocalWindowInfo.containerSize（跟随窗口，折叠外屏正确——
+    // LocalConfiguration 报的是整屏配置，lint ConfigurationScreenWidthHeight）
+    val viewportHeightDp = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.height.toDp()
+    }
+    val compact = viewportHeightDp < 500.dp
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp),
+            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = "MeowSync",
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.primary,
+        // hero：拉丁短词走 display（Silkscreen 街机字，CJK 落 Fusion Pixel）
+        Icon(
+            imageVector = PixelIcons.Server,
+            contentDescription = null,
+            tint = PixelColors.pxPrimary,
+            modifier = Modifier.size(if (compact) 32.dp else 48.dp),
+        )
+        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+        PixelText(
+            text = "MEOWSYNC",
+            style = if (compact) PixelTypography.title else PixelTypography.display,
+            color = PixelColors.pxPrimary,
         )
         Spacer(Modifier.height(8.dp))
-        Text(
+        PixelText(
             text = "连接你的 MeowSync 服务器",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = PixelTypography.bodySm,
+            color = PixelColors.pxTextDim,
         )
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
 
-        OutlinedTextField(
+        PixelTextField(
             value = uiState.input,
             onValueChange = onInputChange,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("服务器地址") },
-            placeholder = { Text("http://192.168.1.5:3101") },
+            label = "服务器地址",
+            placeholder = "http://192.168.1.5:3101",
             singleLine = true,
             enabled = !uiState.checking,
             isError = uiState.error != null ||
                 (uiState.input.isNotBlank() && normalized.error != null),
-            supportingText = {
-                when {
-                    uiState.error != null -> Text(uiState.error!!)
-                    normalized.error != null && uiState.input.isNotBlank() ->
-                        Text(normalized.error)
-                    normalized.url != null ->
-                        Text("将保存为 ${normalized.url}")
-                    else -> Text("未填协议时默认 http://；支持路径前缀（如 /meowsync）")
-                }
+            supporting = when {
+                uiState.error != null -> uiState.error
+                normalized.error != null && uiState.input.isNotBlank() ->
+                    normalized.error
+                normalized.url != null ->
+                    "将保存为 ${normalized.url}"
+                else -> "未填协议时默认 http://；支持路径前缀（如 /meowsync）"
             },
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Uri,
@@ -135,39 +162,38 @@ private fun OnboardingContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
+                // §6.1 状态徽标：HTTP 明文连接走 pxWarn PixelBadge + bodySm
+                PixelBadge(label = "HTTP", color = PixelColors.pxWarn)
+                Spacer(Modifier.width(8.dp))
+                PixelText(
                     text = "http:// 为明文连接，凭据与流量可被窃听；" +
                         "仅建议在可信局域网使用，公网部署请用 https://",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxWarn,
                 )
             }
         }
 
-        Spacer(Modifier.height(28.dp))
-        Button(
+        Spacer(Modifier.height(if (compact) 16.dp else 28.dp))
+        PixelButton(
+            label = if (uiState.checking) "正在连接…" else "连接并保存",
             onClick = onSubmit,
             enabled = uiState.submittable,
+            size = PixelButtonSize.Huge,
+            variant = PixelButtonVariant.Filled,
             modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (uiState.checking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.size(10.dp))
-                Text("正在连接…")
-            } else {
-                Text("连接并保存")
-            }
+        )
+        // §6.1 CTA 下方 bodySm 提示；checking 时补行内菊花
+        // （原按钮内 CircularProgressIndicator 语义平移至此）
+        Spacer(Modifier.height(12.dp))
+        if (uiState.checking) {
+            PixelLoader(style = PixelLoaderStyle.Spin, label = null)
+        } else {
+            PixelText(
+                text = "连接成功后将保存地址并进入下一步",
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxTextDim,
+            )
         }
     }
 }

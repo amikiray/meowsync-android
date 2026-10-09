@@ -1,38 +1,24 @@
 package app.meowsync.feature.history
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,13 +27,25 @@ import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
 import app.meowsync.ui.components.remoteCoverThumb
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelListItem
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTopBar
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * §13.4 history 屏：两个列表——「最近歌单」(`doc:meowsync-playlist-history`)
+ * §13.4/§6.15 history 屏：两个列表——「最近歌单」(`doc:meowsync-playlist-history`)
  * + 「最近曲目」(`doc:meowsync-play-history`)，均来自 `synced_kv` 直通。
  * 歌单行跳 `playlist/lib_<id>`；曲行点击 = 整条历史成队播放。
+ *
+ * W4 像素换皮：`PixelTopBar`（D-9 空 insets 内建）+ §6.11 同款 sticky caption
+ * 节头（`pxBg` 实底盖滚动内容）+ `PixelListItem` 歌单行 + `TrackRow` 曲行。
+ * ViewModel 调用与 LazyColumn key 零改动。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(
     onBack: () -> Unit,
@@ -67,22 +65,17 @@ fun HistoryScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = { Text("播放历史") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                windowInsets = WindowInsets(),
+            PixelTopBar(
+                title = "播放历史",
+                onNavigation = onBack,
             )
         },
     ) { padding ->
         if (tracks.isEmpty() && playlists.isEmpty()) {
             EmptyState(
-                icon = Icons.Outlined.History,
+                icon = PixelIcons.Clock,
                 title = "还没有播放历史",
                 subtitle = "在 Web 端或本端播放后同步到这里",
                 modifier = Modifier.fillMaxSize().padding(padding),
@@ -90,7 +83,7 @@ fun HistoryScreen(
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
                 if (playlists.isNotEmpty()) {
-                    item(key = "pl_header") {
+                    stickyHeader(key = "pl_header") {
                         SectionHeader("最近歌单")
                     }
                     itemsIndexed(
@@ -104,7 +97,7 @@ fun HistoryScreen(
                     }
                 }
                 if (tracks.isNotEmpty()) {
-                    item(key = "track_header") {
+                    stickyHeader(key = "track_header") {
                         SectionHeader("最近曲目")
                     }
                     itemsIndexed(
@@ -131,52 +124,52 @@ fun HistoryScreen(
     }
 }
 
+/**
+ * §6.11/§6.15 节头：`caption` 档 `pxTextDim` + 全宽 `1dp` 下线；
+ * sticky 头需不透明 `pxBg` 实底——透明会透出滚动其下的行内容。
+ */
 @Composable
 private fun SectionHeader(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+        PixelText(
+            text = text,
+            style = PixelTypography.caption,
+            color = PixelColors.pxTextDim,
+            modifier = Modifier.padding(
+                start = 16.dp,
+                top = 10.dp,
+                end = 16.dp,
+                bottom = 6.dp,
+            ),
+        )
+        PixelDivider()
+    }
 }
 
+/** 「最近歌单」行：48 封面 + marquee 歌单名 + 曲数 + chevron（点击进详情） */
 @Composable
 private fun PlaylistHistoryRow(
     entry: HistoryDocCodec.PlaylistEntry,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CoverImage(
-            url = remoteCoverThumb(entry.coverImgUrl, 96),
-            modifier = Modifier.size(48.dp),
-            corner = 8.dp,
-            contentDescription = null,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = entry.name.ifBlank { "(未命名歌单)" },
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    PixelListItem(
+        headline = entry.name.ifBlank { "(未命名歌单)" },
+        supporting = entry.trackCount?.let { "$it 首" } ?: "歌单",
+        leading = {
+            CoverImage(
+                url = remoteCoverThumb(entry.coverImgUrl, 96),
+                modifier = Modifier.size(48.dp),
+                contentDescription = null,
             )
-            Text(
-                text = entry.trackCount?.let { "$it 首" } ?: "歌单",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        },
+        trailing = {
+            Icon(
+                imageVector = PixelIcons.ChevronRight,
+                contentDescription = null,
+                tint = PixelColors.pxTextDim,
+                modifier = Modifier.size(16.dp),
             )
-        }
-        Icon(
-            Icons.AutoMirrored.Filled.QueueMusic,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        },
+        onClick = onClick,
+    )
 }

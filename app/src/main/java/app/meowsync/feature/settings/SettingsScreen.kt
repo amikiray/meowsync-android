@@ -1,35 +1,26 @@
 package app.meowsync.feature.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,23 +31,51 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.feature.onboarding.NavTarget
 import app.meowsync.feature.onboarding.navigateTo
+import app.meowsync.ui.pixel.PixelButton
+import app.meowsync.ui.pixel.PixelButtonSize
+import app.meowsync.ui.pixel.PixelButtonVariant
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDialog
+import app.meowsync.ui.pixel.PixelDialogPanel
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelRadio
+import app.meowsync.ui.pixel.PixelSettingTile
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.PixelSwitch
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTextField
+import app.meowsync.ui.pixel.PixelTopBar
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * §14 设置屏（settings 路由）。
+ * §14/§6.16 设置屏（settings 路由）。
  *
  * 导航契约（U5 NavHost）：`settings` 挂本屏；「更换服务器」→ `onboarding`；
  * 退出登录 → `login`（清栈）。其余项全走 [SettingsViewModel]。
+ *
+ * 像素换皮（W6）：分节标题 + `PixelSettingTile` 行（Finamp
+ * `toggleable_list_tile.dart`/`finamp_settings_dropdown.dart` 对应——
+ * 开关行 `PixelSwitch`、选择行走 `value`+chevron 开 `PixelDialog` 单选）、
+ * 危险项（退出登录/清除缓存）`pxError` 字 + `PixelDialog` 确认、
+ * `PixelSnackbarHost`。ViewModel 调用零改动。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     navController: NavController,
@@ -70,6 +89,7 @@ fun SettingsScreen(
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearCacheDialog by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(navController) {
@@ -84,17 +104,12 @@ fun SettingsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("设置") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                windowInsets = WindowInsets(),
+            PixelTopBar(
+                title = "设置",
+                onNavigation = { navController.navigateUp() },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -104,24 +119,19 @@ fun SettingsScreen(
         ) {
             // ── 服务器 ──
             SectionHeader("服务器")
-            ListItem(
-                headlineContent = {
-                    Text(uiState.serverUrl.ifBlank { "未配置" })
+            PixelSettingTile(
+                headline = uiState.serverUrl.ifBlank { "未配置" },
+                supporting = buildString {
+                    append("当前服务器")
+                    uiState.pingResult?.let { append(" · $it") }
                 },
-                supportingContent = {
-                    Text(
-                        buildString {
-                            append("当前服务器")
-                            uiState.pingResult?.let { append(" · $it") }
-                        },
-                    )
-                },
+                leading = { TileIcon(PixelIcons.Server) },
             )
-            Row(modifier = Modifier.padding(horizontal = 16.dp)) {
-                TextButton(onClick = viewModel::testConnection) { Text("测试连接") }
-                TextButton(onClick = viewModel::changeServer) { Text("更换服务器") }
+            Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+                GhostTextAction("测试连接", onClick = viewModel::testConnection)
+                GhostTextAction("更换服务器", onClick = viewModel::changeServer)
             }
-            HorizontalDivider()
+            PixelDivider()
 
             // ── 账号 ──
             SectionHeader("账号")
@@ -130,66 +140,97 @@ fun SettingsScreen(
                 onLogout = { showLogoutDialog = true },
                 onGoLogin = { navController.navigateTo(NavTarget("login")) },
             )
-            HorizontalDivider()
+            PixelDivider()
 
             // ── 播放 ──
             SectionHeader("播放")
-            ListItem(
-                headlineContent = { Text("默认音质") },
-                supportingContent = { Text(qualityLabel(uiState.audioQuality)) },
-                modifier = Modifier.clickable { showQualityDialog = true },
+            PixelSettingTile(
+                headline = "默认音质",
+                value = qualityLabel(uiState.audioQuality),
+                leading = { TileIcon(PixelIcons.BadgeHd) },
+                onClick = { showQualityDialog = true },
             )
-            HorizontalDivider()
+            PixelDivider()
 
             // ── 下载 ──
             SectionHeader("下载")
-            ListItem(
-                headlineContent = { Text("仅 Wi-Fi 下载") },
-                supportingContent = { Text("蜂窝网络下暂停排队任务") },
-                trailingContent = {
-                    Switch(checked = uiState.wifiOnly, onCheckedChange = viewModel::setWifiOnly)
-                },
-                modifier = Modifier.clickable { viewModel.setWifiOnly(!uiState.wifiOnly) },
-            )
-            ListItem(
-                headlineContent = { Text("下载令牌") },
-                supportingContent = {
-                    Text(
-                        if (uiState.downloadToken.isNullOrBlank()) {
-                            "未配置（部署启用 DOWNLOAD_TOKEN 时填写）"
-                        } else {
-                            "已配置（••••••）"
-                        },
+            PixelSettingTile(
+                headline = "仅 Wi-Fi 下载",
+                supporting = "蜂窝网络下暂停排队任务",
+                leading = { TileIcon(PixelIcons.Wifi) },
+                trailing = {
+                    PixelSwitch(
+                        checked = uiState.wifiOnly,
+                        onCheckedChange = viewModel::setWifiOnly,
                     )
                 },
-                modifier = Modifier.clickable { showTokenDialog = true },
+                onClick = { viewModel.setWifiOnly(!uiState.wifiOnly) },
             )
-            HorizontalDivider()
+            PixelSettingTile(
+                headline = "下载令牌",
+                supporting = if (uiState.downloadToken.isNullOrBlank()) {
+                    "未配置（部署启用 DOWNLOAD_TOKEN 时填写）"
+                } else {
+                    "已配置（••••••）"
+                },
+                leading = { TileIcon(PixelIcons.Lock) },
+                onClick = { showTokenDialog = true },
+            )
+            PixelDivider()
 
             // ── 外观 ──
             SectionHeader("外观")
-            ListItem(
-                headlineContent = { Text("主题") },
-                supportingContent = { Text(themeLabel(uiState.themeMode)) },
-                modifier = Modifier.clickable { showThemeDialog = true },
+            PixelSettingTile(
+                headline = "主题",
+                value = themeLabel(uiState.themeMode),
+                leading = { TileIcon(PixelIcons.Sliders) },
+                onClick = { showThemeDialog = true },
             )
-            HorizontalDivider()
+            // 像素特效（REDESIGN-SPEC §7.3：扫描线默认开、设置可关；
+            // §8.3：Bayer 抖动默认关）。经 LocalPixelEffects 全局生效
+            PixelSettingTile(
+                headline = "CRT 扫描线",
+                supporting = "全局 CRT 栅格叠层",
+                leading = { TileIcon(PixelIcons.Grid2x2) },
+                trailing = {
+                    PixelSwitch(
+                        checked = uiState.pixelScanlines,
+                        onCheckedChange = viewModel::setPixelScanlines,
+                    )
+                },
+                onClick = { viewModel.setPixelScanlines(!uiState.pixelScanlines) },
+            )
+            PixelSettingTile(
+                headline = "封面抖动",
+                supporting = "封面拜耳抖动网点",
+                leading = { TileIcon(PixelIcons.Image) },
+                trailing = {
+                    PixelSwitch(
+                        checked = uiState.pixelDither,
+                        onCheckedChange = viewModel::setPixelDither,
+                    )
+                },
+                onClick = { viewModel.setPixelDither(!uiState.pixelDither) },
+            )
+            PixelDivider()
 
             // ── 存储 ──
             SectionHeader("存储")
-            ListItem(
-                headlineContent = { Text("清除缓存") },
-                supportingContent = { Text("清空封面与网络缓存（不影响已下载曲目与登录态）") },
-                modifier = Modifier.clickable { viewModel.clearCaches(context) },
+            DangerTile(
+                headline = "清除缓存",
+                supporting = "清空封面与网络缓存（不影响已下载曲目与登录态）",
+                icon = PixelIcons.Trash,
+                onClick = { showClearCacheDialog = true },
             )
-            HorizontalDivider()
+            PixelDivider()
 
             // ── 关于 ──
-            ListItem(
-                headlineContent = { Text("关于 MeowSync") },
-                supportingContent = { Text("版本 / 源码 / 连通性") },
-                leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
-                modifier = Modifier.clickable { showAbout = true },
+            SectionHeader("关于")
+            PixelSettingTile(
+                headline = "关于 MeowSync",
+                supporting = "版本 / 源码 / 连通性",
+                leading = { TileIcon(PixelIcons.InfoBox) },
+                onClick = { showAbout = true },
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -234,30 +275,150 @@ fun SettingsScreen(
         )
     }
     if (showLogoutDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogoutDialog = false },
-            title = { Text("退出登录") },
-            text = { Text("将清除本机登录会话（已下载曲目保留）") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.logout(); showLogoutDialog = false }) {
-                    Text("退出登录", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogoutDialog = false }) { Text("取消") }
-            },
+        PixelDialog(
+            title = "退出登录",
+            text = "将清除本机登录会话（已下载曲目保留）",
+            icon = PixelIcons.Logout,
+            confirmLabel = "退出登录",
+            onConfirm = { viewModel.logout(); showLogoutDialog = false },
+            dismissLabel = "取消",
+            onDismiss = { showLogoutDialog = false },
+        )
+    }
+    if (showClearCacheDialog) {
+        // §6.16 危险项确认——清除动作仍走原 VM 调用
+        PixelDialog(
+            title = "清除缓存",
+            text = "清空封面与网络缓存（不影响已下载曲目与登录态），确定继续？",
+            icon = PixelIcons.Trash,
+            confirmLabel = "清除",
+            onConfirm = { viewModel.clearCaches(context); showClearCacheDialog = false },
+            dismissLabel = "取消",
+            onDismiss = { showClearCacheDialog = false },
         )
     }
 }
 
+/** §6.16 分节头：`title` 档 `pxPrimary`（对齐 PixelGallery `▮ SECTION` 口径）。 */
 @Composable
 private fun SectionHeader(title: String) {
-    Text(
+    PixelText(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        style = PixelTypography.title,
+        color = PixelColors.pxPrimary,
+        modifier = Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp),
     )
+}
+
+/** 设置行 leading 20dp 像素图标（dim）。 */
+@Composable
+private fun TileIcon(icon: ImageVector) {
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = PixelColors.pxTextDim,
+        modifier = Modifier.size(20.dp),
+    )
+}
+
+/**
+ * Ghost 文字钮（§5.1 Ghost 语义）：无框文字，pressed 变 `pxPrimary`，
+ * disabled 压 `pxTextDim`，危险项传 `pxError`。
+ */
+@Composable
+private fun GhostTextAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = PixelColors.pxText,
+    enabled: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { this.contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        PixelText(
+            text = label,
+            style = PixelTypography.body,
+            color = when {
+                !enabled -> PixelColors.pxTextDim
+                pressed -> PixelColors.pxPrimary
+                else -> color
+            },
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+    }
+}
+
+/** §6.16 危险项行：`pxError` 主行 + 可选图标 + chevron（点按开确认框）。 */
+@Composable
+private fun DangerTile(
+    headline: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    icon: ImageVector? = null,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = PixelColors.pxError,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            PixelText(
+                text = headline,
+                style = PixelTypography.body,
+                color = PixelColors.pxError,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (supporting != null) {
+                PixelText(
+                    text = supporting,
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = PixelIcons.ChevronRight,
+            contentDescription = null,
+            tint = PixelColors.pxTextDim,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 /**
@@ -275,51 +436,63 @@ private fun AccountSection(
     val session = uiState.session
     when {
         session == SessionManager.SessionState.UNKNOWN && account == null -> {
-            ListItem(
-                headlineContent = { Text("账号") },
-                supportingContent = { Text("加载中…") },
+            PixelSettingTile(
+                headline = "账号",
+                supporting = "加载中…",
+                leading = { TileIcon(PixelIcons.User) },
             )
         }
         session == SessionManager.SessionState.OPEN ||
             account?.authEnabled == false -> {
-            ListItem(
-                headlineContent = { Text("未启用鉴权") },
-                supportingContent = { Text("该部署为开放模式，无需登录") },
+            PixelSettingTile(
+                headline = "未启用鉴权",
+                supporting = "该部署为开放模式，无需登录",
+                leading = { TileIcon(PixelIcons.User) },
             )
         }
         session == SessionManager.SessionState.LOGGED_IN ||
             account?.authenticated == true -> {
-            ListItem(
-                headlineContent = { Text(account?.username ?: "已登录") },
-                supportingContent = {
-                    Text("角色：${account?.role ?: "user"}")
-                },
-                trailingContent = {
-                    TextButton(onClick = onLogout) {
-                        Text("退出登录", color = MaterialTheme.colorScheme.error)
-                    }
+            PixelSettingTile(
+                headline = account?.username ?: "已登录",
+                supporting = "角色：${account?.role ?: "user"}",
+                leading = { TileIcon(PixelIcons.User) },
+                trailing = {
+                    GhostTextAction(
+                        label = "退出登录",
+                        onClick = onLogout,
+                        color = PixelColors.pxError,
+                    )
                 },
             )
         }
         session == SessionManager.SessionState.UNKNOWN -> {
-            ListItem(
-                headlineContent = { Text("账号") },
-                supportingContent = { Text("状态未知（服务器不可达时显示）") },
+            PixelSettingTile(
+                headline = "账号",
+                supporting = "状态未知（服务器不可达时显示）",
+                leading = { TileIcon(PixelIcons.User) },
             )
         }
         else -> {
-            ListItem(
-                headlineContent = { Text("未登录") },
-                supportingContent = { Text("该部署启用了鉴权") },
-                trailingContent = {
-                    TextButton(onClick = onGoLogin) { Text("去登录") }
+            PixelSettingTile(
+                headline = "未登录",
+                supporting = "该部署启用了鉴权",
+                leading = { TileIcon(PixelIcons.User) },
+                trailing = {
+                    GhostTextAction(
+                        label = "去登录",
+                        onClick = onGoLogin,
+                        color = PixelColors.pxPrimary,
+                    )
                 },
             )
         }
     }
 }
 
-/** 单选设置项通用弹窗（音质/主题） */
+/**
+ * 单选设置项通用弹窗（音质/主题）：DOS 面板 + `PixelRadio` 行单选，
+ * 行为对齐 Finamp `finamp_settings_dropdown.dart`（选中即回写并关）。
+ */
 @Composable
 private fun <T> OptionDialog(
     title: String,
@@ -328,32 +501,36 @@ private fun <T> OptionDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                options.forEach { (value, label) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(value) }
-                            .padding(vertical = 6.dp),
-                    ) {
-                        RadioButton(selected = value == selected, onClick = { onSelect(value) })
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
+    PixelDialog(
+        title = title,
+        onDismiss = onDismiss,
+        confirmLabel = "关闭",
+        onConfirm = onDismiss,
+    ) {
+        options.forEach { (value, label) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = value == selected,
+                        onClick = { onSelect(value) },
+                        role = Role.RadioButton,
+                    )
+                    .padding(horizontal = 8.dp),
+            ) {
+                PixelRadio(selected = value == selected, onClick = { onSelect(value) })
+                PixelText(label, style = PixelTypography.body)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
+        }
+    }
 }
 
-/** §4.9 下载令牌输入弹窗：密码形态；支持保存/清除 */
+/**
+ * §4.9 下载令牌输入弹窗：密码形态；支持保存/清除。
+ * 三动作按钮 + `PixelTextField`——`PixelDialog` 固定动作槽不够用，
+ * 直接用 `Dialog` + 可复用 `PixelDialogPanel`（同模块 internal 面板）。
+ */
 @Composable
 private fun TokenDialog(
     current: String?,
@@ -362,42 +539,52 @@ private fun TokenDialog(
     onDismiss: () -> Unit,
 ) {
     var value by rememberSaveable { mutableStateOf(current.orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("下载令牌") },
-        text = {
-            Column {
-                Text(
-                    "服务端配置 DOWNLOAD_TOKEN 时，写操作需携带该令牌（x-download-token）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Dialog(onDismissRequest = onDismiss) {
+        PixelDialogPanel(
+            title = "下载令牌",
+            icon = PixelIcons.Lock,
+            actions = {
+                PixelButton(
+                    label = "清除",
+                    onClick = onClear,
+                    size = PixelButtonSize.Medium,
+                    variant = PixelButtonVariant.Ghost,
+                    enabled = !current.isNullOrBlank(),
+                )
+                PixelButton(
+                    label = "取消",
+                    onClick = onDismiss,
+                    size = PixelButtonSize.Medium,
+                    variant = PixelButtonVariant.Ghost,
+                )
+                Spacer(Modifier.width(8.dp))
+                PixelButton(
+                    label = "保存",
+                    onClick = { onSave(value) },
+                    size = PixelButtonSize.Medium,
+                    variant = PixelButtonVariant.Filled,
+                    enabled = value.isNotBlank(),
+                )
+            },
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                PixelText(
+                    text = "服务端配置 DOWNLOAD_TOKEN 时，写操作需携带该令牌（x-download-token）。",
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxTextDim,
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                PixelTextField(
                     value = value,
                     onValueChange = { value = it },
-                    label = { Text("令牌") },
+                    label = "令牌",
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(value) }, enabled = value.isNotBlank()) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(
-                    onClick = onClear,
-                    enabled = !current.isNullOrBlank(),
-                ) { Text("清除") }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
-        },
-    )
+        }
+    }
 }
 
 private fun qualityLabel(br: Int): String = when (br) {

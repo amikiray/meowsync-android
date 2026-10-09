@@ -1,33 +1,39 @@
 package app.meowsync.feature.player
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
+import app.meowsync.ui.components.TrackCover
+import app.meowsync.ui.pixel.PixelBottomSheet
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelListItem
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
  * 曲目操作菜单（§13.2 MiniPlayer 长按 / §13.4 player more / queue 行菜单共用）。
@@ -36,8 +42,13 @@ import app.meowsync.core.model.Track
  * @param onMoveUp/onMoveDown 队列上下文「上移/下移」——拖拽排序的无障碍替代，
  *   非队列上下文/不可移方向传 null 则不展示
  * @param onRemove null 则不展示移除项（MiniPlayer/player 屏的非队列上下文）
+ *
+ * §6.13 像素换皮：`PixelBottomSheet` 外壳；头部 = `PixelListItem`
+ *（44dp `TrackCover` + 曲名 marquee + 艺人，不可点）+ `PixelDivider`；
+ * 动作行 = `MenuActionRow`（leading 20dp `PixelIcons` + `body` 标签），
+ * destructive「移除」= `pxError`。上移用 `ChevronDown` 旋转 180°（图标族无上箭头）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)   // PixelBottomSheet 的默认 sheetState 参数在调用侧展开
 @Composable
 fun TrackMenuSheet(
     track: Track,
@@ -50,64 +61,60 @@ fun TrackMenuSheet(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    PixelBottomSheet(onDismiss = onDismiss) {
         Column(Modifier.navigationBarsPadding()) {
-            // 头部：曲名 + 艺人
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text(
-                    track.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    track.artistsText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            MenuAction(
-                icon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+            // 头部：封面 + 曲名 + 艺人（展示行，不可点）
+            PixelListItem(
+                headline = track.name,
+                supporting = track.artistsText,
+                minHeight = 56.dp,
+                onClick = null,
+                leading = {
+                    TrackCover(
+                        track = track,
+                        sizePx = MENU_COVER_PX,
+                        modifier = Modifier.size(44.dp),
+                        contentDescription = null,
+                        steps = 2,
+                    )
+                },
+            )
+            PixelDivider(thickness = 1.dp)
+            MenuActionRow(
+                icon = PixelIcons.Play,
                 label = "下一首播放",
                 onClick = { onPlayNext(); onDismiss() },
             )
-            MenuAction(
-                icon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+            MenuActionRow(
+                icon = PixelIcons.BulletList,
                 label = "加入队列",
                 onClick = { onAddToQueue(); onDismiss() },
             )
-            MenuAction(
-                icon = { Icon(Icons.Filled.Download, null) },
+            MenuActionRow(
+                icon = PixelIcons.Download,
                 label = "下载",
                 onClick = { onDownload(); onDismiss() },
             )
             if (onMoveUp != null) {
-                MenuAction(
-                    icon = { Icon(Icons.Filled.KeyboardArrowUp, null) },
+                MenuActionRow(
+                    icon = PixelIcons.ChevronDown,
+                    iconRotation = 180f,
                     label = "上移",
                     onClick = { onMoveUp(); onDismiss() },
                 )
             }
             if (onMoveDown != null) {
-                MenuAction(
-                    icon = { Icon(Icons.Filled.KeyboardArrowDown, null) },
+                MenuActionRow(
+                    icon = PixelIcons.ChevronDown,
                     label = "下移",
                     onClick = { onMoveDown(); onDismiss() },
                 )
             }
             if (onRemove != null) {
-                MenuAction(
-                    icon = {
-                        Icon(
-                            Icons.Filled.Clear,
-                            null,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    },
+                MenuActionRow(
+                    icon = PixelIcons.Close,
                     label = if (isCurrent) "移除（将播放下一首）" else "从队列移除",
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = PixelColors.pxError,
                     onClick = { onRemove(); onDismiss() },
                 )
             }
@@ -116,22 +123,49 @@ fun TrackMenuSheet(
     }
 }
 
+private const val MENU_COVER_PX = 96
+
+/**
+ * §6.13 菜单动作行：leading 20dp 像素图标 + `body` 标签，`48dp` 触控高。
+ * 合并语义——图标+文字作为一个按钮节点朗读（cd = label）。
+ */
 @Composable
-private fun MenuAction(
-    icon: @Composable () -> Unit,
+private fun MenuActionRow(
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+    tint: Color = PixelColors.pxText,
+    iconRotation: Float = 0f,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics(mergeDescendants = true) { contentDescription = label }
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        icon()
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer { rotationZ = iconRotation },
+        )
         Spacer(Modifier.width(16.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+        PixelText(
+            text = label,
+            style = PixelTypography.body,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
