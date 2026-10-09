@@ -1,0 +1,469 @@
+package app.meowsync.ui.pixel
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.floor
+
+/**
+ * DESIGN.md §5.5–5.8/6.16 控件族：输入/选择/进度。
+ */
+
+/**
+ * §5.5 输入框：`pxSurface` 底 `2dp` 描边（error=`pxError`、focused=`pxPrimary`）
+ * + 上置 caption label + 下置 supporting。光标沿用系统 2dp（块光标为增强项）。
+ */
+@Composable
+fun PixelTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    isError: Boolean = false,
+    supporting: String? = null,
+    singleLine: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    enabled: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val borderColor = when {
+        isError -> PixelColors.pxError
+        focused -> PixelColors.pxPrimary
+        else -> PixelColors.pxBorder
+    }
+    Column(modifier) {
+        label?.let {
+            PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
+            Spacer(Modifier.height(4.dp))
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+            interactionSource = interactionSource,
+            cursorBrush = SolidColor(PixelColors.pxPrimary),
+            decorationBox = { inner ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pixelFrame(
+                            shape = PixelCornerShape(steps = 2, step = 2.dp),
+                            backgroundColor = PixelColors.pxSurface,
+                            borderColor = borderColor,
+                            borderWidth = 2.dp,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (value.isEmpty() && placeholder != null) {
+                        PixelText(
+                            text = placeholder,
+                            style = PixelTypography.body,
+                            color = PixelColors.pxTextDim,
+                            maxLines = 1,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        supporting?.let {
+            Spacer(Modifier.height(4.dp))
+            PixelText(
+                text = it,
+                style = PixelTypography.caption,
+                color = if (isError) PixelColors.pxError else PixelColors.pxTextDim,
+            )
+        }
+    }
+}
+
+/** §5.6 勾选框：18dp 切角框 `2dp pxBorder`，勾选画 `check` 路径 `pxPrimary`。 */
+@Composable
+fun PixelCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .pixelFrame(
+                    shape = PixelCornerShape(steps = 2, step = 1.dp),
+                    backgroundColor = PixelColors.pxSurface,
+                    borderColor = when {
+                        !enabled -> PixelColors.pxTextDim
+                        checked -> PixelColors.pxPrimary
+                        else -> PixelColors.pxBorder
+                    },
+                    borderWidth = 2.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    imageVector = PixelIcons.Check,
+                    contentDescription = null,
+                    tint = PixelColors.pxPrimary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * §5.6 开关：36×20 轨道（`pxSurfaceHi`+`1dp pxBorder`），
+ * thumb=12dp 方块（开=`pxPrimary`、关=`pxBorder`），80ms 线性步进位移。
+ */
+@Composable
+fun PixelSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val fraction by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = 80, easing = LinearEasing),
+        label = "pixelSwitch",
+    )
+    // S4.5a：disabled 态 thumb+track 一并压暗（pxTextDim）。
+    val thumbColor = when {
+        !enabled -> PixelColors.pxTextDim
+        checked -> PixelColors.pxPrimary
+        else -> PixelColors.pxBorder
+    }
+    val trackBorderColor = if (enabled) PixelColors.pxBorder else PixelColors.pxTextDim
+    val trackMaxOffset = with(LocalDensity.current) { (36 - 4 - 12).dp.toPx() }
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(36.dp, 20.dp)
+                .pixelFrame(
+                    shape = PixelCornerShape(steps = 2, step = 1.dp),
+                    backgroundColor = if (enabled) {
+                        PixelColors.pxSurfaceHi
+                    } else {
+                        PixelColors.pxSurface
+                    },
+                    borderColor = trackBorderColor,
+                    borderWidth = 1.dp,
+                ),
+        ) {
+            Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
+                val thumb = 12.dp.toPx()
+                val x = 2.dp.toPx() + trackMaxOffset * fraction
+                val y = (size.height - thumb) / 2f
+                drawRect(thumbColor, topLeft = Offset(x, y), size = Size(thumb, thumb))
+            }
+        }
+    }
+}
+
+/** §5.6 单选：像素世界用方形——18dp 框 + 内部 8dp 实心方块。 */
+@Composable
+fun PixelRadio(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .pixelFrame(
+                    shape = PixelCornerShape(steps = 2, step = 1.dp),
+                    backgroundColor = PixelColors.pxSurface,
+                    borderColor = if (selected) PixelColors.pxPrimary else PixelColors.pxBorder,
+                    borderWidth = 2.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                val dot = PixelColors.pxPrimary
+                Spacer(
+                    Modifier
+                        .size(8.dp)
+                        .drawBehind { drawRect(dot, size = Size(size.width, size.height)) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * §5.7 分段进度条：6dp 实 + 2dp 隙；`quantized` 按整段跳变；
+ * `progress() < 0` = indeterminate（4 段亮块往返扫描，一个完整
+ * 往返周期 = 1200ms；reduced-motion 静态化）。
+ */
+@Composable
+fun PixelProgressBar(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    segmentCount: Int = 0,
+    height: Dp = 8.dp,
+    quantized: Boolean = true,
+    color: Color = PixelColors.pxPrimary,
+    trackColor: Color = PixelColors.pxSurfaceHi,
+) {
+    val p = progress()
+    val reduced = LocalPixelEffects.current.reducedMotion
+    if (p < 0f) {
+        val phase = if (reduced) {
+            0f
+        } else {
+            val t = rememberInfiniteTransition(label = "pixelProgressIndeterminate")
+            val anim by t.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    // 去程 600ms + 回程 600ms = 完整周期 1200ms（§5.7）。
+                    animation = tween(600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "phase",
+            )
+            anim
+        }
+        Canvas(modifier.fillMaxWidth().height(height)) {
+            val pitch = 8.dp.toPx()
+            val segW = 6.dp.toPx()
+            val n = resolveSegments(size.width, pitch, segmentCount)
+            val head = phase * (n - 4).coerceAtLeast(1)
+            drawSegments(n, segW, pitch, size.height, trackColor) { i ->
+                val lit = i >= floor(head) && i < floor(head) + 4
+                if (lit) drawRect(color, Offset(i * pitch, 0f), Size(segW, size.height))
+            }
+        }
+        return
+    }
+    Canvas(modifier.fillMaxWidth().height(height)) {
+        val pitch = 8.dp.toPx()
+        val segW = 6.dp.toPx()
+        val n = resolveSegments(size.width, pitch, segmentCount)
+        val filled = p.coerceIn(0f, 1f) * n
+        drawSegments(n, segW, pitch, size.height, trackColor) { i ->
+            val segFill = if (quantized) {
+                if (i < filled.toInt()) 1f else 0f
+            } else {
+                (filled - i).coerceIn(0f, 1f)
+            }
+            if (segFill > 0f) {
+                drawRect(
+                    color,
+                    Offset(i * pitch, 0f),
+                    Size(segW * segFill, size.height),
+                )
+            }
+        }
+    }
+}
+
+private fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int =
+    if (explicit > 0) explicit else floor((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+
+private inline fun DrawScope.drawSegments(
+    n: Int,
+    segW: Float,
+    pitch: Float,
+    height: Float,
+    trackColor: Color,
+    fillSegment: (Int) -> Unit,
+) {
+    for (i in 0 until n) {
+        drawRect(trackColor, Offset(i * pitch, 0f), Size(segW, height))
+    }
+    for (i in 0 until n) fillSegment(i)
+}
+
+/**
+ * §5.8 块状滑杆：保留 M3 `Slider` 的 thumb/track 槽（手势+无障碍全继承）。
+ * thumb=10×22 切角块（`pxPrimary` 底 `pxOnPrimary` 2dp 描边，拖动时
+ * `pxBorderHi` 亮框）；track=分段轨道。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PixelSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onValueChangeFinished: (() -> Unit)? = null,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val dragging by interactionSource.collectIsDraggedAsState()
+    val thumbBorder = if (dragging) PixelColors.pxBorderHi else PixelColors.pxOnPrimary
+    val thumbBg = if (enabled) PixelColors.pxPrimary else PixelColors.pxSurfaceHi
+    val trackColor = PixelColors.pxSurfaceHi
+    val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished,
+        interactionSource = interactionSource,
+        thumb = {
+            Box(
+                Modifier
+                    .size(10.dp, 22.dp)
+                    .pixelFrame(
+                        shape = PixelCornerShape(steps = 2, step = 1.dp),
+                        backgroundColor = thumbBg,
+                        borderColor = thumbBorder,
+                        borderWidth = 2.dp,
+                    ),
+            )
+        },
+        track = { state: SliderState ->
+            Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+                val pitch = 8.dp.toPx()
+                val segW = 6.dp.toPx()
+                val n = resolveSegments(size.width, pitch, 0)
+                val range = state.valueRange.endInclusive - state.valueRange.start
+                val f = if (range > 0f) {
+                    ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val filled = f * n
+                drawSegments(n, segW, pitch, size.height, trackColor) { i ->
+                    val segFill = (filled - i).coerceIn(0f, 1f)
+                    if (segFill > 0f) {
+                        drawRect(
+                            fillColor,
+                            Offset(i * pitch, 0f),
+                            Size(segW * segFill, size.height),
+                        )
+                    }
+                }
+            }
+        },
+        valueRange = valueRange,
+    )
+}
+
+/** §6.16 设置行：headline + supporting + 值文本/trailing 槽/chevron。 */
+@Composable
+fun PixelSettingTile(
+    headline: String,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    value: String? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    PixelListItem(
+        headline = headline,
+        modifier = modifier,
+        supporting = supporting,
+        leading = leading,
+        marqueeHeadline = false,
+        onClick = onClick,
+        trailing = {
+            if (value != null) {
+                PixelText(value, style = PixelTypography.bodySm, color = PixelColors.pxTextDim)
+                Spacer(Modifier.width(8.dp))
+            }
+            when {
+                trailing != null -> trailing()
+                onClick != null -> Icon(
+                    imageVector = PixelIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = PixelColors.pxTextDim,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        },
+    )
+}

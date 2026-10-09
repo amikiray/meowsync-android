@@ -1,0 +1,223 @@
+package app.meowsync.ui.pixel
+
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import kotlin.math.min
+
+/**
+ * DESIGN.md §4 形状语言：阶梯切角 + 硬描边 + 硬投影 + 按压落影。
+ * 全局唯一路径实现——所有像素组件共用这一份。
+ */
+
+/**
+ * 阶梯切角路径（§4.2）：每角从直角削去 `steps × s` 的阶梯，
+ * 每阶沿边走 `s`、再向内走 `s` 交替（纯水平/垂直段，无对角线、不出界），
+ * 形成 45° 像素斜切。方向约定：右上=右→下，右下=下→左，左下=左→上，左上=上→右。
+ * `steps=2, s=2dp` 时右上角轨迹 `(w-4,0) → (w-2,0) → (w-2,2) → (w,2) → (w,4)`。
+ *
+ * 前置条件：`steps * s ≤ min(w, h) / 2`，否则 `cap` 收敛到半边长、阶梯被压平
+ * （S4.1：调用方保证切角量不超尺寸一半；本函数只 clamp 不报错）。
+ */
+fun pixelPath(size: Size, steps: Int, s: Float): Path = Path().apply {
+    val w = size.width
+    val h = size.height
+    val cap = min(steps * s, min(w, h) / 2f)
+    moveTo(cap, 0f)
+    lineTo(w - cap, 0f)
+    repeat(steps) { i -> // 右上：右走 s、下走 s
+        lineTo(w - (steps - 1 - i) * s, i * s)
+        lineTo(w - (steps - 1 - i) * s, (i + 1) * s)
+    }
+    lineTo(w, h - cap)
+    repeat(steps) { i -> // 右下：下走 s、左走 s
+        lineTo(w - i * s, h - cap + (i + 1) * s)
+        lineTo(w - (i + 1) * s, h - cap + (i + 1) * s)
+    }
+    lineTo(cap, h)
+    repeat(steps) { i -> // 左下：左走 s、上走 s
+        lineTo((steps - 1 - i) * s, h - i * s)
+        lineTo((steps - 1 - i) * s, h - (i + 1) * s)
+    }
+    lineTo(0f, cap)
+    repeat(steps) { i -> // 左上：上走 s、右走 s
+        lineTo(i * s, cap - (i + 1) * s)
+        lineTo((i + 1) * s, cap - (i + 1) * s)
+    }
+    close()
+}
+
+/** 仅顶部两角切角的变体——BottomSheet 顶边（§4.3/5.10）。 */
+fun pixelTopPath(size: Size, steps: Int, s: Float): Path = Path().apply {
+    val w = size.width
+    val h = size.height
+    val cap = min(steps * s, min(w, h) / 2f)
+    moveTo(cap, 0f)
+    lineTo(w - cap, 0f)
+    repeat(steps) { i -> // 右上
+        val k = steps - i
+        lineTo(w - (k - 1) * s, i * s)
+        lineTo(w - (k - 1) * s, (i + 1) * s)
+    }
+    lineTo(w, h)
+    lineTo(0f, h)
+    lineTo(0f, cap)
+    repeat(steps) { i -> // 左上：上走 s、右走 s（同 pixelPath）
+        lineTo(i * s, cap - (i + 1) * s)
+        lineTo((i + 1) * s, cap - (i + 1) * s)
+    }
+    close()
+}
+
+/** 阶梯切角 Shape（默认 `steps=2, step=2dp`）。 */
+class PixelCornerShape(
+    val steps: Int = 2,
+    val step: Dp = 2.dp,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline = Outline.Generic(pixelPath(size, steps, with(density) { step.toPx() }))
+
+    override fun equals(other: Any?): Boolean =
+        other is PixelCornerShape && other.steps == steps && other.step == step
+
+    override fun hashCode(): Int = 31 * steps + step.hashCode()
+
+    override fun toString(): String = "PixelCornerShape(steps=$steps, step=$step)"
+}
+
+/** 顶角切角 Shape——`steps=3, step=2dp`，底边直角（sheet 用）。 */
+class PixelTopCornerShape(
+    val steps: Int = 3,
+    val step: Dp = 2.dp,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline = Outline.Generic(pixelTopPath(size, steps, with(density) { step.toPx() }))
+
+    override fun equals(other: Any?): Boolean =
+        other is PixelTopCornerShape && other.steps == steps && other.step == step
+
+    override fun hashCode(): Int = 31 * steps + step.hashCode()
+
+    override fun toString(): String = "PixelTopCornerShape(steps=$steps, step=$step)"
+}
+
+/**
+ * 沿 [shape] 路径画 `width` 描边（miter 交，硬边）。
+ * 描边完全收在布局界内：路径内缩 `width/2` 再居中描（S4.2——直接居中描
+ * 半幅会越界染到相邻组件）。
+ */
+fun Modifier.pixelBorder(
+    width: Dp,
+    color: Color,
+    shape: Shape = PixelCornerShape(),
+): Modifier = drawBehind {
+    val stroke = width.toPx()
+    drawPath(
+        path = shape.toInsetPixelPath(size, this, stroke / 2f),
+        color = color,
+        style = Stroke(width = stroke, join = StrokeJoin.Miter),
+    )
+}
+
+/** 右下偏移 [offset] 的纯色硬投影（零模糊）。 */
+fun Modifier.pixelShadow(
+    offset: Dp = 4.dp,
+    color: Color = Color.Black,
+    shape: Shape = PixelCornerShape(),
+): Modifier = drawBehind {
+    val off = offset.toPx()
+    val path = shape.toPixelPath(size, this)
+    withTransform({ translate(off, off) }) { drawPath(path, color) }
+}
+
+/**
+ * 按压落影（§4.1 方案 A）：按下时内容整体平移 `offset` 落到投影位置。
+ * 由调用方同步隐藏投影层。
+ */
+@Composable
+fun Modifier.pixelPressable(
+    interactionSource: MutableInteractionSource,
+    offset: Dp = 4.dp,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val off = with(LocalDensity.current) { offset.toPx() }
+    return graphicsLayer {
+        translationX = if (pressed) off else 0f
+        translationY = if (pressed) off else 0f
+    }
+}
+
+/**
+ * 统一面板绘制：可选硬投影 → 主体填充 → 可选描边（一次 drawBehind）。
+ * `borderWidth = 0.dp` 跳过描边；`shadowColor = null` 跳过投影。
+ */
+internal fun Modifier.pixelFrame(
+    shape: Shape,
+    backgroundColor: Color,
+    borderColor: Color,
+    borderWidth: Dp,
+    shadowColor: Color? = null,
+    shadowOffset: Dp = 4.dp,
+): Modifier = drawBehind {
+    val path = shape.toPixelPath(size, this)
+    if (shadowColor != null) {
+        val off = shadowOffset.toPx()
+        withTransform({ translate(off, off) }) { drawPath(path, shadowColor) }
+    }
+    drawPath(path, backgroundColor)
+    if (borderWidth.toPx() > 0f) {
+        // S4.2：描边路径内缩半幅，让 stroke 外边贴齐布局界、不向 sibling 渗色。
+        val stroke = borderWidth.toPx()
+        drawPath(
+            path = shape.toInsetPixelPath(size, this, stroke / 2f),
+            color = borderColor,
+            style = Stroke(
+                width = stroke,
+                join = StrokeJoin.Miter,
+            ),
+        )
+    }
+}
+
+internal fun Shape.toPixelPath(size: Size, density: Density): Path = when (this) {
+    is PixelCornerShape -> pixelPath(size, steps, with(density) { step.toPx() })
+    is PixelTopCornerShape -> pixelTopPath(size, steps, with(density) { step.toPx() })
+    else -> pixelPath(size, 2, with(density) { 2.dp.toPx() })
+}
+
+/**
+ * 各边向内偏移 [inset] px 的等效切角路径（S4.2 描边用）。
+ * 阶梯路径全为轴对齐段，缩外接矩形再平移 = 每条边精确内缩。
+ */
+private fun Shape.toInsetPixelPath(size: Size, density: Density, inset: Float): Path =
+    toPixelPath(
+        Size(
+            (size.width - 2 * inset).coerceAtLeast(0f),
+            (size.height - 2 * inset).coerceAtLeast(0f),
+        ),
+        density,
+    ).apply { translate(Offset(inset, inset)) }
