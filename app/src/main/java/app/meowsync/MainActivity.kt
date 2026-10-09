@@ -135,8 +135,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by settings.themeMode
                 .collectAsState(initial = SettingsRepository.DEFAULT_THEME_MODE)
+            // 像素特效开关（§7.3 扫描线默认开/§8.3 抖动默认关）→ LocalPixelEffects
+            val pixelScanlines by settings.pixelScanlines
+                .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
+            val pixelDither by settings.pixelDither
+                .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
             val dest by startDestination.collectAsState()
-            MeowSyncTheme(themeMode = themeMode) {
+            MeowSyncTheme(
+                themeMode = themeMode,
+                scanlinesEnabled = pixelScanlines,
+                ditherEnabled = pixelDither,
+            ) {
                 CompositionLocalProvider(LocalServerUrlStore provides serverUrlStore) {
                     when (val d = dest) {
                         null -> LoadingBox()

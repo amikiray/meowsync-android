@@ -70,6 +70,10 @@ class SettingsViewModel @Inject constructor(
         val pingResult: String? = null,
         /** 一次性提示（缓存清理结果等），Screen snackbar 展示后 [consumeNotice] */
         val notice: String? = null,
+        /** §7.3/§8 CRT 扫描线开关（全局叠层总开关） */
+        val pixelScanlines: Boolean = SettingsRepository.DEFAULT_PIXEL_SCANLINES,
+        /** §8.3 播放器底衬 Bayer 抖动开关 */
+        val pixelDither: Boolean = SettingsRepository.DEFAULT_PIXEL_DITHER,
     )
 
     private data class Prefs(
@@ -79,6 +83,9 @@ class SettingsViewModel @Inject constructor(
         val themeMode: String,
         val downloadToken: String?,
     )
+
+    /** 像素特效两开关（LocalPixelEffects 的数据侧）；独立于 Prefs——combine 类型化上限 5 流 */
+    private data class PixelPrefs(val scanlines: Boolean, val dither: Boolean)
 
     private data class Ephemeral(val pingResult: String? = null, val notice: String? = null)
 
@@ -97,9 +104,15 @@ class SettingsViewModel @Inject constructor(
         settings.downloadToken,
     ) { url, quality, wifi, theme, token -> Prefs(url, quality, wifi, theme, token) }
 
+    private val pixelPrefsFlow = combine(
+        settings.pixelScanlines,
+        settings.pixelDither,
+        ::PixelPrefs,
+    )
+
     val uiState: StateFlow<UiState> = combine(
-        prefsFlow, sessionManager.state, _account, _ephemeral,
-    ) { prefs, session, account, ep ->
+        prefsFlow, sessionManager.state, _account, _ephemeral, pixelPrefsFlow,
+    ) { prefs, session, account, ep, pixel ->
         UiState(
             serverUrl = prefs.serverUrl,
             audioQuality = prefs.audioQuality,
@@ -110,6 +123,8 @@ class SettingsViewModel @Inject constructor(
             account = account,
             pingResult = ep.pingResult,
             notice = ep.notice,
+            pixelScanlines = pixel.scanlines,
+            pixelDither = pixel.dither,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
@@ -161,6 +176,14 @@ class SettingsViewModel @Inject constructor(
 
     fun setThemeMode(mode: String) {
         viewModelScope.launch { runCatching { settings.setThemeMode(mode) } }
+    }
+
+    fun setPixelScanlines(enabled: Boolean) {
+        viewModelScope.launch { runCatching { settings.setPixelScanlines(enabled) } }
+    }
+
+    fun setPixelDither(enabled: Boolean) {
+        viewModelScope.launch { runCatching { settings.setPixelDither(enabled) } }
     }
 
     /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */

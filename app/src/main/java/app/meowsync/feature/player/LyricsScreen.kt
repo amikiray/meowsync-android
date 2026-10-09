@@ -1,39 +1,22 @@
 package app.meowsync.feature.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MusicOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -45,9 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +38,20 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.lyrics.LyricLine
+import app.meowsync.ui.pixel.PixelButton
+import app.meowsync.ui.pixel.PixelButtonSize
+import app.meowsync.ui.pixel.PixelButtonVariant
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelEmptyState
+import app.meowsync.ui.pixel.PixelIconButton
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelLoader
+import app.meowsync.ui.pixel.PixelMarquee
+import app.meowsync.ui.pixel.PixelProgressBar
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTypography
+import app.meowsync.ui.pixel.rememberBlink
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -64,6 +61,14 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * 用户手动滚动时暂停自动跟随 4s（避免打架），行点击跳播。
  * 路由："lyrics"。U5 NavHost 挂 `LyricsScreen(navController)`。
+ *
+ * §6.10 像素换皮（Finamp `lyrics_screen.dart` 对应）：
+ * - 顶栏 = `pxSurface` 底 + `2dp` 下线，两行标题（曲名 marquee + 艺人 caption）；
+ * - 当前行 = `pxPrimary` 字 + 左 `4dp` 实心指针块（530ms 闪烁）+
+ *   `pxPrimary@10%` 行底 + 内容微缩放（graphicsLayer，不改行高——消
+ *   逐行高亮行高跳变，pixel 字体不放大字号同理）；
+ * - 底部 = OffsetBar（PixelButton Small + mono 值）+ `3dp` 分段进度 + play 钮；
+ * - 无扫描线叠文本区（§5.15——小字文本区不叠效果层）。
  */
 @Composable
 fun LyricsScreen(
@@ -75,66 +80,47 @@ fun LyricsScreen(
     val queue by vm.queueState.collectAsStateWithLifecycle()
 
     Scaffold(
+        containerColor = PixelColors.pxBg,
         topBar = {
-            @OptIn(ExperimentalMaterial3Api::class)
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            ui.trackName.ifEmpty { "歌词" },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (ui.artistText.isNotEmpty()) {
-                            Text(
-                                ui.artistText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { nav.navigateUp() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                windowInsets = WindowInsets(),
+            LyricsTopBar(
+                trackName = ui.trackName,
+                artistText = ui.artistText,
+                onBack = { nav.navigateUp() },
             )
         },
         bottomBar = {
-            Column {
-                // §4.10 ±0.5s 校准（仅 synced 词——非同步词无时间轴可校）
-                if (ui.synced && ui.lines.isNotEmpty()) {
-                    OffsetBar(
-                        offsetMs = ui.offsetMs,
-                        saving = ui.savingOffset,
-                        failed = ui.offsetSaveFailed,
-                        onAdjust = vm::adjustOffset,
-                        onReset = vm::resetOffset,
+            // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
+            if (queue.current != null) {
+                Column(Modifier.fillMaxWidth()) {
+                    // §4.10 ±0.5s 校准（仅 synced 词——非同步词无时间轴可校）
+                    if (ui.synced && ui.lines.isNotEmpty()) {
+                        OffsetBar(
+                            offsetMs = ui.offsetMs,
+                            saving = ui.savingOffset,
+                            failed = ui.offsetSaveFailed,
+                            onAdjust = vm::adjustOffset,
+                            onReset = vm::resetOffset,
+                        )
+                    }
+                    PixelDivider(thickness = 1.dp)
+                    // 迷你播放条：3dp 分段进度 + play/pause（看词时仍可控制）
+                    PixelProgressBar(
+                        progress = { progressFraction(playback.positionMs, playback.durationMs) },
+                        height = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-                // 迷你播放条：细进度 + prev/play/next（看词时仍可控制）
-                LinearProgressIndicator(
-                    progress = { progressFraction(playback.positionMs, playback.durationMs) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { vm.togglePlayPause() }) {
-                        Icon(
-                            if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PixelIconButton(
+                            icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                            onClick = { vm.togglePlayPause() },
                             contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                            boxed = false,
                         )
                     }
                 }
@@ -142,21 +128,25 @@ fun LyricsScreen(
         },
     ) { padding ->
         when {
-            queue.current == null -> LyricsPlaceholder(
-                icon = { Icon(Icons.Filled.MusicOff, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                message = "暂无播放",
-                modifier = Modifier.padding(padding),
+            queue.current == null -> PixelEmptyState(
+                icon = PixelIcons.Music,
+                title = "暂无播放",
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
             )
             ui.loading -> Box(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
                 contentAlignment = Alignment.Center,
-            ) { CircularProgressIndicator() }
-            ui.lines.isEmpty() -> LyricsPlaceholder(
-                icon = { Icon(Icons.Filled.Lyrics, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                message = "暂无歌词",
-                modifier = Modifier.padding(padding),
+            ) { PixelLoader(label = "加载歌词") }
+            ui.lines.isEmpty() -> PixelEmptyState(
+                icon = PixelIcons.BadgeCaptions,
+                title = "暂无歌词",
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
             )
             !ui.synced -> StaticLyrics(ui.lines, Modifier.padding(padding))
             else -> SyncedLyrics(
@@ -171,20 +161,48 @@ fun LyricsScreen(
     }
 }
 
+/**
+ * 像素顶栏：`pxSurface` 底 + `2dp` 底边线（同 `PixelTopBar` 外壳），
+ * 标题区两行——曲名（title 档单行）+ 艺人（caption `pxTextDim`）。
+ */
 @Composable
-private fun LyricsPlaceholder(
-    icon: @Composable () -> Unit,
-    message: String,
-    modifier: Modifier = Modifier,
+private fun LyricsTopBar(
+    trackName: String,
+    artistText: String,
+    onBack: () -> Unit,
 ) {
-    Column(
-        modifier = modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        icon()
-        Spacer(Modifier.height(16.dp))
-        Text(message, style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelIconButton(
+                icon = PixelIcons.ArrowLeft,
+                onClick = onBack,
+                contentDescription = "返回",
+                boxed = false,
+            )
+            Column(Modifier.weight(1f)) {
+                PixelMarquee(
+                    text = trackName.ifEmpty { "歌词" },
+                    style = PixelTypography.titleSm,
+                    color = PixelColors.pxText,
+                )
+                if (artistText.isNotEmpty()) {
+                    PixelText(
+                        text = artistText,
+                        style = PixelTypography.caption,
+                        color = PixelColors.pxTextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        PixelDivider(thickness = 2.dp)
     }
 }
 
@@ -193,14 +211,14 @@ private fun LyricsPlaceholder(
 private fun StaticLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(24.dp),
+        contentPadding = PaddingValues(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         itemsIndexed(lines, key = { i, _ -> i }) { _, line ->
-            Text(
+            PixelText(
                 text = line.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = PixelTypography.lyric,
+                color = PixelColors.pxText,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
@@ -292,63 +310,85 @@ private const val TOP_SPACER_HEIGHT_DP = 160
 private const val BOTTOM_SPACER_HEIGHT_DP = 240
 private const val USER_SCROLL_PAUSE_MS = 4_000L
 
+/** §6.10 当前行强调：左 `4dp` 闪烁指针 + `pxPrimary` 字 + `@10%` 行底 + 1.04 微缩放（仅渲染层）。 */
+private const val LYRIC_CURRENT_SCALE = 1.04f
+
 @Composable
 private fun LyricRow(
     line: LyricLine,
     highlighted: Boolean,
     onLineClick: (LyricLine) -> Unit,
 ) {
-    Column(
+    val accent = PixelColors.pxPrimary
+    val accentBlock = PixelColors.pxPrimary.copy(
+        alpha = if (highlighted && rememberBlink()) 1f else 0.25f,
+    )
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onLineClick(line) }
+            .drawBehind {
+                if (highlighted) {
+                    // 行底 pxPrimary@10% + 左 4dp 实心指针块
+                    drawRect(accent.copy(alpha = 0.10f), size = size)
+                    drawRect(
+                        accentBlock,
+                        size = Size(4.dp.toPx(), size.height),
+                    )
+                }
+            }
             .padding(horizontal = 28.dp, vertical = 10.dp),
     ) {
-        Text(
-            text = line.text,
-            // 高亮只改色/字重不改字号——消逐行高亮时的行高跳变
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (highlighted) FontWeight.Bold else null,
-            color = if (highlighted) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        line.translation?.let { trans ->
-            Text(
-                text = trans,
-                style = MaterialTheme.typography.bodySmall,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .scale(if (highlighted) LYRIC_CURRENT_SCALE else 1f),
+        ) {
+            PixelText(
+                text = line.text,
+                // 高亮只改色/轻缩放不改字号——消逐行高亮时的行高跳变
+                style = if (highlighted) PixelTypography.lyricCurrent else PixelTypography.lyric,
                 color = if (highlighted) {
-                    MaterialTheme.colorScheme.onSurface
+                    PixelColors.pxPrimary
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    PixelColors.pxTextDim
                 },
                 textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-        }
-        line.romaji?.let { roma ->
-            Text(
-                text = roma,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-            )
+            line.translation?.let { trans ->
+                PixelText(
+                    text = trans,
+                    style = PixelTypography.bodySm,
+                    color = if (highlighted) {
+                        PixelColors.pxText
+                    } else {
+                        PixelColors.pxTextDim.copy(alpha = 0.7f)
+                    },
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                )
+            }
+            line.romaji?.let { roma ->
+                PixelText(
+                    text = roma,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim.copy(alpha = 0.6f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                )
+            }
         }
     }
 }
 
 /**
- * §4.10 offset 校准条：−0.5s / 当前值 / +0.5s / 复位。
- * 装在 lyrics 屏的 TopAppBar 下缘（仅 synced 时挂载在校准需求侧——UI 上移交给父组）。
+ * §4.10/§6.10 offset 校准条：`PixelButton(Small, Outline)` ±0.5s + `mono` 值
+ * + Ghost 复位（原 semantics 文案逐字保留——「减少/增加歌词偏移 0.5 秒」）。
  */
 @Composable
 fun OffsetBar(
@@ -366,38 +406,42 @@ fun OffsetBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        TextButton(
+        PixelButton(
+            label = "-0.5s",
             onClick = { onAdjust(-LyricsViewModel.OFFSET_STEP_MS) },
+            size = PixelButtonSize.Small,
+            variant = PixelButtonVariant.Outline,
             enabled = !saving,
-            modifier = Modifier.semantics { contentDescription = "减少歌词偏移 0.5 秒" },
-        ) {
-            Icon(Icons.Filled.Remove, contentDescription = null, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(2.dp))
-            Text("0.5s")
-        }
+            contentDescription = "减少歌词偏移 0.5 秒",
+        )
         Spacer(Modifier.width(8.dp))
-        Text(
+        PixelText(
             text = formatOffsetMs(offsetMs) + if (saving) " …" else "",
-            style = MaterialTheme.typography.labelMedium,
+            style = PixelTypography.mono,
             color = if (failed) {
-                MaterialTheme.colorScheme.error
+                PixelColors.pxError
             } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+                PixelColors.pxTextDim
             },
         )
         Spacer(Modifier.width(8.dp))
-        TextButton(
+        PixelButton(
+            label = "+0.5s",
             onClick = { onAdjust(LyricsViewModel.OFFSET_STEP_MS) },
+            size = PixelButtonSize.Small,
+            variant = PixelButtonVariant.Outline,
             enabled = !saving,
-            modifier = Modifier.semantics { contentDescription = "增加歌词偏移 0.5 秒" },
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(2.dp))
-            Text("0.5s")
-        }
+            contentDescription = "增加歌词偏移 0.5 秒",
+        )
         if (offsetMs != 0) {
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onReset, enabled = !saving) { Text("复位") }
+            PixelButton(
+                label = "复位",
+                onClick = onReset,
+                size = PixelButtonSize.Small,
+                variant = PixelButtonVariant.Ghost,
+                enabled = !saving,
+            )
         }
     }
 }

@@ -1,23 +1,16 @@
 package app.meowsync.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import app.meowsync.ui.pixel.PixelEmptyState
 
-/** §13.3 空态：图标 + 主文案 + 可选副文案 */
+/**
+ * §13.3/§6.20 空态：图标 + 主文案 + 可选副文案——转发 `PixelEmptyState`
+ * （48dp 像素图标 `pxBorder` + `title` 主文 + `bodySm` 副文）。
+ * 调用方仍传 M3 图标矢量，槽位透明兼容。
+ */
 @Composable
 fun EmptyState(
     icon: ImageVector,
@@ -25,32 +18,10 @@ fun EmptyState(
     subtitle: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(56.dp),
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (!subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
+    PixelEmptyState(
+        icon = icon,
+        title = title,
+        supporting = subtitle,
+        modifier = modifier.fillMaxSize(),
+    )
 }

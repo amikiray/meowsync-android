@@ -104,6 +104,8 @@ class SettingsRepositoryTest {
         assertNull(repo.downloadToken.first())
         assertEquals(false, repo.qqLoggedIn.first())
         assertEquals(1.0f, repo.lyricFontScale.first())
+        assertEquals(true, repo.pixelScanlines.first())
+        assertEquals(false, repo.pixelDither.first())
     }
 
     @Test
@@ -165,5 +167,9 @@ class SettingsRepositoryTest {
         assertEquals(true, repo.qqLoggedIn.first())
         repo.setLyricFontScale(1.4f)
         assertEquals(1.4f, repo.lyricFontScale.first())
+        repo.setPixelScanlines(false)
+        assertEquals(false, repo.pixelScanlines.first())
+        repo.setPixelDither(true)
+        assertEquals(true, repo.pixelDither.first())
     }
 }

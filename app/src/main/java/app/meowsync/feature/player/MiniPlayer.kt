@@ -2,41 +2,23 @@ package app.meowsync.feature.player
 
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,10 +26,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
+import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.nav.routeBase
-import coil3.compose.AsyncImagePainter
-import coil3.compose.SubcomposeAsyncImage
-import coil3.compose.SubcomposeAsyncImageContent
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelIconButton
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelMarquee
+import app.meowsync.ui.pixel.PixelProgressBar
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
  * §13.2 MiniPlayer：封面缩略/标题艺人/播放暂停/下一首/细进度条。
@@ -56,6 +43,12 @@ import coil3.compose.SubcomposeAsyncImageContent
  * 签名逐字照跨单元契约（§17.5）：U5 `MiniPlayerSlot` 调本函数，
  * MainActivity 组合两者。显隐按 §13.2 内置判定——隐藏路由（全屏播放链路
  * 自身 + 鉴权链路）不渲染，`queueState.current == null` 不渲染。
+ *
+ * §6.9 像素换皮（Finamp `now_playing_bar.dart` 对应）：
+ * - 顶部 `3dp` 分段进度线（`PixelProgressBar`，quantized 整段跳变）——
+ *   外壳（`pxSurface` 底 + 顶边上光 + 硬上投影）归 W1 `MiniPlayerSlot`，本件只出内容；
+ * - 40dp `TrackCover`（steps=2 切角 + 1dp 描边）+ marquee 曲名 + caption 艺人；
+ * - play/next = ghost `PixelIconButton`（透明按压变 `pxPrimary`）。
  */
 private val MINI_PLAYER_HIDDEN_ROUTES = setOf("player", "queue", "lyrics", "onboarding", "login")
 
@@ -102,57 +95,56 @@ private fun MiniPlayerBody(
 
     var menuTrack by remember { mutableStateOf<Track?>(null) }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 3.dp,
-        shadowElevation = 4.dp,
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .combinedClickable(
-                        onClick = onExpand,
-                        onLongClick = { menuTrack = item.track },
-                    )
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MiniCover(coverUrl = vm.coverUrl(item.track, MINI_COVER_PX))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = item.track.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = item.track.artistsText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = { vm.togglePlayPause() }) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playback.isPlaying) "暂停" else "播放",
-                    )
-                }
-                IconButton(onClick = { vm.next() }) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = "下一首")
-                }
+    // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot
+    Column(Modifier.fillMaxWidth()) {
+        PixelProgressBar(
+            progress = { progressFraction(playback.positionMs, playback.durationMs) },
+            height = 3.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .combinedClickable(
+                    onClick = onExpand,
+                    onLongClick = { menuTrack = item.track },
+                )
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TrackCover(
+                track = item.track,
+                sizePx = MINI_COVER_PX,
+                modifier = Modifier.size(40.dp),
+                contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
+                steps = 2,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                PixelMarquee(
+                    text = item.track.name,
+                    style = PixelTypography.body,
+                )
+                PixelText(
+                    text = item.track.artistsText,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            // §13.2 细进度条（无 thumb，2dp）
-            LinearProgressIndicator(
-                progress = { progressFraction(playback.positionMs, playback.durationMs) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            PixelIconButton(
+                icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                onClick = { vm.togglePlayPause() },
+                contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                boxed = false,
+            )
+            PixelIconButton(
+                icon = PixelIcons.SkipNext,
+                onClick = { vm.next() },
+                contentDescription = "下一首",
+                boxed = false,
             )
         }
     }
@@ -171,40 +163,3 @@ private fun MiniPlayerBody(
 }
 
 private const val MINI_COVER_PX = 96
-
-@Composable
-private fun MiniCover(coverUrl: String?, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (coverUrl == null) {
-            Icon(
-                Icons.Filled.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            SubcomposeAsyncImage(
-                model = coverUrl,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            ) {
-                val state by painter.state.collectAsState()
-                if (state is AsyncImagePainter.State.Success) {
-                    SubcomposeAsyncImageContent()
-                } else {
-                    Icon(
-                        Icons.Filled.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}

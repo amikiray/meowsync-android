@@ -1,6 +1,7 @@
 package app.meowsync.feature.search
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,31 +12,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Whatshot
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,11 +35,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.NeteasePlaylistBrief
+import app.meowsync.core.model.SuggestItem
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
@@ -59,12 +51,26 @@ import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
 import app.meowsync.ui.components.remoteCoverThumb
+import app.meowsync.ui.pixel.PixelBadge
+import app.meowsync.ui.pixel.PixelChip
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelIconButton
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelListItem
+import app.meowsync.ui.pixel.PixelSegmented
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTextField
+import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * §13.4 search 屏：M3 SearchBar（展开态 = suggest 下拉）+ hot 标签云 +
- * 结果双 Tab（单曲 cloudsearch / 歌单 search）；歌单行跳 `playlist/nc_<id>`。
+ * §13.4/§6.7 search 屏：像素搜索条（ghost 返回键 + `PixelTextField` + 清空键）
+ * 替代 M3 SearchBar——焦点态即展开态：输入框聚焦 = suggest 联想层，
+ * 提交/收起钮/系统返回 = 收起 + 清焦点；hot 标签云 `PixelChip` × `FlowRow`；
+ * 结果双段 `PixelSegmented`（单曲 cloudsearch / 歌单 search）；
+ * 歌单行跳 `playlist/nc_<id>`。ViewModel 调用与 LazyColumn key 零改动。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     onBack: () -> Unit,
@@ -81,95 +87,57 @@ fun SearchScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val focusManager = LocalFocusManager.current
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    // 收层收口：收起钮/系统返回/提交共用——焦点态即展开态，收起必须清焦点；
+    // 否则输入框持焦残留，再点不触发 onFocusChanged → 联想层无法再展开
+    val collapseBar = {
+        barExpanded = false
+        focusManager.clearFocus()
+    }
+
+    // 展开态系统返回 = 收建议层（原 M3 SearchBar 内建 BackHandler 语义平移）
+    BackHandler(enabled = barExpanded) { collapseBar() }
+
+    // 提交收口：联想点选/热搜 chip/IME Search 共走——提交 + 收层 + 清焦点
+    val submitAndCollapse = { kw: String ->
+        viewModel.submit(kw)
+        collapseBar()
+    }
+
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            SearchBar(
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = query,
-                        onQueryChange = viewModel::onQueryChange,
-                        onSearch = { kw ->
-                            viewModel.submit(kw)
-                            barExpanded = false
-                        },
-                        expanded = barExpanded,
-                        onExpandedChange = { barExpanded = it },
-                        placeholder = { Text("搜索歌曲或歌单") },
-                        leadingIcon = {
-                            if (barExpanded) {
-                                IconButton(onClick = { barExpanded = false }) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "收起",
-                                    )
-                                }
-                            } else {
-                                IconButton(onClick = onBack) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "返回",
-                                    )
-                                }
-                            }
-                        },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onQueryChange("") }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "清空")
-                                }
-                            }
-                        },
-                    )
-                },
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                // 外屏 372×428 + 键盘：IME 弹起时压缩结果区，输入框/suggest 不被遮
+                .imePadding(),
+        ) {
+            SearchBarRow(
+                query = query,
                 expanded = barExpanded,
+                onQueryChange = viewModel::onQueryChange,
                 onExpandedChange = { barExpanded = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (barExpanded) 0.dp else 12.dp),
-            ) {
-                // 展开态 = suggest 下拉（§13.4）
-                LazyColumn(Modifier.fillMaxSize()) {
-                    if (suggestions.isEmpty() && query.isNotBlank()) {
-                        item(key = "suggest_submit") {
-                            SuggestRow(
-                                label = "搜索「$query」",
-                                onClick = {
-                                    viewModel.submit(query)
-                                    barExpanded = false
-                                },
-                            )
-                        }
-                    }
-                    itemsIndexed(
-                        suggestions,
-                        // suggest 回包可撞同 keyword+type——index 入 key 防重复 key 崩溃
-                        key = { i, it -> "$i:${it.keyword}:${it.type ?: 0}" },
-                    ) { _, item ->
-                        SuggestRow(
-                            label = item.keyword,
-                            onClick = {
-                                viewModel.submit(item.keyword)
-                                barExpanded = false
-                            },
-                        )
-                    }
-                }
-            }
+                onCollapse = collapseBar,
+                onBack = onBack,
+                onSubmit = submitAndCollapse,
+            )
 
             // Column 第二子节点须 weight——fillMaxSize 会量满整列高度裁掉底部
             Box(Modifier.weight(1f)) {
                 when {
-                    !searched -> HotSection(hot = hot, onPick = {
-                        viewModel.submit(it)
-                        barExpanded = false
-                    })
+                    barExpanded -> SuggestList(
+                        query = query,
+                        suggestions = suggestions,
+                        onPick = submitAndCollapse,
+                    )
+                    !searched -> HotSection(hot = hot, onPick = submitAndCollapse)
                     else -> SearchResults(
                         tabIndex = tabIndex,
                         onTabChange = { tabIndex = it },
@@ -189,32 +157,111 @@ fun SearchScreen(
     }
 }
 
+/**
+ * §6.7 顶栏内嵌搜索框：`pxSurface` 条带 + `2dp` 底边（PixelTopBar 同款骨架），
+ * leading 收起/返回 ghost 键（收起态 = 收建议层 + 清焦点），trailing 清空键。
+ * `PixelTextField` 无 label——placeholder 承载搜索提示；IME = Search 提交。
+ */
 @Composable
-private fun SuggestRow(label: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Filled.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+private fun SearchBarRow(
+    query: String,
+    expanded: Boolean,
+    onQueryChange: (String) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    onCollapse: () -> Unit,
+    onBack: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelIconButton(
+                icon = PixelIcons.ArrowLeft,
+                onClick = { if (expanded) onCollapse() else onBack() },
+                contentDescription = if (expanded) "收起" else "返回",
+                boxed = false,
+            )
+            PixelTextField(
+                value = query,
+                // 输入即展开联想层（M3 InputField 输入再展开语义）
+                onValueChange = {
+                    onQueryChange(it)
+                    onExpandedChange(true)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 4.dp)
+                    // 焦点态即展开态：聚焦展开、失焦收起
+                    .onFocusChanged { onExpandedChange(it.hasFocus) },
+                placeholder = "搜索歌曲或歌单",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit(query) }),
+            )
+            if (query.isNotEmpty()) {
+                PixelIconButton(
+                    icon = PixelIcons.Close,
+                    onClick = { onQueryChange("") },
+                    contentDescription = "清空",
+                    boxed = false,
+                )
+            }
+        }
+        PixelDivider(thickness = 2.dp)
     }
 }
 
-/** §13.4 hot 标签云（search_hot，未搜索态的引导区） */
+/** 展开态 = suggest 联想列表（§13.4）：空联想 + 非空词 → 补「搜索『kw』」行 */
+@Composable
+private fun SuggestList(
+    query: String,
+    suggestions: List<SuggestItem>,
+    onPick: (String) -> Unit,
+) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (suggestions.isEmpty() && query.isNotBlank()) {
+            item(key = "suggest_submit") {
+                SuggestRow(
+                    label = "搜索「$query」",
+                    onClick = { onPick(query) },
+                )
+            }
+        }
+        itemsIndexed(
+            suggestions,
+            // suggest 回包可撞同 keyword+type——index 入 key 防重复 key 崩溃
+            key = { i, it -> "$i:${it.keyword}:${it.type ?: 0}" },
+        ) { _, item ->
+            SuggestRow(
+                label = item.keyword,
+                onClick = { onPick(item.keyword) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuggestRow(label: String, onClick: () -> Unit) {
+    PixelListItem(
+        headline = label,
+        leading = {
+            Icon(
+                PixelIcons.Search,
+                contentDescription = null,
+                tint = PixelColors.pxTextDim,
+                modifier = Modifier.size(18.dp),
+            )
+        },
+        onClick = onClick,
+    )
+}
+
+/** §13.4/§6.7 hot 标签云（search_hot，未搜索态的引导区）：PixelChip × FlowRow */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HotSection(
@@ -223,23 +270,18 @@ private fun HotSection(
 ) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Filled.Whatshot,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
+            PixelText(
                 text = "热门搜索",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = PixelTypography.title,
+                color = PixelColors.pxPrimary,
             )
+            Spacer(Modifier.width(8.dp))
+            PixelBadge("HOT", color = PixelColors.pxWarn)
         }
         Spacer(Modifier.height(12.dp))
         if (hot.isEmpty()) {
             EmptyState(
-                icon = Icons.Outlined.MusicNote,
+                icon = PixelIcons.Music,
                 title = "输入关键词搜索",
                 subtitle = "支持歌曲、歌单",
                 modifier = Modifier.fillMaxWidth().height(240.dp),
@@ -247,9 +289,9 @@ private fun HotSection(
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 hot.forEach { item ->
-                    SuggestionChip(
+                    PixelChip(
+                        label = item.first,
                         onClick = { onPick(item.first) },
-                        label = { Text(item.first) },
                     )
                 }
             }
@@ -257,7 +299,7 @@ private fun HotSection(
     }
 }
 
-/** 结果双 Tab：单曲 / 歌单（§13.4） */
+/** 结果双段切换（§6.7 `PixelSegmented`）：单曲 / 歌单（§13.4） */
 @Composable
 private fun SearchResults(
     tabIndex: Int,
@@ -273,24 +315,18 @@ private fun SearchResults(
     onOpenPlaylist: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = tabIndex) {
-            Tab(
-                selected = tabIndex == 0,
-                onClick = { onTabChange(0) },
-                text = { Text("单曲") },
-            )
-            Tab(
-                selected = tabIndex == 1,
-                onClick = { onTabChange(1) },
-                text = { Text("歌单") },
-            )
-        }
-        // TabRow 之下的列表区须 weight——fillMaxSize 会量满整列高度裁底
+        PixelSegmented(
+            options = listOf("单曲", "歌单"),
+            selected = tabIndex,
+            onSelect = onTabChange,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        // 分段条之下的列表区须 weight——fillMaxSize 会量满整列高度裁底
         Box(Modifier.weight(1f)) {
             when (tabIndex) {
                 0 -> songs.Render(onRetry = onRetry) { list ->
                     if (list.isEmpty()) {
-                        EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌曲")
+                        EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌曲")
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
@@ -312,7 +348,7 @@ private fun SearchResults(
                 }
                 else -> playlists.Render(onRetry = onRetry) { list ->
                     if (list.isEmpty()) {
-                        EmptyState(icon = Icons.Outlined.MusicNote, title = "没有找到相关歌单")
+                        EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌单")
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(list, key = { it.id }) { pl ->
@@ -331,39 +367,30 @@ private fun SearchResults(
     }
 }
 
+/** 歌单结果行：`PixelListItem`（48 封面 + marquee 歌单名 + meta + chevron） */
 @Composable
 private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CoverImage(
-            url = remoteCoverThumb(playlist.coverImgUrl, 96),
-            modifier = Modifier.size(52.dp),
-            corner = 8.dp,
-            contentDescription = null,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = playlist.name.ifBlank { "(未命名歌单)" },
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    PixelListItem(
+        headline = playlist.name.ifBlank { "(未命名歌单)" },
+        supporting = listOfNotNull(
+            playlist.trackCount?.let { "$it 首" },
+            playlist.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
+        ).joinToString(" · ").ifBlank { "歌单" },
+        leading = {
+            CoverImage(
+                url = remoteCoverThumb(playlist.coverImgUrl, 96),
+                modifier = Modifier.size(48.dp),
+                contentDescription = null,
             )
-            Text(
-                text = listOfNotNull(
-                    playlist.trackCount?.let { "$it 首" },
-                    playlist.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
-                ).joinToString(" · ").ifBlank { "歌单" },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        },
+        trailing = {
+            Icon(
+                PixelIcons.ChevronRight,
+                contentDescription = null,
+                tint = PixelColors.pxTextDim,
+                modifier = Modifier.size(16.dp),
             )
-        }
-    }
+        },
+        onClick = onClick,
+    )
 }

@@ -50,11 +50,15 @@ class SettingsRepository @Inject constructor(
         val KEY_DOWNLOAD_TOKEN = stringPreferencesKey("download_token")
         val KEY_QQ_LOGGED_IN = booleanPreferencesKey("qq_logged_in")
         val KEY_LYRIC_FONT_SCALE = floatPreferencesKey("lyric_font_scale")
+        val KEY_PIXEL_SCANLINES = booleanPreferencesKey("pixel_scanlines")
+        val KEY_PIXEL_DITHER = booleanPreferencesKey("pixel_dither")
 
         const val DEFAULT_AUDIO_QUALITY = 320000
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_LYRIC_FONT_SCALE = 1.0f
+        const val DEFAULT_PIXEL_SCANLINES = true
+        const val DEFAULT_PIXEL_DITHER = false
 
         /** SP 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
         private const val SP_KEY_SERVER_URL = "server_url"
@@ -104,6 +108,16 @@ class SettingsRepository @Inject constructor(
         it[KEY_LYRIC_FONT_SCALE] ?: DEFAULT_LYRIC_FONT_SCALE
     }
 
+    /** §7.3/§8 CRT 扫描线总开关（REDESIGN-SPEC：默认开、设置可关）；经 LocalPixelEffects 生效 */
+    val pixelScanlines: Flow<Boolean> = dataStore.data.map {
+        it[KEY_PIXEL_SCANLINES] ?: DEFAULT_PIXEL_SCANLINES
+    }
+
+    /** §8.3 播放器底衬 Bayer 抖动网点（默认关，可选增强）；经 LocalPixelEffects 生效 */
+    val pixelDither: Flow<Boolean> = dataStore.data.map {
+        it[KEY_PIXEL_DITHER] ?: DEFAULT_PIXEL_DITHER
+    }
+
     /**
      * 写 server_url：先写 SP（拦截器即刻可见），再落 DataStore。
      * 归一化与 SharedPrefsServerUrlStore 同口径：trim；非 http(s) URL 视为清除。
@@ -149,5 +163,13 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setLyricFontScale(scale: Float) {
         dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale }
+    }
+
+    suspend fun setPixelScanlines(enabled: Boolean) {
+        dataStore.edit { it[KEY_PIXEL_SCANLINES] = enabled }
+    }
+
+    suspend fun setPixelDither(enabled: Boolean) {
+        dataStore.edit { it[KEY_PIXEL_DITHER] = enabled }
     }
 }

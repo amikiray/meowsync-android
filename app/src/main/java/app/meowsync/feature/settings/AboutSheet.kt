@@ -1,30 +1,32 @@
 package app.meowsync.feature.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import app.meowsync.BuildConfig
+import app.meowsync.ui.pixel.PixelBottomSheet
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelSettingTile
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTypography
 
 /** §14 关于面板的源码仓库链接 */
 private const val REPO_URL = "https://github.com/aimkiray/meowsync"
 
 /**
- * §14 关于面板（ModalBottomSheet）：版本号 + 构建号 + 当前服务器 +
- * /ping 连通性结果 + 源码链接。打开时自动触发一次 ping（onRefreshPing）。
+ * §14/§6.16 关于面板（`PixelBottomSheet`）：版本号 + 构建号 + 当前服务器 +
+ * /ping 连通性结果 + 源码链接 + 开源许可区（§7.4：字体 OFL×2 + 图标 MIT，
+ * 静态文案，全文见 `assets/licenses/`）。打开时自动触发一次 ping。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class) // PixelBottomSheet 签名含 SheetState（行为壳仍 M3）
 @Composable
 fun AboutSheet(
     serverUrl: String,
@@ -36,43 +38,64 @@ fun AboutSheet(
 
     LaunchedEffect(Unit) { onRefreshPing() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.padding(bottom = 32.dp)) {
-            Text(
+    PixelBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 32.dp),
+        ) {
+            PixelText(
                 text = "MeowSync",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary,
+                style = PixelTypography.title,
+                color = PixelColors.pxPrimary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            Text(
+            PixelText(
                 text = "自托管 MeowSync 服务的 Android 客户端",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxTextDim,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+            PixelDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-            ListItem(
-                headlineContent = { Text("版本") },
-                supportingContent = {
-                    Text("${BuildConfig.VERSION_NAME}（构建 ${BuildConfig.VERSION_CODE}）")
-                },
+            PixelSettingTile(
+                headline = "版本",
+                supporting = "${BuildConfig.VERSION_NAME}（构建 ${BuildConfig.VERSION_CODE}）",
             )
-            ListItem(
-                headlineContent = { Text("服务器") },
-                supportingContent = { Text(serverUrl.ifBlank { "未配置" }) },
+            PixelSettingTile(
+                headline = "服务器",
+                supporting = serverUrl.ifBlank { "未配置" },
             )
-            ListItem(
-                headlineContent = { Text("连通性（/ping）") },
-                supportingContent = { Text(pingResult ?: "检测中…") },
-                modifier = Modifier.clickable { onRefreshPing() },
+            PixelSettingTile(
+                headline = "连通性（/ping）",
+                supporting = pingResult ?: "检测中…",
+                onClick = onRefreshPing,
             )
-            ListItem(
-                headlineContent = { Text("源码") },
-                supportingContent = { Text(REPO_URL) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { runCatching { uriHandler.openUri(REPO_URL) } },
+            PixelSettingTile(
+                headline = "源码",
+                supporting = REPO_URL,
+                onClick = { runCatching { uriHandler.openUri(REPO_URL) } },
+            )
+
+            // §7.4 开源许可区——三行静态文本（OFL×2 + MIT）
+            PixelDivider(modifier = Modifier.padding(vertical = 12.dp))
+            PixelText(
+                text = "开源许可",
+                style = PixelTypography.caption,
+                color = PixelColors.pxPrimary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            PixelSettingTile(
+                headline = "pixelarticons",
+                supporting = "MIT License · © Gerrit Halfmann",
+            )
+            PixelSettingTile(
+                headline = "Fusion Pixel",
+                supporting = "SIL Open Font License 1.1 · © TakWolf",
+            )
+            PixelSettingTile(
+                headline = "Silkscreen",
+                supporting = "SIL Open Font License 1.1 · © The Silkscreen Project Authors",
             )
         }
     }

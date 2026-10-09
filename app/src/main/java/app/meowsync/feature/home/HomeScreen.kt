@@ -1,32 +1,20 @@
 package app.meowsync.feature.home
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,16 +22,38 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.ui.pixel.PixelCard
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelCornerShape
+import app.meowsync.ui.pixel.PixelDialog
+import app.meowsync.ui.pixel.PixelIconButton
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelNavBar
+import app.meowsync.ui.pixel.PixelNavItem
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTextField
+import app.meowsync.ui.pixel.PixelTopBar
+import app.meowsync.ui.pixel.PixelTypography
+import app.meowsync.ui.pixel.pixelFrame
 
 /**
- * §13.4 home 屏：顶部 MeowSync 栏（搜索/历史/下载/设置入口）+ 双 Tab 内容区。
- * Tab 条本身挂在 AppScaffold bottomBar（MiniPlayerSlot 之下），选中态由壳层
- * `homeTab` 持有并透传。
+ * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，历史/设置 ghost 图标，
+ * D-9 `WindowInsets(0)` 由 PixelTopBar 默认值承接）+ 固定 quick action 条
+ * （搜索/下载/历史，Finamp `quick_action_button.dart` 的方形图标卡形态，
+ * 横向排开占满宽）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
+ * （MiniPlayerSlot 之下），选中态由壳层 `homeTab` 持有并透传。
+ *
+ * §6.5：导入入口由 FAB 迁入 ArchivesTab 区块头「导入」`PixelButton(Small)`；
+ * 导入对话框换 `PixelDialog` 皮（输入/按钮逻辑不变）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     tab: HomeTab,
@@ -70,38 +80,37 @@ fun HomeScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = Color.Transparent, // 透出 AppScaffold 的 pxBg+扫描线底衬
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Text("MeowSync", color = MaterialTheme.colorScheme.primary)
-                },
+            PixelTopBar(
+                title = "MeowSync",
+                navigationIcon = null, // home 无返回
+                windowInsets = WindowInsets(0), // D-9：insets 置空约定原样保留
                 actions = {
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
-                    }
-                    IconButton(onClick = onOpenHistory) {
-                        Icon(Icons.Filled.History, contentDescription = "播放历史")
-                    }
-                    IconButton(onClick = onOpenDownloads) {
-                        Icon(Icons.Filled.Download, contentDescription = "下载管理")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "设置")
-                    }
+                    PixelIconButton(
+                        icon = PixelIcons.Clock,
+                        onClick = onOpenHistory,
+                        contentDescription = "播放历史",
+                        boxed = false,
+                    )
+                    PixelIconButton(
+                        icon = PixelIcons.Sliders,
+                        onClick = onOpenSettings,
+                        contentDescription = "设置",
+                        boxed = false,
+                    )
                 },
-                windowInsets = WindowInsets(),
             )
-        },
-        floatingActionButton = {
-            if (tab == HomeTab.ARCHIVES) {
-                FloatingActionButton(onClick = { showImportDialog = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "从网易云导入歌单")
-                }
-            }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
+            QuickActionsRow(
+                onOpenSearch = onOpenSearch,
+                onOpenDownloads = onOpenDownloads,
+                onOpenHistory = onOpenHistory,
+            )
             when (tab) {
                 HomeTab.LIBRARY -> LibraryTab(
                     playlists = library,
@@ -114,11 +123,13 @@ fun HomeScreen(
                     onOpenPlaylist = onOpenPlaylist,
                     onOpenDownloads = onOpenDownloads,
                     onPlayRecent = viewModel::playRecent,
+                    onShowAllRecent = onOpenHistory,
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
                     state = archives,
                     downloadedCounts = downloadedCounts,
                     busy = busy,
+                    onImport = { showImportDialog = true },
                     onOpenPlaylist = onOpenPlaylist,
                     onRetry = viewModel::refreshArchives,
                     onRefreshRow = viewModel::refreshServerPlaylist,
@@ -141,29 +152,145 @@ fun HomeScreen(
     }
 }
 
-/** §13.2 home 专用底栏 Tab 条（AppScaffold bottomBar 挂载，仅 home 路由显示） */
+/**
+ * §6.3 quick action 条（Finamp `home_screen_quick_action_button.dart` 对应）：
+ * 三个方形图标卡横向排开占满宽——48dp 图标格简化为 20dp 像素图标 + caption。
+ */
+@Composable
+private fun QuickActionsRow(
+    onOpenSearch: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenHistory: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        QuickActionCard(
+            icon = PixelIcons.Search,
+            label = "搜索",
+            onClick = onOpenSearch,
+            modifier = Modifier.weight(1f),
+        )
+        QuickActionCard(
+            icon = PixelIcons.Download,
+            label = "下载",
+            onClick = onOpenDownloads,
+            modifier = Modifier.weight(1f),
+        )
+        QuickActionCard(
+            icon = PixelIcons.Clock,
+            label = "历史",
+            onClick = onOpenHistory,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun QuickActionCard(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    PixelCard(onClick = onClick, modifier = modifier) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null, // 卡片合并朗读 label
+                tint = PixelColors.pxPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            PixelText(
+                text = label,
+                style = PixelTypography.caption,
+                color = PixelColors.pxTextDim,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Finamp `FinampSectionHeader` 对应物：左 `title` 档区块标题 + 右侧动作槽
+ * （「全部」/切换钮/导入钮）。横向内边距由调用方按容器（列表/网格）给定。
+ */
+@Composable
+internal fun HomeSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PixelText(
+            text = title,
+            style = PixelTypography.title,
+            color = PixelColors.pxText,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        action?.invoke(this)
+    }
+}
+
+/**
+ * 「已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
+ * `caption` 字（CJK 文案不走 8sp `chip`，对齐 TrackRow 内 SourceTag 口径）。
+ */
+@Composable
+internal fun DownloadedTag(count: Int) {
+    val color = PixelColors.pxPrimary
+    Box(
+        Modifier.pixelFrame(
+            shape = PixelCornerShape(steps = 2, step = 1.dp),
+            backgroundColor = color.copy(alpha = 0.12f),
+            borderColor = color,
+            borderWidth = 1.dp,
+        ),
+    ) {
+        PixelText(
+            text = "已下载 $count",
+            style = PixelTypography.caption,
+            color = color,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** §6.3 底栏 Tab 条（AppScaffold bottomBar 挂载，仅 home 路由显示）→ `PixelNavBar` */
 @Composable
 fun HomeTabBar(
     selected: HomeTab,
     onSelect: (HomeTab) -> Unit,
 ) {
-    NavigationBar {
-        NavigationBarItem(
-            selected = selected == HomeTab.LIBRARY,
-            onClick = { onSelect(HomeTab.LIBRARY) },
-            icon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null) },
-            label = { Text("歌单库") },
-        )
-        NavigationBarItem(
-            selected = selected == HomeTab.ARCHIVES,
-            onClick = { onSelect(HomeTab.ARCHIVES) },
-            icon = { Icon(Icons.Filled.Archive, contentDescription = null) },
-            label = { Text("服务端歌单") },
-        )
-    }
+    PixelNavBar(
+        items = listOf(
+            PixelNavItem(icon = PixelIcons.ListBox, label = "歌单库"),
+            PixelNavItem(icon = PixelIcons.Archive, label = "服务端歌单"),
+        ),
+        selectedIndex = if (selected == HomeTab.LIBRARY) 0 else 1,
+        onSelect = { index ->
+            onSelect(if (index == 0) HomeTab.LIBRARY else HomeTab.ARCHIVES)
+        },
+    )
 }
 
-/** §13.4 archives「从网易云 ID 导入」对话框：接受裸 id 或分享链接 */
+/**
+ * §6.5 archives「从网易云 ID 导入」对话框：`PixelDialog` + `PixelTextField` 换皮，
+ * 接受裸 id 或分享链接。PixelDialog 按钮无 enabled 槽——空输入/busy 由
+ * onConfirm 内联 guard 拦截（原 AlertDialog 的禁用语义等价保留）。
+ */
 @Composable
 private fun ImportPlaylistDialog(
     busy: Boolean,
@@ -171,27 +298,22 @@ private fun ImportPlaylistDialog(
     onConfirm: (String) -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("导入网易云歌单") },
-        text = {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                label = { Text("歌单 ID 或链接") },
-                placeholder = { Text("123456789 或 music.163.com/playlist?id=…") },
-                singleLine = true,
-                enabled = !busy,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(input) },
-                enabled = !busy && input.isNotBlank(),
-            ) { Text("导入") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
-        },
-    )
+    PixelDialog(
+        title = "导入网易云歌单",
+        onDismiss = onDismiss,
+        confirmLabel = "导入",
+        onConfirm = { if (!busy && input.isNotBlank()) onConfirm(input) },
+        dismissLabel = "取消",
+        onDismissClick = onDismiss,
+    ) {
+        PixelTextField(
+            value = input,
+            onValueChange = { input = it },
+            label = "歌单 ID 或链接",
+            placeholder = "123456789 或 music.163.com/playlist?id=…",
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        )
+    }
 }

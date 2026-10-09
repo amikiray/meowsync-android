@@ -2,18 +2,16 @@ package app.meowsync.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -21,6 +19,10 @@ import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.util.coverUrl
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelCornerShape
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.pixelBorder
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -32,8 +34,14 @@ import coil3.request.crossfade
 val LocalServerUrlStore = compositionLocalOf<ServerUrlStore?> { null }
 
 /**
- * §8.7 封面图（Coil3，共享 OkHttpClient——Cookie/UA 由 SingletonImageLoader 回带）。
- * 加载中/失败/无 URL 统一落 [CoverPlaceholder]。
+ * §8.7/§6.19 封面图（Coil3，共享 OkHttpClient——Cookie/UA 由
+ * SingletonImageLoader 回带）。像素换皮：
+ * - `FilterQuality.None`——放大呈硬边马赛克（DESIGN §4 像素渲染）；
+ * - 圆角 → 阶梯切角 `PixelCornerShape`：`corner` 仍作兼容参数，
+ *   `steps <= 0` 时由其推导（大件封面 ≥8dp → steps=3，其余 steps=2，§4.1）；
+ * - 1dp `pxBorder` 描边框盖在图边之上；
+ * - 加载中/失败/无 URL 统一落 [CoverPlaceholder]（`pxSurfaceHi` 底 +
+ *   `PixelIcons.Music` 40% `pxBorder`）。
  */
 @Composable
 fun CoverImage(
@@ -41,25 +49,31 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
     contentDescription: String? = null,
+    steps: Int = 0,
 ) {
-    val shape = RoundedCornerShape(corner)
-    if (url.isNullOrBlank()) {
-        CoverPlaceholder(modifier.clip(shape))
-        return
-    }
+    val shape = PixelCornerShape(
+        steps = if (steps > 0) steps else if (corner >= 8.dp) 3 else 2,
+        step = 2.dp,
+    )
+    val borderColor = PixelColors.pxBorder
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
     Box(modifier.clip(shape)) {
         CoverPlaceholder(Modifier.fillMaxSize())
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(url)
-                .crossfade(true)
-                .build(),
-            contentDescription = contentDescription,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-        )
+        if (!url.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(url)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.None,
+            )
+        }
+        // 描边层置顶——盖住图边毛刺，加载与否边框一致
+        Spacer(Modifier.fillMaxSize().pixelBorder(1.dp, borderColor, shape))
     }
 }
 
@@ -71,6 +85,7 @@ fun TrackCover(
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
     contentDescription: String? = track.name,
+    steps: Int = 0,
 ) {
     val base = LocalServerUrlStore.current?.currentHttpUrl()
     CoverImage(
@@ -78,6 +93,7 @@ fun TrackCover(
         modifier = modifier,
         corner = corner,
         contentDescription = contentDescription,
+        steps = steps,
     )
 }
 
@@ -104,16 +120,17 @@ fun remoteCoverThumb(url: String?, sizePx: Int): String? {
     }
 }
 
+/** §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。 */
 @Composable
 private fun CoverPlaceholder(modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        modifier = modifier.background(PixelColors.pxSurfaceHi),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.MusicNote,
+            imageVector = PixelIcons.Music,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            tint = PixelColors.pxBorder.copy(alpha = 0.4f),
             modifier = Modifier.size(20.dp),
         )
     }

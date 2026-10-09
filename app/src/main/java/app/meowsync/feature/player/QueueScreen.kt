@@ -1,14 +1,13 @@
 package app.meowsync.feature.player
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,33 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,10 +38,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -68,22 +52,45 @@ import androidx.navigation.NavController
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
 import app.meowsync.core.playback.QueueState
-import coil3.compose.AsyncImagePainter
-import coil3.compose.SubcomposeAsyncImage
-import coil3.compose.SubcomposeAsyncImageContent
+import app.meowsync.ui.components.TrackCover
+import app.meowsync.ui.pixel.PixelButton
+import app.meowsync.ui.pixel.PixelButtonSize
+import app.meowsync.ui.pixel.PixelButtonVariant
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelCornerShape
+import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelEmptyState
+import app.meowsync.ui.pixel.PixelIconButton
+import app.meowsync.ui.pixel.PixelIcons
+import app.meowsync.ui.pixel.PixelMarquee
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.PixelText
+import app.meowsync.ui.pixel.PixelTopBar
+import app.meowsync.ui.pixel.PixelTypography
+import app.meowsync.ui.pixel.pixelShadow
+import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * §13.4 queue 屏：「之前的播放 / Next Up / 队列」三区段 + 长按拖动排序 +
+ * §13.4 queue 屏：「之前的播放 / 正在播放 / Next Up / 队列」四区段 + 长按拖动排序 +
  * 左滑删除 + clearNextUp + 底部「共 n 首」。
  *
- * 三区段全部派生自 `QueueState`（§9.1 单一索引空间）：行内下标即 `items` 下标，
+ * 四区段全部派生自 `QueueState`（§9.1 单一索引空间）：行内下标即 `items` 下标，
  * 拖动/删除直接传下标给 `QueueManager.moveQueueItem/removeQueueItem`。
  * 拖动手柄只出现在未来区段（`index > currentIndex`，§9.4 moveInBounds 域）。
  *
  * 路由："queue"。U5 NavHost 挂 `QueueScreen(navController)`。
+ *
+ * §6.11 像素换皮（Finamp `queue_list.dart` 对应）：
+ * - `PixelTopBar` + `stickyHeader` 节头 = `pxBg` 实底 caption `pxTextDim` + 全宽 `1dp` 下线；
+ * - 行 = 52dp 紧凑像素行：leading 40dp `TrackCover`，曲名 marquee，
+ *   trailing = mono 时长 + `DragDrop` 柄 + `MoreVertical` ghost；
+ * - current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `Waveform` 前置闪烁
+ *   （仅播放中闪，暂停恒暗）；
+ * - 拖拽中行 `pxSurfaceHi`，滑删底 `pxError@18%` + `Trash`；
+ * - 右下悬浮「跳回当前播放」钮——当前行滚出视口时出现（Finamp jumpToCurrent）。
  */
 @Composable
 fun QueueScreen(
@@ -93,13 +100,14 @@ fun QueueScreen(
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(vm) {
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
     val listState = rememberLazyListState()
-    val rowHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+    val rowHeightPx = with(LocalDensity.current) {
         QUEUE_ROW_HEIGHT_DP.dp.toPx()
     }
     val dragState = remember(rowHeightPx) { QueueDragState(rowHeightPx) }
@@ -108,18 +116,31 @@ fun QueueScreen(
     // 拖动中指尖逼近视口边缘 → 列表自动滚动（滚动量补偿进 offsetY，行停在指下）
     AutoScrollOnDrag(listState, dragState)
 
+    // §6.11「跳回当前播放」：当前行滚出视口时浮现；LazyColumn 绝对下标 =
+    // prev 区（节头+行数，若有）+ 当前节头 1
+    val currentRowLazyIndex = if (queue.current != null) {
+        (if (queue.previousCount > 0) 1 + queue.previousCount else 0) + 1
+    } else {
+        -1
+    }
+    // 键控 remember：队列变动使 currentRowLazyIndex 更新时重建 derived 闭包
+    val showJumpToCurrent by remember(currentRowLazyIndex) {
+        derivedStateOf {
+            currentRowLazyIndex >= 0 &&
+                listState.layoutInfo.totalItemsCount > 0 &&
+                listState.layoutInfo.visibleItemsInfo.none { it.index == currentRowLazyIndex }
+        }
+    }
+
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        containerColor = PixelColors.pxBg,
+        snackbarHost = { PixelSnackbarHost(snackbarHost) },
         topBar = {
-            @OptIn(ExperimentalMaterial3Api::class)
-            TopAppBar(
-                title = { Text("播放队列") },
-                navigationIcon = {
-                    IconButton(onClick = { nav.navigateUp() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                windowInsets = WindowInsets(),
+            PixelTopBar(
+                title = "播放队列",
+                navigationIcon = PixelIcons.ArrowLeft,
+                onNavigation = { nav.navigateUp() },
+                navigationContentDescription = "返回",
             )
         },
         bottomBar = {
@@ -129,35 +150,48 @@ fun QueueScreen(
         },
     ) { padding ->
         if (queue.items.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .padding(padding)
-                    .fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    Icons.Filled.MusicNote,
-                    contentDescription = null,
-                    modifier = Modifier.size(64.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                Text("队列为空", style = MaterialTheme.typography.titleMedium)
-            }
-        } else {
-            QueueList(
-                queue = queue,
-                isPlaying = isPlaying,
-                listState = listState,
-                dragState = dragState,
-                vm = vm,
-                onMenu = { queueId, track -> menuFor = queueId to track },
-                onClearNextUp = vm::clearNextUp,
+            PixelEmptyState(
+                icon = PixelIcons.BulletList,
+                title = "队列为空",
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+            ) {
+                QueueList(
+                    queue = queue,
+                    isPlaying = isPlaying,
+                    listState = listState,
+                    dragState = dragState,
+                    vm = vm,
+                    onMenu = { queueId, track -> menuFor = queueId to track },
+                    onClearNextUp = vm::clearNextUp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (showJumpToCurrent) {
+                    PixelIconButton(
+                        icon = PixelIcons.Waveform,
+                        onClick = {
+                            scope.launch { listState.scrollToItem(currentRowLazyIndex) }
+                        },
+                        contentDescription = "滚动到当前播放",
+                        size = 48.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 16.dp)
+                            .pixelShadow(
+                                offset = 4.dp,
+                                color = PixelColors.pxShadow,
+                                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                            ),
+                    )
+                }
+            }
         }
     }
 
@@ -187,7 +221,8 @@ fun QueueScreen(
     }
 }
 
-private const val QUEUE_ROW_HEIGHT_DP = 60
+/** §6.11 紧凑行高（拖拽位移模型按本值参数化——改行高无需改拖动逻辑） */
+private const val QUEUE_ROW_HEIGHT_DP = 52
 private const val AUTO_SCROLL_ZONE_DP = 56
 private const val AUTO_SCROLL_MAX_PX = 18f
 
@@ -270,7 +305,7 @@ internal fun neighborDisplacement(index: Int, from: Int, to: Int, rowHeightPx: F
 
 @Composable
 private fun AutoScrollOnDrag(listState: LazyListState, dragState: QueueDragState) {
-    val zonePx = with(androidx.compose.ui.platform.LocalDensity.current) {
+    val zonePx = with(LocalDensity.current) {
         AUTO_SCROLL_ZONE_DP.dp.toPx()
     }
     LaunchedEffect(dragState.draggingQueueId) {
@@ -299,8 +334,9 @@ private fun AutoScrollOnDrag(listState: LazyListState, dragState: QueueDragState
     }
 }
 
-// ── 三区段列表 ──
+// ── 四区段列表 ──
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueList(
     queue: QueueState,
@@ -327,7 +363,7 @@ private fun QueueList(
     LazyColumn(state = listState, modifier = modifier) {
         // 区段 1：之前的播放（禁拖；可点回播/可删）
         if (queue.previousCount > 0) {
-            item(key = "header_prev") { SectionHeader("之前的播放") }
+            stickyHeader(key = "header_prev") { SectionHeader("之前的播放") }
             itemsIndexed(
                 items = queue.items.subList(0, queue.previousCount),
                 key = { _, it -> it.queueId },
@@ -341,7 +377,6 @@ private fun QueueList(
                     dragState = dragState,
                     dragMin = dragMin,
                     dragMax = size - 1,
-                    coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
                     onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
@@ -354,7 +389,7 @@ private fun QueueList(
 
         // 区段 2：当前播放（禁拖；点击 = 播放/暂停）
         queue.current?.let { cur ->
-            item(key = "header_current") { SectionHeader("正在播放") }
+            stickyHeader(key = "header_current") { SectionHeader("正在播放") }
             item(key = cur.queueId) {
                 QueueRow(
                     index = queue.currentIndex,
@@ -365,7 +400,6 @@ private fun QueueList(
                     dragState = dragState,
                     dragMin = dragMin,
                     dragMax = size - 1,
-                    coverUrl = vm.coverUrl(cur.track, QUEUE_COVER_PX),
                     onClick = { vm.togglePlayPause() },
                     onRemove = { vm.removeByQueueId(cur.queueId) },
                     onMove = vm::move,
@@ -378,11 +412,16 @@ private fun QueueList(
 
         // 区段 3：Next Up（可拖可删；区头带 clearNextUp）
         if (queue.nextUp.isNotEmpty()) {
-            item(key = "header_nextup") {
+            stickyHeader(key = "header_nextup") {
                 SectionHeader(
                     title = "Next Up",
                     trailing = {
-                        TextButton(onClick = onClearNextUp) { Text("清空") }
+                        PixelButton(
+                            label = "清空",
+                            onClick = onClearNextUp,
+                            size = PixelButtonSize.Small,
+                            variant = PixelButtonVariant.Ghost,
+                        )
                     },
                 )
             }
@@ -400,7 +439,6 @@ private fun QueueList(
                     dragState = dragState,
                     dragMin = dragMin,
                     dragMax = size - 1,
-                    coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
                     onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
@@ -413,7 +451,7 @@ private fun QueueList(
 
         // 区段 4：队列（可拖可删）
         if (queue.mainQueue.isNotEmpty()) {
-            item(key = "header_main") { SectionHeader("队列") }
+            stickyHeader(key = "header_main") { SectionHeader("队列") }
             itemsIndexed(
                 items = queue.mainQueue,
                 key = { _, it -> it.queueId },
@@ -428,7 +466,6 @@ private fun QueueList(
                     dragState = dragState,
                     dragMin = dragMin,
                     dragMax = size - 1,
-                    coverUrl = vm.coverUrl(qi.track, QUEUE_COVER_PX),
                     onClick = { vm.playAtQueueId(qi.queueId) },
                     onRemove = { vm.removeByQueueId(qi.queueId) },
                     onMove = vm::move,
@@ -445,26 +482,39 @@ private fun QueueList(
 
 private const val QUEUE_COVER_PX = 96
 
+/**
+ * §6.11 sticky 节头（~24dp）：不透明 `pxBg` 实底（透明会透出滚动其下的行内容）
+ * + caption `pxTextDim` + 全宽 `1dp` 下线。
+ */
 @Composable
 private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.weight(1f))
-        trailing?.invoke()
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelText(
+                text = title,
+                style = PixelTypography.caption,
+                color = PixelColors.pxTextDim,
+            )
+            Spacer(Modifier.weight(1f))
+            trailing?.invoke()
+        }
+        PixelDivider(thickness = 1.dp)
     }
 }
 
-/** 单行：封面 + 标题/艺人·时长 + 失败标记 + 拖动手柄 + 更多；SwipeToDismissBox 左滑删 */
+/**
+ * 单行：前置 20dp 指示槽（current = `Waveform`，仅 `isPlaying` 时闪烁、暂停恒暗）+
+ * 40dp `TrackCover` + 曲名 marquee + 艺人行 +
+ * trailing（mono 时长 / `DragDrop` 柄 / `MoreVertical` 菜单）。
+ * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名；
+ * 拖拽中 = `pxSurfaceHi` 底；左滑删（`SwipeToDismissBox` 逻辑不变）。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueRow(
@@ -476,7 +526,6 @@ private fun QueueRow(
     dragState: QueueDragState,
     dragMin: Int,
     dragMax: Int,
-    coverUrl: String?,
     onClick: () -> Unit,
     onRemove: () -> Unit,
     onMove: (Int, Int) -> Unit,
@@ -521,6 +570,9 @@ private fun QueueRow(
     val latestBounds by rememberUpdatedState(dragMin to dragMax)
     val latestResolve by rememberUpdatedState(resolveIndex)
 
+    val accent = PixelColors.pxPrimary
+    val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
+
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
@@ -530,14 +582,14 @@ private fun QueueRow(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .background(PixelColors.pxError.copy(alpha = 0.18f))
                     .padding(end = 20.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Icon(
-                    Icons.Filled.Clear,
+                    PixelIcons.Trash,
                     contentDescription = "移除",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    tint = PixelColors.pxError,
                 )
             }
         },
@@ -549,11 +601,16 @@ private fun QueueRow(
                 .graphicsLayer { this.translationY = rowOffset }
                 .background(
                     when {
-                        isDraggingThis -> MaterialTheme.colorScheme.surfaceContainerHigh
-                        isCurrent -> MaterialTheme.colorScheme.secondaryContainer
-                        else -> MaterialTheme.colorScheme.surface
+                        isDraggingThis -> PixelColors.pxSurfaceHi
+                        isCurrent -> PixelColors.pxPrimary.copy(alpha = 0.08f)
+                        else -> PixelColors.pxSurface
                     },
                 )
+                .drawBehind {
+                    if (isCurrent) {
+                        drawRect(accent, size = Size(3.dp.toPx(), size.height))
+                    }
+                }
                 .then(
                     if (draggable) {
                         Modifier.pointerInput(item.queueId) {
@@ -598,106 +655,92 @@ private fun QueueRow(
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (coverUrl == null) {
-                    Icon(Icons.Filled.MusicNote, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    SubcomposeAsyncImage(
-                        model = coverUrl,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    ) {
-                        val state by painter.state.collectAsState()
-                        if (state is AsyncImagePainter.State.Success) {
-                            SubcomposeAsyncImageContent()
-                        } else {
-                            Icon(
-                                Icons.Filled.MusicNote,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+            // 前置指示槽（current = Waveform 530ms 方波闪烁，暂停时恒暗不闪；
+            // 槽位恒占 20dp 保各行对齐）
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
                 if (isCurrent) {
                     Icon(
-                        Icons.Filled.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                            )
-                            .padding(8.dp),
+                        PixelIcons.Waveform,
+                        contentDescription = "正在播放",
+                        tint = PixelColors.pxPrimary.copy(alpha = if (waveOn) 1f else 0.25f),
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
+            Spacer(Modifier.width(8.dp))
+            TrackCover(
+                track = item.track,
+                sizePx = QUEUE_COVER_PX,
+                modifier = Modifier.size(40.dp),
+                contentDescription = null,   // 行内标题紧随其后，封面仅装饰
+                steps = 2,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    PixelMarquee(
                         text = item.track.name,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = PixelTypography.body,
                         color = if (isCurrent) {
-                            MaterialTheme.colorScheme.primary
+                            PixelColors.pxPrimary
                         } else {
-                            MaterialTheme.colorScheme.onSurface
+                            PixelColors.pxText
                         },
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     item.failedReason?.let {
                         Icon(
-                            Icons.Filled.Warning,
+                            PixelIcons.SquareAlert,
                             contentDescription = "失败：$it",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = PixelColors.pxError,
                             modifier = Modifier
                                 .padding(start = 6.dp)
                                 .size(14.dp),
                         )
                     }
                 }
-                Text(
-                    text = "${item.track.artistsText} · ${formatDurationMs(item.track.durationMs)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                PixelText(
+                    text = item.track.artistsText,
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxTextDim,
                     maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (item.track.durationMs > 0) {
+                Spacer(Modifier.width(8.dp))
+                PixelText(
+                    text = formatDurationMs(item.track.durationMs),
+                    style = PixelTypography.mono,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
                 )
             }
             if (draggable) {
                 Icon(
-                    Icons.Filled.DragHandle,
+                    PixelIcons.DragDrop,
                     contentDescription = "长按拖动排序",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    tint = PixelColors.pxTextDim,
+                    modifier = Modifier.padding(horizontal = 4.dp).size(20.dp),
                 )
             }
-            IconButton(onClick = onMenu) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = "更多",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            PixelIconButton(
+                icon = PixelIcons.MoreVertical,
+                onClick = onMenu,
+                contentDescription = "更多",
+                boxed = false,
+            )
         }
     }
 }
 
 // ── 底部统计 ──
 
+/** §6.11 底栏：`pxSurface` 底 + `2dp` 顶线；「共 n 首 · 总时长」bodySm。 */
 @Composable
 private fun QueueFooter(queue: QueueState) {
-    Surface(tonalElevation = 3.dp) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+        PixelDivider(thickness = 2.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -705,16 +748,17 @@ private fun QueueFooter(queue: QueueState) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Filled.PlayArrow,
+                PixelIcons.BulletList,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = PixelColors.pxTextDim,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text(
+            PixelText(
                 text = "共 ${queue.items.size} 首 · ${formatTotalDuration(queue.items.sumOf { it.track.durationMs })}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxTextDim,
+                maxLines = 1,
             )
         }
     }

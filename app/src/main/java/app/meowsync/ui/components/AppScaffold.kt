@@ -1,9 +1,12 @@
 package app.meowsync.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.meowsync.core.network.SessionManager
@@ -23,12 +27,19 @@ import app.meowsync.ui.nav.MeowSyncNavHost
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.nav.routeBase
+import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelSnackbarHost
+import app.meowsync.ui.pixel.pixelScanline
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.onSubscription
 
 /**
- * §13.2 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）`HomeTabBar`；
- * `NavHost` 吃 content padding。
+ * §13.2/§6.17 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）
+ * `HomeTabBar`；`NavHost` 吃 content padding。
+ *
+ * 像素换皮：`pxBg` 底 + CRT 扫描线垫底（仅底衬层——内容含小字画在线层
+ * 之上不糊，§5.15）；snackbar 宿主换 `PixelSnackbarHost`。insets 仍由
+ * Scaffold 单层消费（D-9），底衬层不参与 inset 语义。
  *
  * 全局接线：
  * - `SessionManager.events` → SessionExpired：snackbar「登录已过期」+
@@ -91,28 +102,39 @@ fun AppScaffold(
             }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            Column {
-                MiniPlayerSlot(
-                    currentRoute = currentRoute,
-                    onExpand = { navController.navigate(Routes.Player) },
-                )
-                if (routeBase(currentRoute) == "home") {
-                    HomeTabBar(
-                        selected = homeTab,
-                        onSelect = { homeTabName = it.name },
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        MeowSyncNavHost(
-            navController = navController,
-            startDestination = startDestination,
-            homeTab = homeTab,
-            modifier = Modifier.padding(padding),
+    Box(Modifier.fillMaxSize()) {
+        // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
+        // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .background(PixelColors.pxBg)
+                .pixelScanline(),
         )
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+            bottomBar = {
+                Column {
+                    MiniPlayerSlot(
+                        currentRoute = currentRoute,
+                        onExpand = { navController.navigate(Routes.Player) },
+                    )
+                    if (routeBase(currentRoute) == "home") {
+                        HomeTabBar(
+                            selected = homeTab,
+                            onSelect = { homeTabName = it.name },
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            MeowSyncNavHost(
+                navController = navController,
+                startDestination = startDestination,
+                homeTab = homeTab,
+                modifier = Modifier.padding(padding),
+            )
+        }
     }
 }
