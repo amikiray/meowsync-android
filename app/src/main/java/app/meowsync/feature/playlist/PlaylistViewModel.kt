@@ -12,6 +12,7 @@ import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.model.NeteasePlaylistDetail
 import app.meowsync.core.model.Track
 import app.meowsync.core.model.TrackAllResponse
+import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.network.apiCall
@@ -21,15 +22,18 @@ import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
+import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.playlist.PlaylistIdCodec.Ref
 import app.meowsync.feature.playlist.PlaylistIdCodec.Scope
 import app.meowsync.ui.components.AppNotices
 import app.meowsync.ui.components.ScreenState
+import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
 import app.meowsync.ui.nav.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -81,6 +85,7 @@ class PlaylistViewModel @Inject constructor(
     private val queueManager: QueueManager,
     settings: SettingsRepository,
     private val json: Json,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<Routes.Playlist>()
@@ -92,7 +97,7 @@ class PlaylistViewModel @Inject constructor(
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
 
-    /** §4.7 凭据感知（VIP 曲灰显判定） */
+    /** §4.7 凭据态缓存（供 isUnplayable 谓词/播放链判定，UI 不再降灰） */
     val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -415,33 +420,48 @@ class PlaylistViewModel @Inject constructor(
 
     /**
      * srv_ 服务端删除；lib_ 本地删除（§12.3 墓碑 + lib:index 重建由 SyncRepository 收口）。
-     * 成功提示走 [AppNotices]——屏随 `_close` pop，屏级 snackbar 会丢这条消息。
+     *
+     * srv_ 乐观删：点按即 `_close` pop 回列表，删除请求挂应用级 scope 后台
+     * 跑——VM 随 pop 销毁时在途请求不丢；成功经 [ServerPlaylistEvents] 回播
+     * dbId 让 HomeViewModel 摘行（archives 仅 init/刷新时拉取，不回播则残留
+     * 幽灵行）。成败提示都走 [AppNotices]（屏级 snackbar 已随屏销毁）。
+     * 404 按成功计（幂等删——目标终态已成立）。
+     * lib_ 本地删除本身足够快，维持 viewModelScope await 原路。
      */
     fun deletePlaylist() {
         val r = ref ?: return
         if (currentIsUploads()) return
-        viewModelScope.launch {
-            when (r.scope) {
-                Scope.SRV -> {
-                    val dbId = r.raw.toLongOrNull() ?: return@launch
+        when (r.scope) {
+            Scope.SRV -> {
+                val dbId = r.raw.toLongOrNull() ?: return
+                _close.tryEmit(Unit)
+                appScope.launch {
                     runCatching { apiCall(json) { api.deletePlaylist(dbId) } }
                         .onSuccess { resp ->
-                            if (resp.code == 200) {
+                            if (resp.code == 200 || resp.code == 404) {
+                                ServerPlaylistEvents.postDeleted(dbId)
                                 AppNotices.post("已删除")
-                                _close.tryEmit(Unit)
                             } else {
-                                notify("删除失败 (${resp.code})")
+                                AppNotices.post("删除失败 (${resp.code})")
                             }
                         }
-                        .onFailure { notify(it.userMessage()) }
+                        .onFailure { e ->
+                            if (e is CancellationException) throw e    // 协程取消不可吞
+                            if (e is ApiException && (e.code == 404 || e.httpStatus == 404)) {
+                                ServerPlaylistEvents.postDeleted(dbId)
+                                AppNotices.post("已删除")
+                            } else {
+                                AppNotices.post(e.userMessage())
+                            }
+                        }
                 }
-                Scope.LIB -> {
-                    runCatching { sync.deleteSyncedPlaylist(r.raw) }
-                        .onSuccess { AppNotices.post("已从曲库移除"); _close.tryEmit(Unit) }
-                        .onFailure { notify(it.userMessage()) }
-                }
-                Scope.NC -> Unit
             }
+            Scope.LIB -> viewModelScope.launch {
+                runCatching { sync.deleteSyncedPlaylist(r.raw) }
+                    .onSuccess { AppNotices.post("已从曲库移除"); _close.tryEmit(Unit) }
+                    .onFailure { notify(it.userMessage()) }
+            }
+            Scope.NC -> Unit
         }
     }
 

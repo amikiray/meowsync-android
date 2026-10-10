@@ -17,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
@@ -40,8 +39,7 @@ import app.meowsync.ui.pixel.rememberBlink
  *
  * - `isPlaying`（当前播放）：左 3dp `pxPrimary` 条 + 主行 `pxPrimary` +
  *   前置闪烁 `PixelIcons.Waveform`（530ms 方波，顶替序号槽位）。
- * - `qqLoggedIn`：§4.7 凭据感知——VIP 且不可播的曲目整行降透明度；
- *   `isVip` 曲目恒挂 VIP 徽标（可播 VIP 也标出）。
+ * - `isVip` 曲目恒挂 VIP 徽标作为状态标识（可播 VIP 也标出）。
  * - 千曲歌单渲染约束：行内不持重型对象、不做 IO；封面走缩略 URL（§8.7）。
  */
 @Composable
@@ -50,14 +48,12 @@ fun TrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     index: Int? = null,
-    qqLoggedIn: Boolean = false,
     isPlaying: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    val dimmed = track.isUnplayable(qqLoggedIn)
     PixelListItem(
         headline = track.name.ifBlank { "(未命名)" },
-        modifier = modifier.alpha(if (dimmed) 0.45f else 1f),
+        modifier = modifier,
         supporting = listOfNotNull(
             track.artistsText,
             track.albumName?.takeIf { it.isNotBlank() },
