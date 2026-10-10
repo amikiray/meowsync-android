@@ -1,30 +1,33 @@
 package app.meowsync.feature.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -37,15 +40,22 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -55,10 +65,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.compose.currentBackStackEntryAsState
 import app.meowsync.core.playback.LoopMode
 import app.meowsync.core.playback.PlaybackOrder
 import app.meowsync.core.playback.PlaybackUiState
@@ -66,6 +79,8 @@ import app.meowsync.core.playback.QueueItem
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.SourceKind
 import app.meowsync.core.util.sourceKind
+import app.meowsync.feature.onboarding.popOrHome
+import app.meowsync.ui.nav.routeBase
 import app.meowsync.ui.pixel.PixelChip
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
@@ -87,11 +102,15 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
 import coil3.request.ImageRequest
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * §13.4 player 屏：封面大图（十字交叉渐隐）、可拖进度条、prev/play/next 主控、
- * shuffle/loop/speed 模式控、queue/lyrics/download 副控、下拉关闭（navigateUp）。
+ * shuffle/loop/speed 模式控、queue/lyrics/download 副控、下拉关闭（过阈值或快甩松手
+ * → pop 转场自冻结位接续滑出，popOrHome 栈空兜底回 home；内容区滚到顶时下拉由
+ * nestedScroll 接管，overscroll 收层 = Spotify 同款）。
  *
  * 路由："player"（§13.1），由 U5 NavHost 挂 `PlayerScreen(navController)`。
  * 播放错误（§8.8）经 `playback.error` → snackbar 兜底展示。
@@ -103,10 +122,11 @@ import kotlinx.coroutines.launch
  *   `FilterQuality.None` 全屏放大成马赛克色块 + `pxBg@78%` 暗罩 +
  *   `pixelScanline(0.05)` + Bayer 抖动（`LocalPixelEffects.dither` 门控）；
  * - 顶栏 = 透明条（Finamp 透明 AppBar）：ghost `chevron-down` 关闭 +
- *   居中两行来源标题（`QueueItem.source.name`/`QueueState.source.name` 恒有值）；
+ *   居中单行当前曲名 marquee；
  * - 封面 = `PixelCornerShape(steps=3)` 大切角 + 2dp 描边 + 4dp 硬投影，
  *   换曲 150ms 线性交叉淡化（§9）；
- * - 特性 chips = `feature_chips.dart` 对应位：VIP/来源/音质/倍速/已下载；
+ * - 特性 chips = `feature_chips.dart` 对应位：VIP/来源/音质/倍速
+ *   （已下载态见下方操作行，不重复出 chip）；
  * - 运输键 = `player_buttons.dart` 五键序：[shuffle 40][prev 56][play 72][next 56][repeat 40]；
  * - 次级行 = Finamp bottomActions：队列/歌词/下载/更多 ghost 钮 + caption 标签；
  * - D-6 保留：整列 `verticalScroll`，封面按视口高 42% 收顶（外屏 ~180dp）。
@@ -129,9 +149,54 @@ fun PlayerScreen(
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
-    // 下拉关闭手势：全屏内容上拖出位移，过阈值 → navigateUp，否则回弹
+    // 通知落地单栈（player 可作 startDestination）上系统返回键与屏内关闭
+    // 同语义——pop 得动就 pop，栈空回 home 而非 finish 退壳。
+    // 栈可弹时交还系统/NavHost 返回链（触发 player popExitTransition 下滑出层；
+    // API34+ 且 enableOnBackInvokedCallback 开启时还有预测性返回手指跟踪），
+    // 仅栈空兜底才拦截走 navigate-home。
+    val currentEntry by nav.currentBackStackEntryAsState()
+    val isPlayerTop = routeBase(currentEntry?.destination?.route) == "player"
+    val canPop = isPlayerTop && nav.previousBackStackEntry != null
+    BackHandler(enabled = isPlayerTop && !canPop) { nav.popOrHome() }
+
+    // 下拉关闭手势：全屏内容上拖出位移，过阈值或甩动速度达标 → popOrHome
+    // （不手动补滑——NavHost popExitTransition 自冻结 offset 接续外滑，动量连续），
+    // 否则线性回弹归位；内容区滚到顶时下拉由 nestedScroll 接管（overscroll 收层，
+    // Spotify 同款），滚动区外（顶栏等）仍走下方 pointerInput 拖拽
     val dismissOffset = remember { Animatable(0f) }
     val dismissThresholdPx = with(LocalDensity.current) { DISMISS_THRESHOLD_DP.dp.toPx() }
+
+    // 内容列 verticalScroll 先赢 touch slop：滚到顶后剩余的向下增量（available.y>0）
+    // 沿嵌套滚动链上交，父层吃成 dismissOffset；松手经 onPostFling 复用同一解散判定
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    scope.launch { dismissOffset.snapTo(dismissOffset.value + available.y) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity {
+                if (dismissOffset.value > dismissThresholdPx ||
+                    available.y > FLING_DISMISS_VELOCITY
+                ) {
+                    nav.popOrHome()
+                } else if (dismissOffset.value > 0f) {
+                    dismissOffset.animateTo(0f, tween(150, easing = LinearEasing))
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
@@ -140,18 +205,33 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .nestedScroll(nestedScrollConnection)
             .pointerInput(Unit) {
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
+                    onDragStart = { startOffset ->
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(
+                            android.os.SystemClock.uptimeMillis(),
+                            startOffset,
+                        )
+                    },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
                         scope.launch {
                             dismissOffset.snapTo((dismissOffset.value + dragAmount).coerceAtLeast(0f))
                         }
                     },
                     onDragEnd = {
+                        val velocity = velocityTracker.calculateVelocity().y
                         scope.launch {
-                            if (dismissOffset.value > dismissThresholdPx) {
-                                nav.navigateUp()
+                            // 位移过半阈值或低幅度快甩（Spotify 同款 fling）均关层；
+                            // 松手→pop 转场接续滑出，非瞬切
+                            if (dismissOffset.value > dismissThresholdPx ||
+                                velocity > FLING_DISMISS_VELOCITY
+                            ) {
+                                nav.popOrHome()
                             } else {
                                 // §9 禁弹性：线性归位（原 spring 回弹为柔动，违反硬边语言）
                                 dismissOffset.animateTo(0f, tween(150, easing = LinearEasing))
@@ -178,8 +258,8 @@ fun PlayerScreen(
             snackbarHost = { PixelSnackbarHost(snackbarHost) },
             topBar = {
                 PlayerTopBar(
-                    sourceName = queue.source?.name ?: queue.current?.source?.name,
-                    onClose = { nav.navigateUp() },
+                    trackName = queue.current?.track?.name,
+                    onClose = { nav.popOrHome() },
                 )
             },
             containerColor = Color.Transparent,
@@ -191,7 +271,7 @@ fun PlayerScreen(
                     icon = PixelIcons.Music,
                     title = "暂无播放",
                     actionLabel = "返回",
-                    onAction = { nav.navigateUp() },
+                    onAction = { nav.popOrHome() },
                     modifier = Modifier
                         .padding(padding)
                         .fillMaxSize(),
@@ -252,11 +332,32 @@ fun PlayerScreen(
 }
 
 private const val DISMISS_THRESHOLD_DP = 160
+/** 甩动解散速度下限（px/s）：低幅度快甩也能关层，Spotify 同款 fling 语义 */
+private const val FLING_DISMISS_VELOCITY = 1200f
 private const val PLAYER_COVER_PX = 720
 /** 底衬马赛克源图尺寸（48px 小图放大即硬边色块，§6.8/§8） */
 private const val BACKDROP_COVER_PX = 48
 /** 封面视口占比上限（§6.8：外屏 ~180dp） */
 private const val COVER_HEIGHT_FRACTION = 0.42f
+
+/**
+ * 封面外固定内容总高（coverSize = 视口高 − 本值 − FAILED_REASON_DP?）。分项：
+ * Spacer 8+20+6+12+16+8+12+12=94；titleSm 曲名行 16 + bodySm 艺人行 16（行高 16sp）；
+ * chips 行 48（PixelChip 可点态 sizeIn minHeight=48）；SeekBar 62（M3 Slider
+ * minInteractive≈48 + mono 时间行 14）；运输行 72（PlayTransportButton 72）；
+ * 操作行 48（PlayerAction sizeIn minHeight=48）。合计 356 取 360（+4 余量：
+ * 宁封面略小也不溢出——溢出会回到滚动顶出底栏的旧症）。
+ */
+private val FIXED_CONTENT_DP = 360.dp
+
+/** failedReason 条件行占高：Spacer 6 + caption 单行 14（行高 14sp） */
+private val FAILED_REASON_DP = 20.dp
+
+/** 封面边长下限：触底后超出部分交给 verticalScroll 兜底（D-6，折叠外屏等极小视口） */
+private val MIN_COVER_DP = 128.dp
+
+/** 内容列水平内边距（两侧对称；coverCap 内宽上限 = maxWidth − 本值×2） */
+private val CONTENT_H_PADDING = 28.dp
 
 /**
  * §6.8 底衬：封面缩到 48px 再 `FilterQuality.None` 全屏放大 → 马赛克色块；
@@ -297,11 +398,10 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
 
 /**
  * §6.8 顶栏（Finamp `player_screen_appbar_title.dart`）：透明条 + ghost
- * `chevron-down` 关闭；居中两行——caption「正在播放」+ `bodySm` 来源名
- * （QueueItem/QueueState.source 恒有名称，点击不导航）。
+ * `chevron-down` 关闭；居中单行当前曲名 marquee（无当前曲时留空）。
  */
 @Composable
-private fun PlayerTopBar(sourceName: String?, onClose: () -> Unit) {
+private fun PlayerTopBar(trackName: String?, onClose: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -316,32 +416,15 @@ private fun PlayerTopBar(sourceName: String?, onClose: () -> Unit) {
                 .align(Alignment.CenterStart)
                 .padding(start = 4.dp),
         )
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (sourceName.isNullOrBlank()) {
-                PixelText(
-                    text = "正在播放",
-                    style = PixelTypography.title,
-                    color = PixelColors.pxText,
-                    maxLines = 1,
-                )
-            } else {
-                PixelText(
-                    text = "正在播放",
-                    style = PixelTypography.caption,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 1,
-                )
-                PixelMarquee(
-                    text = sourceName,
-                    style = PixelTypography.bodySm,
-                    color = PixelColors.pxText,
-                )
-            }
+        if (!trackName.isNullOrBlank()) {
+            PixelMarquee(
+                text = trackName,
+                style = PixelTypography.title,
+                color = PixelColors.pxText,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp),
+            )
         }
     }
 }
@@ -369,184 +452,201 @@ private fun PlayerContent(
     modifier: Modifier = Modifier,
 ) {
     val track = item.track
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())   // D-6 保留：外屏可滚达全部控件
-            .padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(8.dp))
+    // §6.8 视口自适应：封面吸收高度方差（视口余量 − 固定项，分项见 FIXED_CONTENT_DP）。
+    // failedReason 条件行出现时只缩封面、其余控件恒位；换曲 ScrollState 键控归零
+    // （原 rememberScrollState 跨曲目保留偏移 → 底栏被顶出视口），极小视口封面触
+    // MIN_COVER_DP 后仍由 verticalScroll 兜底可达（D-6）。
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val coverCap = with(LocalConfiguration.current) {
+            (screenHeightDp * COVER_HEIGHT_FRACTION).dp.coerceAtMost(340.dp)
+        }.coerceAtMost(maxWidth - CONTENT_H_PADDING * 2)   // Column horizontal×2 内宽上限
+            .coerceAtLeast(0.dp)   // 极端窄视口（maxWidth < padding×2）防负 size 进 Modifier.size
+        val coverSize = (maxHeight - FIXED_CONTENT_DP -
+            if (item.failedReason != null) FAILED_REASON_DP else 0.dp)
+            .coerceAtLeast(MIN_COVER_DP)
+            .coerceAtMost(coverCap)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(remember(track.id) { ScrollState(0) })
+                .padding(horizontal = CONTENT_H_PADDING),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(8.dp))
 
-        PlayerCover(trackId = track.id, coverUrl = coverUrl)
+            PlayerCover(trackId = track.id, coverUrl = coverUrl, size = coverSize)
 
-        Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(20.dp))
 
-        // 曲名 marquee（titleSm 街机字档）+ 艺人·专辑行
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            PixelMarquee(
-                text = track.name,
-                style = PixelTypography.titleSm,
-                color = PixelColors.pxText,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        PixelText(
-            text = track.artistsText + (track.albumName?.let { " · $it" } ?: ""),
-            style = PixelTypography.bodySm,
-            color = PixelColors.pxTextDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        item.failedReason?.let { reason ->
+            // 曲名 marquee（titleSm 街机字档）+ 艺人·专辑行
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                PixelMarquee(
+                    text = track.name,
+                    style = PixelTypography.titleSm,
+                    color = PixelColors.pxText,
+                )
+            }
             Spacer(Modifier.height(6.dp))
             PixelText(
-                text = "播放失败：$reason",
-                style = PixelTypography.caption,
-                color = PixelColors.pxError,
+                text = track.artistsText + (track.albumName?.let { " · $it" } ?: ""),
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxTextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // §6.8 特性 chips 行（Finamp feature_chips.dart）：VIP/来源/音质/倍速/已下载
-        FeatureChipsRow(
-            item = item,
-            playback = playback,
-            quality = quality,
-            downloadState = downloadState,
-            onQualityClick = onQualityClick,
-            onSpeedClick = onSpeedClick,
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        // §13.4 可拖进度条：拖动中本地值，松手 seekTo
-        SeekBar(
-            trackId = track.id,
-            positionMs = playback.positionMs,
-            durationMs = playback.durationMs,
-            onSeek = onSeek,
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        // §6.8 运输键（Finamp player_buttons 五键序）：
-        // [shuffle 40][prev 56][play/pause 72 Filled][next 56][repeat 40]
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PixelIconButton(
-                icon = PixelIcons.Shuffle,
-                onClick = onToggleShuffle,
-                contentDescription = "乱序",
-                size = 40.dp,
-                active = queue.order == PlaybackOrder.SHUFFLED,
-            )
-            PixelIconButton(
-                icon = PixelIcons.SkipPrevious,
-                onClick = onPrev,
-                contentDescription = "上一首",
-                size = 56.dp,
-            )
-            PlayTransportButton(
-                isPlaying = playback.isPlaying,
-                onClick = onTogglePlayPause,
-            )
-            PixelIconButton(
-                icon = PixelIcons.SkipNext,
-                onClick = onNext,
-                contentDescription = "下一首",
-                size = 56.dp,
-            )
-            PixelIconButton(
-                icon = when (queue.loopMode) {
-                    LoopMode.ONE -> PixelIcons.RepeatOne
-                    else -> PixelIcons.Repeat
-                },
-                onClick = onToggleLoop,
-                contentDescription = when (queue.loopMode) {
-                    LoopMode.NONE -> "循环：关"
-                    LoopMode.ALL -> "循环：全部"
-                    LoopMode.ONE -> "循环：单曲"
-                },
-                size = 40.dp,
-                active = queue.loopMode != LoopMode.NONE,
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // §6.8 次级行（Finamp bottomActions）：队列/歌词/下载/更多 ghost 钮 + caption
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PlayerAction(
-                icon = PixelIcons.BulletList,
-                label = "队列",
-                onClick = onQueueClick,
-                contentDescription = "播放队列",   // 沿用原 IconButton 的 a11y 文案
-            )
-            PlayerAction(
-                icon = PixelIcons.BadgeCaptions,
-                label = "歌词",
-                onClick = onLyricsClick,
-            )
-            when {
-                isDownloading(downloadState) -> PlayerAction(
-                    icon = PixelIcons.Loader,
-                    label = "下载中",
-                    onClick = {},
-                    enabled = false,
-                    iconTint = PixelColors.pxInfo,
-                )
-                isDownloaded(downloadState) -> PlayerAction(
-                    icon = PixelIcons.Check,
-                    label = "已下载",
-                    onClick = onDownloadClick,
-                    iconTint = PixelColors.pxPrimary,
-                )
-                else -> PlayerAction(
-                    icon = PixelIcons.Download,
-                    label = "下载",
-                    onClick = onDownloadClick,
+            item.failedReason?.let { reason ->
+                Spacer(Modifier.height(6.dp))
+                // 单行钉死：FAILED_REASON_DP 按 caption 单行 14 预留高，多行会挤破布局
+                PixelText(
+                    text = "播放失败：$reason",
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxError,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            PlayerAction(
-                icon = PixelIcons.MoreVertical,
-                label = "更多",
-                onClick = onMoreClick,
-            )
-        }
 
-        Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(12.dp))
+
+            // §6.8 特性 chips 行（Finamp feature_chips.dart）：VIP/来源/音质/倍速
+            // ——已下载态由下方操作行的 PlayerAction 表达，这里不再重复展示
+            FeatureChipsRow(
+                item = item,
+                playback = playback,
+                quality = quality,
+                onQualityClick = onQualityClick,
+                onSpeedClick = onSpeedClick,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // §13.4 可拖进度条：拖动中本地值，松手 seekTo
+            SeekBar(
+                trackId = track.id,
+                positionMs = playback.positionMs,
+                durationMs = playback.durationMs,
+                onSeek = onSeek,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // §6.8 运输键（Finamp player_buttons 五键序）：
+            // [shuffle 40][prev 56][play/pause 72 Filled][next 56][repeat 40]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PixelIconButton(
+                    icon = PixelIcons.Shuffle,
+                    onClick = onToggleShuffle,
+                    contentDescription = "乱序",
+                    size = 40.dp,
+                    boxed = false,
+                    active = queue.order == PlaybackOrder.SHUFFLED,
+                )
+                PixelIconButton(
+                    icon = PixelIcons.SkipPrevious,
+                    onClick = onPrev,
+                    contentDescription = "上一首",
+                    size = 56.dp,
+                    boxed = false,
+                )
+                PlayTransportButton(
+                    isPlaying = playback.isPlaying,
+                    onClick = onTogglePlayPause,
+                )
+                PixelIconButton(
+                    icon = PixelIcons.SkipNext,
+                    onClick = onNext,
+                    contentDescription = "下一首",
+                    size = 56.dp,
+                    boxed = false,
+                )
+                PixelIconButton(
+                    icon = when (queue.loopMode) {
+                        LoopMode.ONE -> PixelIcons.RepeatOne
+                        else -> PixelIcons.Repeat
+                    },
+                    onClick = onToggleLoop,
+                    contentDescription = when (queue.loopMode) {
+                        LoopMode.NONE -> "循环：关"
+                        LoopMode.ALL -> "循环：全部"
+                        LoopMode.ONE -> "循环：单曲"
+                    },
+                    size = 40.dp,
+                    boxed = false,
+                    active = queue.loopMode != LoopMode.NONE,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // §6.8 次级行（Finamp bottomActions）：队列/歌词/下载/更多 ghost 钮 + caption
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlayerAction(
+                    icon = PixelIcons.BulletList,
+                    label = "队列",
+                    onClick = onQueueClick,
+                    contentDescription = "播放队列",   // 沿用原 IconButton 的 a11y 文案
+                )
+                PlayerAction(
+                    icon = PixelIcons.BadgeCaptions,
+                    label = "歌词",
+                    onClick = onLyricsClick,
+                )
+                when {
+                    isDownloading(downloadState) -> PlayerAction(
+                        icon = PixelIcons.Loader,
+                        label = "下载中",
+                        onClick = {},
+                        enabled = false,
+                        iconTint = PixelColors.pxInfo,
+                    )
+                    isDownloaded(downloadState) -> PlayerAction(
+                        icon = PixelIcons.Check,
+                        label = "已下载",
+                        onClick = onDownloadClick,
+                        iconTint = PixelColors.pxPrimary,
+                    )
+                    else -> PlayerAction(
+                        icon = PixelIcons.Download,
+                        label = "下载",
+                        onClick = onDownloadClick,
+                    )
+                }
+                PlayerAction(
+                    icon = PixelIcons.MoreVertical,
+                    label = "更多",
+                    onClick = onMoreClick,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+        }
     }
 }
 
 /**
  * §6.8 大封面：`steps=3` 大切角 + `2dp` 描边 + `4dp` 硬投影，`FilterQuality.None`
- * 放大呈硬边像素；视口高度 42% 封顶（外屏 ~180dp，D-6 滚动可达其余控件）。
+ * 放大呈硬边像素；边长由调用方按视口余量核算（原 42% 封顶语义上移至
+ * PlayerContent，视口装不下时封面收缩、触底 MIN_COVER_DP 后 D-6 滚动兜底）。
  * targetState 携带曲目 id+url——渐隐旧帧渲染旧封面、新帧渲染新封面。
  */
 @Composable
-private fun PlayerCover(trackId: String, coverUrl: String?) {
+private fun PlayerCover(trackId: String, coverUrl: String?, size: Dp) {
     val shape = PixelCornerShape(steps = 3, step = 2.dp)
-    val coverCap = with(LocalConfiguration.current) {
-        (screenHeightDp * COVER_HEIGHT_FRACTION).dp.coerceAtMost(340.dp)
-    }
     Box(
         modifier = Modifier
-            .widthIn(max = coverCap)
-            .fillMaxWidth()
-            .aspectRatio(1f)
+            .size(size)
             .pixelShadow(offset = 4.dp, color = PixelColors.pxShadow, shape = shape),
     ) {
         Crossfade(
@@ -603,7 +703,7 @@ private fun PlayerCover(trackId: String, coverUrl: String?) {
 /**
  * §6.8 特性 chips 行：`FlowRow` 居中可折行。VIP/来源用 caption 徽标
  *（CJK 安全，§3.2——`chip` 8sp 只配拉丁短词）；音质/倍速是可点 `PixelChip`
- *（点击开对应 sheet——行为同原 TextButton 入口）；已下载为展示态 chip。
+ *（点击开对应 sheet——行为同原 TextButton 入口）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -611,7 +711,6 @@ private fun FeatureChipsRow(
     item: QueueItem,
     playback: PlaybackUiState,
     quality: Int,
-    downloadState: String?,
     onQualityClick: () -> Unit,
     onSpeedClick: () -> Unit,
 ) {
@@ -630,8 +729,20 @@ private fun FeatureChipsRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (track.isVip) FeatureTag("VIP", color = PixelColors.pxWarn)
-        sourceLabel?.let { FeatureTag(it, color = PixelColors.pxTextDim) }
+        if (track.isVip) {
+            FeatureTag(
+                "VIP",
+                color = PixelColors.pxWarn,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
+        sourceLabel?.let {
+            FeatureTag(
+                it,
+                color = PixelColors.pxTextDim,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
         PixelChip(
             label = qualityLabel(quality),
             icon = PixelIcons.BadgeHd,
@@ -646,9 +757,6 @@ private fun FeatureChipsRow(
             },
             onClick = onSpeedClick,
         )
-        if (isDownloaded(downloadState)) {
-            FeatureTag("已下载", color = PixelColors.pxPrimary)
-        }
     }
 }
 
@@ -657,21 +765,24 @@ private fun FeatureChipsRow(
  *（§3.2——`chip` 8sp Silkscreen 只配拉丁短词，「B站/本地/已下载」会跌回系统小字）。
  */
 @Composable
-private fun FeatureTag(label: String, color: Color) {
+private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifier) {
     Box(
-        Modifier.pixelFrame(
-            shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
-            borderWidth = 1.dp,
-        ),
+        modifier
+            .height(24.dp)
+            .pixelFrame(
+                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                backgroundColor = color.copy(alpha = 0.12f),
+                borderColor = color,
+                borderWidth = 1.dp,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         PixelText(
             text = label,
             style = PixelTypography.caption,
             color = color,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }
@@ -774,7 +885,18 @@ private fun PlayerAction(
     }
 }
 
-/** 可拖进度条 + 双端 `mono` 时间标签（拖动值按曲目键控——拖动中换曲不向新曲 seek） */
+/** seek 后轮询追平判定窗口：|positionMs - target| ≤ 750ms 即视为到位 */
+private const val PENDING_SEEK_TOLERANCE_MS = 750L
+/** pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度 */
+private const val PENDING_SEEK_TIMEOUT_MS = 1500L
+
+/**
+ * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按曲目键控——换曲不串 seek）。
+ * 松手后 500ms 轮询的 `positionMs` 仍滞后，`pendingSeekMs` 钉住目标位消回跳：
+ * 轮询追平即提前归还，超时兜底归还。
+ * 轨道点按在 Initial pass 上自算 fraction → 置 pending + 立即 seek（无拖动阶段，
+ * thumb/标签即时跳位）；拖动事件不消费，全量透传给 Slider 原手势。
+ */
 @Composable
 private fun SeekBar(
     trackId: String,
@@ -783,11 +905,31 @@ private fun SeekBar(
     onSeek: (Long) -> Unit,
 ) {
     var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
+    // 松手/点按的目标位暂存：thumb+标签先钉在这里，等轮询追平或超时再交还实时值
+    var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
     } else {
-        positionMs
+        pendingSeekMs ?: positionMs
+    }
+    // pointerInput 内取用最新值，避免 durationMs 抖动重启手势协程
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+
+    // 轮询追平 pending 目标即提前归还实时进度
+    LaunchedEffect(positionMs, pendingSeekMs) {
+        val pending = pendingSeekMs ?: return@LaunchedEffect
+        // 容差内命中；或播放中轮询越过目标（seek 向前、500ms 轮询可能跳过容差窗）
+        if (abs(positionMs - pending) <= PENDING_SEEK_TOLERANCE_MS || positionMs >= pending) {
+            pendingSeekMs = null
+        }
+    }
+    // 超时兜底：seek 未生效/轮询停滞时归还，防 thumb 钉死在目标位
+    LaunchedEffect(pendingSeekMs) {
+        if (pendingSeekMs == null) return@LaunchedEffect
+        delay(PENDING_SEEK_TIMEOUT_MS)
+        pendingSeekMs = null
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -795,14 +937,44 @@ private fun SeekBar(
         // thumb=10×22 切角块，track=6+2 分段像素轨
         PixelSlider(
             value = progressFraction(effectivePosition, durationMs),
-            onValueChange = { dragValue = it },
+            onValueChange = {
+                dragValue = it
+                pendingSeekMs = null   // 新拖动覆盖残留 pending
+            },
             onValueChangeFinished = {
                 // 键控重置后松手：dragValue 已归 NaN → 不 seek（防换曲瞬态拖值误写）
-                if (dragging) onSeek((dragValue * durationMs).toLong())
+                if (dragging) {
+                    val target = (dragValue * durationMs).toLong()
+                    pendingSeekMs = target   // 钉住目标位，待轮询追平（消松手回跳）
+                    onSeek(target)
+                }
                 dragValue = Float.NaN
             },
             enabled = durationMs > 0,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                // 点按 seek：挂在 Initial pass（先于 Slider 内部手势见事件——
+                // Slider 自带 detectTapGestures 会把 down 消费掉，Main pass 上
+                // 的 tap 检测拿不到事件）。tap 命中即消费 up，阻断 Slider 原生
+                // tap 路径、走统一 pending；拖动位移被消费时 Final pass 检出 →
+                // 返回 null 取消，整段拖动透传不干扰。
+                .pointerInput(trackId) {
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        val up = waitForUpOrCancellation(PointerEventPass.Initial)
+                        val duration = currentDurationMs
+                        if (up != null && duration > 0 && size.width > 0) {
+                            up.consume()
+                            val fraction = (up.position.x / size.width).coerceIn(0f, 1f)
+                            val target = (fraction * duration).toLong()
+                            pendingSeekMs = target   // 无拖动阶段：pending 即即时反馈
+                            currentOnSeek(target)
+                        }
+                    }
+                },
         )
         Row(Modifier.fillMaxWidth()) {
             PixelText(

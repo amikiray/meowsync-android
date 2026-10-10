@@ -1,5 +1,13 @@
 package app.meowsync.ui.nav
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -69,7 +77,28 @@ fun MeowSyncNavHost(
                 onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
             )
         }
-        composable<Routes.Player> {
+        // §9/§13.4 player 底部弹层动效（Spotify/Apple Music/Finamp sheet 语义）：
+        // 自底部滑入覆盖 miniplayer；被 queue/lyrics 前推时原地保层（不位移——
+        // BOM 内 animation 无公开 ExitTransition.Hold（等价可达方式尚有 scope 级
+        // 1.6+ 公开的 ExitTransition.KeepUntilTransitionsFinished，选 fadeOut(1f)
+        // 是刻意简化），用 alpha 恒 1 的定长 fade
+        // 等价占位：转场窗口内内容原样留在底层，且栈空 navigate-home 推送路径不
+        // 重复滑出；700ms 对齐 NavHost 默认 fadeIn 窗口）；自 queue/lyrics pop
+        // 回时已在底层不再滑入；下拉解散/返回时向下持续滑出+轻衰减——pop 期间
+        // outgoing entry 保持组合，下层 home 逐步显露，消除"松手整页瞬切"。
+        composable<Routes.Player>(
+            enterTransition = {
+                slideInVertically(animationSpec = tween(260, easing = LinearOutSlowInEasing)) { it }
+            },
+            exitTransition = {
+                fadeOut(animationSpec = tween(700, easing = LinearEasing), targetAlpha = 1f)
+            },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = {
+                slideOutVertically(animationSpec = tween(280, easing = FastOutSlowInEasing)) { it } +
+                    fadeOut(animationSpec = tween(280, easing = LinearEasing), targetAlpha = 0.7f)
+            },
+        ) {
             PlayerScreen(nav = navController)
         }
         composable<Routes.Queue> {
