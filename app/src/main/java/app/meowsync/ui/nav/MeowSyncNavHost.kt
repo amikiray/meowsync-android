@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -45,6 +46,16 @@ fun MeowSyncNavHost(
         navController = navController,
         startDestination = startDestination,
         modifier = modifier,
+        // §13.4 弹层语义：player sheet popExit 下滑消失（280ms）期间，下层目的地
+        // 须原位全亮显露——被 pop 侧为 player 时给 EnterTransition.None 静止，避免
+        // sheet 走后内容仍半透明拖尾；其余 pop 维持 NavHost 默认 700ms 淡入。
+        popEnterTransition = {
+            if (routeBase(initialState.destination.route) == "player") {
+                EnterTransition.None
+            } else {
+                fadeIn(animationSpec = tween(700))
+            }
+        },
     ) {
         composable<Routes.Onboarding> {
             OnboardingScreen(navController = navController)
