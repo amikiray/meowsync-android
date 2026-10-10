@@ -30,6 +30,13 @@ class TimeoutInterceptorTest {
     }
 
     @Test
+    fun `ai lyric-translate 240s - 服务端翻译 deadline ~150s`() {
+        assertEquals(240_000, t("/ai/lyric-translate"))
+        assertEquals(240_000, t("/meowsync/ai/lyric-translate"))
+        assertNull(t("/ai/status"))                        // status 探针走默认 30s
+    }
+
+    @Test
     fun `import 与 refresh 600s`() {
         assertEquals(600_000, t("/playlists/import"))
         assertEquals(600_000, t("/playlists/12/refresh"))

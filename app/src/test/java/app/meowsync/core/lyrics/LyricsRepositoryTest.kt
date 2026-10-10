@@ -1,6 +1,10 @@
 package app.meowsync.core.lyrics
 
+import app.meowsync.core.data.LocalFileLocator
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.ExternalLyricResponse
+import app.meowsync.core.model.QqMeta
 import app.meowsync.core.model.SongMetaBody
 import app.meowsync.core.model.SongMetaResponse
 import app.meowsync.core.model.Track
@@ -8,6 +12,10 @@ import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.playback.FakeLocalFileLocator
 import app.meowsync.core.playback.FakeMeowSyncApi
 import app.meowsync.core.util.JsonUtil
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -173,6 +181,243 @@ class LyricsRepositoryTest {
         val r = repo.fetch(Track(id = "999"))
         assertTrue(r.lines.isEmpty())
         assertNull(r.source)
+    }
+
+    // ── A1：非网易云数字 id 跳过必败 /lyric 直走 external ──
+
+    @Test
+    fun `yt_ 曲跳过 lyric 直走 external - 不打 neteaseApi`() = runTest {
+        api.externalLyricHandler = { id, _, _, _ ->
+            assertEquals("yt_abcdefg", id)
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词", source = "ytm", extId = "ytm_x1")
+        }
+        val r = repo.fetch(Track(id = "yt_abcdefg"))
+        assertTrue(r.synced)
+        assertEquals("外部词", r.lines[0].text)
+        assertEquals("ytm_x1", r.extId)
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })
+        assertEquals(1, api.calls.count { it.startsWith("externalLyric") })
+    }
+
+    @Test
+    fun `bv_ 曲同样跳过 lyric 直走 external`() = runTest {
+        api.externalLyricHandler = { _, _, _, _ ->
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词", source = "lrclib")
+        }
+        val r = repo.fetch(Track(id = "bv_BV1abc"))
+        assertTrue(r.synced)
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })
+    }
+
+    @Test
+    fun `非数字 id 打 neteaseApi 则断言失败`() = runTest {
+        // 显式断言失败 handler——若 yt_ id 误打 /lyric 而 runCatching 吞掉，
+        // calls 记录仍是强证据；双保险
+        api.neteaseHandler = { name, _ -> error("unexpected $name") }
+        api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        repo.fetch(Track(id = "yt_abcdefg"))
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })
+    }
+
+    // ── A2：bundle 级缓存 ──
+
+    @Test
+    fun `命中缓存二次 fetch 与 rawLrc 零网络调用`() = runTest {
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]主词") }
+        val r1 = repo.fetch(Track(id = "777"))
+        assertTrue(r1.synced)
+        val callsAfterFirst = api.calls.size
+        val r2 = repo.fetch(Track(id = "777"))
+        assertEquals(r1, r2)
+        assertEquals("[00:01.00]主词", repo.rawLrc(Track(id = "777")))
+        assertEquals(callsAfterFirst, api.calls.size)     // 缓存命中 + rawLrc 同享 → 零新请求
+    }
+
+    @Test
+    fun `Empty 结果不缓存 - 重查重走外链`() = runTest {
+        api.neteaseHandler = { _, _ -> lrcJson() }        // lrc 空 → external 级联
+        api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        val r1 = repo.fetch(Track(id = "888"))
+        assertTrue(r1.lines.isEmpty())
+        val callsAfterEmpty = api.calls.size
+        repo.fetch(Track(id = "888"))
+        assertTrue(api.calls.size > callsAfterEmpty)      // Empty 不缓存 → 重打（服务端负缓存兜底）
+    }
+
+    @Test
+    fun `external synced=false 空行退化结果不缓存 - 重查重打`() = runTest {
+        api.neteaseHandler = { _, _ -> lrcJson() }
+        var n = 0
+        api.externalLyricHandler = { _, _, _, _ ->
+            n++
+            // synced=false 但 plain 全空白 → lines 空、source/extId 非空 → ≠ Empty
+            ExternalLyricResponse(
+                code = 200, synced = false,
+                plain = "  ", source = "lrclib", extId = "lrclib_1",
+            )
+        }
+        val r1 = repo.fetch(Track(id = "889"))
+        assertFalse(r1.synced)
+        assertTrue(r1.lines.isEmpty())
+        repo.fetch(Track(id = "889"))
+        assertEquals(2, n)                                 // 退化空行同样不落 LRU
+    }
+
+    @Test
+    fun `local 空白工件退化空行结果不缓存`() = runTest {
+        val f = tmp.newFile("file_blank.lrc").apply { writeText("   \n\t  ") }
+        var probes = 0
+        val counting = object : LocalFileLocator by FakeLocalFileLocator() {
+            override suspend fun lyricsFile(trackId: String): File? {
+                probes++
+                return f
+            }
+        }
+        val localRepo = LyricsRepository(
+            api, MusicRepository(api, JsonUtil.json), counting, JsonUtil.json,
+        )
+        val r1 = localRepo.fetch(Track(id = "file_blank"))
+        assertFalse(r1.synced)
+        assertTrue(r1.lines.isEmpty())                     // 空行 + source=local → ≠ Empty
+        localRepo.fetch(Track(id = "file_blank"))
+        assertEquals(2, probes)                            // 不缓存 → 重读工件
+    }
+
+    // ── A2：bundleInflight 在途去重 / follower 重试 ──
+
+    @Test
+    fun `bundleInflight 并发去重 - 两并发 fetch 共享在途请求`() = runTest {
+        val f = tmp.newFile("file_c.lrc").apply { writeText("[00:01.00]词") }
+        val gate = CompletableDeferred<Unit>()
+        var probes = 0
+        val gated = object : LocalFileLocator by FakeLocalFileLocator() {
+            override suspend fun lyricsFile(trackId: String): File? {
+                probes++
+                gate.await()
+                return f
+            }
+        }
+        val localRepo = LyricsRepository(
+            api, MusicRepository(api, JsonUtil.json), gated, JsonUtil.json,
+        )
+        val d1 = async { localRepo.fetch(Track(id = "file_c")) }
+        val d2 = async { localRepo.fetch(Track(id = "file_c")) }
+        runCurrent()                                       // d1 挂 gate；d2 await 同一 deferred
+        assertEquals(1, probes)
+        gate.complete(Unit)
+        assertEquals("词", d1.await().lines[0].text)
+        assertEquals(d1.await(), d2.await())
+        assertEquals(1, probes)                            // 底层只取一次
+    }
+
+    @Test
+    fun `bundleInflight leader 失败 follower 不传染 - 自领重试成功`() = runTest {
+        val f = tmp.newFile("file_f.lrc").apply { writeText("[00:01.00]词") }
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val flaky = object : LocalFileLocator by FakeLocalFileLocator() {
+            override suspend fun lyricsFile(trackId: String): File? {
+                calls++
+                gate.await()
+                if (calls == 1) error("boom")              // 首飞（leader）炸
+                return f
+            }
+        }
+        val localRepo = LyricsRepository(
+            api, MusicRepository(api, JsonUtil.json), flaky, JsonUtil.json,
+        )
+        // runCatching 进 async：deferred 携普通 Result——失败子协程异常不走 scope 上报
+        val d1 = async { runCatching { localRepo.fetch(Track(id = "file_f")) } }
+        val d2 = async { runCatching { localRepo.fetch(Track(id = "file_f")) } }
+        runCurrent()                                       // d1 挂 gate；d2 await d1 deferred
+        gate.complete(Unit)
+        assertTrue(d1.await().isFailure)                   // leader 异常原样外抛
+        assertEquals("词", d2.await().getOrThrow().lines[0].text) // follower 摘牌重试自领成功
+        assertEquals(2, calls)
+    }
+
+    // ── A3：AI 译文 ──
+
+    @Test
+    fun `translatableLyricId - extId 前缀优先`() {
+        val result = LyricsResult(
+            lines = listOf(LyricLine(1000, "x")),
+            synced = true,
+            extId = "ytm_abc",
+        )
+        assertEquals("ytm_abc", repo.translatableLyricId(Track(id = "yt_abcdefg"), result))
+        assertEquals(
+            "lrclib_9",
+            repo.translatableLyricId(Track(id = "999"), result.copy(extId = "lrclib_9")),
+        )
+        assertEquals(
+            "kugou_2",
+            repo.translatableLyricId(Track(id = "999"), result.copy(extId = "kugou_2")),
+        )
+    }
+
+    @Test
+    fun `translatableLyricId - extId 不匹配回退 trackId 数字与 qq`() {
+        val result = LyricsResult(listOf(LyricLine(1000, "x")), synced = true, extId = "mx-1")
+        assertEquals("555", repo.translatableLyricId(Track(id = "555"), result))
+        assertEquals("qq_mid9", repo.translatableLyricId(Track(id = "qq_mid9"), result))
+        assertNull(repo.translatableLyricId(Track(id = "yt_abcdefg"), result))
+        assertNull(repo.translatableLyricId(Track(id = "bv_BV1x"), result.copy(extId = null)))
+        assertNull(repo.translatableLyricId(Track(id = "file_x"), result.copy(extId = null)))
+    }
+
+    @Test
+    fun `translatableLyricId - 数字 id 携 qq 凭据走 qq_mid 而非数字`() {
+        val result = LyricsResult(listOf(LyricLine(1000, "x")), synced = true)
+        // 数字 id 但 qq != null → bundle 实际走 /qq/lyric → lyric id 必须 qq_<mid>
+        assertEquals(
+            "qq_m9",
+            repo.translatableLyricId(Track(id = "555", qq = QqMeta(mid = "m9")), result),
+        )
+        // extId 仍最高优先（词源是 external 而非 qq）
+        assertEquals(
+            "lrclib_9",
+            repo.translatableLyricId(
+                Track(id = "555", qq = QqMeta(mid = "m9")),
+                result.copy(extId = "lrclib_9"),
+            ),
+        )
+    }
+
+    @Test
+    fun `lyricTranslation - 会话缓存含 null 负结果 异常不落缓存`() = runTest {
+        var n = 0
+        api.aiLyricTranslateHandler = { AiLyricTranslateResponse(200, tlyric = null).also { n++ } }
+        assertNull(repo.lyricTranslation("ytm_x"))        // skip 语义 null
+        assertNull(repo.lyricTranslation("ytm_x"))
+        assertEquals(1, n)                                 // 负结果缓存 → 只打一次
+
+        api.aiLyricTranslateHandler = { error("boom") }
+        assertNull(repo.lyricTranslation("ytm_y"))         // 异常不缓存
+        api.aiLyricTranslateHandler = {
+            AiLyricTranslateResponse(200, tlyric = "[00:01.00]译").also { n++ }
+        }
+        assertEquals("[00:01.00]译", repo.lyricTranslation("ytm_y"))
+    }
+
+    @Test
+    fun `aiEnabled - 成功才记忆 失败下轮重探`() = runTest {
+        var n = 0
+        api.aiStatusHandler = { error("down") }
+        assertFalse(repo.aiEnabled())                      // 失败不记忆
+        api.aiStatusHandler = { AiStatusResponse(200, enabled = true).also { n++ } }
+        assertTrue(repo.aiEnabled())                       // 下轮重探成功
+        assertTrue(repo.aiEnabled())
+        assertEquals(1, n)                                 // 成功态被记忆 → 不再探
+    }
+
+    @Test
+    fun `aiEnabled=false 成功响应同样记忆 - 只探一次`() = runTest {
+        var n = 0
+        api.aiStatusHandler = { AiStatusResponse(200, enabled = false).also { n++ } }
+        assertFalse(repo.aiEnabled())
+        assertFalse(repo.aiEnabled())
+        assertEquals(1, n)                                 // 200 响应的 false 也落记忆
     }
 
     // ── song-meta 偏移校准（§4.10）──

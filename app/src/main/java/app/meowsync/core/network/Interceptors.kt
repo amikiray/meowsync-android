@@ -63,6 +63,7 @@ class TimeoutOverrideInterceptor : Interceptor {
                 last == "song_detail" -> 60_000
                 last == "song_url" || last == "song_url_v1" -> 90_000
                 last == "external" && prev == "lyric" -> 80_000
+                last == "lyric-translate" && prev == "ai" -> 240_000   // 服务端翻译 deadline ~150s
                 last == "import" && prev == "playlists" -> 600_000
                 last == "refresh" && prev2 == "playlists" -> 600_000   // /playlists/{id}/refresh
                 last == "ping" -> 10_000

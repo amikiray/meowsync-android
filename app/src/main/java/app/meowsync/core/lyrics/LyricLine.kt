@@ -59,6 +59,25 @@ fun mergeLyrics(
     }
 }
 
+/**
+ * §10.3 AI 译文后贴：对已合并的 `LyricLine` 就地补 `translation`（A3）。
+ * 同一 `nearestText` 双指针窗附着；`timeMs<0` 哨兵行与已有译文行原样保留；
+ * 同文/空文视为未译压 null（行保持无译文态，不回退原文）。
+ */
+fun attachTranslations(
+    lines: List<LyricLine>,
+    trans: List<LrcParser.Line>,
+): List<LyricLine> {
+    var j = 0
+    return lines.map { line ->
+        if (line.timeMs < 0L || line.translation != null) return@map line
+        val r = nearestText(trans, j, line.timeMs)
+        j = r.first
+        val t = r.second?.takeIf { it.isNotEmpty() && it != line.text } ?: return@map line
+        line.copy(translation = t)
+    }
+}
+
 /** `synced=false` 纯文本行集：按 `\n` 分段，`timeMs=-1` 哨兵（§10.3） */
 fun plainTextLines(text: String?): List<LyricLine> =
     text?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() }

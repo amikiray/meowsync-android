@@ -2,17 +2,21 @@ package app.meowsync.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.meowsync.core.lyrics.LrcParser
 import app.meowsync.core.lyrics.LyricLine
 import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.lyrics.LyricsResult
+import app.meowsync.core.lyrics.attachTranslations
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
+import app.meowsync.di.ApplicationScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +39,7 @@ class LyricsViewModel @Inject constructor(
     private val controller: PlaybackController,
     private val lyrics: LyricsRepository,
     private val serverUrlStore: ServerUrlStore,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
@@ -136,6 +141,42 @@ class LyricsViewModel @Inject constructor(
                     offsetMs = offset,
                 )
             } else it   // 取词返回时曲目已切换 → 丢弃
+        }
+        postProcessTranslation(track, result)
+    }
+
+    /**
+     * §10.3 AI 译文后贴（A3，对齐 web postProcessLyrics ②号步）：主词落屏后后台取
+     * `/ai/lyric-translate` 译文 LRC，按时间窗附着回写 `lines`。译文是增强不是门禁——
+     * 全链 runCatching 静默。
+     *
+     * 跑在注入的 `@ApplicationScope`（非 viewModelScope）：切歌不中止在途翻译，
+     * 服务端完成即落库、下次命中零成本（web 同策略）；回写前查 trackId 属主。
+     */
+    private fun postProcessTranslation(track: Track, result: LyricsResult) {
+        if (!result.synced ||
+            result.lines.none { it.timeMs >= 0L } ||
+            result.lines.any { it.translation != null }
+        ) {
+            return
+        }
+        val lyricId = lyrics.translatableLyricId(track, result) ?: return
+        appScope.launch {
+            runCatching {
+                if (!lyrics.aiEnabled()) return@runCatching
+                val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runCatching
+                // 服务端某路径漏发 [offset:] 时用主词 offset 兜底——否则译文整体失窗
+                // 静默不附着。rawLrc 走 bundleCached 零成本复用在途 bundle；
+                // file_ 曲 raw=null → fb=null 安全（主词无 offset 本就该 0）
+                val fb = LrcParser.offsetMs(lyrics.rawLrc(track))
+                val trans = LrcParser.parse(tlyric, fallbackOffsetMs = fb)
+                if (trans.isEmpty()) return@runCatching
+                // 用结果里的 result.lines（已含 romaji/原译文态）原地补译——不重抓主词
+                val merged = attachTranslations(result.lines, trans)
+                _ui.update {
+                    if (it.trackId == track.id) it.copy(lines = merged) else it
+                }
+            }
         }
     }
 
