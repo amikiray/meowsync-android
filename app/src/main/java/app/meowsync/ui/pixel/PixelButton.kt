@@ -268,6 +268,8 @@ fun PixelChip(
     selected: Boolean = false,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
+    /** 触控垫高度：默认 48dp；标签云等场景可降到 24.dp 让视觉行距=列距。 */
+    minHeight: Dp = 48.dp,
 ) {
     val clickable = onClick != null && enabled
     val clickMod = if (clickable) {
@@ -282,7 +284,7 @@ fun PixelChip(
     }
     Box(
         modifier
-            .then(if (clickable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp) else Modifier)
+            .then(if (clickable) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
             .then(clickMod),
         contentAlignment = Alignment.Center,
     ) {
