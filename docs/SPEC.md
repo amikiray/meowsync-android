@@ -438,7 +438,7 @@ isVip(t)     = t.fee == 1 || t.privilege?.fee == 1 || t.qq?.payPlay == true || t
 isUnplayable(t, qqLoggedIn) = isVip(t) && !(t.qq != null && qqLoggedIn)
 ```
 
-UI 用「灰色 + VIP 徽标」呈现 `isVip && isUnplayable` 的曲目；点击播放时走正常解析链（服务端会再判一次并返回 404/`unlockFailed`，客户端用错误提示兜底）。
+UI 对 `isVip` 曲目恒挂 VIP 徽标呈现（不降灰、不变色）；点击播放时走正常解析链（服务端会再判一次并返回 404/`unlockFailed`，客户端用错误提示兜底）。
 
 ### 4.8 服务端歌单（archives）端点
 

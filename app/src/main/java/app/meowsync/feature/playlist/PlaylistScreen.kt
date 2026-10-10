@@ -78,7 +78,6 @@ fun PlaylistScreen(
     viewModel: PlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -216,7 +215,6 @@ fun PlaylistScreen(
                                 TrackRow(
                                     track = track,
                                     index = i + 1,
-                                    qqLoggedIn = qqLoggedIn,
                                     onClick = { viewModel.playAt(i) },
                                     trailing = {
                                         TrackMenuButton(

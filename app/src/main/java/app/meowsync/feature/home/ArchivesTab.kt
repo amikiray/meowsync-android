@@ -124,7 +124,7 @@ private fun ArchivesRow(
         leading = {
             CoverImage(
                 url = remoteCoverThumb(playlist.coverImgUrl, 104),
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(56.dp), // §6.4：与歌单库行同尺寸
                 steps = 2,
                 contentDescription = null,
             )

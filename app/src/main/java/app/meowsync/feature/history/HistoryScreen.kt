@@ -54,7 +54,6 @@ fun HistoryScreen(
 ) {
     val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -106,7 +105,6 @@ fun HistoryScreen(
                     ) { i, track ->
                         TrackRow(
                             track = track,
-                            qqLoggedIn = qqLoggedIn,
                             onClick = { viewModel.playAt(i) },
                             trailing = {
                                 TrackMenuButton(

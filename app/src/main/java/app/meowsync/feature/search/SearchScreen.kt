@@ -83,7 +83,6 @@ fun SearchScreen(
     val searched by viewModel.searched.collectAsStateWithLifecycle()
     val songs by viewModel.songs.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val qqLoggedIn by viewModel.qqLoggedIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -111,14 +110,9 @@ fun SearchScreen(
 
     Scaffold(
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                // 外屏 372×428 + 键盘：IME 弹起时压缩结果区，输入框/suggest 不被遮
-                .imePadding(),
-        ) {
+        // 搜索带占 topBar 槽位——与其余屏 PixelTopBar 同位：顶到外层
+        // 状态栏内边距下沿，不留内容区顶隙
+        topBar = {
             SearchBarRow(
                 query = query,
                 expanded = barExpanded,
@@ -128,6 +122,15 @@ fun SearchScreen(
                 onBack = onBack,
                 onSubmit = submitAndCollapse,
             )
+        },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                // 外屏 372×428 + 键盘：IME 弹起时压缩结果区，输入框/suggest 不被遮
+                .imePadding(),
+        ) {
 
             // Column 第二子节点须 weight——fillMaxSize 会量满整列高度裁掉底部
             Box(Modifier.weight(1f)) {
@@ -143,7 +146,6 @@ fun SearchScreen(
                         onTabChange = { tabIndex = it },
                         songs = songs,
                         playlists = playlists,
-                        qqLoggedIn = qqLoggedIn,
                         onRetry = viewModel::retry,
                         onPlayAt = viewModel::playAt,
                         onPlayNext = viewModel::addNext,
@@ -200,6 +202,7 @@ private fun SearchBarRow(
                     .onFocusChanged { onExpandedChange(it.hasFocus) },
                 placeholder = "搜索歌曲或歌单",
                 singleLine = true,
+                dense = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit(query) }),
             )
@@ -287,11 +290,16 @@ private fun HotSection(
                 modifier = Modifier.fillMaxWidth().height(240.dp),
             )
         } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 hot.forEach { item ->
                     PixelChip(
                         label = item.first,
                         onClick = { onPick(item.first) },
+                        // 触控垫收窄到 chip 视觉高：行距与横向 8dp 同距
+                        minHeight = 24.dp,
                     )
                 }
             }
@@ -306,7 +314,6 @@ private fun SearchResults(
     onTabChange: (Int) -> Unit,
     songs: ScreenState<List<app.meowsync.core.model.Track>>,
     playlists: ScreenState<List<NeteasePlaylistBrief>>,
-    qqLoggedIn: Boolean,
     onRetry: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onPlayNext: (app.meowsync.core.model.Track) -> Unit,
@@ -332,7 +339,6 @@ private fun SearchResults(
                             itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
                                 TrackRow(
                                     track = track,
-                                    qqLoggedIn = qqLoggedIn,
                                     onClick = { onPlayAt(i) },
                                     trailing = {
                                         TrackMenuButton(

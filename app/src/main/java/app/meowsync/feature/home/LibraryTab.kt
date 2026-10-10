@@ -303,7 +303,7 @@ private fun DownloadsStubRow(downloadedTotal: Int, onClick: () -> Unit) {
         leading = {
             Box(
                 Modifier
-                    .size(52.dp)
+                    .size(56.dp) // §6.4：与歌单行 leading 封面块同尺寸
                     .pixelFrame(
                         shape = PixelCornerShape(steps = 2, step = 2.dp),
                         backgroundColor = PixelColors.pxPrimary.copy(alpha = 0.16f),
