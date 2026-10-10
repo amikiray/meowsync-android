@@ -1,5 +1,8 @@
 package app.meowsync.core.data
 
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.AuthMeResponse
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUserResponse
@@ -116,8 +119,12 @@ class FakeSyncApi : MeowSyncApi {
         )
     }
 
+    /** 拉页前钩子（测试挂门制造持锁在途窗；默认直落） */
+    var pullHook: suspend (since: Long) -> Unit = {}
+
     override suspend fun syncPull(since: Long): SyncPullResponse {
         pullSinceLog += since
+        pullHook(since)
         return pullPages.removeFirstOrNull() ?: SyncPullResponse(code = 200)
     }
 
@@ -140,6 +147,10 @@ class FakeSyncApi : MeowSyncApi {
         artist: String,
         durationSec: Long,
     ): ExternalLyricResponse = error("unused")
+
+    override suspend fun aiStatus(): AiStatusResponse = error("unused")
+    override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =
+        error("unused")
 
     override suspend fun serverPlaylists(): ServerPlaylistsResponse = error("unused")
     override suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse = error("unused")
@@ -169,23 +180,193 @@ class FakeConnectivityObserver(initial: Boolean = true) : ConnectivityObserver {
 class FakeSyncedPlaylistDao(
     val aliveFlow: MutableStateFlow<List<SyncedPlaylistEntity>> = MutableStateFlow(emptyList()),
 ) : SyncedPlaylistDao {
+    var clearCalls = 0
+    var clearError: Throwable? = null
     override fun observeAlive(): Flow<List<SyncedPlaylistEntity>> = aliveFlow
     override fun observeById(id: String): Flow<SyncedPlaylistEntity?> =
         aliveFlow.map { rows -> rows.firstOrNull { it.playlistId == id } }
-    override suspend fun upsert(entity: SyncedPlaylistEntity) = error("unused")
+    override suspend fun upsert(entity: SyncedPlaylistEntity) {
+        aliveFlow.value = aliveFlow.value.filterNot { it.playlistId == entity.playlistId } + entity
+    }
     override suspend fun byId(id: String): SyncedPlaylistEntity? = error("unused")
     override suspend fun alive(): List<SyncedPlaylistEntity> = error("unused")
-    override suspend fun deleteById(id: String) = error("unused")
-    override suspend fun clear() = error("unused")
+    override suspend fun deleteById(id: String) {
+        aliveFlow.value = aliveFlow.value.filterNot { it.playlistId == id }
+    }
+    override suspend fun clear() {
+        clearCalls++
+        clearError?.let { throw it }
+        aliveFlow.value = emptyList()
+    }
 }
 
 class FakeSyncedKvDao(
     val kvFlow: MutableStateFlow<Map<String, SyncedKvEntity>> = MutableStateFlow(emptyMap()),
 ) : SyncedKvDao {
+    var clearCalls = 0
+    var clearError: Throwable? = null
     override fun observe(key: String): Flow<SyncedKvEntity?> = kvFlow.map { it[key] }
-    override suspend fun upsert(entity: SyncedKvEntity) = error("unused")
-    override suspend fun get(key: String): SyncedKvEntity? = error("unused")
-    override suspend fun setLocalDirty(key: String, dirty: Boolean) = error("unused")
-    override suspend fun clearPristine() = error("unused")
-    override suspend fun clear() = error("unused")
+    override suspend fun upsert(entity: SyncedKvEntity) {
+        kvFlow.value = kvFlow.value + (entity.key to entity)
+    }
+    override suspend fun get(key: String): SyncedKvEntity? = kvFlow.value[key]
+    override suspend fun setLocalDirty(key: String, dirty: Boolean) {
+        kvFlow.value[key]?.let { kvFlow.value = kvFlow.value + (key to it.copy(localDirty = dirty)) }
+    }
+    override suspend fun clearPristine() {
+        kvFlow.value = kvFlow.value.filterValues { it.localDirty }
+    }
+    override suspend fun clear() {
+        clearCalls++
+        clearError?.let { throw it }
+        kvFlow.value = emptyMap()
+    }
+}
+
+/** 换服迁移测试面：playlist_tombstone 内存 fake——clear 计数 + 可编程失败 */
+class FakePlaylistTombstoneDao : PlaylistTombstoneDao {
+    val rows = LinkedHashMap<String, PlaylistTombstoneEntity>()
+    var clearCalls = 0
+    var clearError: Throwable? = null
+
+    override suspend fun upsert(entity: PlaylistTombstoneEntity) {
+        rows[entity.playlistId] = entity
+    }
+
+    override suspend fun byId(id: String): PlaylistTombstoneEntity? = rows[id]
+
+    override suspend fun unpushed(): List<PlaylistTombstoneEntity> =
+        rows.values.filter { !it.pushed }
+
+    override suspend fun markPushed(id: String) {
+        rows[id]?.let { rows[id] = it.copy(pushed = true) }
+    }
+
+    override suspend fun deleteById(id: String) {
+        rows.remove(id)
+    }
+
+    override suspend fun count(): Int = rows.size
+
+    override suspend fun deleteOldest(excess: Int) = error("unused")
+
+    override suspend fun clear() {
+        clearCalls++
+        clearError?.let { throw it }
+        rows.clear()
+    }
+}
+
+/** 换服迁移测试面：sync_meta 内存 fake（getSince/setSince 走接口默认实现） */
+class FakeSyncMetaDao : SyncMetaDao {
+    val map = LinkedHashMap<String, String>()
+    var clearCalls = 0
+    var clearError: Throwable? = null
+
+    override suspend fun get(key: String): String? = map[key]
+
+    override suspend fun put(entity: SyncMetaEntity) {
+        map[entity.key] = entity.value
+    }
+
+    override suspend fun delete(key: String) {
+        map.remove(key)
+    }
+
+    override suspend fun clear() {
+        clearCalls++
+        clearError?.let { throw it }
+        map.clear()
+    }
+}
+
+/**
+ * 换服迁移/下载管理测试面：内存 DownloadDao——
+ * `purgeForServerSwitch` 触达的读写（all/byState/deleteById/
+ * clearCompletedPlaylistIds/observeAll/recoverStaleRunning）按语义实现；
+ * worker CAS 族 error 防误用（测试不把 pump 放到 RUNNING）。
+ */
+class FakeDownloadDao : DownloadDao {
+    val rows = LinkedHashMap<String, DownloadEntity>()
+    private val flow = MutableStateFlow<List<DownloadEntity>>(emptyList())
+
+    private fun emit() {
+        flow.value = rows.values.sortedByDescending { it.updatedAt }
+    }
+
+    override suspend fun upsert(entity: DownloadEntity) {
+        rows[entity.trackId] = entity
+        emit()
+    }
+
+    override suspend fun byTrackId(trackId: String): DownloadEntity? = rows[trackId]
+
+    override suspend fun completed(trackId: String): DownloadEntity? =
+        rows[trackId]?.takeIf { it.state == DownloadStates.COMPLETED }
+
+    override suspend fun byState(states: List<String>): List<DownloadEntity> =
+        rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
+
+    override fun observeAll(): Flow<List<DownloadEntity>> = flow
+
+    override suspend fun all(): List<DownloadEntity> =
+        rows.values.sortedByDescending { it.updatedAt }
+
+    override suspend fun recoverStaleRunning(updatedAt: Long) {
+        rows.values.filter { it.state == DownloadStates.RUNNING }.forEach {
+            rows[it.trackId] = it.copy(state = DownloadStates.QUEUED, updatedAt = updatedAt)
+        }
+        emit()
+    }
+
+    override suspend fun markRunningIfQueued(trackId: String, now: Long): Int = error("unused")
+
+    override suspend fun updateProgressIfRunning(
+        trackId: String,
+        progress: Float,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int = error("unused")
+
+    override suspend fun completeIfRunning(
+        trackId: String,
+        filePath: String,
+        coverPath: String?,
+        lyricsPath: String?,
+        bytes: Long,
+        totalBytes: Long?,
+        now: Long,
+    ): Int = error("unused")
+
+    override suspend fun failIfActive(
+        trackId: String,
+        state: String,
+        err: String?,
+        now: Long,
+    ): Int = error("unused")
+
+    override suspend fun pauseIfActive(trackId: String, now: Long): Int = error("unused")
+
+    override suspend fun deleteById(trackId: String) {
+        rows.remove(trackId)
+        emit()
+    }
+
+    override suspend fun clear() {
+        rows.clear()
+        emit()
+    }
+
+    override suspend fun clearCompletedPlaylistIds(): Int {
+        var n = 0
+        rows.values
+            .filter { it.state == DownloadStates.COMPLETED && it.playlistId != null }
+            .forEach {
+                rows[it.trackId] = it.copy(playlistId = null)
+                n++
+            }
+        emit()
+        return n
+    }
 }

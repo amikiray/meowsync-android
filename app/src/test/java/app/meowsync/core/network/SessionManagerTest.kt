@@ -7,6 +7,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -117,5 +118,16 @@ class SessionManagerTest {
         m.logout(api)
         assertEquals(SessionManager.SessionState.LOGGED_OUT, m.state.value)
         assertNull(m.username.value)
+    }
+
+    @Test
+    fun `logout - 置主动登出沿标记 consume 一次性`() = runTest {
+        val m = manager()
+        m.applyStatus(AuthStatus(authEnabled = true, authenticated = true, username = "meow"))
+        assertFalse(m.consumeVoluntaryLogoutEdge())   // 未登出前无标记
+        m.logout(StubMeowSyncApi())
+        assertEquals(SessionManager.SessionState.LOGGED_OUT, m.state.value)
+        assertTrue(m.consumeVoluntaryLogoutEdge())    // logout 入口置位
+        assertFalse(m.consumeVoluntaryLogoutEdge())   // getAndSet 消费——至多吞一次沿
     }
 }

@@ -69,6 +69,8 @@ fun AboutSheet(
             PixelSettingTile(
                 headline = "连通性（/ping）",
                 supporting = pingResult ?: "检测中…",
+                // ping 失败文案较长——3 行截断而非单行省略号掐尾（S2-5）
+                supportingMaxLines = 3,
                 onClick = onRefreshPing,
             )
             PixelSettingTile(

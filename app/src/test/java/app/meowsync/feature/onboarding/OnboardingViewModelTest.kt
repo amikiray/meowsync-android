@@ -1,12 +1,32 @@
 package app.meowsync.feature.onboarding
 
 import app.cash.turbine.test
+import app.meowsync.core.data.FakeConnectivityObserver
+import app.meowsync.core.data.FakeDownloadDao
+import app.meowsync.core.data.FakePlaylistTombstoneDao
+import app.meowsync.core.data.FakeSyncApi
+import app.meowsync.core.data.FakeSyncMetaDao
+import app.meowsync.core.data.FakeSyncStore
+import app.meowsync.core.data.FakeSyncedKvDao
+import app.meowsync.core.data.FakeSyncedPlaylistDao
+import app.meowsync.core.data.PlaylistTombstoneEntity
+import app.meowsync.core.data.ServerSwitchJanitor
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.data.SyncApplier
+import app.meowsync.core.data.SyncRepository
+import app.meowsync.core.download.DownloadLayout
+import app.meowsync.core.download.testTrackDownloadManager
+import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.model.AuthStatus
 import app.meowsync.core.model.AuthStatusResponse
+import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.network.PingRepository
 import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.network.SessionManager
+import app.meowsync.core.playback.FakeLocalFileLocator
+import app.meowsync.core.playback.FakeQueueSnapshotDao
+import app.meowsync.core.playback.QueueManager
+import app.meowsync.core.playback.TrackRegistry
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.feature.FakeCookieStore
 import app.meowsync.feature.FakeMeowSyncApi
@@ -16,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -28,7 +50,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * §13.1 onboarding → §4.2 三态决策路由：
@@ -38,9 +62,15 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnboardingViewModelTest {
 
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     private lateinit var server: MockWebServer
     private lateinit var cookieStore: FakeCookieStore
     private lateinit var api: FakeMeowSyncApi
+    private lateinit var sessionManager: SessionManager
+    private lateinit var tombstoneDao: FakePlaylistTombstoneDao
+    private var dlCounter = 0
 
     @Before
     fun setUp() {
@@ -57,14 +87,59 @@ class OnboardingViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun newViewModel(): Pair<OnboardingViewModel, SettingsRepository> {
-        val settings = fakeSettingsRepository()
+    /**
+     * 真 `ServerSwitchJanitor` + 全内存 fake 依赖（仓库无 mock 框架）——
+     * 「janitor 被调」以真实副作用断言：tombstoneDao.clearCalls /
+     * settings.downloadToken 清除。
+     */
+    private fun newJanitor(
+        settings: SettingsRepository,
+        sessionManager: SessionManager,
+    ): ServerSwitchJanitor {
+        tombstoneDao = FakePlaylistTombstoneDao()
+        val snapshotDao = FakeQueueSnapshotDao()
+        val downloadDao = FakeDownloadDao()
+        return ServerSwitchJanitor(
+            settings = settings,
+            syncRepository = SyncRepository(
+                api = FakeSyncApi(),
+                store = FakeSyncStore(),
+                applier = SyncApplier(),
+                json = JsonUtil.json,
+                connectivity = FakeConnectivityObserver(),
+                appScope = TestScope(),
+            ),
+            syncedPlaylistDao = FakeSyncedPlaylistDao(),
+            syncedKvDao = FakeSyncedKvDao(),
+            playlistTombstoneDao = tombstoneDao,
+            syncMetaDao = FakeSyncMetaDao(),
+            queueSnapshotDao = snapshotDao,
+            queueManager = QueueManager(snapshotDao, JsonUtil.json, TrackRegistry(), TestScope()),
+            downloadManager = testTrackDownloadManager(
+                dao = downloadDao,
+                layout = DownloadLayout(tmp.newFolder("dl${dlCounter++}")) { Long.MAX_VALUE },
+                settings = settings,
+                connectivity = FakeConnectivityObserver(),
+                scope = TestScope(),
+            ),
+            lyricsRepository = LyricsRepository(
+                api, MusicRepository(api, JsonUtil.json), FakeLocalFileLocator(), JsonUtil.json,
+            ),
+            sessionManager = sessionManager,
+        )
+    }
+
+    private fun newViewModel(
+        settings: SettingsRepository = fakeSettingsRepository(),
+    ): Pair<OnboardingViewModel, SettingsRepository> {
+        sessionManager = SessionManager(SessionCookieJar(cookieStore))
         val vm = OnboardingViewModel(
             pingRepository = PingRepository(OkHttpClient(), JsonUtil.json),
             settings = settings,
             api = api,
-            sessionManager = SessionManager(SessionCookieJar(cookieStore)),
+            sessionManager = sessionManager,
             cookieJar = SessionCookieJar(cookieStore),
+            janitor = newJanitor(settings, sessionManager),
             json = JsonUtil.json,
         )
         return vm to settings
@@ -195,6 +270,68 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun `server url change invokes janitor`() = runTest {
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val (vm, settings) = newViewModel()
+        settings.setServerUrl("http://old.lan:3101/")
+        settings.setDownloadToken("tok-old")           // server-scope 凭据——待迁移清除
+        tombstoneDao.upsert(PlaylistTombstoneEntity("p1", deletedAt = 1, pushed = false))
+
+        vm.navEvents.test {
+            vm.onInputChange(server.url("/").toString())
+            vm.submit()
+            awaitItem()                                // home
+        }
+        assertNull(settings.downloadToken.first())     // migrate() 实跑证据
+        assertEquals(1, tombstoneDao.clearCalls)
+        assertTrue(tombstoneDao.rows.isEmpty())
+        // flip 在锁内实跑：新地址已由 migrate flip 写入（非锁外先行）
+        assertEquals(server.url("/").toString(), settings.serverUrl.first())
+    }
+
+    @Test
+    fun `same url does not invoke janitor`() = runTest {
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val (vm, settings) = newViewModel()
+        val url = server.url("/").toString()
+        settings.setServerUrl(url)
+        settings.setDownloadToken("tok")
+
+        vm.navEvents.test {
+            vm.onInputChange(url)
+            vm.submit()
+            awaitItem()
+        }
+        assertEquals("tok", settings.downloadToken.first())
+        assertEquals(0, tombstoneDao.clearCalls)
+    }
+
+    @Test
+    fun `status failure after mid-flight kick resets session to unknown and routes home`() = runTest {
+        enqueuePing(ok = true)
+        val (vm, settings) = newViewModel()
+        settings.setServerUrl("http://old.lan:3101/")    // 触发换址分支（janitor 先 resetToUnknown）
+        api.statusProvider = {
+            // authStatus 在途窗被踢（另一链路 401 同步落 LOGGED_OUT）后 IO 失败——
+            // status==null → resetToUnknown：踢出态不沿用（LOGGED_OUT 会被
+            // AppScaffold 门槛误弹过期提示并踢回 login）；home 后的真实 401
+            // 会走正常踢出路径
+            sessionManager.notifySessionExpired()
+            throw java.io.IOException("down")
+        }
+
+        vm.navEvents.test {
+            vm.onInputChange(server.url("/").toString())
+            vm.submit()
+            assertEquals(NavTarget("home", clearBackStack = true), awaitItem())
+        }
+        // 竞态守卫只压 LOGGED_OUT 沿——resetToUnknown 后诚实态为 UNKNOWN
+        assertEquals(SessionManager.SessionState.UNKNOWN, sessionManager.state.value)
+    }
+
+    @Test
     fun `invalid input blocks submit`() = runTest {
         val (vm, _) = newViewModel()
         vm.navEvents.test {
@@ -205,5 +342,57 @@ class OnboardingViewModelTest {
             assertNotNull(vm.uiState.value.error)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `prefills stored server url into input`() = runTest {
+        // §14 改地址再入回填：已配置地址 → 输入框预填（编辑而非重填）
+        val settings = fakeSettingsRepository()
+        settings.setServerUrl("http://a:3101/")
+        val (vm, _) = newViewModel(settings)
+        advanceUntilIdle()
+        assertEquals("http://a:3101/", vm.uiState.value.input)
+    }
+
+    @Test
+    fun `does not prefill when store empty`() = runTest {
+        // 首装无地址——input 留空，placeholder 提示保持原样
+        val (vm, _) = newViewModel()
+        advanceUntilIdle()
+        assertEquals("", vm.uiState.value.input)
+    }
+
+    @Test
+    fun `prefill does not overwrite user input`() = runTest {
+        // §14 回填守卫：用户先动手输入（不 advance，让回填协程排在输入
+        // 之后跑）→ init 预填不得覆盖
+        val settings = fakeSettingsRepository()
+        settings.setServerUrl("http://a:3101/")
+        val (vm, _) = newViewModel(settings)
+        vm.onInputChange("http://x:9/")
+        advanceUntilIdle()
+        assertEquals("http://x:9/", vm.uiState.value.input)
+    }
+
+    @Test
+    fun `prefilled url resubmitted keeps cookie jar`() = runTest {
+        // §14 回填地址原样再提交：存量串为非归一形态（SP 存原文，缺尾斜杠）
+        // 时判等须先归一——否则误清会话凭据强制重登
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val settings = fakeSettingsRepository()
+        val stored = server.url("/").toString().removeSuffix("/")
+        settings.setServerUrl(stored)
+        val (vm, _) = newViewModel(settings)
+        advanceUntilIdle()                              // init 回填 input
+        assertEquals(stored, vm.uiState.value.input)
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+
+        vm.navEvents.test {
+            vm.submit()
+            awaitItem()                                 // home——探活/保存/决策跑完
+        }
+        assertEquals("[]", cookieStore.stored)          // 未 clear
     }
 }

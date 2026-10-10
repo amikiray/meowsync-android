@@ -1,5 +1,8 @@
 package app.meowsync.core.network
 
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.AuthMeResponse
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUserResponse
@@ -52,6 +55,9 @@ class StubMeowSyncApi : MeowSyncApi {
         artist: String,
         durationSec: Long,
     ): ExternalLyricResponse = error("unused")
+    override suspend fun aiStatus(): AiStatusResponse = error("unused")
+    override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =
+        error("unused")
     override suspend fun serverPlaylists(): ServerPlaylistsResponse = error("unused")
     override suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun importPlaylist(body: ImportPlaylistBody): ServerPlaylistResponse =

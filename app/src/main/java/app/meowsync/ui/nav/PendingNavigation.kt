@@ -1,6 +1,7 @@
 package app.meowsync.ui.nav
 
 import app.meowsync.core.download.DownloadNotifier
+import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.MeowSyncPlaybackService
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.channels.BufferOverflow
@@ -52,9 +53,14 @@ object PendingNavigation {
         }
     }
 
-    /** 投递一条导航事件；buffer 满时丢弃最旧一条（连击场景旧事件让位新事件） */
+    /**
+     * 投递一条导航事件；buffer 满时丢弃最旧一条（连击场景旧事件让位新事件）。
+     * DROP_OLDEST 下 `tryEmit` 恒 true——`holdForRestore` 回退为防御性死代码；
+     * 残余 TOCTOU（`dispatchTarget` 的 `subscriptionCount>0` 判定后订阅者
+     * 销毁、事件投出即丢）由跳板二次投递兜底。
+     */
     private fun emit(route: Any) {
-        _events.tryEmit(route)
+        if (!_events.tryEmit(route)) holdForRestore(route)
     }
 
     /**
@@ -77,4 +83,23 @@ object PendingNavigation {
 
     /** 取走挂起路由（getAndSet null）——一次性消费；无挂起返回 null */
     fun consumeHeld(): Any? = held.getAndSet(null)
+}
+
+/**
+ * held-drain/emit 双路放行门槛（纯函数，JVM 可测）——与 MainActivity
+ * icicle 恢复分支的 `sessionAuthed` 判定逐字同义：`OPEN`/`LOGGED_IN`
+ * 放行；`SETUP_REQUIRED`/`LOGGED_OUT` 丢弃；`UNKNOWN`（进程被杀重建、
+ * 本帧尚无探针结果）回退 [restoredDest] 代理——恢复/起步路由非
+ * login/onboarding 才放行，保守宁丢 PI 不把 PI 目标叠上未认证栈。
+ */
+internal fun shouldDeliverPending(
+    state: SessionManager.SessionState,
+    restoredDest: Any?,
+): Boolean = when (state) {
+    SessionManager.SessionState.OPEN,
+    SessionManager.SessionState.LOGGED_IN -> true
+    SessionManager.SessionState.SETUP_REQUIRED,
+    SessionManager.SessionState.LOGGED_OUT -> false
+    SessionManager.SessionState.UNKNOWN ->
+        restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
 }

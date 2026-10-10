@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -37,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,10 +128,17 @@ fun SettingsScreen(
                     append("当前服务器")
                     uiState.pingResult?.let { append(" · $it") }
                 },
+                // ping 失败文案较长——3 行截断而非单行省略号掐尾（S2-5）
+                supportingMaxLines = 3,
                 leading = { TileIcon(PixelIcons.Server) },
             )
             Row(modifier = Modifier.padding(horizontal = 8.dp)) {
-                GhostTextAction("测试连接", onClick = viewModel::testConnection)
+                GhostTextAction(
+                    "测试连接",
+                    onClick = viewModel::testConnection,
+                    // ping 在飞期间禁用——AtomicBoolean 防连点之外补可视反馈
+                    enabled = !uiState.pingInFlight,
+                )
                 GhostTextAction("更换服务器", onClick = viewModel::changeServer)
             }
             PixelDivider()
@@ -580,6 +590,11 @@ private fun TokenDialog(
                     label = "令牌",
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
+                    // IME Done 直交保存（复用「保存」钮 isNotBlank 门槛）
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (value.isNotBlank()) onSave(value) },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

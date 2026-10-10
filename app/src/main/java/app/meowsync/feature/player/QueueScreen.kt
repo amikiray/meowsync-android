@@ -1,5 +1,6 @@
 package app.meowsync.feature.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +53,7 @@ import androidx.navigation.NavController
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
 import app.meowsync.core.playback.QueueState
+import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
@@ -106,6 +108,10 @@ fun QueueScreen(
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
+    // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
+    //（防御性兜底：routeFor 不映射 queue，不会真作通知落地 startDestination）
+    BackHandler { nav.popOrHome() }
+
     val listState = rememberLazyListState()
     val rowHeightPx = with(LocalDensity.current) {
         QUEUE_ROW_HEIGHT_DP.dp.toPx()
@@ -139,7 +145,8 @@ fun QueueScreen(
             PixelTopBar(
                 title = "播放队列",
                 navigationIcon = PixelIcons.ArrowLeft,
-                onNavigation = { nav.navigateUp() },
+                // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
+                onNavigation = { nav.popOrHome() },
                 navigationContentDescription = "返回",
             )
         },

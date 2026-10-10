@@ -38,8 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.core.data.DownloadStates
-import app.meowsync.feature.onboarding.NavTarget
-import app.meowsync.feature.onboarding.navigateTo
+import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
@@ -85,11 +84,7 @@ fun DownloadsScreen(
             PixelTopBar(
                 title = "下载管理",
                 // downloads 可作通知落地 startDestination——栈空时回 home 而非退壳
-                onNavigation = {
-                    if (!navController.popBackStack()) {
-                        navController.navigateTo(NavTarget("home", clearBackStack = true))
-                    }
-                },
+                onNavigation = { navController.popOrHome() },
             )
         },
     ) { padding ->

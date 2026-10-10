@@ -10,6 +10,9 @@ import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.data.QueueSnapshotDao
 import app.meowsync.core.data.QueueSnapshotEntity
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.AuthMeResponse
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUserResponse
@@ -246,6 +249,9 @@ class FakeMeowSyncApi : MeowSyncApi {
     var putSongMetaHandler: (String, SongMetaBody) -> SongMetaResponse =
         { id, body -> SongMetaResponse(200, id, body.offsetMs) }
     var qqStatusHandler: () -> QqStatusResponse = { QqStatusResponse(200, false) }
+    var aiStatusHandler: () -> AiStatusResponse = { AiStatusResponse(200, enabled = false) }
+    var aiLyricTranslateHandler: (AiLyricTranslateBody) -> AiLyricTranslateResponse =
+        { error("unexpected aiLyricTranslate call") }
 
     override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
         calls += "neteaseApi($apiName, $params)"
@@ -268,6 +274,16 @@ class FakeMeowSyncApi : MeowSyncApi {
         putSongMetaHandler(songId, body)
 
     override suspend fun qqStatus(): QqStatusResponse = qqStatusHandler()
+
+    override suspend fun aiStatus(): AiStatusResponse {
+        calls += "aiStatus()"
+        return aiStatusHandler()
+    }
+
+    override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse {
+        calls += "aiLyricTranslate(${body.id})"
+        return aiLyricTranslateHandler(body)
+    }
 
     override suspend fun authStatus(): AuthStatusResponse = error("unused")
     override suspend fun authMe(): AuthMeResponse = error("unused")

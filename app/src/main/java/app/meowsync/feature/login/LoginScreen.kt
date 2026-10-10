@@ -1,6 +1,7 @@
 package app.meowsync.feature.login
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,16 +21,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
@@ -38,6 +46,7 @@ import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelLoader
 import app.meowsync.ui.pixel.PixelLoaderStyle
@@ -67,14 +76,33 @@ fun LoginScreen(
         viewModel.navEvents.collect { navController.navigateTo(it) }
     }
 
-    LoginContent(
-        isSetup = viewModel.isSetup,
-        uiState = uiState,
-        onUsernameChange = viewModel::onUsernameChange,
-        onPasswordChange = viewModel::onPasswordChange,
-        onConfirmChange = viewModel::onConfirmChange,
-        onSubmit = viewModel::submit,
-    )
+    // 非 startDestination 再入（settings「去登录」/session 过期跳入）给显式返回
+    // 逃生口——复刻 OnboardingScreen canGoBack 范式（S3-1）；login 作
+    // startDestination 时 previousBackStackEntry==null 不显示
+    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    Box(Modifier.fillMaxSize()) {
+        LoginContent(
+            isSetup = viewModel.isSetup,
+            uiState = uiState,
+            onUsernameChange = viewModel::onUsernameChange,
+            onPasswordChange = viewModel::onPasswordChange,
+            onConfirmChange = viewModel::onConfirmChange,
+            onSubmit = viewModel::submit,
+            onChangeServer = viewModel::changeServer,
+        )
+        if (canGoBack) {
+            PixelIconButton(
+                icon = PixelIcons.ArrowLeft,
+                onClick = { navController.popBackStack() },
+                contentDescription = "返回",
+                boxed = false,
+                // 无需 statusBarsPadding——AppScaffold 的 Scaffold 已消费系统 inset
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -85,6 +113,7 @@ private fun LoginContent(
     onPasswordChange: (String) -> Unit,
     onConfirmChange: (String) -> Unit,
     onSubmit: () -> Unit,
+    onChangeServer: () -> Unit,
 ) {
     // §6.1/6.2 小屏（372×428 外屏）：横 padding 28→16（D-8）；hero 固定
     // title 档——display 档在 API26–28 无链式字体回退，CJK 会落系统字体。
@@ -145,54 +174,90 @@ private fun LoginContent(
             ),
         )
         Spacer(Modifier.height(12.dp))
-        PixelTextField(
-            value = uiState.password,
-            onValueChange = onPasswordChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics(mergeDescendants = true) {
-                    contentType =
-                        if (isSetup) ContentType.NewPassword else ContentType.Password
-                },
-            label = "密码",
-            singleLine = true,
-            enabled = !uiState.submitting,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Password,
-                imeAction = if (isSetup) ImeAction.Next else ImeAction.Done,
-            ),
-            // setup 模式下 IME 上是 Next（跳确认框）——onNext 交给系统焦点流转即可
-            keyboardActions = if (isSetup) {
-                KeyboardActions(onNext = { defaultKeyboardAction(ImeAction.Next) })
-            } else {
-                KeyboardActions(onDone = { onSubmit() })
-            },
-        )
-        if (isSetup) {
-            Spacer(Modifier.height(12.dp))
+        var passwordVisible by rememberSaveable { mutableStateOf(false) }
+        Box(Modifier.fillMaxWidth()) {
             PixelTextField(
-                value = uiState.confirm,
-                onValueChange = onConfirmChange,
+                value = uiState.password,
+                onValueChange = onPasswordChange,
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
-                        contentType = ContentType.NewPassword
+                        contentType =
+                            if (isSetup) ContentType.NewPassword else ContentType.Password
                     },
-                label = "确认密码",
+                label = "密码",
                 singleLine = true,
                 enabled = !uiState.submitting,
-                visualTransformation = PasswordVisualTransformation(),
-                isError = uiState.confirm.isNotEmpty() &&
-                    uiState.confirm != uiState.password,
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
                 keyboardOptions = KeyboardOptions(
                     autoCorrectEnabled = false,
                     keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
+                    imeAction = if (isSetup) ImeAction.Next else ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                // setup 模式下 IME 上是 Next（跳确认框）——KeyboardActions.Default
+                // 即系统默认焦点流转，行为等价无需自写 defaultKeyboardAction
+                keyboardActions = if (isSetup) {
+                    KeyboardActions.Default
+                } else {
+                    KeyboardActions(onDone = { onSubmit() })
+                },
             )
+            // 明文切换叠框内右端（BottomEnd 对齐框底，label 行高不入算）；
+            // 作 sibling 挂 Box 而非框内槽——字段 modifier 的 mergeDescendants
+            // （autofill 关联用）不会把它并进输入节点，TalkBack 仍可达
+            PixelIconButton(
+                icon = if (passwordVisible) PixelIcons.EyeOff else PixelIcons.Eye,
+                onClick = { passwordVisible = !passwordVisible },
+                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                boxed = false,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 4.dp),
+            )
+        }
+        if (isSetup) {
+            Spacer(Modifier.height(12.dp))
+            var confirmVisible by rememberSaveable { mutableStateOf(false) }
+            Box(Modifier.fillMaxWidth()) {
+                PixelTextField(
+                    value = uiState.confirm,
+                    onValueChange = onConfirmChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {
+                            contentType = ContentType.NewPassword
+                        },
+                    label = "确认密码",
+                    singleLine = true,
+                    enabled = !uiState.submitting,
+                    visualTransformation = if (confirmVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    isError = uiState.confirm.isNotEmpty() &&
+                        uiState.confirm != uiState.password,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                )
+                PixelIconButton(
+                    icon = if (confirmVisible) PixelIcons.EyeOff else PixelIcons.Eye,
+                    onClick = { confirmVisible = !confirmVisible },
+                    contentDescription = if (confirmVisible) "隐藏密码" else "显示密码",
+                    boxed = false,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 4.dp),
+                )
+            }
         }
 
         if (uiState.error != null) {
@@ -233,6 +298,46 @@ private fun LoginContent(
         if (uiState.submitting) {
             Spacer(Modifier.height(12.dp))
             PixelLoader(style = PixelLoaderStyle.Spin, label = null)
+        }
+
+        // §14 换服务器入口：未登录态即可达（连接失败/会话过期/部署错配时的
+        // 改址出口）；setup 模式同显。submitting 中不禁用——用户可被永久
+        // 失败困住，这是逃生口。Small 档不渲染 icon（PixelButton 内部裁剪）
+        Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            // 未加载（null）不渲染文本——消除首帧「未配置服务器」一闪；
+            // 按钮始终在位（逃生口不因加载态缺位）
+            uiState.serverUrl?.let { url ->
+                PixelText(
+                    text = url.ifBlank { "未配置服务器" },
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // 只抢必要宽度——地址文本最长顶到按钮前，短地址仍居中成组；
+                    // 裸地址对 TalkBack 无语境，补 contentDescription
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .semantics {
+                            contentDescription = if (url.isBlank()) {
+                                "未配置服务器"
+                            } else {
+                                "当前服务器：$url"
+                            }
+                        },
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            PixelButton(
+                label = "更换服务器",
+                onClick = onChangeServer,
+                variant = PixelButtonVariant.Ghost,
+                size = PixelButtonSize.Small,
+            )
         }
     }
 }

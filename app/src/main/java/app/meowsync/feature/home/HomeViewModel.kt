@@ -18,13 +18,17 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.history.HistoryDocCodec
 import app.meowsync.feature.playlist.PlaylistIdCodec
+import app.meowsync.ui.components.AppNotices
 import app.meowsync.ui.components.ScreenState
+import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -60,6 +65,7 @@ class HomeViewModel @Inject constructor(
     private val controller: PlaybackController,
     settings: SettingsRepository,
     private val json: Json,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     // ── library tab ──
@@ -117,6 +123,12 @@ class HomeViewModel @Inject constructor(
         MutableStateFlow<ScreenState<List<ServerPlaylist>>>(ScreenState.Loading)
     val archives: StateFlow<ScreenState<List<ServerPlaylist>>> = _archives.asStateFlow()
 
+    /**
+     * 在途乐观删除的 dbId 集：refreshArchives 写 Ready 前滤除——在途 GET
+     * 先于服务端 commit 回包时不会把已删行带回来（回魂防呆）。
+     */
+    private val pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
+
     /** 下拉刷新指示（library/archives 共用一个转轮） */
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -136,6 +148,17 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
+        }
+        // 详情屏 srv_ 乐观删回播（ServerPlaylistEvents）：摘行 + 清在途登记，防幽灵行
+        viewModelScope.launch {
+            ServerPlaylistEvents.deletedIds.collect { id ->
+                pendingDeleteIds.update { it - id }
+                _archives.update { state ->
+                    (state as? ScreenState.Ready)
+                        ?.let { ScreenState.Ready(it.data.filterNot { p -> p.id == id }) }
+                        ?: state
+                }
+            }
         }
     }
 
@@ -182,7 +205,9 @@ class HomeViewModel @Inject constructor(
             try {
                 val resp = apiCall(json) { api.serverPlaylists() }
                 _archives.value = if (resp.code == 200) {
-                    ScreenState.Ready(resp.playlists)
+                    // 滤除在途删除行：本次 GET 可能先于服务端 commit 发出，不回魂已删行
+                    val pending = pendingDeleteIds.value
+                    ScreenState.Ready(resp.playlists.filterNot { it.id in pending })
                 } else {
                     ScreenState.Error("加载失败 (${resp.code})")
                 }
@@ -252,25 +277,62 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 乐观删除：先行把行从 archives 列表摘掉（UI 瞬时响应），删除请求挂
+     * 应用级 scope 后台跑——VM 销毁不丢在途请求。成功不再 refreshArchives：
+     * 服务端删的就是这一行，本地列表已与其一致；失败按原下标插回 + 报错。
+     * `_busy` 入场即 CAS 占位（appScope 跑在 Default 上——launch 块内置位
+     * 有 check-then-set 窗口）；在途 id 记 pendingDeleteIds，在途 refresh
+     * 写 Ready 时滤除防回魂。404 按成功计（幂等删——目标终态已成立，
+     * 过期/连击请求不得回插幽灵行）。提示走 [AppNotices]——完成时本屏
+     * 可能已 pop，VM 级 `_notice` 随组合销毁丢消息。
+     */
     fun deleteServerPlaylist(p: ServerPlaylist) {
-        if (p.neteasePlaylistId == "local_uploads" || _busy.value) return
-        viewModelScope.launch {
-            _busy.value = true
+        if (p.neteasePlaylistId == "local_uploads" || !_busy.compareAndSet(false, true)) {
+            return
+        }
+        // 快照原下标仅供失败回滚定位；移除走 update 按 id 滤（lambda 可重放，removeAt 会错行）
+        val index = (_archives.value as? ScreenState.Ready)
+            ?.data?.indexOfFirst { it.id == p.id } ?: -1
+        pendingDeleteIds.update { it + p.id }
+        _archives.update { state ->
+            (state as? ScreenState.Ready)
+                ?.let { ScreenState.Ready(it.data.filterNot { row -> row.id == p.id }) }
+                ?: state
+        }
+        appScope.launch {
             try {
                 val resp = apiCall(json) { api.deletePlaylist(p.id) }
-                if (resp.code == 200) {
-                    notify("已删除")
-                    refreshArchives()
+                if (resp.code == 200 || resp.code == 404) {
+                    AppNotices.post("已删除")
                 } else {
-                    notify("删除失败 (${resp.code})")
+                    restoreArchiveRow(p, index)
+                    AppNotices.post("删除失败 (${resp.code})")
                 }
             } catch (e: CancellationException) {
                 throw e    // 协程取消不可吞
             } catch (e: Exception) {
-                notify(e.userMessage())
+                if (e is ApiException && (e.code == 404 || e.httpStatus == 404)) {
+                    AppNotices.post("已删除")
+                } else {
+                    restoreArchiveRow(p, index)
+                    AppNotices.post(e.userMessage())
+                }
             } finally {
+                pendingDeleteIds.update { it - p.id }
                 _busy.value = false
             }
+        }
+    }
+
+    /** 乐观删除回滚：按原下标插回（期间手动刷新已带回该行则不再重插；index<0/越界追加尾部） */
+    private fun restoreArchiveRow(p: ServerPlaylist, index: Int) {
+        _archives.update { state ->
+            val ready = state as? ScreenState.Ready ?: return@update state
+            if (ready.data.any { it.id == p.id }) return@update state
+            val list = ready.data.toMutableList()
+            list.add(if (index < 0) list.size else index.coerceAtMost(list.size), p)
+            ScreenState.Ready(list)
         }
     }
 

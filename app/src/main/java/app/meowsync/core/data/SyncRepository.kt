@@ -83,13 +83,22 @@ class SyncRepository @Inject constructor(
     /**
      * §12.3 本地删除歌单：删行 + 持久墓碑（pushed=false）+ lib:index 读改写标脏，
      * 防抖汇聚后推送。单事务收口。
+     *
+     * 锁纪律（S3）：写段进 `syncMutex`——锁外落笔可在换服 migrate 清表后留一条
+     * 未推墓碑，下一趟 push 打上 B 服。调用链实测：生产唯一调用点
+     * `PlaylistViewModel.deletePlaylist`（Scope.LIB 分支，`viewModelScope`
+     * 锁外发起）；SyncRepository 内部与测试均无锁内调用点——包锁安全
+     * （Mutex 非重入，若存在锁内调用方再套会死锁）。`requestPush` 留锁外：
+     * 防抖 job 自取锁，不占临界区。
      */
     suspend fun deleteSyncedPlaylist(playlistId: String) {
-        store.inTransaction {
-            store.deletePlaylistRow(playlistId)
-            store.putTombstone(PlaylistTombstoneEntity(playlistId, clock(), pushed = false))
-            store.trimTombstones(PL_TOMB_CAP)
-            rebuildLibIndexLocked()
+        syncMutex.withLock {
+            store.inTransaction {
+                store.deletePlaylistRow(playlistId)
+                store.putTombstone(PlaylistTombstoneEntity(playlistId, clock(), pushed = false))
+                store.trimTombstones(PL_TOMB_CAP)
+                rebuildLibIndexLocked()
+            }
         }
         requestPush()
     }
@@ -99,6 +108,13 @@ class SyncRepository @Inject constructor(
         pullAllLocked()
         pushPendingLocked()
     }
+
+    /**
+     * 换服迁移锁入口（`ServerSwitchJanitor.migrate`）：迁移全程与在途
+     * pull/push 互斥——否则换址瞬间的 push 仍会把旧墓碑/lib:index 打上 B 服。
+     */
+    internal suspend fun <T> withSyncLock(block: suspend () -> T): T =
+        syncMutex.withLock { block() }
 
     /** §12.2 拉取流程——seq 水位分页循环 */
     suspend fun pullAll() = syncMutex.withLock { pullAllLocked() }

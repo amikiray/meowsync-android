@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -71,6 +73,8 @@ fun PixelTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     enabled: Boolean = true,
+    /** 紧凑档：min 48→40dp、纵 padding 10→6dp（顶栏内嵌搜索框用）。 */
+    dense: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -79,7 +83,9 @@ fun PixelTextField(
         focused -> PixelColors.pxPrimary
         else -> PixelColors.pxBorder
     }
-    Column(modifier) {
+    // mergeDescendants：label/输入框/supporting 并入同一语义节点——
+    // TalkBack 按「label + 值 + 提示」整体播报（label↔输入框关联）
+    Column(modifier.semantics(mergeDescendants = true) {}) {
         label?.let {
             PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
             Spacer(Modifier.height(4.dp))
@@ -87,7 +93,10 @@ fun PixelTextField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                // 错误态挂 error 语义——TalkBack 播报「输入有误」（merge 后入同节点）
+                .semantics { if (isError) error("输入有误") },
             enabled = enabled,
             textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
             keyboardOptions = keyboardOptions,
@@ -100,14 +109,18 @@ fun PixelTextField(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = if (dense) 40.dp else 48.dp)
                         .pixelFrame(
                             shape = PixelCornerShape(steps = 2, step = 2.dp),
                             backgroundColor = PixelColors.pxSurface,
                             borderColor = borderColor,
                             borderWidth = 2.dp,
                         )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = 12.dp,
+                            vertical = if (dense) 6.dp else 10.dp,
+                        ),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
                     if (value.isEmpty() && placeholder != null) {
                         PixelText(
@@ -438,6 +451,8 @@ fun PixelSettingTile(
     headline: String,
     modifier: Modifier = Modifier,
     supporting: String? = null,
+    /** 透传 `PixelListItem.supportingMaxLines`（默认 1；长错误文案传 3） */
+    supportingMaxLines: Int = 1,
     value: String? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -447,6 +462,7 @@ fun PixelSettingTile(
         headline = headline,
         modifier = modifier,
         supporting = supporting,
+        supportingMaxLines = supportingMaxLines,
         leading = leading,
         marqueeHeadline = false,
         onClick = onClick,
