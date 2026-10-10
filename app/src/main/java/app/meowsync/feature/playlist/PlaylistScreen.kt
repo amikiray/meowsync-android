@@ -306,6 +306,7 @@ private fun PlaylistHeader(
                     size = PixelButtonSize.Medium,
                     variant = PixelButtonVariant.Filled,
                     icon = PixelIcons.Play,
+                    flat = true,
                 )
                 Spacer(Modifier.width(8.dp))
                 PixelButton(

@@ -65,6 +65,8 @@ fun PixelButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    /** 扁平化：去掉落影与按压平移（Filled 默认 4dp 硬投影+按下 4dp 位移）。 */
+    flat: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -91,7 +93,7 @@ fun PixelButton(
             fg = PixelColors.pxOnPrimary
             borderColor = PixelColors.pxOnPrimary
             borderWidth = 0.dp
-            shadow = !pressed // 落影：按下即消失
+            shadow = !pressed && !flat // 落影：按下即消失
         }
 
         variant == PixelButtonVariant.Outline -> {
@@ -117,7 +119,7 @@ fun PixelButton(
         }
     }
 
-    val translate = pressed && variant == PixelButtonVariant.Filled && enabled
+    val translate = pressed && variant == PixelButtonVariant.Filled && enabled && !flat
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
