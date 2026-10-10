@@ -2,6 +2,7 @@ package app.meowsync.core.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.util.Log
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.meowsync.core.data.SettingsRepository
@@ -33,6 +34,7 @@ class PlaybackController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val queueManager: QueueManager,
     private val settings: SettingsRepository,
+    private val prefetcher: StreamPrefetcher,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -51,7 +53,13 @@ class PlaybackController @Inject constructor(
     init {
         // 接入即触发 service 启动（attachPlayer + 快照恢复），保证 miniplayer「上次队列」态
         scope.launch(Dispatchers.Main) {
-            val controller = runCatching { awaitController() }.getOrNull() ?: return@launch
+            val controller = runCatching { awaitController() }
+                // S3-6：连接失败不再静默——预热与进度轮询都不会启动，须留痕
+                .onFailure { Log.w(TAG, "MediaController connect failed; prefetch & polling off", it) }
+                .getOrNull() ?: return@launch
+            // §3.2 service 已起、queueState 已有内容——启动邻曲首字节预热（幂等，
+            // 后续重复调用无副作用）
+            prefetcher.start()
             while (isActive) {
                 val q = queueManager.playback.value
                 _playback.value = PlaybackUiState(
@@ -119,6 +127,7 @@ class PlaybackController @Inject constructor(
 
     companion object {
         const val POSITION_POLL_MS = 500L
+        private const val TAG = "PlaybackController"
         private val DIRECT_EXECUTOR = Executor { it.run() }
     }
 }
