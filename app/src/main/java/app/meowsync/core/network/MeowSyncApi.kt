@@ -1,5 +1,8 @@
 package app.meowsync.core.network
 
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.AuthMeResponse
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUserResponse
@@ -53,6 +56,12 @@ interface MeowSyncApi {
         @Query("artist") artist: String,
         @Query("duration") durationSec: Long,
     ): ExternalLyricResponse
+
+    // ── AI 歌词翻译（§10.3 后处理；id = 网易云数字 / qq_<mid> / ytm|lrclib|kugou_<x>）──
+    @GET("/ai/status") suspend fun aiStatus(): AiStatusResponse
+    @POST("/ai/lyric-translate") suspend fun aiLyricTranslate(
+        @Body body: AiLyricTranslateBody,
+    ): AiLyricTranslateResponse
 
     // ── archives ──
     @GET("/playlists") suspend fun serverPlaylists(): ServerPlaylistsResponse
