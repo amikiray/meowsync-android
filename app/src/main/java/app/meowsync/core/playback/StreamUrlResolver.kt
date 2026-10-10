@@ -1,6 +1,7 @@
 package app.meowsync.core.playback
 
 import android.net.Uri
+import android.os.SystemClock
 import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.data.SettingsRepository
@@ -18,6 +19,8 @@ import app.meowsync.core.util.YT_TRACK_ID_RE
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl
 
 /**
@@ -28,7 +31,11 @@ import okhttp3.HttpUrl
  * - JVM 可测性：`resolve(trackId)` 全程不触 `android.net.Uri`（路径拼接走 OkHttp
  *   `HttpUrl.Builder`，与 `Uri.encode` 语义等价且单测可跑）；`resolveUri` 为
  *   `ResolvingDataSource` 侧 Android 入口薄封装。
- * - 不缓存——每次 ExoPlayer open/重试都重新过服务端（签名 URL 过期天然自愈，§8.5）。
+ * - §3.1 补：60s 短 TTL 正缓存吸收连续 open/重试/预热的重复解析（§0 实测冷跳
+ *   大头在每次 open 重打解析端点）；仅成功结果入缓存——失败/到期照样重打，
+ *   签名 URL 过期自愈语义不变（§8.5）。`resolveStream(track)` 是纯 URL 路径不挂缓存。
+ * - §3.2 补：`notePrefetchedStream`——预热器 302 终链捕获回写口，与 `resolve()`
+ *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）。
  */
 @Singleton
 class StreamUrlResolver @Inject constructor(
@@ -39,6 +46,26 @@ class StreamUrlResolver @Inject constructor(
     private val registry: TrackRegistry,
     private val baseUrlStore: ServerUrlStore,
 ) {
+
+    // ── §3.1 补 正缓存 ──
+
+    private val cacheMutex = Mutex()
+    private val resolveCache =
+        object : LinkedHashMap<String, CacheEntry>(CACHE_MAX, 0.75f, /* accessOrder */ true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CacheEntry>?,
+            ): Boolean = size > CACHE_MAX
+        }
+
+    private class CacheEntry(val atMs: Long, val stream: ResolvedStream)
+
+    /**
+     * 时钟源——internal 可变仅供单测注入假时钟验证 TTL。
+     * 默认单调时钟（S3-5）：设备走 `SystemClock.elapsedRealtime()`，不随 NTP/用户
+     * 校时跳变；JVM 单测下 android.jar stub 抛 RuntimeException，构造时探测一次
+     * 回落 `System.nanoTime`（同源单调钟，与 LyricsViewModel 流逝测量口径一致）。
+     */
+    internal var nowMs: () -> Long = defaultMonotonicClock()
 
     /** `meowsync://resolve/<trackId>` → 终链（DataSource 线程入口） */
     suspend fun resolveUri(uri: Uri): ResolvedStream {
@@ -55,26 +82,76 @@ class StreamUrlResolver @Inject constructor(
      *    `qq_`→`/qq/stream`（302 由 HTTP 栈跟随，§4.6 契约核查②）、数字 id→`resolveNetease`
      */
     suspend fun resolve(trackId: String): ResolvedStream {
+        // §3.1 补：本地完成件短路在缓存之前——file:// 结果不入缓存（走盘不走网，
+        // 且下载中→完成的迁移不能被缓存钉死）
         downloads.audioFile(trackId)?.let { return ResolvedStream(it.toURI().toString()) }
         if (!connectivity.isOnlineNow()) {
             throw UnplayableException(UnplayableReason.NO_NETWORK_LOCAL_ONLY, trackId)
         }
-        val track = registry.get(trackId)
+        // S3-1：br 与 base 顶层各取一次贯穿全链——解析中途切档/切服不会写错键
+        val br = qualityBitRate(trackId)
         val base = baseUrlStore.currentHttpUrl()
-            ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId)
-        return resolveStream(trackId, track, base)
+        // §3.1 补：命中检查在锁内，命中即返回；锁内不做挂起网络调用——
+        // miss 出锁走原链，成功后再回锁写入。并发同键 miss 会双跑解析，
+        // 幂等无害（服务端另有 inflight 单飞）。
+        val key = cacheKey(trackId, br, base?.host)
+        cacheMutex.withLock {
+            resolveCache[key]?.let { entry ->
+                if (nowMs() - entry.atMs <= TTL_MS) return entry.stream
+                resolveCache.remove(key)                       // 过期即删，防僵尸驻留
+            }
+        }
+        val track = registry.get(trackId)
+        val resolved = resolveStream(
+            trackId,
+            track,
+            base ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId),
+            br,
+        )
+        // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）
+        if (!resolved.uri.startsWith("file:")) {
+            cacheMutex.withLock { resolveCache[key] = CacheEntry(nowMs(), resolved) }
+        }
+        return resolved
     }
 
-    /** 纯 URL 路径（不含本地/联网判定）——U4 下载器复用（§11.2 步骤 2） */
+    /**
+     * §3.2 302 终链捕获回写口——`StreamPrefetcher` 首字节 GET 拿到 3xx `Location`
+     * （经 `ServerUrlStore.absoluteUrl` 归一后的 `/audio-proxy/t/<token>` 终链）
+     * 时调用：与 `resolve()` 同口径取 `qualityBitRate(trackId)` +
+     * `baseUrlStore.currentHttpUrl()?.host` 算键写正缓存，播放 open 即命中终链，
+     * 整段服务端重解被跳过——不依赖服务端 §2 缓存是否部署。
+     * `absoluteUrl` 非 http(s) 开头直接 return（含 file:// 防御——本路径只应接
+     * 归一后的 vault URL，双检无副作用）。
+     */
+    internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String) {
+        if (!absoluteUrl.startsWith("http://") && !absoluteUrl.startsWith("https://")) return
+        val key = cacheKey(
+            trackId,
+            qualityBitRate(trackId),
+            baseUrlStore.currentHttpUrl()?.host,
+        )
+        cacheMutex.withLock {
+            resolveCache[key] = CacheEntry(nowMs(), ResolvedStream(absoluteUrl))
+        }
+    }
+
+    /** 纯 URL 路径（不含本地/联网判定）——U4 下载器复用（§11.2 步骤 2）；br 自读一次 */
     suspend fun resolveStream(track: Track): ResolvedStream =
         resolveStream(
             track.id,
             track,
             baseUrlStore.currentHttpUrl()
                 ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, track.id),
+            qualityBitRate(track.id),
         )
 
-    private suspend fun resolveStream(trackId: String, track: Track?, base: HttpUrl): ResolvedStream =
+    private suspend fun resolveStream(
+        trackId: String,
+        track: Track?,
+        base: HttpUrl,
+        br: Int,
+    ): ResolvedStream =
         when {
             FILE_TRACK_ID_RE.matches(trackId) -> ResolvedStream(
                 base.newBuilder()
@@ -101,9 +178,9 @@ class StreamUrlResolver @Inject constructor(
                 val mid = track?.qq?.mid
                     ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
                     ?: trackId
-                ResolvedStream(qqStreamUrl(base, mid, track?.qq?.mediaMid, bestQuality()))
+                ResolvedStream(qqStreamUrl(base, mid, track?.qq?.mediaMid, preferBest(br)))
             }
-            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base)
+            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br)
             else -> throw UnplayableException(UnplayableReason.UNSUPPORTED_ID, trackId)
         }
 
@@ -111,8 +188,12 @@ class StreamUrlResolver @Inject constructor(
      * §8.6 网易云链：`song_url` 单曲懒请求（服务端 30/min 限流，禁批量）；
      * 不可播 → 同曲 provider 凭据回退 → 降档（192000）再试一次 → 分类抛出。
      */
-    private suspend fun resolveNetease(id: String, track: Track?, base: HttpUrl): ResolvedStream {
-        val br = settings.audioQuality.first()
+    private suspend fun resolveNetease(
+        id: String,
+        track: Track?,
+        base: HttpUrl,
+        br: Int,
+    ): ResolvedStream {
         val items = music.songUrl(listOf(id), br)
         val item = items.firstOrNull { it.id == id }
             ?: throw UnplayableException(UnplayableReason.NOT_FOUND, id)
@@ -126,7 +207,7 @@ class StreamUrlResolver @Inject constructor(
 
         // 回退：同曲其他 provider 凭据（track.bilibili/youtube/qq）→ 对应 stream 端点
         if (track != null) {
-            providerFallback(track, base)?.let { return ResolvedStream(it) }
+            providerFallback(track, base, br)?.let { return ResolvedStream(it) }
         }
 
         // 回退：降档再试一次（高音质缺失时）
@@ -152,13 +233,13 @@ class StreamUrlResolver @Inject constructor(
         freeTrialInfo != null || (time != null && time in 1..60_000 && (fee ?: 0) > 0)
 
     /** 同曲多源凭据回退：bilibili → youtube → qq（命中第一个有凭据的源） */
-    private suspend fun providerFallback(track: Track, base: HttpUrl): String? = when {
+    private fun providerFallback(track: Track, base: HttpUrl, br: Int): String? = when {
         track.bilibili?.bvid != null ->
             bilibiliStreamUrl(base, track.bilibili.bvid!!, track.bilibili.page ?: 1)
         track.youtube?.videoId != null ->
             youtubeStreamUrl(base, track.youtube.videoId!!)
         track.qq?.mid != null ->
-            qqStreamUrl(base, track.qq.mid!!, track.qq.mediaMid, bestQuality())
+            qqStreamUrl(base, track.qq.mid!!, track.qq.mediaMid, preferBest(br))
         else -> null
     }
 
@@ -186,6 +267,41 @@ class StreamUrlResolver @Inject constructor(
             .build().toString()
 
     /** `prefer=best` 映射高音质档（§14 音质项 → §4.6 qq/stream 参数） */
-    private suspend fun bestQuality(): Boolean =
-        settings.audioQuality.first() == SettingsRepository.QUALITY_HIGH
+    private fun preferBest(br: Int): Boolean = br == SettingsRepository.QUALITY_HIGH
+
+    /**
+     * 音质档读取——仅 netease（song_url br 参数）/qq（prefer=best）相关，其余 id 置 0。
+     * `resolve()` 顶层调一次贯穿 cacheKey+解析全链（S3-1：防解析中切档写错键）；
+     * `resolveStream(track)` 入口自行调一次，签名/语义不变。
+     */
+    private suspend fun qualityBitRate(trackId: String): Int =
+        if (NETEASE_ID_RE.matches(trackId) || QQ_TRACK_ID_RE.matches(trackId)) {
+            settings.audioQuality.first()
+        } else {
+            0
+        }
+
+    /**
+     * §3.1 补：缓存键 `trackId|br|host`——br 只与 netease/qq 的音质档相关（其余
+     * provider 置 0），音质切换 → 键变 → 旧档条目自然失效不串档；S3-3 host 段让
+     * 切服后旧键自然 miss（host 缺失置 "none"——无 base 本就不会写缓存，必然 miss）。
+     */
+    private fun cacheKey(trackId: String, br: Int, host: String?): String =
+        "$trackId|$br|${host ?: "none"}"
+
+    companion object {
+        const val CACHE_MAX = 32
+        const val TTL_MS = 60_000L
+
+        /**
+         * 默认单调时钟选型：探测 `SystemClock.elapsedRealtime()` 可用性一次——
+         * JVM 单测的 android.jar stub 会抛，此时回落 `System.nanoTime`（语义同源）。
+         */
+        private fun defaultMonotonicClock(): () -> Long =
+            if (runCatching { SystemClock.elapsedRealtime() }.isSuccess) {
+                { SystemClock.elapsedRealtime() }
+            } else {
+                { System.nanoTime() / 1_000_000 }
+            }
+    }
 }
