@@ -1,6 +1,7 @@
 package app.meowsync.core.lyrics
 
 import app.meowsync.core.data.LocalFileLocator
+import app.meowsync.core.model.AiLyricTranslateBody
 import app.meowsync.core.model.QqLyricResponse
 import app.meowsync.core.model.SongMetaBody
 import app.meowsync.core.model.Track
@@ -9,9 +10,14 @@ import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.network.apiCall
 import app.meowsync.core.network.unwrap200
 import app.meowsync.core.util.FILE_TRACK_ID_RE
+import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -31,8 +37,13 @@ data class LyricsResult(
  * §10.3 取词链：
  * - `file_`：本地下载歌词工件（`.lrc`/`txt` 原文）
  * - `qq`：`GET /qq/lyric?mid=`（服务端已解 base64）→ lyric+trans 合并
- * - 其他：`/lyric`（lrc+tlyric+romalrc，tlyric 缺 offset 用主词兜底）→
+ * - 网易云数字 id：`/lyric`（lrc+tlyric+romalrc，tlyric/romalrc 缺 offset 用主词兜底）→
  *   空/无时间戳行 → `/lyric/external`（404/异常归一）→ `Empty`
+ * - 非数字 id（`yt_`/`bv_` 等）：服务端 `/lyric` 必 400——跳过必败一跳直走 external
+ *
+ * AI 译文后处理（A3）：`aiEnabled` 探针 + `lyricTranslation` 取 `/ai/lyric-translate`
+ * 译文 LRC（均会话级记忆，200 响应含 null 负结果）；±0.5s 时间窗附着回写由
+ * ViewModel postProcess 完成，译文 `[offset:]` 缺失时用主词 offset 兜底。
  *
  * `rawLrc` 返回未合并的主 LRC 原文——下载三件式工件落盘用（§11.3 步骤 4）。
  * `song-meta` 校准：正值 = 歌词提前显示（`displayTime = positionMs + offsetMs`）。
@@ -45,10 +56,10 @@ class LyricsRepository @Inject constructor(
     private val json: Json,
 ) {
 
-    suspend fun fetch(track: Track): LyricsResult = bundle(track).result
+    suspend fun fetch(track: Track): LyricsResult = bundleCached(track).result
 
     /** §11.3 主 LRC 原文（`file_` 曲工件即源——无需另取，返回 null） */
-    suspend fun rawLrc(track: Track): String? = bundle(track).raw
+    suspend fun rawLrc(track: Track): String? = bundleCached(track).raw
 
     // ── song-meta 偏移校准（§4.10，歌词屏可选挂载）──
 
@@ -61,10 +72,118 @@ class LyricsRepository @Inject constructor(
             api.putSongMeta(songId, SongMetaBody(offsetMs.coerceIn(-300_000, 300_000))).code == 200
         }.getOrDefault(false)
 
+    // ── AI 译文（A3，对齐 web usePlayer.postProcessLyrics ②号步）──
+
+    /** 会话级 AI 开关探针：成功才记忆——探针失败（网络/404）下轮重探 */
+    @Volatile
+    private var aiEnabledCache: Boolean? = null
+
+    suspend fun aiEnabled(): Boolean =
+        aiEnabledCache ?: runCatching { api.aiStatus() }
+            .getOrNull()
+            ?.takeIf { it.code == 200 }
+            ?.enabled
+            ?.also { aiEnabledCache = it }
+            ?: false
+
+    /** 译文会话记忆：含 null 负结果（skip/already-zh/无词不重打）；请求异常不落缓存 */
+    private val translationCache = HashMap<String, String?>()
+
+    /**
+     * `POST /ai/lyric-translate`：返回已带原时间戳的译文 LRC 文本；
+     * null = 无译文/already-zh/无词等 skip 语义。翻译最坏 ~150s（readTimeout 已覆写 240s）。
+     * 请求异常/code!=200 → 不落缓存（下轮可重试）；200 响应缓存 tlyric 归一值（含 null 负结果）。
+     */
+    suspend fun lyricTranslation(lyricId: String): String? {
+        synchronized(translationCache) {
+            if (translationCache.containsKey(lyricId)) return translationCache[lyricId]
+        }
+        val resp = runCatching { api.aiLyricTranslate(AiLyricTranslateBody(lyricId)) }
+            .getOrNull()?.takeIf { it.code == 200 } ?: return null
+        val t = resp.tlyric?.takeIf { it.isNotBlank() }
+        synchronized(translationCache) { translationCache[lyricId] = t }
+        return t
+    }
+
+    /**
+     * 换服迁移（`ServerSwitchJanitor.migrate`，S3-4）：清裸 trackId/lyricId
+     * 键的会话缓存——AI 开关探针态、译文记忆、词 bundle 全是向旧服取到的
+     * 结果，跨服裸奔会把 A 服词源/开关态带进 B 服。`bundleInflight` 不动：
+     * 在飞 deferred 完成即自摘，跟随后进者拿到旧结果属可容窗口。
+     */
+    fun clearSessionCaches() {
+        aiEnabledCache = null
+        synchronized(translationCache) { translationCache.clear() }
+        synchronized(bundleCache) { bundleCache.clear() }
+    }
+
+    /**
+     * 可翻译 lyric id：`/lyric/external` 返回的 extId（ytm_/lrclib_/kugou_）优先；
+     * 其次 `qq_<mid>`——携 qq 凭据的曲（含数字 id）词源实际走 /qq/lyric，数字 id
+     * 不是该词的合法 lyric id；再次网易云数字 / `qq_` 形态 track.id；
+     * 其余（yt_/bv_/file_ 等）null。
+     */
+    fun translatableLyricId(track: Track, result: LyricsResult): String? {
+        result.extId?.takeIf { EXT_LYRIC_ID_RE.containsMatchIn(it) }?.let { return it }
+        track.qq?.mid?.let { return "qq_$it" }
+        return track.id.takeIf { NETEASE_ID_RE.matches(it) || QQ_TRACK_ID_RE.matches(it) }
+    }
+
     // ── 内部 ──
 
     /** (展示结果, 主词原文) 双产物——fetch/rawLrc 共用一条链避免重复请求 */
     private class Bundle(val result: LyricsResult, val raw: String?)
+
+    // ── A2 bundle 级缓存（LRU access-order cap 48）+ 在途去重 ──
+
+    private val bundleCache = object : LinkedHashMap<String, Bundle>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bundle>): Boolean =
+            size > BUNDLE_CACHE_CAP
+    }
+    private val bundleInflight = ConcurrentHashMap<String, CompletableDeferred<Bundle>>()
+
+    /**
+     * 同 `track.id` 重复取词直接命中缓存；并发首个未完成时后入者 await 同一结果。
+     * **不缓存空行结果**——`Empty` 与 `lines` 为空的退化态（external synced=false
+     * 空行 / local 空白工件，≠ Empty 故不能拿 `!= Empty` 判定）同样不落 LRU：
+     * 级联截断 miss 可自愈（重查时服务端自带 pos 6h/neg 10min 缓存）。
+     * follower 重试循环：leader 取消/异常不传染——await 失败摘掉败将 deferred，
+     * 回到 putIfAbsent 竞争自领 leader（收敛由竞争天然保证）。
+     */
+    private suspend fun bundleCached(track: Track): Bundle {
+        synchronized(bundleCache) { bundleCache[track.id] }?.let { return it }
+        while (true) {
+            val mine = CompletableDeferred<Bundle>()
+            val existing = bundleInflight.putIfAbsent(track.id, mine)
+            if (existing != null) {
+                val b = try {
+                    existing.await()
+                } catch (e: Throwable) {
+                    // 自身协程已取消时此 CE 为自己所抛——直接外抛不装死重试
+                    //（否则 file_ 等无挂起点路径会在取消态原地空转）
+                    coroutineContext.ensureActive()
+                    bundleInflight.remove(track.id, existing)
+                    null
+                }
+                if (b != null) return b
+                continue
+            }
+            try {
+                val b = bundle(track)
+                if (b.result.lines.isNotEmpty()) {
+                    // 先于 complete 落缓存——deferred 完成点之后到达者直接走缓存
+                    synchronized(bundleCache) { bundleCache[track.id] = b }
+                }
+                mine.complete(b)
+                return b
+            } catch (e: Throwable) {
+                mine.completeExceptionally(e)
+                throw e
+            } finally {
+                bundleInflight.remove(track.id, mine)
+            }
+        }
+    }
 
     private suspend fun bundle(track: Track): Bundle = when {
         FILE_TRACK_ID_RE.matches(track.id) -> localBundle(track.id)
@@ -115,7 +234,12 @@ class LyricsRepository @Inject constructor(
     }
 
     private suspend fun neteaseBundle(track: Track): Bundle {
-        val resp = runCatching { music.lyric(track.id) }.getOrNull()
+        // A1：yt_/bv_ 等非网易云数字 id 服务端 /lyric 必 400——跳过必败一跳直走 external
+        val resp = if (NETEASE_ID_RE.matches(track.id)) {
+            runCatching { music.lyric(track.id) }.getOrNull()
+        } else {
+            null
+        }
         val lrcText = resp?.lrc?.lyric
         val primary = LrcParser.parse(lrcText)
         if (primary.isNotEmpty()) {
@@ -183,5 +307,11 @@ class LyricsRepository @Inject constructor(
         const val SOURCE_LOCAL = "local"
         const val SOURCE_QQ = "qq"
         const val SOURCE_NETEASE = "lyric"
+
+        /** A2 歌词 bundle LRU 上限（歌词屏切换来回重访命中） */
+        private const val BUNDLE_CACHE_CAP = 48
+
+        /** `/ai/lyric-translate` 可接受的 extId 前缀（服务端契约） */
+        private val EXT_LYRIC_ID_RE = Regex("^(ytm|lrclib|kugou)_")
     }
 }

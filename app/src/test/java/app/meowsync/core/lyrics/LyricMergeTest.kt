@@ -89,4 +89,44 @@ class LyricMergeTest {
         assertTrue(lines.all { it.timeMs == -1L })
         assertTrue(plainTextLines(null).isEmpty())
     }
+
+    // ── attachTranslations（§10.3 AI 译文后贴，对已合并 LyricLine 就地补译）──
+
+    private fun L(t: Long, s: String, translation: String? = null, romaji: String? = null) =
+        LyricLine(t, s, translation, romaji)
+
+    @Test
+    fun `attachTranslations - ±500ms 窗附着且保留原行字段`() {
+        val lines = listOf(L(10000, "行1", romaji = "R1"), L(20000, "行2"))
+        val merged = attachTranslations(lines, listOf(p(10300, "T1"), p(19600, "T2")))
+        assertEquals("T1", merged[0].translation)
+        assertEquals("R1", merged[0].romaji)              // romaji 不被译文附着抹掉
+        assertEquals("T2", merged[1].translation)
+    }
+
+    @Test
+    fun `attachTranslations - 窗口外与同文空文不附着`() {
+        val lines = listOf(L(10000, "same"), L(20000, "行2"))
+        val merged = attachTranslations(lines, listOf(p(10600, "太远"), p(20050, "same2")))
+        assertNull(merged[0].translation)                  // 窗口外
+        assertEquals("same2", merged[1].translation)
+        // 同文压制
+        val same = attachTranslations(listOf(L(10000, "same")), listOf(p(10000, "same")))
+        assertNull(same[0].translation)
+    }
+
+    @Test
+    fun `attachTranslations - timeMs=-1 哨兵行原样保留`() {
+        val lines = plainTextLines("第一行\n第二行")
+        val merged = attachTranslations(lines, listOf(p(0, "T")))
+        assertEquals(lines, merged)
+    }
+
+    @Test
+    fun `attachTranslations - 已有译文行不覆盖`() {
+        val lines = listOf(L(10000, "行1", translation = "旧译"), L(20000, "行2"))
+        val merged = attachTranslations(lines, listOf(p(10000, "新译"), p(20050, "T2")))
+        assertEquals("旧译", merged[0].translation)
+        assertEquals("T2", merged[1].translation)
+    }
 }

@@ -186,6 +186,42 @@ class PlayerUiLogicTest {
         assertEquals("0 秒", formatTotalDuration(0))
     }
 
+    // ── 歌词居中数学（LazyList offset 原点 = 内容区起点 beforeContentPadding）──
+
+    @Test
+    fun `centerScrollOffset - contentPadding=vpH半 时退化为行高一半`() {
+        // beforePad = vpH/2 → s* = itemH/2（scrollToItem 后 offset = -itemH/2，
+        // 行顶在 beforePad-itemH/2 = (vpH-itemH)/2，行中点恰贴视口中点）
+        assertEquals(48, centerScrollOffset(itemH = 96, vpH = 800, beforePad = 400))
+        assertEquals(400, centerScrollOffset(itemH = 800, vpH = 800, beforePad = 400))
+    }
+
+    @Test
+    fun `centerScrollOffset - 通用 pad 非 vpH 一半`() {
+        // s* = beforePad - (vpH-itemH)/2：pad 小于 vpH/2 时可取负值
+        assertEquals(-252, centerScrollOffset(itemH = 96, vpH = 800, beforePad = 100))
+        assertEquals(52, centerScrollOffset(itemH = 96, vpH = 800, beforePad = 404))
+    }
+
+    @Test
+    fun `centerError - 居中零误差与偏差方向`() {
+        // 已居中：offset* = (vpH-size)/2 - beforePad = -48 → error = 0
+        assertEquals(0, centerError(offset = -48, size = 96, vpH = 800, beforePad = 400))
+        // 行偏低（offset 高于目标，行顶 y 过大）→ error > 0：scrollOffset += error 使行上移
+        assertEquals(48, centerError(offset = 0, size = 96, vpH = 800, beforePad = 400))
+        // 行偏高 → error < 0
+        assertEquals(-52, centerError(offset = -100, size = 96, vpH = 800, beforePad = 400))
+    }
+
+    @Test
+    fun `centerError - applied累加单趟收敛（offset=-s 线性）`() {
+        // 首滚用估高 100、实测 96 → 残差 -2px；applied += error 后再落位 error=0
+        val s = centerScrollOffset(itemH = 100, vpH = 800, beforePad = 400)
+        val e = centerError(offset = -s, size = 96, vpH = 800, beforePad = 400)
+        assertEquals(-2, e)
+        assertEquals(0, centerError(offset = -(s + e), size = 96, vpH = 800, beforePad = 400))
+    }
+
     // ── queueFailureMessage ──
 
     @Test
