@@ -294,8 +294,9 @@ fun PixelRadio(
 
 /**
  * §5.7 分段进度条：6dp 实 + 2dp 隙；`quantized` 按整段跳变；
- * `progress() < 0` = indeterminate（4 段亮块往返扫描，一个完整
- * 往返周期 = 1200ms；reduced-motion 静态化）。
+ * `progress() < 0` = indeterminate（至多 [SCAN_WINDOW_SEGMENTS] 段亮窗在
+ * 自适应段列上往返平移——窗口数学见 [scanLitRange]，窄条收敛为 n-1
+ * 段保持位移可辨；一个完整往返周期 = 1200ms；reduced-motion 静态化）。
  */
 @Composable
 fun PixelProgressBar(
@@ -330,10 +331,9 @@ fun PixelProgressBar(
             val pitch = 8.dp.toPx()
             val segW = 6.dp.toPx()
             val n = resolveSegments(size.width, pitch, segmentCount)
-            val head = phase * (n - 4).coerceAtLeast(1)
+            val lit = scanLitRange(n, phase)
             drawSegments(n, segW, pitch, size.height, trackColor) { i ->
-                val lit = i >= floor(head) && i < floor(head) + 4
-                if (lit) drawRect(color, Offset(i * pitch, 0f), Size(segW, size.height))
+                if (i in lit) drawRect(color, Offset(i * pitch, 0f), Size(segW, size.height))
             }
         }
         return
@@ -360,8 +360,35 @@ fun PixelProgressBar(
     }
 }
 
-private fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int =
+internal fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int =
     if (explicit > 0) explicit else floor((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+
+/** §5.7 indeterminate 亮窗段数上限。 */
+private const val SCAN_WINDOW_SEGMENTS = 4
+
+/**
+ * §5.7 indeterminate 扫描亮窗：`phase`∈[0,1] 映到整数起点
+ * ∈[0, n-window]，返回本帧亮段区间 `[first, first+size)`。
+ *
+ * 映射取 `floor(phase * (travel + 1)).coerceAtMost(travel)`（travel =
+ * n-window）：travel+1 个起点位置各占相位的 1/(travel+1)，两端驻留与
+ * 中间等分，`RepeatMode.Reverse` 往返拼出对称弹跳。旧式
+ * `floor(phase * travel)` 下最右端仅占相位=1 一帧、左端驻留 ~2×，
+ * 扫到右端一触即回；`coerceAtMost` 把相位=1 的越界值收编进右端驻留份。
+ *
+ * `window` = min([SCAN_WINDOW_SEGMENTS], n-1)——n>1 时恒小于总段数：
+ * 若取 min(4, n)，n≤4 会重现「亮窗=总段数」的静态退化；收敛为 n-1 段
+ * 后窄条不越界且往返两端帧仍可辨（n=4：{0,1,2}↔{1,2,3}）。n=1 无位
+ * 可移，退化为单段恒亮。`n - window` ≥ 0 由构造保证，无需 coerceAtLeast(1)。
+ */
+internal fun scanLitRange(n: Int, phase: Float): IntRange {
+    val window = minOf(SCAN_WINDOW_SEGMENTS, (n - 1).coerceAtLeast(1))
+    val travel = n - window
+    val start = floor(phase.coerceIn(0f, 1f) * (travel + 1))
+        .toInt()
+        .coerceAtMost(travel)
+    return start until start + window
+}
 
 private inline fun DrawScope.drawSegments(
     n: Int,

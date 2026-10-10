@@ -18,8 +18,9 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * §13.3/§6.20 加载态：居中 `PixelLoader` 4 段扫描条（不确定进度语义——
- * 长任务不伪造进度；reduced-motion 下静态化由 PixelLoader 自理）。
+ * §13.3/§6.20 加载态：居中 `PixelLoader` 分段扫描条（~12 段轨 +
+ * ≤4 段移动亮窗；不确定进度语义——长任务不伪造进度；
+ * reduced-motion 下静态化由 PixelLoader 自理）。
  *
  * `hint` 可选小字（loader 下方 bodySm/pxTextDim，如长等探针文案）；
  * null 时与原单 loader 布局完全同形。小屏间距同 OnboardingScreen

@@ -348,8 +348,9 @@ focused=`pxPrimary`），内 padding `12dp×10dp`，光标 = `2dp×16dp` 实心�
 )
 ```
 
-每段 `6dp` 实 + `2dp` 隙；indeterminate = 4 段亮块往返扫描（`infiniteTransition` 步进，
-`LinearEasing`，周期 1200ms）。下载进度、加载条（替换 `LinearProgressIndicator`）。
+每段 `6dp` 实 + `2dp` 隙；indeterminate = ≤4 段亮窗在自适应段列上往返扫描
+（窄条收敛为 n−1 段保持位移可辨；`infiniteTransition` 步进，`LinearEasing`，
+周期 1200ms）。下载进度、加载条（替换 `LinearProgressIndicator`）。
 
 ### 5.8 PixelSlider（块状）
 
@@ -422,7 +423,8 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 ### 5.14 PixelLoader
 
 `PixelLoader(label: String? = null)`：方案 A 闪烁块 `▮` 530ms on/off + 可选文案；
-方案 B 16dp 宽 4 段扫描条（同 §5.7 indeterminate）。全屏 LoadingBox 用 B；行内小菊花
+方案 B 96dp 宽分段扫描条——段数按宽自适应（~12 段），≤4 段移动亮窗在其上
+往返平移（同 §5.7 indeterminate）。全屏 LoadingBox 用 B；行内小菊花
 （下载中）用 `PixelIcons.Loader` 每 100ms 转 45°（8 向步进旋转）。
 
 ### 5.15 PixelDivider / PixelEmptyState / PixelScanline
