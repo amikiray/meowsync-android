@@ -102,6 +102,8 @@ fun PixelListItem(
     headline: String,
     modifier: Modifier = Modifier,
     supporting: String? = null,
+    /** supporting 行数上限：默认 1（单行省略）；ping 结果等长错误文案传 3 */
+    supportingMaxLines: Int = 1,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     selected: Boolean = false,
@@ -161,7 +163,7 @@ fun PixelListItem(
                     text = supporting,
                     style = PixelTypography.bodySm,
                     color = PixelColors.pxTextDim,
-                    maxLines = 1,
+                    maxLines = supportingMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

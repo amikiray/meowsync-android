@@ -23,7 +23,8 @@ fun Throwable.userMessage(): String = when (this) {
         else -> "请求失败 ($code)"
     }
     is SocketTimeoutException -> "请求超时，请重试"
-    is IOException -> "网络错误，请检查服务器连接"
+    // 与 loginErrorMessage 口径统一（INIT-FLOW-HARDENING 单元 C）
+    is IOException -> "网络错误：无法连接服务器"
     else -> message?.takeIf { it.isNotBlank() } ?: "操作失败"
 }
 

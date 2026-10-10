@@ -207,6 +207,14 @@ interface DownloadDao {
 
     @Query("DELETE FROM downloads")
     suspend fun clear()
+
+    /**
+     * 换服迁移（`TrackDownloadManager.purgeForServerSwitch`，S2-3）：
+     * COMPLETED 行 `playlistId` 置空——srv_/lib_ 歌单编码属旧服域，留原值
+     * 会把下载行错接到新服同编码歌单；内容寻址的音频工件跨服可用，行保留。
+     */
+    @Query("UPDATE downloads SET playlistId = NULL WHERE state = 'COMPLETED' AND playlistId IS NOT NULL")
+    suspend fun clearCompletedPlaylistIds(): Int
 }
 
 @Dao
@@ -219,6 +227,14 @@ interface SyncMetaDao {
 
     @Query("DELETE FROM sync_meta WHERE `key` = :key")
     suspend fun delete(key: String)
+
+    /**
+     * 换服迁移（`ServerSwitchJanitor.migrate`，S1-2）：sync_meta 全键删——
+     * since 水位与 lastPull/lastPush 戳全属旧服 seq 域，留存会让新服
+     * 从旧水位续拉丢变更（区别于 reset 自愈的只删 since）。
+     */
+    @Query("DELETE FROM sync_meta")
+    suspend fun clear()
 
     /** §12.2 since 水位线事务收口；非法存量（负数/非数字）按 0 兜底 */
     @Transaction

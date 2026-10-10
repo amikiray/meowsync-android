@@ -10,10 +10,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.core.network.MeowSyncApi
@@ -26,10 +31,12 @@ import app.meowsync.ui.components.LoadingBox
 import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
+import app.meowsync.ui.nav.StartDestinationCodec
 import app.meowsync.ui.theme.MeowSyncTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -43,7 +50,8 @@ import kotlinx.serialization.json.Json
  *   setupRequired → `login?setup=true`；authEnabled 未认证 → `login`；
  *   其余/探针失败（离线）→ `home`；通知 intent `navigate_to`（downloads/
  *   player）在 home 决策成立时改写为对应路由起步（回退兜底见 DownloadsScreen）；
- * - `SessionManager.events` 的 SessionExpired 全局收口在 AppScaffold 内消费；
+ * - SessionExpired 全局收口在 AppScaffold 内由 `SessionManager.state`
+ *   派生消费（一次性 events 不可靠——无 collector 窗口丢事件，state 是真源）；
  * - API 33+ `POST_NOTIFICATIONS`：session 转入 OPEN/LOGGED_IN（≈home 首达，
  *   navController 归 AppScaffold 内部——目的流取不到，session 为域内最近似信号）
  *   或决策直达 home 时申请一次（拒绝照常播放，§8.3 口径）。
@@ -53,6 +61,7 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var sessionManager: SessionManager
     @Inject lateinit var playbackController: PlaybackController
+    @Inject lateinit var connectivityObserver: ConnectivityObserver
     @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var api: MeowSyncApi
     @Inject lateinit var serverUrlStore: ServerUrlStore
@@ -79,7 +88,7 @@ class MainActivity : ComponentActivity() {
 
         val restoredDest = savedInstanceState
             ?.getString(KEY_START_DESTINATION)
-            ?.let(::decodeDestination)
+            ?.let(StartDestinationCodec::decode)
         if (restoredDest != null) {
             // config change/回收重建：复用已决路由，不重复 authStatus 探针。
             // icicle 残留而进程已杀（HyperOS 后台回收）时通知 tap 亦走此分支。
@@ -148,11 +157,23 @@ class MainActivity : ComponentActivity() {
             ) {
                 CompositionLocalProvider(LocalServerUrlStore provides serverUrlStore) {
                     when (val d = dest) {
-                        null -> LoadingBox()
+                        null -> {
+                            // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
+                            // 白屏期不再零反馈（轻量版：不加快捷跳过）
+                            var showProbeHint by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                delay(PROBE_HINT_DELAY_MS)
+                                showProbeHint = true
+                            }
+                            LoadingBox(
+                                hint = if (showProbeHint) "正在连接服务器…" else null,
+                            )
+                        }
                         else -> AppScaffold(
                             startDestination = d,
-                            sessionEvents = sessionManager.events,
+                            sessionManager = sessionManager,
                             playbackController = playbackController,
+                            connectivityObserver = connectivityObserver,
                         )
                     }
                 }
@@ -179,7 +200,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        startDestination.value?.let { outState.putString(KEY_START_DESTINATION, encodeDestination(it)) }
+        startDestination.value?.let {
+            outState.putString(KEY_START_DESTINATION, StartDestinationCodec.encode(it))
+        }
     }
 
     private fun consumeNavigateExtra(intent: Intent?) {
@@ -234,6 +257,9 @@ class MainActivity : ComponentActivity() {
             pendingNavigateTo = null   // 消费即清——残留目标会在 icicle 重建分支被二次消费
             PendingNavigation.routeFor(pending) ?: decided
         } else {
+            // Q1 死写对齐「消费即清」不变量：非 home 落地不消费 pending，
+            // 但同样清零——残留目标会在下次 icicle 重建分支被误消费
+            pendingNavigateTo = null
             decided
         }
     }
@@ -249,24 +275,12 @@ class MainActivity : ComponentActivity() {
         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    private fun encodeDestination(dest: Any): String = when (dest) {
-        Routes.Onboarding -> "onboarding"
-        is Routes.Login -> "login?setup=${dest.setup}"
-        Routes.Downloads -> "downloads"
-        Routes.Player -> "player"
-        else -> "home"
-    }
-
-    private fun decodeDestination(raw: String): Any = when (raw) {
-        "onboarding" -> Routes.Onboarding
-        "downloads" -> Routes.Downloads
-        "player" -> Routes.Player
-        "home" -> Routes.Home
-        else -> Routes.Login(setup = raw.substringAfter("setup=", "false") == "true")
-    }
+    // startDestination ↔ icicle 串编解码委托 ui.nav.StartDestinationCodec
+    // （internal object，JVM 可测；decode 未知串兜底 Home——Q6）
 
     private companion object {
         const val KEY_START_DESTINATION = "meowsync_start_destination"
         const val PROBE_TIMEOUT_MS = 8_000L
+        const val PROBE_HINT_DELAY_MS = 2_500L
     }
 }

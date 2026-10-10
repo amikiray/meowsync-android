@@ -1,6 +1,7 @@
 package app.meowsync.core.network
 
 import app.meowsync.core.model.AuthStatus
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -25,6 +26,20 @@ class SessionManager @Inject constructor(private val cookieJar: SessionCookieJar
 
     private val _username = MutableStateFlow<String?>(null)
     val username: StateFlow<String?> = _username
+
+    /**
+     * 主动登出沿标记（F4）：`logout` 不发 SessionExpired 事件，但其派生的
+     * LOGGED_OUT 沿在 state 收集侧与「被踢过期」不可区分——settings→logout
+     * 快路径下 snackbar「登录已过期」误弹。`logout` 入口置位，UI 层沿判定
+     * 处 [consumeVoluntaryLogoutEdge] 消费后跳过过期文案（导航照常）。
+     */
+    private val voluntaryLogoutEdge = AtomicBoolean(false)
+
+    /**
+     * 消费语义——getAndSet(false) 至多吞一次 LOGGED_OUT 沿；logout 与真
+     * 过期沿交错的竞态误吞可接受（提示缺失而非错误提示）。
+     */
+    fun consumeVoluntaryLogoutEdge(): Boolean = voluntaryLogoutEdge.getAndSet(false)
 
     /**
      * 按 /auth/status 三态判定写 _state/username（§4.2 部署形态三态）。
@@ -52,6 +67,18 @@ class SessionManager @Inject constructor(private val cookieJar: SessionCookieJar
         }
     }
 
+    /**
+     * 换服迁移（`ServerSwitchJanitor.migrate`，S3-3）：会话态回 UNKNOWN——
+     * 旧部署的 LOGGED_IN/OPEN 属上一台服务器，归零消除残留窗口（否则换址
+     * 后、新服探针返回前 UI/导航仍按旧态放行）。与 `applyStatus` 的分工：
+     * 本口是「未知化」复位，applyStatus 是探明后落态——后者随时可再覆盖；
+     * 不发 SessionExpired 事件（语义是换服清零而非会话过期踢出）。
+     */
+    fun resetToUnknown() {
+        _state.value = SessionState.UNKNOWN
+        _username.value = null
+    }
+
     /** 拦截器/播放器线程同步入口（tryEmit 不挂起）；已是 LOGGED_OUT 时幂等，不重复发事件 */
     fun notifySessionExpired() {
         if (_state.value == SessionState.LOGGED_OUT) return
@@ -70,6 +97,7 @@ class SessionManager @Inject constructor(private val cookieJar: SessionCookieJar
     }
 
     suspend fun logout(api: MeowSyncApi) {
+        voluntaryLogoutEdge.set(true)
         try {
             api.authLogout()
         } catch (e: CancellationException) {

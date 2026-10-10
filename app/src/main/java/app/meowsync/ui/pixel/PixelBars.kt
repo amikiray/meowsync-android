@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
@@ -254,20 +256,26 @@ private fun PixelSnackbar(data: SnackbarData) {
                 .padding(start = 10.dp, top = 10.dp, bottom = 10.dp),
         )
         data.visuals.actionLabel?.let { label ->
-            PixelText(
-                text = label,
-                style = PixelTypography.body,
-                color = PixelColors.pxPrimary,
-                modifier = Modifier
+            // S3-9：动作热区 ≥48dp——sizeIn 撑高 + Box 居中保视觉不变
+            Box(
+                Modifier
+                    .sizeIn(minHeight = 48.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
                         onClick = { data.performAction() },
                     )
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                maxLines = 1,
-            )
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PixelText(
+                    text = label,
+                    style = PixelTypography.body,
+                    color = PixelColors.pxPrimary,
+                    maxLines = 1,
+                )
+            }
         }
         if (data.visuals.withDismissAction) {
             PixelIconButton(

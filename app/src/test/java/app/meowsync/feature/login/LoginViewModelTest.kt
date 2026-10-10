@@ -2,6 +2,7 @@ package app.meowsync.feature.login
 
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
+import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.AuthStatus
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUser
@@ -12,6 +13,7 @@ import app.meowsync.core.network.SessionManager
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.feature.FakeCookieStore
 import app.meowsync.feature.FakeMeowSyncApi
+import app.meowsync.feature.fakeSettingsRepository
 import app.meowsync.feature.onboarding.NavTarget
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -102,11 +104,15 @@ class LoginViewModelTest {
         username: String? = null,
     ) = AuthStatusResponse(200, AuthStatus(authEnabled, setupRequired, authenticated, username))
 
-    private fun newViewModel(setupArg: Any? = null): LoginViewModel =
+    private fun newViewModel(
+        setupArg: Any? = null,
+        settings: SettingsRepository = fakeSettingsRepository(),
+    ): LoginViewModel =
         LoginViewModel(
             api = api,
             sessionManager = sessionManager,
             json = JsonUtil.json,
+            settings = settings,
             savedStateHandle = SavedStateHandle(
                 if (setupArg == null) emptyMap() else mapOf("setup" to setupArg),
             ),
@@ -293,5 +299,24 @@ class LoginViewModelTest {
             assertEquals(0, api.setupBodies.size)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `changeServer emits onboarding nav target`() = runTest {
+        // §14 改址出口：onboarding 入栈在 login 之上，不清栈（返回键回本页）
+        val vm = newViewModel()
+        vm.navEvents.test {
+            vm.changeServer()
+            assertEquals(NavTarget("onboarding"), awaitItem())
+        }
+    }
+
+    @Test
+    fun `serverUrl flows into uiState`() = runTest {
+        val settings = fakeSettingsRepository()
+        settings.setServerUrl("http://a:3101/")
+        val vm = newViewModel(settings = settings)
+        advanceUntilIdle()
+        assertEquals("http://a:3101/", vm.uiState.value.serverUrl)
     }
 }

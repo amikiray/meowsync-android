@@ -1,6 +1,7 @@
 package app.meowsync.feature.onboarding
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -34,6 +36,7 @@ import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelLoader
 import app.meowsync.ui.pixel.PixelLoaderStyle
@@ -52,6 +55,18 @@ internal fun NavController.navigateTo(target: NavTarget) {
         if (target.clearBackStack) {
             popUpTo(0) { inclusive = true }
         }
+    }
+}
+
+/**
+ * 返回兜底（Q5/S2-4）：`popBackStack` 栈空返回 false 时兜底跳 home 清栈——
+ * 通知落地单栈（routeFor 只映射 player/downloads，作 startDestination 时
+ * 返回栈为空）返回键/关闭钮不会退壳白屏。queue/lyrics 不会真作落地页，
+ * 对它们本收口是防御性兜底。player/queue/lyrics/downloads 四屏共用。
+ */
+internal fun NavController.popOrHome() {
+    if (!popBackStack()) {
+        navigateTo(NavTarget("home", clearBackStack = true))
     }
 }
 
@@ -79,11 +94,30 @@ fun OnboardingScreen(
         viewModel.navEvents.collect { navController.navigateTo(it) }
     }
 
-    OnboardingContent(
-        uiState = uiState,
-        onInputChange = viewModel::onInputChange,
-        onSubmit = viewModel::submit,
-    )
+    // §14 非首装再入（login/settings 跳入）给显式取消逃生口——除系统返回键外
+    // 加左上角返回按钮；首装态 onboarding 是 startDestination，
+    // previousBackStackEntry==null → 不显示。remember(navController) 包住求值：
+    // backStack 变化不经 StateFlow 触发重组，入口帧判定一次即可
+    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    Box(Modifier.fillMaxSize()) {
+        OnboardingContent(
+            uiState = uiState,
+            onInputChange = viewModel::onInputChange,
+            onSubmit = viewModel::submit,
+        )
+        if (canGoBack) {
+            PixelIconButton(
+                icon = PixelIcons.ArrowLeft,
+                onClick = { navController.popBackStack() },
+                contentDescription = "返回",
+                boxed = false,
+                // 无需 statusBarsPadding——AppScaffold 的 Scaffold 已消费系统 inset
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp),
+            )
+        }
+    }
 }
 
 @Composable

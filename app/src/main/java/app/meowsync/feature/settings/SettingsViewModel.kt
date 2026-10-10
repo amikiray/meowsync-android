@@ -15,6 +15,7 @@ import app.meowsync.feature.onboarding.pingErrorMessage
 import coil3.SingletonImageLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -68,6 +69,8 @@ class SettingsViewModel @Inject constructor(
         val account: AccountInfo? = null,
         /** 「测试连接」/关于面板共享的 ping 结果文案 */
         val pingResult: String? = null,
+        /** ping 在飞态——Screen 据此禁用「测试连接」（AtomicBoolean 不入重组，镜像入 UiState） */
+        val pingInFlight: Boolean = false,
         /** 一次性提示（缓存清理结果等），Screen snackbar 展示后 [consumeNotice] */
         val notice: String? = null,
         /** §7.3/§8 CRT 扫描线开关（全局叠层总开关） */
@@ -87,7 +90,13 @@ class SettingsViewModel @Inject constructor(
     /** 像素特效两开关（LocalPixelEffects 的数据侧）；独立于 Prefs——combine 类型化上限 5 流 */
     private data class PixelPrefs(val scanlines: Boolean, val dither: Boolean)
 
-    private data class Ephemeral(val pingResult: String? = null, val notice: String? = null)
+    private data class Ephemeral(
+        val pingResult: String? = null,
+        /** pingResult 归属的服务器地址——换址后旧结果即陈旧，uiState 出口按此过滤（S3） */
+        val pingedUrl: String? = null,
+        val notice: String? = null,
+        val pingInFlight: Boolean = false,
+    )
 
     private val _account = MutableStateFlow<AccountInfo?>(null)
     private val _ephemeral = MutableStateFlow(Ephemeral())
@@ -121,7 +130,13 @@ class SettingsViewModel @Inject constructor(
             downloadToken = prefs.downloadToken,
             session = session,
             account = account,
-            pingResult = ep.pingResult,
+            // S3：pingResult 只在其归属地址下展示——serverUrl 变更（更换服务器回来）
+            // 后旧地址的结果即陈旧，比对不一致视为已清；在飞态豁免（「检测中…」与
+            // 结果落位瞬间 pingedUrl 仍是上一轮地址，结果写出时才更新）
+            pingResult = ep.pingResult.takeIf {
+                ep.pingInFlight || ep.pingedUrl == prefs.serverUrl
+            },
+            pingInFlight = ep.pingInFlight,
             notice = ep.notice,
             pixelScanlines = pixel.scanlines,
             pixelDither = pixel.dither,
@@ -199,25 +214,38 @@ class SettingsViewModel @Inject constructor(
     /** 「测试连接」：ping 当前已配 base URL（根级 /ping，§4.3）；在飞时忽略重复点击 */
     fun testConnection() {
         if (!pingInFlight.compareAndSet(false, true)) return
-        _ephemeral.update { it.copy(pingResult = "检测中…") }
+        _ephemeral.update { it.copy(pingResult = "检测中…", pingInFlight = true) }
         viewModelScope.launch {
-            val url = settings.serverUrl.first()
-            val result = if (url.isBlank()) {
-                null
-            } else {
-                runCatching { pingRepository.ping(url) }
-                    .getOrElse { PingResult.Fail.Unreachable }
+            // S2：旗标双写（原子 + uiState 镜像）必须在 finally 归还——launch 体内
+            // 任何非取消异常（serverUrl.first() 的 DataStore 读、ping 的实现异常等）
+            // 否则会让「测试连接」永久禁用
+            try {
+                val url = settings.serverUrl.first()
+                val result = if (url.isBlank()) {
+                    null
+                } else {
+                    try {
+                        pingRepository.ping(url)
+                    } catch (e: CancellationException) {
+                        throw e    // 协程取消不吞——全仓惯例
+                    } catch (e: Exception) {
+                        PingResult.Fail.Unreachable
+                    }
+                }
+                _ephemeral.update {
+                    it.copy(
+                        pingedUrl = url,
+                        pingResult = when (result) {
+                            null -> "未配置服务器地址"
+                            PingResult.Ok -> "连接正常"
+                            is PingResult.Fail -> pingErrorMessage(result)
+                        },
+                    )
+                }
+            } finally {
+                pingInFlight.set(false)
+                _ephemeral.update { it.copy(pingInFlight = false) }
             }
-            _ephemeral.update {
-                it.copy(
-                    pingResult = when (result) {
-                        null -> "未配置服务器地址"
-                        PingResult.Ok -> "连接正常"
-                        is PingResult.Fail -> pingErrorMessage(result)
-                    },
-                )
-            }
-            pingInFlight.set(false)
         }
     }
 

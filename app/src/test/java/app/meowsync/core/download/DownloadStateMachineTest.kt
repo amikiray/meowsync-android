@@ -153,6 +153,18 @@ private class FakeDownloadDao : DownloadDao {
         rows.clear()
         emit()
     }
+
+    override suspend fun clearCompletedPlaylistIds(): Int {
+        var n = 0
+        rows.values
+            .filter { it.state == DownloadStates.COMPLETED && it.playlistId != null }
+            .forEach {
+                rows[it.trackId] = it.copy(playlistId = null)
+                n++
+            }
+        emit()
+        return n
+    }
 }
 
 /** 可编程执行体（不碰网络）：handler 自定义或直接写假数据 */

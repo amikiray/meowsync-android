@@ -3,6 +3,7 @@ package app.meowsync.feature.login
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.AuthStatus
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.network.ApiException
@@ -58,6 +59,7 @@ class LoginViewModel @Inject constructor(
     private val api: MeowSyncApi,
     private val sessionManager: SessionManager,
     private val json: Json,
+    private val settings: SettingsRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -77,6 +79,9 @@ class LoginViewModel @Inject constructor(
         val confirm: String = "",
         val submitting: Boolean = false,
         val error: String? = null,
+        /** §14 当前服务器地址（底部「更换服务器」区展示；null=尚未加载——
+         * 区分"未配置"空串，UI 未加载时不渲染地址文本防首帧闪烁） */
+        val serverUrl: String? = null,
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -107,6 +112,13 @@ class LoginViewModel @Inject constructor(
             }
             if (target != null) _navEvents.send(target)
         }
+        // §14 底部换服务器区的地址展示源——独立 collect，不与上面的
+        // authStatus 一次性探测挤同一 launch（探测失败 return 也不能带走它）
+        viewModelScope.launch {
+            settings.serverUrl.collect { url ->
+                _uiState.update { it.copy(serverUrl = url) }
+            }
+        }
     }
 
     fun onUsernameChange(value: String) {
@@ -119,6 +131,16 @@ class LoginViewModel @Inject constructor(
 
     fun onConfirmChange(value: String) {
         _uiState.update { it.copy(confirm = value, error = null) }
+    }
+
+    /**
+     * §14「更换服务器」：未登录态的改址出口（连接失败/会话过期/部署错配时
+     * 不被卡死在表单）——跳 onboarding 入栈在本页之上，返回键回本页；
+     * 地址变更的会话清理见 OnboardingViewModel.submit。与
+     * SettingsViewModel.changeServer 同口径。
+     */
+    fun changeServer() {
+        viewModelScope.launch { _navEvents.send(NavTarget("onboarding")) }
     }
 
     fun submit() {

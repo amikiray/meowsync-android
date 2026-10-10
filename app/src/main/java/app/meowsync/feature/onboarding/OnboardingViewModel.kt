@@ -2,6 +2,7 @@ package app.meowsync.feature.onboarding
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.meowsync.core.data.ServerSwitchJanitor
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.PingRepository
@@ -87,8 +88,9 @@ internal fun normalizeServerUrl(raw: String): UrlNormalization {
  * `SettingsRepository.setServerUrl`（内部双写 `SharedPrefsServerUrlStore`，
  * 拦截器即刻可见）→ 复用启动路由决策（authStatus 三态）导航。
  *
- * §14「改地址」语义并入此处：前后地址不同 → `SessionCookieJar.clear()`
- * （旧 host 的 ms_session 失效，后续由 login 路由体现重新登录）。
+ * §14「改地址」语义并入此处：前后地址不同 → `ServerSwitchJanitor.migrate`
+ * 的 flip（写地址 + `SessionCookieJar.clear()`——旧 host 的 ms_session
+ * 失效，后续由 login 路由体现重新登录），与迁移清域同一 syncMutex 临界区。
  */
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
@@ -97,6 +99,7 @@ class OnboardingViewModel @Inject constructor(
     private val api: MeowSyncApi,
     private val sessionManager: SessionManager,
     private val cookieJar: SessionCookieJar,
+    private val janitor: ServerSwitchJanitor,
     private val json: Json,
 ) : ViewModel() {
 
@@ -119,6 +122,17 @@ class OnboardingViewModel @Inject constructor(
     /** Channel+receiveAsFlow：无订阅者时事件缓冲不丢（SharedFlow replay=0 有空窗） */
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
+
+    init {
+        // §14 改地址再入回填：已配置地址时预填输入框（登录页/设置页跳来皆
+        // "编辑"而非重填）；首装 serverUrl 为空串则不动——placeholder 提示保持原样
+        viewModelScope.launch {
+            val cur = settings.serverUrl.first()
+            if (cur.isNotBlank()) {
+                _uiState.update { if (it.input.isBlank()) it.copy(input = cur) else it }
+            }
+        }
+    }
 
     fun onInputChange(value: String) {
         _uiState.update { it.copy(input = value, error = null) }
@@ -148,16 +162,34 @@ class OnboardingViewModel @Inject constructor(
                 return@launch
             }
             val previous = settings.serverUrl.first()
-            runCatching { settings.setServerUrl(url) }
-                .onFailure { e ->
+            // §14 改地址判等先归一化存量串——历史/SP 兜底写入的非归一形态
+            //（如 "http://a:3101" 缺尾斜杠）不应误判为地址变更而误清 cookie；
+            // 存量无法归一（非法串）时视为不同地址，照常清
+            if (previous.isNotBlank() && normalizeServerUrl(previous).url != url) {
+                // S1 换服迁移：flip 与清域同锁（获锁→翻址→清域→释锁）——
+                // setServerUrl 的 SP 提交即刻对拦截器可见，锁外先翻址会在
+                // [翻址→获锁] 窗口放进在途 sync，携旧墓碑/dirty lib:index/旧
+                // token 打向新服；会话凭据（旧 host 残留 cookie）同窗口清
+                runCatching {
+                    janitor.migrate {
+                        settings.setServerUrl(url)
+                        cookieJar.clear()
+                    }
+                }.onFailure { e ->
                     _uiState.update {
                         it.copy(checking = false, error = "保存地址失败：${e.message ?: "未知错误"}")
                     }
                     return@launch
                 }
-            if (previous.isNotBlank() && previous != url) {
-                // §14 改地址 → 清会话凭据（新 host 本就无 cookie，清的是旧 host 残留）
-                cookieJar.clear()
+            } else {
+                // 同址/首配：归一化值回写（trim/补 scheme/尾斜杠形态归一）
+                runCatching { settings.setServerUrl(url) }
+                    .onFailure { e ->
+                        _uiState.update {
+                            it.copy(checking = false, error = "保存地址失败：${e.message ?: "未知错误"}")
+                        }
+                        return@launch
+                    }
             }
             // §13.1 启动路由决策复用（与 SessionManager.applyStatus 三态同序：
             // 服务端 `setupRequired = !authEnabled` 互反，setupRequired 必须先判）
@@ -165,9 +197,11 @@ class OnboardingViewModel @Inject constructor(
             if (status != null) {
                 sessionManager.applyStatus(status)
             } else {
-                // 状态未知但已换址——旧会话信息属上一部署，best-effort 清到 LOGGED_OUT
-                //（公有面无 UNKNOWN 复位口；logout 语义最贴近且不发 SessionExpired 事件）
-                launch { runCatching { sessionManager.logout(api) } }
+                // 状态拉取失败但已换址——旧会话信息属上一部署，复位 UNKNOWN
+                //（诚实态，后续探针/401 自然接管）：logout 会向新服发无谓 POST，
+                // 且落 LOGGED_OUT 会被 AppScaffold 的 state 派生门槛当「过期
+                // 踢出」踢回 login 并误弹过期提示
+                sessionManager.resetToUnknown()
             }
             val route = when {
                 // ping 已过但 status 拉取失败——保守进 home，鉴权拦截器会在需要时兜底踢回
@@ -178,7 +212,17 @@ class OnboardingViewModel @Inject constructor(
                 else -> "home"
             }
             _uiState.update { it.copy(checking = false) }
-            _navEvents.send(NavTarget(route, clearBackStack = route == "home"))
+            // A-③ SessionExpired×submit 竞态收口：探活/状态拉取在途被踢
+            // LOGGED_OUT 时压制 home 路由改发 login——不回 home 撞鉴权墙；
+            // route 本就指向 login/setup 或会话未失效时原样透传
+            val finalRoute = if (route == "home" &&
+                sessionManager.state.value == SessionManager.SessionState.LOGGED_OUT
+            ) {
+                "login"
+            } else {
+                route
+            }
+            _navEvents.send(NavTarget(finalRoute, clearBackStack = finalRoute == "home"))
         }
     }
 }

@@ -441,6 +441,43 @@ class TrackDownloadManager internal constructor(
         }
     }
 
+    /**
+     * S2-3 换服迁移收口（`ServerSwitchJanitor.migrate` 调用；suspend——
+     * 调用方等待全量收敛后才继续后续迁移步与导航）：
+     * - 非终态行（QUEUED/RUNNING/PAUSED/FAILED 等一切非 COMPLETED 态）连工件删——
+     *   防换址后对 B 服自动续跑
+     * - `file_` 前缀行（**任意状态**）连工件删——`file_` id 属旧服本地库域，
+     *   新服同 id 指不同内容，行与工件都不可留
+     * - provider-id COMPLETED 行保留（内容寻址，离线可播）但 `playlistId`
+     *   置空——srv_/lib_ 歌单编码属旧服域，错接新服歌单
+     * 删行+删三件+.part 与 `cancel`/`cancelAll` 同口径；全条纹锁内先取消并
+     * join 在飞 worker，尾段条件写不复活已删行。
+     */
+    suspend fun purgeForServerSwitch() {
+        try {
+            withAllOpsLocked {
+                val jobs = activeJobs.values.toList()
+                jobs.forEach { it.cancel() }
+                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } }
+                dao.all().forEach { row ->
+                    if (row.state != DownloadStates.COMPLETED ||
+                        FILE_TRACK_ID_RE.matches(row.trackId)
+                    ) {
+                        dao.deleteById(row.trackId)
+                        deleteArtifacts(row.trackId, row)
+                        trackRefs.remove(row.trackId)
+                    }
+                }
+                // 余下即 provider-id COMPLETED 行——批量置空 playlistId；
+                // 计数落日志（换服迁移可观测：多少保留行被摘掉旧服歌单编码）
+                val cleared = dao.clearCompletedPlaylistIds()
+                logInfo("downloads playlistId cleared=$cleared")
+            }
+        } finally {
+            wake.trySend(Unit)
+        }
+    }
+
     suspend fun retryFailed() {
         var queued = 0
         dao.byState(listOf(DownloadStates.FAILED)).forEach { row ->
@@ -735,6 +772,11 @@ class TrackDownloadManager internal constructor(
     /** JVM 单测未 mock android.util.Log——runCatching 静默，prod 正常落 logcat */
     private fun logWarn(msg: String, e: Throwable?) {
         runCatching { Log.w(TAG, msg, e) }
+    }
+
+    /** 信息级日志同 logWarn 口径：JVM 单测 runCatching 静默 */
+    private fun logInfo(msg: String) {
+        runCatching { Log.i(TAG, msg) }
     }
 
     companion object {

@@ -5,6 +5,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.AuthMeResponse
 import app.meowsync.core.model.AuthStatusResponse
 import app.meowsync.core.model.AuthUser
@@ -180,6 +183,10 @@ class FakeMeowSyncApi : MeowSyncApi {
         artist: String,
         durationSec: Long,
     ): ExternalLyricResponse = error("unused")
+
+    override suspend fun aiStatus(): AiStatusResponse = error("unused")
+    override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =
+        error("unused")
 
     override suspend fun serverPlaylists(): ServerPlaylistsResponse = error("unused")
     override suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse = error("unused")
