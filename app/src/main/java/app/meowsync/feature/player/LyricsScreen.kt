@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.lyrics.LyricLine
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.pixel.PixelButton
@@ -64,6 +65,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * §13.4 lyrics 屏：逐行高亮滚动（当前行滚到视口垂直居中）、
  * 翻译/罗马音小字、`synced=false` 居中静态文本、±0.5s offset 校准（PUT /song-meta）。
+ * 顶栏显示模式钮三态循环（双语→仅原文→仅译文，SettingsRepository 持久化），
+ * 词内无译文/罗马音时隐藏；切换经 [visibleLines] 变换行集，lines 入键直跳重居中。
  * 行高亮数据源 = `playback.positionMs`（500ms 轮询，延迟 <<200ms 达标）。
  *
  * 用户手动滚动时暂停自动跟随 4s（避免打架），行点击跳播。
@@ -75,6 +78,7 @@ import kotlinx.coroutines.flow.StateFlow
  *   `pxPrimary@10%` 行底 + 内容微缩放（graphicsLayer，不改行高——消
  *   逐行高亮行高跳变，pixel 字体不放大字号同理）；
  * - 底部 = OffsetBar（PixelButton Small + mono 值）+ `3dp` 分段进度 + play 钮；
+ * - 顶栏右端模式钮 = `PixelButton(Small, Ghost)`，label 示当前态（双语/原文/译文）；
  * - 无扫描线叠文本区（§5.15——小字文本区不叠效果层）。
  */
 @Composable
@@ -90,12 +94,18 @@ fun LyricsScreen(
     //（防御性兜底：routeFor 不映射 lyrics，不会真作通知落地 startDestination）
     BackHandler { nav.popOrHome() }
 
+    // 词内无译文/罗马音时三态无义可切 → 顶栏切换钮隐藏（§13.4）
+    val showModeToggle = ui.lines.any { it.translation != null || it.romaji != null }
+
     Scaffold(
         containerColor = PixelColors.pxBg,
         topBar = {
             LyricsTopBar(
                 trackName = ui.trackName,
                 artistText = ui.artistText,
+                displayMode = ui.displayMode,
+                showModeToggle = showModeToggle,
+                onCycleMode = vm::cycleDisplayMode,
                 // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
                 onBack = { nav.popOrHome() },
             )
@@ -139,6 +149,11 @@ fun LyricsScreen(
             }
         },
     ) { padding ->
+        // §13.4 显示模式过滤：行数恒不变（copy 保 timeMs/seek 语义）；行高变化
+        // 经 SyncedLyrics 的 lines 入键 effect 直跳重居中（同 AI 译文 attach 路径）
+        val shownLines = remember(ui.lines, ui.displayMode) {
+            visibleLines(ui.lines, ui.displayMode)
+        }
         when {
             queue.current == null -> PixelEmptyState(
                 icon = PixelIcons.Music,
@@ -160,10 +175,10 @@ fun LyricsScreen(
                     .padding(padding)
                     .fillMaxSize(),
             )
-            !ui.synced -> StaticLyrics(ui.lines, Modifier.padding(padding))
+            !ui.synced -> StaticLyrics(shownLines, Modifier.padding(padding))
             else -> SyncedLyrics(
                 trackId = ui.trackId,
-                lines = ui.lines,
+                lines = shownLines,
                 positionFlow = vm.lyricPositionMs,
                 offsetMs = ui.offsetMs,
                 onLineClick = vm::seekToLine,
@@ -181,6 +196,9 @@ fun LyricsScreen(
 private fun LyricsTopBar(
     trackName: String,
     artistText: String,
+    displayMode: String,
+    showModeToggle: Boolean,
+    onCycleMode: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
@@ -212,6 +230,17 @@ private fun LyricsTopBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            // §13.4 显示模式三态切换：label = 当前态；无译文/罗马音时不挂钮
+            if (showModeToggle) {
+                PixelButton(
+                    label = lyricDisplayModeLabel(displayMode),
+                    onClick = onCycleMode,
+                    size = PixelButtonSize.Small,
+                    variant = PixelButtonVariant.Ghost,
+                    contentDescription =
+                        "歌词显示：${lyricDisplayModeLabel(displayMode)}，点击切换",
+                )
             }
         }
         PixelDivider(thickness = 2.dp)
@@ -549,3 +578,36 @@ internal fun centerScrollOffset(itemH: Int, vpH: Int, beforePad: Int): Int =
  */
 internal fun centerError(offset: Int, size: Int, vpH: Int, beforePad: Int): Int =
     (offset + beforePad) - (vpH - size) / 2
+
+// ── 显示模式（纯函数，LyricsDisplayModeTest 直测）─────────────────────────────
+
+/**
+ * §13.4 按显示模式变换行集（行数恒不变，`copy` 保留 `timeMs` → 点行 seek 不动）：
+ * - `dual`（含未知值兜底）：原样返回——引用不变，不触发 SyncedLyrics 重居中；
+ * - `original`：剥掉译文/罗马音，仅原文行；
+ * - `translation`：译文顶上主行（空/缺译文回落 `text`），罗马音不显示——
+ *   译文行即主行，高亮自动走 lyricCurrent/pxPrimary 配色，LyricRow 零改动。
+ */
+internal fun visibleLines(lines: List<LyricLine>, mode: String): List<LyricLine> =
+    when (mode) {
+        SettingsRepository.LYRIC_MODE_ORIGINAL -> lines.map {
+            it.copy(translation = null, romaji = null)
+        }
+
+        SettingsRepository.LYRIC_MODE_TRANSLATION -> lines.map {
+            it.copy(
+                text = it.translation?.takeIf(String::isNotBlank) ?: it.text,
+                translation = null,
+                romaji = null,
+            )
+        }
+
+        else -> lines
+    }
+
+/** 顶栏模式钮 label = 当前态文案（双语/原文/译文）；未知值按 dual 显示 */
+internal fun lyricDisplayModeLabel(mode: String): String = when (mode) {
+    SettingsRepository.LYRIC_MODE_ORIGINAL -> "原文"
+    SettingsRepository.LYRIC_MODE_TRANSLATION -> "译文"
+    else -> "双语"
+}

@@ -555,6 +555,8 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
   `pxPrimary` 字 + 左 `4dp` 实心色块（像素"指针"）+ `pxPrimary@10%` 行底；翻译/罗马音
   副行 `caption` `pxTextDim`。无词 `PixelEmptyState`。
 - 顶部 offset 控件：`- 0.5s [value] +0.5s` 用 `PixelButton(Small)` + `mono` 值。
+- 顶栏右端显示模式钮 `PixelButton(Small, Ghost)`：词含译文/罗马音时可见，
+  label = 当前态（双语/原文/译文），点按三态循环，选择经 `SettingsRepository` 持久化。
 - 点击行 seek 保留；`pixelScanline` 不叠文本区。
 
 ### 6.11 Queue — `feature/player/QueueScreen.kt`

@@ -1,7 +1,10 @@
 package app.meowsync.core.data
 
 import android.content.SharedPreferences
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import app.meowsync.core.network.DownloadTokenStore
 import app.meowsync.core.network.SharedPrefsServerUrlStore
 import java.io.File
@@ -10,10 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -75,6 +80,7 @@ class SettingsRepositoryTest {
     private lateinit var dir: File
     private lateinit var scope: CoroutineScope
     private lateinit var prefs: MapSharedPreferences
+    private lateinit var ds: DataStore<Preferences>
     private lateinit var repo: SettingsRepository
 
     @Before
@@ -82,7 +88,7 @@ class SettingsRepositoryTest {
         dir = kotlin.io.path.createTempDirectory("msds").toFile()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         prefs = MapSharedPreferences()
-        val ds = PreferenceDataStoreFactory.create(scope = scope) {
+        ds = PreferenceDataStoreFactory.create(scope = scope) {
             File(dir, "settings.preferences_pb")
         }
         repo = SettingsRepository(ds, prefs)
@@ -104,6 +110,7 @@ class SettingsRepositoryTest {
         assertNull(repo.downloadToken.first())
         assertEquals(false, repo.qqLoggedIn.first())
         assertEquals(1.0f, repo.lyricFontScale.first())
+        assertEquals("dual", repo.lyricDisplayMode.first())
         assertEquals(true, repo.pixelScanlines.first())
         assertEquals(false, repo.pixelDither.first())
     }
@@ -167,9 +174,25 @@ class SettingsRepositoryTest {
         assertEquals(true, repo.qqLoggedIn.first())
         repo.setLyricFontScale(1.4f)
         assertEquals(1.4f, repo.lyricFontScale.first())
+        repo.setLyricDisplayMode("translation")
+        assertEquals("translation", repo.lyricDisplayMode.first())
         repo.setPixelScanlines(false)
         assertEquals(false, repo.pixelScanlines.first())
         repo.setPixelDither(true)
         assertEquals(true, repo.pixelDither.first())
+    }
+
+    @Test
+    fun `lyricDisplayMode - DS 内预置脏值读出兜底 dual`() = runTest {
+        // 绕开 setLyricDisplayMode 的取值域守卫直写脏值，验读口兜底口径
+        ds.edit { it[SettingsRepository.KEY_LYRIC_DISPLAY_MODE] = "bogus" }
+        assertEquals("dual", repo.lyricDisplayMode.first())
+    }
+
+    @Test
+    fun `setLyricDisplayMode - 非法值抛 IllegalArgumentException`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { repo.setLyricDisplayMode("bogus") }
+        }
     }
 }

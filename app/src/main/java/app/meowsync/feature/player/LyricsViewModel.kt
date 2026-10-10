@@ -2,6 +2,7 @@ package app.meowsync.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.lyrics.LrcParser
 import app.meowsync.core.lyrics.LyricLine
 import app.meowsync.core.lyrics.LyricsRepository
@@ -39,6 +40,7 @@ class LyricsViewModel @Inject constructor(
     private val controller: PlaybackController,
     private val lyrics: LyricsRepository,
     private val serverUrlStore: ServerUrlStore,
+    private val settings: SettingsRepository,
     @param:ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
@@ -55,6 +57,8 @@ class LyricsViewModel @Inject constructor(
         val offsetMs: Int = 0,
         val savingOffset: Boolean = false,
         val offsetSaveFailed: Boolean = false,
+        /** §13.4 显示模式：dual 双语 / original 仅原文 / translation 仅译文（持久化） */
+        val displayMode: String = SettingsRepository.DEFAULT_LYRIC_DISPLAY_MODE,
     )
 
     val queueState: StateFlow<QueueState> = controller.queueState
@@ -73,6 +77,15 @@ class LyricsViewModel @Inject constructor(
     /** 最近一次 playback 发射的 nanoTime 戳（流逝测量用单调钟，不随校时跳变） */
     @Volatile
     private var lastEmitAt = 0L
+
+    /**
+     * §13.4 显示模式乐观写在途标记：cycleDisplayMode 置位后，DS 对首笔写的延迟
+     * 回射会先携带旧值到达——仅当回射值 == 本标记（落笔值）才采信并清位，
+     * 其余发射一律丢弃，防快速连点时 _ui 被打回过期间值。写读均在
+     * viewModelScope 主线程 + StateFlow update 原子语义下 volatile 足够，不引锁。
+     */
+    @Volatile
+    private var pendingModeWrite: String? = null
 
     init {
         viewModelScope.launch {
@@ -101,6 +114,21 @@ class LyricsViewModel @Inject constructor(
             }
         }
 
+        // 显示模式持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）
+        viewModelScope.launch {
+            settings.lyricDisplayMode.collect { mode ->
+                val pending = pendingModeWrite
+                if (pending == null) {
+                    _ui.update { it.copy(displayMode = mode) }
+                } else if (mode == pending) {
+                    // 在途写落盘回射到达：采信并解除守卫；pending 期间其余
+                    // 发射皆为乐观期的过期回射（连点时 DS 先回旧值），丢弃
+                    pendingModeWrite = null
+                    _ui.update { it.copy(displayMode = mode) }
+                }
+            }
+        }
+
         // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）
         viewModelScope.launch {
             queueState
@@ -112,7 +140,7 @@ class LyricsViewModel @Inject constructor(
 
     private suspend fun load(track: Track?) {
         if (track == null) {
-            _ui.value = LyricsUiState()
+            _ui.value = LyricsUiState(displayMode = _ui.value.displayMode)
             return
         }
         _ui.value = LyricsUiState(
@@ -120,6 +148,7 @@ class LyricsViewModel @Inject constructor(
             trackName = track.name,
             artistText = track.artistsText,
             loading = true,
+            displayMode = _ui.value.displayMode,
         )
         // 取词与 song-meta 偏移并行（两路互不依赖，串行白等一个 RTT）
         val (result, offset) = coroutineScope {
@@ -188,6 +217,14 @@ class LyricsViewModel @Inject constructor(
 
     fun togglePlayPause() = launch { controller.togglePlayPause() }
 
+    /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
+    fun cycleDisplayMode() {
+        val next = nextLyricDisplayMode(_ui.value.displayMode)
+        pendingModeWrite = next   // 先立在途守卫：落盘前的过期回射不得打回 _ui
+        _ui.update { it.copy(displayMode = next) }
+        viewModelScope.launch { settings.setLyricDisplayMode(next) }
+    }
+
     /** ±0.5s 校准：乐观更新 + PUT /song-meta；失败回滚并标 offsetSaveFailed */
     fun adjustOffset(deltaMs: Int) {
         val cur = _ui.value
@@ -255,4 +292,14 @@ internal fun formatOffsetMs(offsetMs: Int): String {
     val sign = if (offsetMs < 0) "-" else "+"
     val absMs = kotlin.math.abs(offsetMs)
     return "$sign${absMs / 1000}.${absMs % 1000 / 100}s"
+}
+
+/**
+ * §13.4 显示模式下一态：dual→original→translation→dual。
+ * 未知值回 dual——与 `SettingsRepository.lyricDisplayMode` 读口兜底同口径。
+ */
+internal fun nextLyricDisplayMode(mode: String): String = when (mode) {
+    SettingsRepository.LYRIC_MODE_DUAL -> SettingsRepository.LYRIC_MODE_ORIGINAL
+    SettingsRepository.LYRIC_MODE_ORIGINAL -> SettingsRepository.LYRIC_MODE_TRANSLATION
+    else -> SettingsRepository.LYRIC_MODE_DUAL
 }
