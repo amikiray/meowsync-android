@@ -15,6 +15,7 @@ import app.meowsync.core.network.SharedPrefsServerUrlStore
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -50,6 +51,7 @@ class SettingsRepository @Inject constructor(
         val KEY_DOWNLOAD_TOKEN = stringPreferencesKey("download_token")
         val KEY_QQ_LOGGED_IN = booleanPreferencesKey("qq_logged_in")
         val KEY_LYRIC_FONT_SCALE = floatPreferencesKey("lyric_font_scale")
+        val KEY_LYRIC_DISPLAY_MODE = stringPreferencesKey("lyric_display_mode")
         val KEY_PIXEL_SCANLINES = booleanPreferencesKey("pixel_scanlines")
         val KEY_PIXEL_DITHER = booleanPreferencesKey("pixel_dither")
 
@@ -57,6 +59,7 @@ class SettingsRepository @Inject constructor(
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_LYRIC_FONT_SCALE = 1.0f
+        const val DEFAULT_LYRIC_DISPLAY_MODE = "dual"
         const val DEFAULT_PIXEL_SCANLINES = true
         const val DEFAULT_PIXEL_DITHER = false
 
@@ -66,6 +69,13 @@ class SettingsRepository @Inject constructor(
         const val QUALITY_STANDARD = 192000
         val THEME_MODES = setOf("system", "dark", "light")
         val SPEED_RANGE = 0.5f..3.0f
+
+        /** §13.4 歌词页显示模式取值域：双语 / 仅原文 / 仅译文（默认 = DEFAULT_LYRIC_DISPLAY_MODE） */
+        const val LYRIC_MODE_DUAL = "dual"
+        const val LYRIC_MODE_ORIGINAL = "original"
+        const val LYRIC_MODE_TRANSLATION = "translation"
+        val LYRIC_DISPLAY_MODES =
+            setOf(LYRIC_MODE_DUAL, LYRIC_MODE_ORIGINAL, LYRIC_MODE_TRANSLATION)
     }
 
     /**
@@ -107,6 +117,12 @@ class SettingsRepository @Inject constructor(
     val lyricFontScale: Flow<Float> = dataStore.data.map {
         it[KEY_LYRIC_FONT_SCALE] ?: DEFAULT_LYRIC_FONT_SCALE
     }
+
+    /** §13.4 歌词页显示模式（dual/original/translation），未知值兜底 dual */
+    val lyricDisplayMode: Flow<String> = dataStore.data.map {
+        it[KEY_LYRIC_DISPLAY_MODE]?.takeIf(LYRIC_DISPLAY_MODES::contains)
+            ?: DEFAULT_LYRIC_DISPLAY_MODE
+    }.distinctUntilChanged()
 
     /** §7.3/§8 CRT 扫描线总开关（REDESIGN-SPEC：默认开、设置可关）；经 LocalPixelEffects 生效 */
     val pixelScanlines: Flow<Boolean> = dataStore.data.map {
@@ -163,6 +179,11 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setLyricFontScale(scale: Float) {
         dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale }
+    }
+
+    suspend fun setLyricDisplayMode(mode: String) {
+        require(mode in LYRIC_DISPLAY_MODES) { "unsupported lyricDisplayMode: $mode" }
+        dataStore.edit { it[KEY_LYRIC_DISPLAY_MODE] = mode }
     }
 
     suspend fun setPixelScanlines(enabled: Boolean) {
