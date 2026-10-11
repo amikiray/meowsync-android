@@ -39,6 +39,15 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        // Hilt 版本死锁：≤2.57.x 内置的 kotlin-metadata-jvm 读不了 Kotlin 2.3 metadata，
+        // ≥2.59 又强制 AGP 9 —— Kotlin 2.3 + AGP 8.13 下无可用 Hilt 版本，
+        // 故将 Kotlin 2.3.21 产出的 class metadata 戳降写为 2.2.0 供旧读取器消费。
+        // 存续期约束：本 flag 存在期间不得引入 Kotlin 2.3-only 语言特性
+        // （嵌套 typealias、显式 backing field、return 表达式体等）——
+        // 戳-内容错位会让老 reader 静默误读。
+        // 解除路径：升 Hilt 2.58（AGP 8.x 兼容且原生读 2.3.0 metadata）或
+        // Phase 1 DI 迁移（Hilt→Koin）任一发生即删本 flag；Kotlin 2.4+ 将不可钉 2.2.0。
+        freeCompilerArgs.add("-Xmetadata-version=2.2.0")
     }
 }
 
