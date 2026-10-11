@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.data.LibraryPlaylistBrief
@@ -323,6 +327,25 @@ private fun DownloadsStubRow(downloadedTotal: Int, onClick: () -> Unit) {
     )
 }
 
+// 卡片文本行高钉死：`ー` 等缺字落系统 CJK 回退字体（不在 fusion_pixel cmap），
+// 其字体度量 > lineHeight 时 Compose 行框无法收缩（Trim.Both 只裁内边距、对此无效，
+// 真机实测卡片差 16px）。故 Trim.Both 仅归一正常字体行内边距，再叠加
+// heightIn(min) 把标题/说明槽钉到最坏情况行高，所有卡片等高。
+private val cardTitleStyle: TextStyle
+    @Composable get() = PixelTypography.body.copy(
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+    )
+private val cardCaptionStyle: TextStyle
+    @Composable get() = PixelTypography.caption.copy(
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+    )
+
 /** 「最近播放」横排卡（doc:meowsync-play-history 渲染；§6.4 每项 `PixelCard` 封面+caption） */
 @Composable
 private fun RecentTracksRow(
@@ -352,16 +375,24 @@ private fun RecentTracksRow(
                 )
                 PixelMarquee(
                     text = track.name,
-                    style = PixelTypography.body,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = cardTitleStyle,
+                    // 回退字体最坏情况标题行框 ~25.1dp，槽位下限统一 26dp
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .heightIn(min = 26.dp)
+                        .wrapContentHeight(Alignment.CenterVertically),
                 )
                 PixelText(
                     text = track.artistsText,
-                    style = PixelTypography.caption,
+                    style = cardCaptionStyle,
                     color = PixelColors.pxTextDim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    // caption 回退撑高 ~18dp，下限 18dp 令普通/回退两种情况同槽高
+                    modifier = Modifier
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                        .heightIn(min = 18.dp)
+                        .wrapContentHeight(Alignment.CenterVertically),
                 )
             }
         }
@@ -430,13 +461,22 @@ private fun LibraryPlaylistCard(
         )
         PixelMarquee(
             text = brief.name.ifBlank { "(未命名歌单)" },
-            style = PixelTypography.body,
+            // 同源行高修复：见 cardTitleStyle 上方注释（Trim.Both + heightIn 钉槽高）
+            style = cardTitleStyle,
             color = if (brief.fromIndexOnly) PixelColors.pxTextDim else PixelColors.pxText,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            // 回退字体最坏情况标题行框 ~25.1dp，槽位下限统一 26dp
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .heightIn(min = 26.dp)
+                .wrapContentHeight(Alignment.CenterVertically),
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+            // caption 区同钉 18dp 下限（含 DownloadedTag 时亦不超高）
+            modifier = Modifier
+                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                .heightIn(min = 18.dp)
+                .wrapContentHeight(Alignment.CenterVertically),
         ) {
             PixelText(
                 text = if (brief.fromIndexOnly) {
@@ -444,7 +484,7 @@ private fun LibraryPlaylistCard(
                 } else {
                     "${brief.trackCount} 首"
                 },
-                style = PixelTypography.caption,
+                style = cardCaptionStyle,
                 color = PixelColors.pxTextDim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
