@@ -111,7 +111,7 @@ Finamp（Flutter/Jellyfin，MPL-2.0+Exhibit B 文件级弱 copyleft——**架�
 
 **本项目特定代价/风险**：
 
-- **版本升级先行**：CMP ≥1.11 的 native target 要求 Kotlin ≥2.3（CHANGELOG #2755；1.11.1 native 特性要 2.3.10），项目现 2.2.21。Kotlin 2.3.0 KMP 插件支持 AGP 8.2.2–8.13.0——项目 AGP 8.13.0 恰在边界内（更稳选 2.3.10+，AGP 上限 9.0.0）。升级本身要过 Android 回归。
+- **版本升级先行**：CMP ≥1.11 的 native target 要求 Kotlin ≥2.3（CHANGELOG #2755；1.11.1 native 特性要 2.3.10）。Kotlin 2.3.x KMP 插件支持 AGP ≤8.13.0——项目 AGP 8.13.0 恰在边界内。**S0 已完成**：基线升 Kotlin 2.3.21 + KSP 2.3.12，Android 全量回归 500 tests 绿；代价是 Hilt 版本死锁（≤2.57.x 读不了 2.3 metadata、≥2.59 强制 AGP 9）以 `-Xmetadata-version=2.2.0` 解开——存续期禁用 Kotlin 2.3-only 语言特性，解除路径见 `app/build.gradle.kts` 注释（升 Hilt 2.58 或 Phase 1 DI 迁移）。
 - **媒体 cookie/头注入**：AVPlayer 不经客户端 HTTP 栈。provider 流（netease/qq/bilibili/yt）有独有缓解——`/audio-proxy/t/` 是 `PUBLIC_GET_PREFIXES`，**resolve 追 302 拿到 vault 终链后给 AVPlayer，无需任何头注入**（StreamPrefetcher 已验证 302 捕获路径）。**但凭据注入并非残留边角而是必需项**：`file_` 曲终链 `/downloads/songs/<id>/file` 是受门控 GET（无 302、不进 vault，登录态裸播必 401），DOWNLOAD_TOKEN 部署下 `qq/stream`、`bilibili/stream` GET 同理——候选：`AVURLAssetHTTPHeaderFieldsKey`（未文档化 key，业界广用含 JW Player 文档，有审核/失效风险）→ `AVAssetResourceLoaderDelegate`（官方合规，工作量大）。必须 spike 定案。
 - **CJK 字体回退**：Android 靠 `Typeface.CustomFallbackBuilder` 串 Silkscreen→Fusion Pixel→系统；Compose `FontFamily` 列表本身不做缺字回退（PixelType.kt 注释自述）。iOS 需 CoreText cascade 方案或**构建期合并字体**（`tools/subset_font.sh` 已有子集化先例，fontTools 合并为单 ttf 最稳）——spike 项。
 - **构建链**：K/N Apple target 只能 macOS 构建。免费路径存在：Codemagic 个人账号 500 分钟/月 M2（超出 $0.095/min）、GH Actions macos $0.062/min、Xcode Cloud 25h/月随付费账号。Spike 之前要先有 mac 环境。
