@@ -1,0 +1,24 @@
+[versions]
+# S0 已定档仓基线 Kotlin 2.3.21 + KSP 2.3.12（与根仓 libs.versions.toml 同值）。
+kotlin = "2.3.21"
+ksp = "2.3.12"
+kotlinx-coroutines = "1.11.0"
+# Room 与 Android 侧现用版本对齐（根仓 room = "2.7.2"）；其 runtime 传递
+# androidx.sqlite:sqlite-framework:2.5.1 —— bundled 驱动取同 minor 最新 patch 2.5.2。
+room = "2.7.2"
+sqlite = "2.5.2"
+# Koin 最新 stable（mavenCentral 实测 latest=4.2.2, 2026-06-15 发布）。
+koin = "4.2.2"
+
+[libraries]
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
+koin-core = { module = "io.insert-koin:koin-core", version.ref = "koin" }
+
+[plugins]
+kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+# androidx.room Gradle 插件（2.6 起）：管理 schema 目录/KSP arg 接线。
+room = { id = "androidx.room", version.ref = "room" }
