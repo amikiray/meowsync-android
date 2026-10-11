@@ -31,6 +31,7 @@ import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.feature.home.HomeTab
 import app.meowsync.feature.home.HomeTabBar
+import app.meowsync.feature.player.MINI_PLAYER_HIDDEN_ROUTES
 import app.meowsync.ui.nav.MeowSyncNavHost
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
@@ -78,6 +79,9 @@ fun AppScaffold(
     // 初始快照取 isOnlineNow() 防首帧闪横幅；其后 callbackFlow 首值即刻校准
     val isOnline by connectivityObserver.isOnline
         .collectAsState(initial = connectivityObserver.isOnlineNow())
+    // MiniPlayer 早退判据含 queueState.current==null（MiniPlayer.kt）——
+    // 底槽空壳判定需同源 queue 流，否则空队列下 pxSurface 画空壳白带
+    val queue by playbackController.queueState.collectAsState()
 
     // §6.8 会话失效全局跳转（SessionGate 接线点在 NavHost 层）——state 派生：
     // 订阅即判存量态；StateFlow 自身 conflate+去重（等价 distinctUntilChanged——
@@ -166,10 +170,18 @@ fun AppScaffold(
             containerColor = Color.Transparent,
             snackbarHost = { PixelSnackbarHost(snackbarHostState) },
             bottomBar = {
+                // 底槽空壳 → 透底（与顶状态栏区同帧语言），否则画 pxSurface。空壳
+                // 两种来源：隐藏路由（player/queue/lyrics/onboarding/login）下
+                // MiniPlayer 早退；或非 home 路由 + 空队列（queue.current==null）时
+                // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
+                // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
+                val route = routeBase(currentRoute)
+                val bottomBarEmpty =
+                    route != "home" && (route in MINI_PLAYER_HIDDEN_ROUTES || queue.current == null)
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(PixelColors.pxSurface)
+                        .background(if (bottomBarEmpty) Color.Transparent else PixelColors.pxSurface)
                         .navigationBarsPadding(),
                 ) {
                     MiniPlayerSlot(
