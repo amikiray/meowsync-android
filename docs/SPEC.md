@@ -58,10 +58,10 @@ MeowSync Android 是自建 MeowSync 服务的原生 Android 播放器客户端�
 |---|---|---|
 | Gradle wrapper | **8.14.3** | 由本机 Homebrew Gradle 9.8 生成：`gradle wrapper --gradle-version 8.14.3 --distribution-type bin`（AGP 8.x 不支持 Gradle 9 运行时） |
 | Android Gradle Plugin | **8.13.0** | AGP 8 系末班车；最低要求 Gradle 8.13 |
-| Kotlin | **2.2.21** | `org.jetbrains.kotlin.android` |
+| Kotlin | **2.3.21** | `org.jetbrains.kotlin.android` |
 | Compose compiler plugin | 随 Kotlin | `org.jetbrains.kotlin.plugin.compose`（Kotlin 2.x 起与语言同版） |
 | kotlinx-serialization plugin | 随 Kotlin | `org.jetbrains.kotlin.plugin.serialization` |
-| KSP | **2.2.21-2.0.4** | 前缀必须与 Kotlin 版本一致；若不存在该号，取 KSP releases 中与 2.2.21 匹配的最新后缀 |
+| KSP | **2.3.12** | KSP 2.3.0 起版本号与 Kotlin 解耦（不再是 `<kotlin>-<ksp>` 格式）；兼容 KGP 2.2.10–2.3.x + AGP ≥8.12 |
 | Compose BOM | **2025.09.00** | Compose 1.9.x / Material3 1.4.x |
 | Media3 | **1.8.0** | `media3-exoplayer`、`media3-session`、`media3-ui` 不要，`media3-datasource-okhttp` 要 |
 | Room | **2.7.2** | `room-runtime` + `room-ktx`，KSP 编译 `room-compiler` |
@@ -130,8 +130,8 @@ include(":app")
 ```toml
 [versions]
 agp = "8.13.0"
-kotlin = "2.2.21"
-ksp = "2.2.21-2.0.4"
+kotlin = "2.3.21"
+ksp = "2.3.12"
 composeBom = "2025.09.00"
 media3 = "1.8.0"
 room = "2.7.2"
