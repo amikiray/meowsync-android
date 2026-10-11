@@ -564,10 +564,15 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 - 参照：Finamp `queue_list.dart` + `queue_button.dart`（previous/current/next-up/queue
   四区段 + 当前项高亮 + 拖拽排序 + 跳回当前）。
 - 四区段 `stickyHeader` 保留：节头 `caption` 字 `pxTextDim` + 全宽 `1dp` 下线。
-- 行：`PixelListItem` 紧凑行（曲名 marquee + 艺术家 caption + trailing 时长/⋮/
-  `PixelIcons.DragDrop` 柄）；current 行 `3dp` 左 `pxPrimary` 条 + 曲名 `pxPrimary` +
-  `PixelIcons.Waveform` 前置闪烁（530ms 步进）。
-- 拖拽/滑删手势原实现保留；加「更多」菜单作为 a11y 替代路径（若现有行无 ⋮ 则新增）。
+- 行：紧凑像素行（20dp 前置指示槽 + 40dp `TrackCover` + 曲名 marquee + 艺术家
+  caption；trailing = `mono` 时长 + ⋮ `MoreVertical` ghost——无拖拽柄图标）；
+  current 行 `3dp` 左 `pxPrimary` 条 + 曲名 `pxPrimary` + `pxPrimary@8%` 行底 +
+  `PixelIcons.Waveform` 前置闪烁（530ms 步进，仅播放中闪、暂停恒暗）。
+- 长按整行拖拽排序（previous/current 禁拖，落点限 `index > currentIndex`；拖中行
+  `pxSurfaceHi`）+ 左滑删（`SwipeToDismissBox` 仅 EndToStart）保留；当前行手势
+  源头禁滑（`enableDismissFromEndToStart = !isCurrent`）且 dismiss 底衬空壳化
+  ——`pxPrimary@8%` 半透明行底会透出红底/Trash 叠在同位 ⋮ 上，当前行移除走
+  ⋯ 菜单；⋯ 菜单「上移/下移」为拖拽 a11y 保底（移除项同在）。
 - 「滚动到当前」`PixelIconButton` 悬浮右下（48dp，`elevated`）。
 - 小屏：行高 52dp，节头 24dp。
 
