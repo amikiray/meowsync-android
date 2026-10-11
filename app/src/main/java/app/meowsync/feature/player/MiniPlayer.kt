@@ -50,7 +50,12 @@ import app.meowsync.ui.pixel.PixelTypography
  * - 40dp `TrackCover`（steps=2 切角 + 1dp 描边）+ marquee 曲名 + caption 艺人；
  * - play/next = ghost `PixelIconButton`（透明按压变 `pxPrimary`）。
  */
-private val MINI_PLAYER_HIDDEN_ROUTES = setOf("player", "queue", "lyrics", "onboarding", "login")
+
+/**
+ * §13.2 隐藏路由集。`internal`：AppScaffold 复用本集判定 bottomBar 是否空壳
+ *（命中即底槽 Column 透底、不画 pxSurface 白条，见 AppScaffold.bottomBar）。
+ */
+internal val MINI_PLAYER_HIDDEN_ROUTES = setOf("player", "queue", "lyrics", "onboarding", "login")
 
 @Composable
 fun MiniPlayer(
