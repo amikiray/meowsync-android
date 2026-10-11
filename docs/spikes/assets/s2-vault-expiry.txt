@@ -1,0 +1,25 @@
+##### S2 vault 失效恢复取证 2026-10-11 23:44:17  [第二轮，pid 用 lsof 实测]
+===== 1) 解析 youtube/stream → vault 终链（server pid=70440）
+vault=http://127.0.0.1:32102/audio-proxy/t/X0iA8EQoV2cLLQLE8K1hiwnXd6-SJ7ee
+--- 重启前 Range 探活（裸 GET 免鉴权）
+< HTTP/1.1 206 Partial Content
+< content-range: bytes 0-1023/3449447
+< content-type: audio/mp4
+--- 重启前 iOS probe（播放+seek 应通过）
+[RESULT] {"name":"vault_pre_restart","ok":true,"status":"readyToPlay","duration":426.13,"playedTo":1.56,"loadedSec":426.2,"seekTo":255.68,"seekOK":true,"afterSeek":255.68,"postSeekAdvance":1.44}
+
+===== 2) kill server pid 70440，等端口释放后重启
+port released after 1s
+new server pid=70834
+{"ok":true}
+--- 重启后重放旧 vault 终链（期望 404 stream token expired）
+< HTTP/1.1 404 Not Found
+< content-type: application/json
+< content-length: 45
+{"code":404,"message":"stream token expired"}
+--- 重启后 iOS probe 旧终链（期望失败）
+[RESULT] {"name":"vault_stale_after_restart","ok":false,"stage":"load","status":"failed","err":"itemError=NSURLErrorDomain#-1100 The requested URL was not found on this server."}
+
+===== 3) 重解析 → 新终链恢复播放（iOS 实测）
+new vault=http://127.0.0.1:32102/audio-proxy/t/wIgza2KvNZDwOA7jKCF226vW4B8JRPX0
+[RESULT] {"name":"vault_recovered","ok":true,"status":"readyToPlay","duration":426.13,"playedTo":1.56,"loadedSec":426.2,"seekTo":255.68,"seekOK":true,"afterSeek":255.68,"postSeekAdvance":1.45}

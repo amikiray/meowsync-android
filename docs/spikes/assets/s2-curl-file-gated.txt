@@ -1,0 +1,140 @@
+##### S2 file_ 门控矩阵 curl -v 取证（server: 127.0.0.1:32102, DATA_DIR=/tmp/meowsync-s2-data, DOWNLOAD_TOKEN=spike-dl-token-2026）
+##### fixture: POST /uploads?kind=audio -> songId=file_mv3zdnyj46e86c2d (m4a aac 41.7s 166635B)
+
+========== A) 裸 GET（无凭据）==========
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0*   Trying 127.0.0.1:32102...
+* Connected to 127.0.0.1 (127.0.0.1) port 32102
+> GET /downloads/songs/file_mv3zdnyj46e86c2d/file?playlistId=local_uploads&kind=audio HTTP/1.1
+> Host: 127.0.0.1:32102
+> User-Agent: curl/8.7.1
+> Accept: */*
+> 
+* Request completely sent off
+< HTTP/1.1 401 Unauthorized
+< access-control-allow-credentials: true
+< access-control-expose-headers: X-Ms-Auth
+< cache-control: no-store
+< content-type: application/json
+< permissions-policy: camera=(), microphone=(), geolocation=()
+< referrer-policy: no-referrer
+< vary: Origin
+< x-content-type-options: nosniff
+< x-frame-options: DENY
+< x-ms-auth: required
+< content-length: 34
+< Date: Sun, 11 Oct 2026 15:40:26 GMT
+< Connection: keep-alive
+< Keep-Alive: timeout=5
+< 
+{ [34 bytes data]
+100    34  100    34    0     0  23660      0 --:--:-- --:--:-- --:--:-- 34000
+* Connection #0 to host 127.0.0.1 left intact
+
+========== B) GET + Cookie: ms_session ==========
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0*   Trying 127.0.0.1:32102...
+* Connected to 127.0.0.1 (127.0.0.1) port 32102
+> GET /downloads/songs/file_mv3zdnyj46e86c2d/file?playlistId=local_uploads&kind=audio HTTP/1.1
+> Host: 127.0.0.1:32102
+> User-Agent: curl/8.7.1
+> Accept: */*
+> Cookie: ms_session=U6cNzq5j3FfgzULVrO5c148Ajd96aHrwP5wTJc60Kxs
+> 
+* Request completely sent off
+< HTTP/1.1 200 OK
+< accept-ranges: bytes
+< access-control-allow-credentials: true
+< access-control-allow-origin: *
+< access-control-expose-headers: X-Ms-Auth
+< cache-control: no-cache
+< content-length: 166635
+< content-security-policy: sandbox
+< content-type: audio/mp4
+< etag: W/"166635-1791732685220.6953"
+< permissions-policy: camera=(), microphone=(), geolocation=()
+< referrer-policy: no-referrer
+< vary: Origin
+< x-content-type-options: nosniff
+< x-frame-options: DENY
+< Date: Sun, 11 Oct 2026 15:40:26 GMT
+< Connection: keep-alive
+< Keep-Alive: timeout=5
+< 
+{ [65536 bytes data]
+100  162k  100  162k    0     0  30.3M      0 --:--:-- --:--:-- --:--:-- 31.7M
+* Connection #0 to host 127.0.0.1 left intact
+
+========== C) GET + x-download-token ==========
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0*   Trying 127.0.0.1:32102...
+* Connected to 127.0.0.1 (127.0.0.1) port 32102
+> GET /downloads/songs/file_mv3zdnyj46e86c2d/file?playlistId=local_uploads&kind=audio HTTP/1.1
+> Host: 127.0.0.1:32102
+> User-Agent: curl/8.7.1
+> Accept: */*
+> x-download-token: spike-dl-token-2026
+> 
+* Request completely sent off
+< HTTP/1.1 200 OK
+< accept-ranges: bytes
+< access-control-allow-credentials: true
+< access-control-allow-origin: *
+< access-control-expose-headers: X-Ms-Auth
+< cache-control: no-cache
+< content-length: 166635
+< content-security-policy: sandbox
+< content-type: audio/mp4
+< etag: W/"166635-1791732685220.6953"
+< permissions-policy: camera=(), microphone=(), geolocation=()
+< referrer-policy: no-referrer
+< vary: Origin
+< x-content-type-options: nosniff
+< x-frame-options: DENY
+< Date: Sun, 11 Oct 2026 15:40:26 GMT
+< Connection: keep-alive
+< Keep-Alive: timeout=5
+< 
+{ [65536 bytes data]
+100  162k  100  162k    0     0   102M      0 --:--:-- --:--:-- --:--:--  158M
+* Connection #0 to host 127.0.0.1 left intact
+
+========== D) Range + token（206 验证）==========
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0*   Trying 127.0.0.1:32102...
+* Connected to 127.0.0.1 (127.0.0.1) port 32102
+> GET /downloads/songs/file_mv3zdnyj46e86c2d/file?playlistId=local_uploads&kind=audio HTTP/1.1
+> Host: 127.0.0.1:32102
+> User-Agent: curl/8.7.1
+> Accept: */*
+> x-download-token: spike-dl-token-2026
+> Range: bytes=100000-150000
+> 
+* Request completely sent off
+< HTTP/1.1 206 Partial Content
+< accept-ranges: bytes
+< access-control-allow-credentials: true
+< access-control-allow-origin: *
+< access-control-expose-headers: X-Ms-Auth
+< cache-control: no-cache
+< content-length: 50001
+< content-range: bytes 100000-150000/166635
+< content-security-policy: sandbox
+< content-type: audio/mp4
+< etag: W/"166635-1791732685220.6953"
+< permissions-policy: camera=(), microphone=(), geolocation=()
+< referrer-policy: no-referrer
+< vary: Origin
+< x-content-type-options: nosniff
+< x-frame-options: DENY
+< Date: Sun, 11 Oct 2026 15:40:26 GMT
+< Connection: keep-alive
+< Keep-Alive: timeout=5
+< 
+{ [32664 bytes data]
+100 50001  100 50001    0     0  40.4M      0 --:--:-- --:--:-- --:--:-- 47.6M
+* Connection #0 to host 127.0.0.1 left intact

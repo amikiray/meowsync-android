@@ -1,0 +1,39 @@
+##### S2 provider stream 门控 + 302 + vault 字节取证
+
+========== gate: 裸 GET 各端点（期望 401）==========
+--- GET /bilibili/stream?bvid=BV1GJ411x7h7 (no creds)
+> GET /bilibili/stream?bvid=BV1GJ411x7h7 HTTP/1.1
+< HTTP/1.1 401 Unauthorized
+< content-type: application/json
+< x-ms-auth: required
+--- GET /qq/stream?mid=0039SuNz07GpVl (no creds)
+> GET /qq/stream?mid=0039SuNz07GpVl HTTP/1.1
+< HTTP/1.1 401 Unauthorized
+< content-type: application/json
+< x-ms-auth: required
+--- GET /youtube/stream?v=dQw4w9WgXcQ (no creds)
+> GET /youtube/stream?v=dQw4w9WgXcQ HTTP/1.1
+< HTTP/1.1 401 Unauthorized
+< content-type: application/json
+< x-ms-auth: required
+--- GET /song_url?id=347230&level=exhigh (no creds)
+> GET /song_url?id=347230&level=exhigh HTTP/1.1
+< HTTP/1.1 401 Unauthorized
+< content-type: application/json
+< x-ms-auth: required
+
+========== +x-download-token：302/JSON 取证 ==========
+--- GET /bilibili/stream?bvid=BV1GJ411x7h7 (token)
+> GET /bilibili/stream?bvid=BV1GJ411x7h7 HTTP/1.1
+< HTTP/1.1 302 Found
+< location: /audio-proxy/t/siHIhS8BCiTptxI8xrTQBDS05YC8toxp
+--- GET /youtube/stream?v=dQw4w9WgXcQ (token)
+> GET /youtube/stream?v=dQw4w9WgXcQ HTTP/1.1
+< HTTP/1.1 302 Found
+< location: /audio-proxy/t/1VAQ37_cAqU-tW4hdG4HzffauXbbvFiY
+--- GET /qq/stream?mid=0039SuNz07GpVl (token)
+> GET /qq/stream?mid=0039SuNz07GpVl HTTP/1.1
+< HTTP/1.1 302 Found
+< location: /audio-proxy/t/jhdNgyOuV2tRrk0btyBX-H570djfJNlC
+--- GET /song_url?id=347230&level=exhigh (token, JSON 内嵌 vault URL)
+{"code":200,"data":[{"id":347230,"url":"http://127.0.0.1:32102/audio-proxy/t/kIGdh61z8cn1SLnj85-JvX76gEj4BbPL","br":128008,"size":32511640,"md5":"117648103f0659c0c85f42148b466b45","code":200,"expi":1200,"type":"flac","gain":1.5006,"peak":0,"closedGain":-6,"closedPeak":1,"fee":1,"uf":null,"payed":0,"flag":2065412,"canExtend":false,"freeTrialInfo":null,"level":"standard","encodeType":"mp3","channelL

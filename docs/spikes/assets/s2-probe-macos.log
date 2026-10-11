@@ -1,0 +1,43 @@
+### S2 probe matrix @ 2026-10-11 23:42:07 platform=macos base=http://127.0.0.1:32102
+===== [macos] 1a yt_bare (provider stream 裸喂, 期望401)
+[RESULT] {"name":"yt_bare","ok":false,"stage":"load","status":"failed","err":"itemError=NSURLErrorDomain#-1013 The operation couldn’t be completed. (NSURLErrorDomain error -1013.)"}
+
+===== [macos] 1b yt_token (provider stream +token, 302跟随)
+[RESULT] {"name":"yt_token","ok":true,"status":"readyToPlay","duration":426.13,"playedTo":1.53,"loadedSec":426.2,"seekTo":255.68,"seekOK":true,"afterSeek":255.68,"postSeekAdvance":1.44}
+
+===== [macos] 1c bili_bare
+[RESULT] {"name":"bili_bare","ok":false,"stage":"load","status":"failed","err":"itemError=NSURLErrorDomain#-1013 The operation couldn’t be completed. (NSURLErrorDomain error -1013.)"}
+
+===== [macos] 1d bili_token (内容限制证据)
+[RESULT] {"name":"bili_token","ok":false,"stage":"load","status":"failed","err":"itemError=AVFoundationErrorDomain#-11828 Cannot Open"}
+
+===== [macos] 2 vault_youtube 裸喂
+[RESULT] {"name":"vault_youtube","ok":true,"status":"readyToPlay","duration":426.13,"playedTo":1.53,"loadedSec":426.2,"seekTo":255.68,"seekOK":true,"afterSeek":255.68,"postSeekAdvance":1.47}
+
+===== [macos] 2 vault_bilibili 裸喂
+[RESULT] {"name":"vault_bilibili","ok":false,"stage":"load","status":"failed","err":"itemError=AVFoundationErrorDomain#-11828 Cannot Open"}
+
+===== [macos] 2 vault_netease 裸喂
+[RESULT] {"name":"vault_netease","ok":true,"status":"readyToPlay","duration":326.01,"playedTo":1.53,"loadedSec":17.9,"seekTo":195.60,"seekOK":true,"afterSeek":195.60,"postSeekAdvance":1.43}
+
+===== [macos] 2 vault_bilivideo 裸喂
+[RESULT] {"name":"vault_bilivideo","ok":true,"status":"readyToPlay","duration":212.26,"playedTo":1.53,"loadedSec":2.3,"seekTo":127.36,"seekOK":true,"afterSeek":127.36,"postSeekAdvance":1.44}
+
+===== [macos] 3a file_bare (负对照)
+[RESULT] {"name":"file_bare","ok":false,"stage":"load","status":"failed","err":"itemError=NSURLErrorDomain#-1013 The operation couldn’t be completed. (NSURLErrorDomain error -1013.)"}
+
+===== [macos] 3b file_cookie
+[RESULT] {"name":"file_cookie","ok":true,"status":"readyToPlay","duration":41.72,"playedTo":1.52,"loadedSec":41.8,"seekTo":25.03,"seekOK":true,"afterSeek":25.03,"postSeekAdvance":1.41}
+
+===== [macos] 3c file_token
+[RESULT] {"name":"file_token","ok":true,"status":"readyToPlay","duration":41.72,"playedTo":1.55,"loadedSec":41.8,"seekTo":25.03,"seekOK":true,"afterSeek":25.03,"postSeekAdvance":1.41}
+
+===== [macos] 4a rl_file_bare (负对照)
+[RESULT] {"name":"rl_file_bare","ok":false,"stage":"load","status":"failed","err":"itemError=AVFoundationErrorDomain#-11800 The operation could not be completed"}
+
+===== [macos] 4b rl_file_cookie
+[RESULT] {"name":"rl_file_cookie","ok":true,"via":"AVAssetResourceLoaderDelegate","duration":41.72,"playedTo":1.51,"seekTo":25.03,"seekOK":true,"afterSeek":25.03,"postSeekAdvance":1.41}
+
+===== [macos] 4c rl_file_token
+[RESULT] {"name":"rl_file_token","ok":true,"via":"AVAssetResourceLoaderDelegate","duration":41.72,"playedTo":1.54,"seekTo":25.03,"seekOK":true,"afterSeek":25.03,"postSeekAdvance":1.41}
+
