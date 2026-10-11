@@ -14,7 +14,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,9 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import app.meowsync.core.data.ConnectivityObserver
+import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.feature.home.HomeTab
@@ -60,7 +60,9 @@ import kotlinx.coroutines.flow.onSubscription
  *   icicle 恢复帧——丢事件后永久卡未认证 home（S2-1），故完全切到 state
  *   派生：state 是真源，订阅即评估存量值，丢失的过期事件由存量 LOGGED_OUT
  *   补回）；
- * - `ConnectivityObserver.isOnline` → 离线时 content 顶部 `pxWarn` 细条；
+ * - `ServerReachability.reachable` → 服务器不可达时 content 顶部 `pxWarn`
+ *   细条（本 app「离线」= 服务器不可达，非系统 VALIDATED——VALIDATED 抖动 /
+ *   VPN / captive-portal 下 LAN 服务器照常可达，见 ServerReachability KDoc）；
  * - `PlaybackController.playback.error` → 全局 snackbar 消费 + `clearError`（§8.8 出口）。
  */
 @Composable
@@ -68,7 +70,7 @@ fun AppScaffold(
     startDestination: Any,
     sessionManager: SessionManager,
     playbackController: PlaybackController,
-    connectivityObserver: ConnectivityObserver,
+    serverReachability: ServerReachability,
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -76,12 +78,11 @@ fun AppScaffold(
     val currentRoute = backStackEntry?.destination?.route
     var homeTabName by rememberSaveable { mutableStateOf(HomeTab.LIBRARY.name) }
     val homeTab = HomeTab.entries.firstOrNull { it.name == homeTabName } ?: HomeTab.LIBRARY
-    // 初始快照取 isOnlineNow() 防首帧闪横幅；其后 callbackFlow 首值即刻校准
-    val isOnline by connectivityObserver.isOnline
-        .collectAsState(initial = connectivityObserver.isOnlineNow())
+    // StateFlow 初值 true 乐观防首帧闪横幅；首个探测失败会即时纠正
+    val reachable by serverReachability.reachable.collectAsStateWithLifecycle()
     // MiniPlayer 早退判据含 queueState.current==null（MiniPlayer.kt）——
     // 底槽空壳判定需同源 queue 流，否则空队列下 pxSurface 画空壳白带
-    val queue by playbackController.queueState.collectAsState()
+    val queue by playbackController.queueState.collectAsStateWithLifecycle()
 
     // §6.8 会话失效全局跳转（SessionGate 接线点在 NavHost 层）——state 派生：
     // 订阅即判存量态；StateFlow 自身 conflate+去重（等价 distinctUntilChanged——
@@ -202,9 +203,9 @@ fun AppScaffold(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                // 离线细条（审计 Q-⑤）：isOnline==false 时 content 顶部
-                // （Scaffold 已消费状态栏 inset）显示，回网即隐
-                if (!isOnline) {
+                // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）时
+                // content 顶部（Scaffold 已消费状态栏 inset）显示，恢复即隐
+                if (!reachable) {
                     OfflineBanner()
                 }
                 MeowSyncNavHost(

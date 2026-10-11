@@ -59,7 +59,11 @@ class ConnectivityManagerObserver @Inject constructor(
             }
 
             override fun onLost(network: Network) {
-                trySend(computeOnline())
+                // 默认网络已丢=当前离线——直发 false。不能重读 activeNetwork：
+                // MIUI 等 ROM 拆除 network agent 的窗口内它仍返回带 VALIDATED
+                // 的将死网络 → trySend(true) 被 distinct 滤掉 → 下线沿丢帧。
+                // 新默认网络就绪后 onAvailable/onCapabilitiesChanged 会补发 true。
+                trySend(false)
             }
 
             override fun onUnavailable() {

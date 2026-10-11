@@ -11,6 +11,8 @@ import app.meowsync.core.network.CookieStore
 import app.meowsync.core.network.DownloadTokenInterceptor
 import app.meowsync.core.network.DownloadTokenStore
 import app.meowsync.core.network.MeowSyncApi
+import app.meowsync.core.network.ServerContactInterceptor
+import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.network.SessionExpiryInterceptor
@@ -60,11 +62,13 @@ object NetworkModule {
         sessionManager: SessionManager,
         serverUrlStore: ServerUrlStore,
         tokenStore: DownloadTokenStore,
+        reachability: ServerReachability,
     ): OkHttpClient = buildOkHttpClient(
         cookieJar = cookieJar,
         serverUrlStore = serverUrlStore,
         tokenProvider = tokenStore::token,
         onSessionExpired = sessionManager::notifySessionExpired,
+        reachability = reachability,
         onHttpError = { status, error ->
             Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
         },
@@ -91,8 +95,11 @@ object NetworkModule {
 /**
  * §6.1 装配（internal 供单测复用同一链路）：
  * BaseUrlInterceptor 注册在最先（§6.7），随后 UA → _t 反缓存 → 超时覆写 →
- * 写令牌 → 会话失效 →（DEBUG）HTTP 日志；不发 Origin/Sec-Fetch-* 头（§4.1）。
- * token/_t 注入均经 serverUrlStore 同 host 校验（拦截器在 BaseUrl 重写后运行）。
+ * 写令牌 → 会话失效 →（可选）服务器可达性记账 →（DEBUG）HTTP 日志；
+ * 不发 Origin/Sec-Fetch-* 头（§4.1）。
+ * token/_t 注入与可达性记账均经 serverUrlStore 同 host 校验（拦截器在
+ * BaseUrl 重写后运行）；ServerContactInterceptor 挂链尾——request 已是
+ * 各拦截器装饰后的最终形态，只对真实网络应答/IO 失败记账。
  */
 internal fun buildOkHttpClient(
     cookieJar: SessionCookieJar,
@@ -101,6 +108,7 @@ internal fun buildOkHttpClient(
     onSessionExpired: () -> Unit,
     userAgent: String,
     onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
+    reachability: ServerReachability? = null,
 ): OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(BaseUrlInterceptor(serverUrlStore))
     .cookieJar(cookieJar)
@@ -110,6 +118,9 @@ internal fun buildOkHttpClient(
     .addInterceptor(DownloadTokenInterceptor(tokenProvider, serverUrlStore))
     .addInterceptor(SessionExpiryInterceptor(onSessionExpired, onHttpError))
     .apply {
+        if (reachability != null) {
+            addInterceptor(ServerContactInterceptor(serverUrlStore, reachability))
+        }
         if (BuildConfig.DEBUG) {
             addInterceptor(
                 HttpLoggingInterceptor().apply {

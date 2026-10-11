@@ -18,10 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.core.network.MeowSyncApi
+import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var sessionManager: SessionManager
     @Inject lateinit var playbackController: PlaybackController
-    @Inject lateinit var connectivityObserver: ConnectivityObserver
+    @Inject lateinit var serverReachability: ServerReachability
     @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var api: MeowSyncApi
     @Inject lateinit var serverUrlStore: ServerUrlStore
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
                             startDestination = d,
                             sessionManager = sessionManager,
                             playbackController = playbackController,
-                            connectivityObserver = connectivityObserver,
+                            serverReachability = serverReachability,
                         )
                     }
                 }
