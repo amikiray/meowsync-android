@@ -81,17 +81,20 @@ import kotlinx.coroutines.launch
  *
  * 四区段全部派生自 `QueueState`（§9.1 单一索引空间）：行内下标即 `items` 下标，
  * 拖动/删除直接传下标给 `QueueManager.moveQueueItem/removeQueueItem`。
- * 拖动手柄只出现在未来区段（`index > currentIndex`，§9.4 moveInBounds 域）。
+ * 长按拖动仅未来区段可排（`index > currentIndex`，§9.4 moveInBounds 域；
+ * 行尾不再画柄图标，⋯ 菜单含上移/下移保底）。
  *
  * 路由："queue"。U5 NavHost 挂 `QueueScreen(navController)`。
  *
  * §6.11 像素换皮（Finamp `queue_list.dart` 对应）：
  * - `PixelTopBar` + `stickyHeader` 节头 = `pxBg` 实底 caption `pxTextDim` + 全宽 `1dp` 下线；
  * - 行 = 52dp 紧凑像素行：leading 40dp `TrackCover`，曲名 marquee，
- *   trailing = mono 时长 + `DragDrop` 柄 + `MoreVertical` ghost；
+ *   trailing = mono 时长 + `MoreVertical` ghost；
  * - current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `Waveform` 前置闪烁
  *   （仅播放中闪，暂停恒暗）；
- * - 拖拽中行 `pxSurfaceHi`，滑删底 `pxError@18%` + `Trash`；
+ * - 拖拽中行 `pxSurfaceHi`，滑删底 `pxError@18%` + `Trash`
+ *   （当前行禁删且底衬空壳化——`pxPrimary@8%` 半透明行底会透出红色
+ *   底衬/Trash 像素级叠在同位置 ⋮ 上，删除走 ⋯ 菜单）；
  * - 右下悬浮「跳回当前播放」钮——当前行滚出视口时出现（Finamp jumpToCurrent）。
  */
 @Composable
@@ -518,9 +521,11 @@ private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = n
 /**
  * 单行：前置 20dp 指示槽（current = `Waveform`，仅 `isPlaying` 时闪烁、暂停恒暗）+
  * 40dp `TrackCover` + 曲名 marquee + 艺人行 +
- * trailing（mono 时长 / `DragDrop` 柄 / `MoreVertical` 菜单）。
- * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名；
- * 拖拽中 = `pxSurfaceHi` 底；左滑删（`SwipeToDismissBox` 逻辑不变）。
+ * trailing（mono 时长 / `MoreVertical` 菜单）。
+ * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `pxPrimary@8%`
+ * 半透明行底；拖拽中 = `pxSurfaceHi` 底；左滑删（`SwipeToDismissBox`）——
+ * 当前行手势源头禁滑（`enableDismissFromEndToStart`）且 dismiss 底衬
+ * 空壳化：半透明行底会透出红色底衬/Trash 叠在同位置 ⋮ 上（真根因）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -541,12 +546,14 @@ private fun QueueRow(
     /** LazyItemScope.animateItem 等 lazy 域修饰符由调用点注入（本函数无 LazyItemScope receiver） */
     itemModifier: Modifier = Modifier,
 ) {
-    // 当前播放行禁滑删（isCurrent 可随连播变化——rememberUpdatedState 读最新值）；
-    // 移除入口保留在 ⋯ 菜单
+    // 当前播放行禁滑删且禁滑移、底衬空壳化（isCurrent 可随连播变化——
+    // rememberUpdatedState 读最新值）；移除入口保留在 ⋯ 菜单
     val latestIsCurrent by rememberUpdatedState(isCurrent)
     val dismissState = rememberSwipeToDismissBoxState(
+        // Settled 恒放行——否决归位 settle 会让行卡残偏移（防御性收口）；
+        // 仅拦当前行的 EndToStart 确认
         confirmValueChange = {
-            it == SwipeToDismissBoxValue.EndToStart && !latestIsCurrent
+            it != SwipeToDismissBoxValue.EndToStart || !latestIsCurrent
         },
         positionalThreshold = { it * 0.35f },
     )
@@ -555,6 +562,11 @@ private fun QueueRow(
             onRemove()
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
+    }
+    // isCurrent 翻转愈合（兜底）：行在滑移偏移态变成当前行时（连播推进）
+    // 强制回位——当前行底衬已空壳化，残偏移本不会再透出红底/Trash，此处双保险
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) dismissState.snapTo(SwipeToDismissBoxValue.Settled)
     }
 
     // 长按触发拖动后松手：clickable 会把同一抬起当点击误跳播——
@@ -583,21 +595,28 @@ private fun QueueRow(
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
+        // 当前行手势源头禁滑——confirmValueChange 只拦确认不拦滑移；
+        // 源头禁滑 + 下方底衬空壳化双保险（半透明行底透出红底才是真根因）
+        enableDismissFromEndToStart = !isCurrent,
         modifier = itemModifier
             .zIndex(if (isDraggingThis) 1f else 0f),
         backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PixelColors.pxError.copy(alpha = 0.18f))
-                    .padding(end = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    PixelIcons.Trash,
-                    contentDescription = "移除",
-                    tint = PixelColors.pxError,
-                )
+            // 当前行禁删（enableDismissFromEndToStart=false）——底衬按 isCurrent 空壳化，
+            // 否则半透明行底（pxPrimary@8%）会透出红色底衬/Trash 像素级叠在同位置 ⋮ 上
+            if (!isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PixelColors.pxError.copy(alpha = 0.18f))
+                        .padding(end = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(
+                        PixelIcons.Trash,
+                        contentDescription = "移除",
+                        tint = PixelColors.pxError,
+                    )
+                }
             }
         },
     ) {
@@ -721,14 +740,6 @@ private fun QueueRow(
                     style = PixelTypography.mono,
                     color = PixelColors.pxTextDim,
                     maxLines = 1,
-                )
-            }
-            if (draggable) {
-                Icon(
-                    PixelIcons.DragDrop,
-                    contentDescription = "长按拖动排序",
-                    tint = PixelColors.pxTextDim,
-                    modifier = Modifier.padding(horizontal = 4.dp).size(20.dp),
                 )
             }
             PixelIconButton(
