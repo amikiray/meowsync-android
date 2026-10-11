@@ -78,6 +78,8 @@ fun PlaylistScreen(
     viewModel: PlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val queue by viewModel.queue.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -215,6 +217,9 @@ fun PlaylistScreen(
                                 TrackRow(
                                     track = track,
                                     index = i + 1,
+                                    // 同 id 多入列 → 同 id 行都亮（Finamp 同语义）
+                                    isCurrent = track.id == queue.current?.track?.id,
+                                    isPlaying = isPlaying,
                                     onClick = { viewModel.playAt(i) },
                                     trailing = {
                                         TrackMenuButton(

@@ -37,8 +37,9 @@ import app.meowsync.ui.pixel.rememberBlink
  * 像素封面缩略 + marquee 标题/艺人·专辑 + 来源小牌 + VIP 徽标 + mono 时长
  * + trailing 槽（操作菜单锚点等）。
  *
- * - `isPlaying`（当前播放）：左 3dp `pxPrimary` 条 + 主行 `pxPrimary` +
- *   前置闪烁 `PixelIcons.Waveform`（530ms 方波，顶替序号槽位）。
+ * - `isCurrent`（当前曲标识）：左 3dp `pxPrimary` 条 + 主行 `pxPrimary` +
+ *   前置 `PixelIcons.Waveform`（顶替序号槽位）；`isPlaying` 门控波形闪烁
+ *   ——播放中 530ms 方波，当前曲但暂停时恒暗（对齐 QueueScreen 行规）。
  * - `isVip` 曲目恒挂 VIP 徽标作为状态标识（可播 VIP 也标出）。
  * - 千曲歌单渲染约束：行内不持重型对象、不做 IO；封面走缩略 URL（§8.7）。
  */
@@ -48,7 +49,9 @@ fun TrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     index: Int? = null,
-    isPlaying: Boolean = false,
+    isCurrent: Boolean = false,
+    // 波形闪烁门控：current 行但暂停 → 恒暗，对齐 QueueScreen 行规
+    isPlaying: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     PixelListItem(
@@ -58,21 +61,21 @@ fun TrackRow(
             track.artistsText,
             track.albumName?.takeIf { it.isNotBlank() },
         ).joinToString(" · "),
-        selected = isPlaying,
+        selected = isCurrent,
         marqueeHeadline = true,
         onClick = onClick,
         leading = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 28dp 指示槽：播放中闪烁 Waveform（顶替序号），否则序号
-                if (isPlaying || index != null) {
+                if (isCurrent || index != null) {
                     Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (isPlaying) {
+                        if (isCurrent) {
                             val on = rememberBlink()
                             Icon(
                                 imageVector = PixelIcons.Waveform,
                                 contentDescription = null,
                                 tint = PixelColors.pxPrimary.copy(
-                                    alpha = if (on) 1f else 0.25f,
+                                    alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
                                 ),
                                 modifier = Modifier.size(14.dp),
                             )

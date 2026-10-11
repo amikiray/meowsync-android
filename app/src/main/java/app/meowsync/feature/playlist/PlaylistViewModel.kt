@@ -105,6 +105,15 @@ class PlaylistViewModel @Inject constructor(
     private val _close = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val close: SharedFlow<Unit> = _close.asSharedFlow()
 
+    /** 当前播放指示接线：PlaylistScreen 行级 isCurrent = track.id == queue.current?.track?.id */
+    val queue = controller.queueState
+
+    /** 波形闪烁门控源：事件驱动 isPlaying（QueueViewModel 同范式）；Boolean 流自带
+        conflation——翻转才发射，避免 500ms 轮询流令可见行 ~2Hz 重组 */
+    val isPlaying: StateFlow<Boolean> = queueManager.playback
+        .map { it.isPlaying }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     init {
         reload()
         // /qq/status 冷启兜底刷新（§4.7——凭据态下 qq 曲视为可播）
