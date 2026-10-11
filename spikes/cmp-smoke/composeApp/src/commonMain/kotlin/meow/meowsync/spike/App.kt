@@ -37,6 +37,15 @@ import kotlinx.coroutines.launch
 fun App(autoSpec: String? = null) {
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
+            // S3：屏切换。SPIKE_SCREEN=font 或 SPIKE_FONT_PROBE 注入时冷启动直开字体屏；
+            // 切换器本身两行按钮，S1 网络冒烟区在 screen==0 分支内原样可用。
+            var screen by remember {
+                mutableStateOf(
+                    if (SpikePlatform.envValue("SPIKE_FONT_PROBE") != null ||
+                        SpikePlatform.envValue("SPIKE_SCREEN") == "font"
+                    ) 1 else 0
+                )
+            }
             val api = remember { ApiClient() }
             var baseUrl by remember { mutableStateOf("http://192.168.31.95:32101") }
             var username by remember { mutableStateOf("spike") }
@@ -97,9 +106,23 @@ fun App(autoSpec: String? = null) {
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = { screen = 0 }) { Text("S1 网络") }
+                    OutlinedButton(onClick = { screen = 1 }) { Text("S3 字体") }
+                }
+                if (screen == 1) {
+                    FontScreen(modifier = Modifier.weight(1f))
+                } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 Text("S1 CMP 冒烟", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = baseUrl,
@@ -157,6 +180,8 @@ fun App(autoSpec: String? = null) {
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
                 )
+                }
+                }
             }
         }
     }

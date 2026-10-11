@@ -20,6 +20,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            implementation(compose.components.resources)
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)
@@ -34,4 +35,9 @@ kotlin {
             implementation(libs.ktor.client.darwin)
         }
     }
+}
+
+// S3 字体探针：定档 Res 类包名，避免默认 group/artifact 推导飘忽。
+compose.resources {
+    packageOfResClass = "meow.meowsync.spike.generated.resources"
 }
