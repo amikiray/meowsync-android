@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
@@ -467,11 +468,12 @@ private fun PlayerContent(
     // MIN_COVER_DP 后仍由 verticalScroll 兜底可达（D-6）。次级操作行已移出滚动列
     // 钉于内容区底缘——超高内容时恒在屏、不参与滚动。
     BoxWithConstraints(modifier.fillMaxSize()) {
-        // §6.8 视口自适应 + pop 转场尺寸闩死：coverSize 记首测值——pop 起刻
-        // MiniPlayer/HomeTabBar 重现使视口瞬时变矮，若随 maxHeight 联动，封面会在
-        // 280ms 滑出窗内先缩再放（实测抖动）。remember 配置键覆盖旋转/折叠/分屏等
-        // 真实重排（这些都会改 screenWidthDp/HeightDp）；底栏显隐不改配置 → 转场内
-        // 布局冻结，超出部分由既有 verticalScroll 兜底裁切（反正页在滑走，不可见）。
+        // §6.8 视口自适应 + pop 转场几何闩死（coverSize + contentHeight 同键首测）：
+        // pop 起刻 MiniPlayer/HomeTabBar 重现使视口瞬时变矮，若随 maxHeight 联动，
+        // 封面缩 + 内容列重排会在 280ms 滑出窗内先跳再放（实测抖动+上跳）。remember
+        // 配置键覆盖旋转/折叠/分屏等真实重排（这些都会改 screenWidthDp/HeightDp）；
+        // 底栏显隐不改配置 → 转场内整体布局几何冻结，列底缘超出部分随页滑出裁切、
+        // 列内超高余量仍由既有 verticalScroll 兜底（反正页在滑走，不可见）。
         val cfg = LocalConfiguration.current
         val coverSize = remember(
             track.id, cfg.screenHeightDp, cfg.screenWidthDp, item.failedReason != null,
@@ -488,12 +490,23 @@ private fun PlayerContent(
                 .coerceAtLeast(MIN_COVER_DP)
                 .coerceAtMost(cap)
         }
+        // 内容列高度同闩：fillMaxSize 会跟收缩后视口走，pop 窗内 weight Box 变矮/
+        // 钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 记首测视口高，
+        // 转场内几何整体冻结、底缘超出部分随页滑出裁切（不可见）。配置键同 coverSize：
+        // 旋转/折叠/分屏改配置仍重测。
+        val contentHeight = remember(
+            track.id, cfg.screenHeightDp, cfg.screenWidthDp, item.failedReason != null,
+        ) { maxHeight }
         // 两段式（Spotify/Finamp bottomActions 锚底语义）：weight(1f) 居中滚动内容区 +
         // 钉底操作行。操作行移出滚动列恒贴内容区底缘——超高内容时仍在屏、不随内容滚走
         // （pin 的收益）；短内容列仍 wrap 居中，但余量不再均分上下而集中于运输键与
         // 底行之间（收平板「底部大片死空间」）。列限宽 560 → 平板内容列/钉底行同宽居中，
         // 封面随列内宽收窄；手机等效 fillMaxWidth。
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .requiredHeight(contentHeight),
+        ) {
             Box(
                 Modifier
                     .weight(1f)
