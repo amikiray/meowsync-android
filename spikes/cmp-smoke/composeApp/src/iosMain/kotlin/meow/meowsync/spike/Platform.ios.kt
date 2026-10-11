@@ -40,6 +40,9 @@ actual object SpikePlatform {
     actual fun autoSpec(): String? =
         NSProcessInfo.processInfo.environment["SPIKE_AUTO"] as? String
 
+    actual fun envValue(name: String): String? =
+        NSProcessInfo.processInfo.environment[name] as? String
+
     actual fun runLogPath(): String {
         val urls = NSFileManager.defaultManager.URLsForDirectory(
             NSDocumentDirectory,

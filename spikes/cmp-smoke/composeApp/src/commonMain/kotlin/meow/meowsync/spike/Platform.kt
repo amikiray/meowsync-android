@@ -15,6 +15,9 @@ expect object SpikePlatform {
     fun appendRunLog(line: String)
     fun runLogPath(): String
     fun autoSpec(): String?
+
+    /** S3：通用环境变量读取（SPIKE_FONT_PROBE 等探针注入，simctl SIMCTL_CHILD_ 前缀）。 */
+    fun envValue(name: String): String?
 }
 
 expect fun createSpikeHttpClient(cookieStorage: CookiesStorage): HttpClient
