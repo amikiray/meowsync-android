@@ -2,6 +2,7 @@ package app.meowsync.core.network
 
 import app.meowsync.core.model.ApiErrorBody
 import app.meowsync.core.util.JsonUtil
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.decodeFromString
 import okhttp3.Interceptor
@@ -144,5 +145,50 @@ class DownloadTokenInterceptor(
             "HEAD" -> false
             else -> segments.any { it in PROTECTED_SEGMENTS }
         }
+    }
+}
+
+/**
+ * 服务器可达性记账（OfflineBanner 数据源 [ServerReachability] 的输入侧）：
+ * 仅对发往当前 server host:port 的**用户流量**记账——拿到任意 HTTP 响应（含
+ * 4xx/5xx，服务器活着）→ `noteContact(host, port)`（host/port 传 request.url
+ * 实拍，不在记账点重读 store——应答到手时 base 或已切换，重读会把旧应答
+ * 记到新 host 名下=TOCTOU）；IOException → `noteFailure()`（不直接置 false，
+ * 由看门狗探测裁决）。`call.cancel()` 的取消同样抛 `IOException("Canceled")`
+ * ——导航取消在途请求等并非服务器失联证据，`isCanceled` 时跳过记账（否则
+ * 误清新鲜度+误 poke）。直链（CDN 封面等 host:port 不匹配）与 `/ping` 探活
+ * 路径均放行不记账——探活结果由看门狗自身映射，若失败探测再回本拦截器
+ * noteFailure→poke→立即重探即成忙等环（ping 走同一 OkHttpClient 链）。
+ * 本拦截器在 BaseUrlInterceptor 之后运行，request.url 已是重写后的真实
+ * host:port。（口径注记：本处升级为 host+port 精确匹配；AntiCache /
+ * DownloadToken 仍维持 host-only 同口径，本批不改它们。）
+ */
+class ServerContactInterceptor(
+    private val serverUrlStore: ServerUrlStore,
+    private val reachability: ServerReachability,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val base = serverUrlStore.currentHttpUrl()
+        if (base == null ||
+            request.url.host != base.host ||
+            request.url.port != base.port ||
+            request.url.encodedPath == PING_PATH
+        ) {
+            return chain.proceed(request)
+        }
+        return try {
+            chain.proceed(request).also {
+                reachability.noteContact(request.url.host, request.url.port)
+            }
+        } catch (e: IOException) {
+            if (!chain.call().isCanceled()) reachability.noteFailure()
+            throw e
+        }
+    }
+
+    private companion object {
+        /** PingRepository 探活固定打根级 /ping（剥离 base-path 前缀，恒等此值） */
+        const val PING_PATH = "/ping"
     }
 }
