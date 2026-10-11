@@ -45,6 +45,7 @@ object FlexibleStringIdSerializer : KSerializer<String> {
  */
 object ArtistListSerializer : KSerializer<List<Artist>> {
     private val delegate = ListSerializer(Artist.serializer())
+    private val artistFormatChars = Regex("\\p{Cf}")
     override val descriptor: SerialDescriptor = delegate.descriptor
 
     override fun deserialize(decoder: Decoder): List<Artist> {
@@ -57,11 +58,17 @@ object ArtistListSerializer : KSerializer<List<Artist>> {
         }
     }
 
+    /** 上游脏数据清洗：剥 Cf 格式符（LRM/ZWNBSP 等）→ 空白与 "null"/"undefined" 哨兵 → null */
+    private fun sanitizeName(raw: String?): String? =
+        raw?.replace(artistFormatChars, "")?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "null" && it != "undefined" }
+
+    // 入模前统一 sanitize——上游存在 '\u200e'+'null' 脏艺人名（LRM + 字面量 null 残渣，显示成 "null"）
     private fun JsonElement.toArtist(jsonDecoder: JsonDecoder): Artist? = when (this) {
-        is JsonPrimitive -> contentOrNull?.let { Artist(name = it) }
+        is JsonPrimitive -> contentOrNull?.let { Artist(name = sanitizeName(it)) }
         else -> runCatching {
             jsonDecoder.json.decodeFromJsonElement(Artist.serializer(), this)
-        }.getOrNull()
+        }.getOrNull()?.let { it.copy(name = sanitizeName(it.name)) }
     }
 
     override fun serialize(encoder: Encoder, value: List<Artist>) {

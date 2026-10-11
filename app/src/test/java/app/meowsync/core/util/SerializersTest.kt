@@ -5,6 +5,7 @@ import app.meowsync.core.model.Track
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -52,6 +53,30 @@ class SerializersTest {
         )
         assertEquals(listOf(Artist(name = "A", id = "5"), Artist(name = "B")), track.ar)
         assertEquals("A, B", track.artistsText)
+    }
+
+    @Test
+    fun `artist list - 脏艺人名入模前清洗`() {
+        // 上游残渣：Cf 格式符（如 LRM）+ 字面量 "null"——应清洗为 null 而非显示成「null」
+        val track = json.decodeFromString(
+            Track.serializer(),
+            """{"ar":[{"name":"\u200enull"},{"name":" otaku "}],"id":"x","name":"n"}""",
+        )
+        assertNull(track.ar[0].name)
+        assertEquals("otaku", track.ar[1].name)
+        assertEquals("otaku", track.artistsText)
+    }
+
+    @Test
+    fun `artist list - 脏艺人名清洗保留id`() {
+        // should-fix：name 清洗为 null 时整条不能丢——id 保留，否则破坏 ar.isNotEmpty 语义
+        val track = json.decodeFromString(
+            Track.serializer(),
+            """{"ar":[{"name":"\u200enull","id":5}],"id":"x","name":"n"}""",
+        )
+        assertEquals(1, track.ar.size)
+        assertNull(track.ar[0].name)
+        assertEquals("5", track.ar[0].id)
     }
 
     @Test
