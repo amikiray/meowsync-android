@@ -1,18 +1,24 @@
 package app.meowsync.ui.theme
 
-import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import app.meowsync.ui.pixel.PixelColorScheme
 import app.meowsync.ui.pixel.PixelDarkColors
 import app.meowsync.ui.pixel.PixelLightColors
 import app.meowsync.ui.pixel.PixelTheme
+
+/**
+ * 系统栏（状态栏/导航栏）图标明暗跟随解析后主题，actual 分台：
+ * - Android：`WindowCompat.getInsetsController` 覆写 `isAppearanceLight*`；
+ * - iOS：no-op——statusBarStyle 归宿主 `UIViewController`/`Info.plist`
+ *   管，ComposeUIViewController 包壳在 T6b 落地时再接线（common 无
+ *   `LocalView` 等价物）。
+ */
+@Composable
+internal expect fun SystemBarAppearanceEffect(dark: Boolean)
 
 /**
  * W0 换肤：M3 `colorScheme` 同步映射像素色板（兜底未换皮控件不跑版）。
@@ -103,9 +109,10 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
  *
  * 系统栏图标对比度：MainActivity 的裸 `enableEdgeToEdge()`（SystemBarStyle.auto）
  * 只在 onCreate 按系统 uiMode 打一次 isAppearance 标——in-app `theme_mode`
- * 偏离系统时（如系统浅色+应用深色）图标深浅与底色失配。此处按解析后的
- * `dark` 覆写状态栏/导航栏图标亮度；`uiMode` 在 configChanges 中不重建
- * Activity，`isSystemInDarkTheme()` 驱动的重组会让本副作用持续跟随系统。
+ * 偏离系统时（如系统浅色+应用深色）图标深浅与底色失配。[SystemBarAppearanceEffect]
+ * 按解析后的 `dark` 覆写状态栏/导航栏图标亮度；`uiMode` 在 configChanges
+ * 中不重建 Activity，`isSystemInDarkTheme()` 驱动的重组会让本副作用持续
+ * 跟随系统。
  */
 @Composable
 fun MeowSyncTheme(
@@ -119,16 +126,7 @@ fun MeowSyncTheme(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as Activity).window
-            WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
-            }
-        }
-    }
+    SystemBarAppearanceEffect(dark)
     val pixelColors = if (dark) PixelDarkColors else PixelLightColors
     PixelTheme(
         darkTheme = dark,

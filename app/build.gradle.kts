@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.androidx.room)
@@ -64,23 +65,35 @@ kotlin {
             implementation(libs.sqlite.bundled)
             // T5：koin-core 进 commonMain 为 T6 common DI 图铺路（本轮无 common 装配）
             implementation(libs.koin.core)
+            // T6a：CMP UI 栈入 commonMain（ui/pixel+ui/theme 迁移目标面）。
+            // android 变体透传到 androidx.compose 同名 artifact（包名不变、
+            // 无重类），androidMain 的 BOM 系显式声明继续共存；iOS 落到
+            // CMP/Skiko 实现。uiToolingPreview 仅供 common @Preview 注解面。
+            implementation(libs.compose.mp.runtime)
+            implementation(libs.compose.mp.ui)
+            implementation(libs.compose.mp.foundation)
+            implementation(libs.compose.mp.material3)
+            implementation(libs.compose.mp.components.resources)
+            implementation(libs.compose.mp.components.ui.tooling.preview)
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
             implementation(libs.koin.android)
             implementation(libs.koin.androidx.compose)
         }
-        // compose 编译器插件对所有 target 编译生效并要求 classpath 上存在 compose runtime；
-        // iOS 侧以 CMP runtime 满足该检查（也正好是 Phase 1 UI 迁移的目标库）。
-        // 不放 commonMain，避免与 androidx.compose.runtime 在 android classpath 上重类
         iosMain.dependencies {
-            implementation(libs.compose.mp.runtime)
             implementation(libs.ktor.client.darwin)
         }
         androidUnitTest.dependencies {
             implementation(libs.ktor.client.mock)
         }
     }
+}
+
+// T6a：CMP Res 类包名钉住（对齐 spike 做法），生成物为
+// `app.meowsync.generated.resources.Res`，commonMain 以 `Res.font.*` 引用。
+compose.resources {
+    packageOfResClass = "app.meowsync.generated.resources"
 }
 
 // Android 侧依赖保持原有 AGP 配置（implementation/debugImplementation/testImplementation
