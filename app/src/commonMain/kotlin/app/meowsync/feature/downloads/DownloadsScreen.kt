@@ -56,7 +56,7 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelFrame
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §11.5/§6.14 下载管理屏（downloads 路由）：`downloads` Flow 驱动列表——
