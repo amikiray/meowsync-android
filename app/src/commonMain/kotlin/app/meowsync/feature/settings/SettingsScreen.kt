@@ -35,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,7 +47,6 @@ import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.feature.onboarding.NavTarget
-import app.meowsync.feature.onboarding.navigateTo
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -65,7 +63,8 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import coil3.compose.LocalPlatformContext
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §14/§6.16 设置屏（settings 路由）。
@@ -86,7 +85,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
+    val context = LocalPlatformContext.current
 
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
@@ -306,6 +305,22 @@ fun SettingsScreen(
             dismissLabel = "取消",
             onDismiss = { showClearCacheDialog = false },
         )
+    }
+}
+
+/**
+ * §13.1 路由跳转统一收口——逐字复刻 OnboardingScreen.kt 的 internal 同名件
+ * （该件仍滞留 androidMain、本域外不可改；commonMain 编译期不可见，故本屏
+ * 文件内私有持有一份。语义同：`launchSingleTop` + `clearBackStack` 时
+ * `popUpTo(0) inclusive` 清栈。后续 onboarding/login 波次把共享收口上移
+ * common 后本私有件可去重回落）。
+ */
+private fun NavController.navigateTo(target: NavTarget) {
+    navigate(target.route) {
+        launchSingleTop = true
+        if (target.clearBackStack) {
+            popUpTo(0) { inclusive = true }
+        }
     }
 }
 
