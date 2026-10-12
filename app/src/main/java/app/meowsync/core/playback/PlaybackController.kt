@@ -28,7 +28,7 @@ import kotlin.coroutines.resumeWithException
  * T6c：commonMain `expect class PlaybackController` 的 Android actual——
  * 类名/构造/成员面逐字保留（DI/ViewModel/测试引用零改），expect 只声明
  * commonMain 用到的子集，其余成员（play/seekToPosition/playAtQueueId/
- * skipByOffset/clearError 等）继续按平台类常规可用。
+ * skipByOffset 等）继续按平台类常规可用。
  */
 actual class PlaybackController(
     private val context: Context,
@@ -120,7 +120,7 @@ actual class PlaybackController(
     }
 
     /** 清错误出口：QueueManager 源 + 本地镜像双清（500ms 轮询间隙内不残留旧错） */
-    fun clearError() {
+    actual fun clearError() {
         queueManager.clearPlaybackError()
         if (_playback.value.error != null) _playback.value = _playback.value.copy(error = null)
     }

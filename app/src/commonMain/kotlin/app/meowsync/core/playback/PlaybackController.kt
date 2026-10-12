@@ -9,9 +9,9 @@ import kotlinx.coroutines.flow.StateFlow
  *（唯一事实源），`playback` 由 controller 500ms 轮询刷新（进度条/歌词行
  * 高亮数据源）。
  *
- * expect class 只声明 commonMain（feature 各 ViewModel）用到的成员；
- * androidMain `actual typealias` 指向 `AndroidPlaybackController`（含全部
- * 平台成员——attachPlayer 语义外的调用面不变）；iosMain actual 为占位壳
+ * expect class 只声明 commonMain（feature 各 ViewModel / AppScaffold）用到的
+ * 成员；androidMain `actual class` 即全量实现（含其余平台成员——play/
+ * seekToPosition/playAtQueueId/skipByOffset 等）；iosMain actual 为占位壳
  *（iOS 播放引擎未建，随 iOS 播放壳接入真实现）。
  */
 expect class PlaybackController {
@@ -38,4 +38,7 @@ expect class PlaybackController {
 
     /** §8.2 倍速：生效于当前播放器 + 持久化 DataStore */
     suspend fun setSpeed(speed: Float)
+
+    /** §8.8 清错误出口（AppScaffold 全局 snackbar 消费后双清源） */
+    fun clearError()
 }

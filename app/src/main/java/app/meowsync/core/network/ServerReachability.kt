@@ -63,7 +63,7 @@ private const val BASE_RECHECK_MS = 1_000L
  * `pingRepository` 以惰性槽（`() ->`）破 DI 环：PingRepository → OkHttpClient →
  * ServerContactInterceptor → 本类（看门狗首探发生在图建完之后，无早取）。
  */
-class ServerReachability(
+actual class ServerReachability(
     private val pingRepository: () -> PingRepository,
     private val serverUrlStore: ServerUrlStore,
     connectivity: ConnectivityObserver,
@@ -72,7 +72,7 @@ class ServerReachability(
     private val _reachable = MutableStateFlow(true)
 
     /** true = 服务器可达（乐观初值——首个探测失败会即时纠正） */
-    val reachable: StateFlow<Boolean> = _reachable
+    actual val reachable: StateFlow<Boolean> = _reachable
 
     /** 看门狗唤醒口：noteFailure poke 即刻重探（Channel 缓冲不丢唤醒；积存 poke 一拍一探） */
     private val pokes = Channel<Unit>(Channel.BUFFERED)
