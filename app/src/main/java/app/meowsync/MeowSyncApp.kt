@@ -3,6 +3,7 @@ package app.meowsync
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.network.SessionCookieJar
 import coil3.ImageLoader
@@ -24,6 +25,9 @@ class MeowSyncApp : Application() {
     /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
     @Inject lateinit var syncRepository: SyncRepository
 
+    /** §12.1 本端播放历史写库回推 collector（内部幂等；只读 QueueManager StateFlow） */
+    @Inject lateinit var playHistoryWriter: PlayHistoryWriter
+
     /** started activity 计数——0→1 沿即「回前台」事件（不引 lifecycle-process） */
     private var startedActivities = 0
 
@@ -37,6 +41,9 @@ class MeowSyncApp : Application() {
                 .build()
         }
         syncRepository.start()
+        // §12.1 播放历史上报 collector 常驻（早于 service attach 也安全——
+        // queueState/playback 是 QueueManager 自持 StateFlow）
+        playHistoryWriter.start()
         // §12.3 回前台补拉：started 计数 0→1 沿调 onForeground（内部 >60s 节流，
         // 冷启动首 activity 也走此口——与 start() 首拉由 lastPullTry 闸去重）
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

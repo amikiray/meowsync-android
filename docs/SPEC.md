@@ -926,7 +926,7 @@ data class SyncedPlaylistEntity(
 data class SyncedKvEntity(
     @PrimaryKey val key: String,               // 完整 key 原文：doc:xxx / lib:index
     val valueJson: String?, val updatedAt: Long, val deleted: Boolean,
-    val localDirty: Boolean = false,           // 本地改过待推——仅 lib:index 用（doc: 永不推）
+    val localDirty: Boolean = false,           // 本地改过待推——lib:index 与白名单 doc:*（§12.1）
 )
 
 @Entity(tableName = "playlist_tombstone")
@@ -1519,7 +1519,7 @@ FAILED → QUEUED（retry）
 ### 12.1 目标与边界
 
 - **拉全量/增量**：`GET /sync/pull?since=<seq>`，应用进 Room。
-- **只推**：`playlist:<id>` **墓碑**（本地删除用户歌单时）与 `lib:index`（本地删除/改名后 index 文档更新）。**明确禁止推 `doc:*`**——避免与 Web 端整文档 LWW 打架（Web 端 doc 是 localStorage 原始串全量覆盖语义，Android 无等价物，推了只会制造冲突）。
+- **只推**：`playlist:<id>` **墓碑**（本地删除用户歌单时）、`lib:index`（本地删除/改名后 index 文档更新）与**白名单 `doc:*`**——`doc:meowsync-play-history`/`doc:meowsync-playlist-history` 两个播放历史整文档（`PlayHistoryWriter` 本端播放写库回推，与 Web `useHomeFeed` 同 slimTrack/prepend-去重-20 条口径；wire 上 value 是 JSON 字符串原语）。**其余 `doc:*` 仍禁推**——Web 端 doc 是 localStorage 原始串全量覆盖语义，非白名单 doc 本端无写侧口径，推了只会制造冲突。
 - Android 本地对 `playlist:` 的写仅限「删除」与「元数据修改（lib:index 字段）」——不创建/编辑歌单内容（Web 端职责）。用户歌单里的曲目在本端**只读**。
 
 ### 12.2 拉取流程
@@ -1551,16 +1551,22 @@ suspend fun pullAll() = withContext(Dispatchers.IO) {
 ```kotlin
 suspend fun pushPending() {
     val tombs = dao.tombstones(pushed=false)                  // 本地删单产生的未推墓碑
-    val libDirty = dao.kvGet("lib:index")?.takeIf { it.localDirty }  // lib 重建
+    val dirtyKvs = dao.kvDirty()                              // localDirty=1 行（lib:index + 白名单 doc:*）
     val changes = tombs.map { SyncChange("playlist:${it.playlistId}", null, it.deletedAt, deleted=true) } +
-                  libDirty?.let { listOf(SyncChange("lib:index", json.parseToJsonElement(it.valueJson!!), now(), false)) }.orEmpty()
+                  dirtyKvs.mapNotNull { kv ->                 // lib:index→对象值；doc:*→JsonPrimitive(原文串)
+                      when {                                  // updatedAt=行存写时刻戳（Web metaTs 同口径），非发送时刻
+                          kv.key == "lib:index" -> SyncChange(kv.key, json.parseToJsonElement(kv.valueJson!!), kv.updatedAt, kv.deleted)
+                          kv.key in PUSHABLE_DOC_KEYS -> SyncChange(kv.key, kv.valueJson?.let { JsonPrimitive(it) }, kv.updatedAt, kv.deleted)
+                          else -> null
+                      }
+                  }
     if (changes.isEmpty()) return
     val resp = api.syncPush(SyncPushRequest(changes))
     dao.withTransaction {
         resp.conflicts.forEach { applyItem(it) }              // 采纳服务端现值
         resp.applied.forEach { applied ->
             if (applied.key.startsWith("playlist:")) dao.markTombstonePushed(applied.key.substringAfter(':'))
-            if (applied.key == "lib:index") dao.clearLocalDirty("lib:index")
+            else dao.clearLocalDirty(applied.key)             // kv applied（lib:index/白名单 doc:*）统一清脏
         }
         // rejected：记录日志；invalid key/future-ts 是客户端 bug——不应静默重试
     }
@@ -1569,7 +1575,7 @@ suspend fun pushPending() {
 
 - 本地删除歌单：`deleteSyncedPlaylist(id)` = 删行 + `playlist_tombstone(id, deletedAt=now, pushed=false)` → 调度 push（防抖 1.5s 汇聚，失败指数退避 2s→60s）。
 - `lib:index` 在「本地删除歌单/重排」后按当前 `synced_playlist` 存活集重建（保留远端文档中我们不认识的字段——**读改写**而非整建）。
-- 触发点：应用启动一次、回前台（>60s）一次、本地删除后防抖、网络恢复回调。
+- 触发点：应用启动一次、回前台（>60s）一次、本地删除后防抖、播放历史写入（`PlayHistoryWriter` → `updatePushableDoc`）后防抖、网络恢复回调。
 
 ### 12.4 持久墓碑表
 
@@ -1692,7 +1698,7 @@ sealed interface ScreenState<out T> {
 | `LyricMergeTest` | §10.2 | ① ±0.5s 边界（0.49 中，0.51 不中）；② 最近邻双指针推进；③ 同文译文压空；④ 译文缺时间戳用主词 offset 后仍能对齐 |
 | `QueueManagerTest` | §9.4 | ① `addNext` 落 `currentIndex+1`；② `appendToNextUp` 落 `cur+1+nextUpCount`；③ `skipByOffset` 三 loop 态边界（越界 wrap / NONE 越界走 seek-to-end）；④ shuffle 开：当前曲锚定 index 0、其余重排、`nextUpCount` 保序；⑤ shuffle 关：`sortedBy(seq)` 还原；⑥ `moveQueueItem` 区间限 + nextUpCount 重算；⑦ `removeQueueItem` 当前项/前项；⑧ `clearNextUp`；⑨ `MAX_QUEUE_SIZE` 溢出拒绝；⑩ 快照 round-trip（序列化→恢复同序同位） |
 | `StreamUrlResolverTest` | §8.6 | ① `file_` → `/downloads/…/file`；② `bv_xxx_p2` → `/bilibili/stream?bvid=&p=2&kind=audio`；③ `yt_` → `/youtube/stream?v=`；④ `qq_` → `/qq/stream?mid=`（+`prefer=best` 映射）；⑤ 数字 id → `song_url` `url:null`/`freeTrialInfo`/`unlockFailed` 三路不可播归因；⑥ 试听时长启发式（`time≤60000 && fee>0`）；⑦ `/audio-proxy` 相对路径拼 base；⑧ 本地 completed 下载优先于网络；⑨ br 降档重试 |
-| `SyncRepositoryTest` | §12 | ① `since` 水位续拉（hasMore 翻页累加）；② LWW：`updatedAt` 小不盖大；③ 墓碑：pull deleted 行→删本地+记 tombstone；④ 本地删单 → push 仅 `playlist:` 墓碑 + `lib:index`（**断言无 `doc:`**）；⑤ `conflicts` 回包采纳；⑥ `reset=true` 清表全量；⑦ tombstone 拒收滞后复活 |
+| `SyncRepositoryTest` | §12 | ① `since` 水位续拉（hasMore 翻页累加）；② LWW：`updatedAt` 小不盖大；③ 墓碑：pull deleted 行→删本地+记 tombstone；④ 本地删单 → push 仅 `playlist:` 墓碑 + `lib:index` + 白名单 `doc:`（**断言无白名单外 `doc:`**）；⑤ `conflicts` 回包采纳；⑥ `reset=true` 清表全量；⑦ tombstone 拒收滞后复活 |
 | `ApiContractTest`（MockWebServer） | §4/§6 | ① `{code:500,message}` → `ApiException(code=500,httpStatus=200)`；② HTTP 401+`x-ms-auth: required` → `SessionExpired` 事件 + cookie 清；③ 裸 401 无头不触发；④ `_t` 注入在 API GET、不注入 `/audio-proxy`；⑤ `User-Agent` 头存在；⑥ CookieJar save/load roundtrip；⑦ `unwrap200` code!=200 抛 |
 | `TimeoutInterceptorTest` | §6.4 | 路径匹配矩阵抽查（`/playlist_detail`→120s、`/lyric/external`→80s、默认 30s） |
 
@@ -1775,7 +1781,7 @@ core/data/LocalFileLocator.kt      # 接口（U4 实现）
 core/data/ConnectivityObserver.kt  # NetworkCallback 包装（U3/U4 消费）
 ```
 
-**依赖**：U1。**验收**：`SyncRepositoryTest` 全绿；DB 迁移 smoke（`Room.inMemoryDatabaseBuilder` JVM 可测的 DAO 逻辑单测覆盖 LWW/tombstone 分支）；`synced_kv`/`synced_playlist`/`playlist_tombstone`/`queue_snapshot`/`downloads`/`sync_meta` 六表 DDL 与设计一致；**推送只含 `playlist:` 墓碑与 `lib:index`**（静态检查断言无 `doc:` push 路径）。
+**依赖**：U1。**验收**：`SyncRepositoryTest` 全绿；DB 迁移 smoke（`Room.inMemoryDatabaseBuilder` JVM 可测的 DAO 逻辑单测覆盖 LWW/tombstone 分支）；`synced_kv`/`synced_playlist`/`playlist_tombstone`/`queue_snapshot`/`downloads`/`sync_meta` 六表 DDL 与设计一致；**推送只含 `playlist:` 墓碑、`lib:index` 与白名单 `doc:*`**（静态检查断言无白名单外 `doc:` push 路径）。
 
 ### 17.3 U3 —— 队列/播放/歌词
 
@@ -1911,6 +1917,6 @@ U1 ─→ U2 ─→ U3 ─→ U5
 - **队列语义最简模型**：`items`(播放序) + `currentIndex` + `nextUpCount` + `seq`(插入序戳)；乱序 = 整列重排，恢复线性 = `sortedBy(seq)`；所有 ExoPlayer 索引即 `items` 下标。
 - **播放地址唯一入口**：`StreamUrlResolver.resolve(meowsync://resolve/<id>)`，`ResolvingDataSource` 每次 open 调它。
 - **401+x-ms-auth ⇒ 会话失效**，其余 401 不算。
-- **doc: 只拉不推**；`seq` 只进不出；`serverTime` 不回喂。
+- **doc: 白名单（两历史 doc）可推，其余只拉不推**；`seq` 只进不出；`serverTime` 不回喂。
 - **设置=DataStore；cookie=SharedPreferences；同步/下载/队列=Room**。
 - **验收命令**：`./gradlew assembleDebug`、`./gradlew test`（=`testDebugUnitTest`）、`./gradlew lintDebug`（baseline）。

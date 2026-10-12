@@ -23,7 +23,7 @@ import org.junit.Test
 /**
  * §15 SyncRepositoryTest（§12 验收）：
  * ① since 水位续拉 hasMore 翻页；② LWW 小不盖大；③ pull 墓碑删行+记 tombstone；
- * ④ 本地删单 → push 仅 playlist: 墓碑 + lib:index（断言无 doc:）；
+ * ④ 本地删单 → push 仅 playlist: 墓碑 + lib:index（非白名单/非脏 doc 不推）；
  * ⑤ conflicts 回包采纳（实线 {key,item} 嵌套形）；⑥ reset=true 清表全量；
  * ⑦ 持久墓碑拒收滞后复活 + 复活写。
  * 排程回归：启动不重复拉 / pull 退避链自摘续排 / push 在途窗续排 / 450 切块。
@@ -143,7 +143,7 @@ class SyncRepositoryTest {
     }
 
     @Test
-    fun `④ 本地删单 → push 只含 playlist 墓碑与 lib-index（无 doc 键）`() = runTest {
+    fun `④ 本地删单 → push 只含 playlist 墓碑与 lib-index（白名单外 doc 不推）`() = runTest {
         store.upsertPlaylist(
             SyncedPlaylistEntity("a", "A", null, 1, updatedAt = 100, deleted = false, rawJson = "{}"),
         )
@@ -153,8 +153,9 @@ class SyncRepositoryTest {
         store.upsertKv(
             SyncedKvEntity("lib:index", "{\"order\":[\"a\",\"b\"]}", 100, deleted = false),
         )
+        // 探测键用白名单外 doc（非脏）：doc: 键面收窄后此断言专指「非白名单不推」
         store.upsertKv(
-            SyncedKvEntity("doc:meowsync-play-history", "[]", 100, deleted = false),
+            SyncedKvEntity("doc:meowsync-theme", "\"dark\"", 100, deleted = false),
         )
 
         repo.deleteSyncedPlaylist("a")
@@ -181,7 +182,7 @@ class SyncRepositoryTest {
         assertTrue(store.tombs["a"]!!.pushed)
         // lib:index 已清脏
         assertFalse(store.kvs["lib:index"]!!.localDirty)
-        // doc: 从未被推送
+        // 白名单外/非脏 doc 不推
         assertTrue(sent.none { it.key.startsWith("doc:") })
         // lib:index 重排掉了被删 id
         val pushed = libChange.value as JsonObject
