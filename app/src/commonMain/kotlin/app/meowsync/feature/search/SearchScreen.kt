@@ -1,6 +1,5 @@
 package app.meowsync.feature.search
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -62,7 +63,7 @@ import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4/§6.7 search 屏：像素搜索条（ghost 返回键 + `PixelTextField` + 清空键）
@@ -71,6 +72,8 @@ import org.koin.androidx.compose.koinViewModel
  * 结果双段 `PixelSegmented`（单曲 cloudsearch / 歌单 search）；
  * 歌单行跳 `playlist/nc_<id>`。ViewModel 调用与 LazyColumn key 零改动。
  */
+// common BackHandler（androidx.compose.ui.backhandler）挂 ExperimentalComposeUiApi
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SearchScreen(
     onBack: () -> Unit,

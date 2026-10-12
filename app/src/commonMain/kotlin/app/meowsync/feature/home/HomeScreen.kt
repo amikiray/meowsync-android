@@ -45,7 +45,7 @@ import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelFrame
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，历史/设置 ghost 图标，

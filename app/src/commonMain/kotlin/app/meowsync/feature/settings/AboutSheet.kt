@@ -10,7 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
-import app.meowsync.BuildConfig
 import app.meowsync.ui.pixel.PixelBottomSheet
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelDivider
@@ -60,7 +59,7 @@ fun AboutSheet(
 
             PixelSettingTile(
                 headline = "版本",
-                supporting = "${BuildConfig.VERSION_NAME}（构建 ${BuildConfig.VERSION_CODE}）",
+                supporting = "$appVersionName（构建 $appVersionCode）",
             )
             PixelSettingTile(
                 headline = "服务器",
