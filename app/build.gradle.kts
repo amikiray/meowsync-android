@@ -59,6 +59,9 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
+            // Ktor Logging 插件——对齐原 okhttp 链 HttpLoggingInterceptor(BASIC)
+            // 的 DEBUG 请求行日志（开关由平台层注入，见 MeowSyncClientConfig）
+            implementation(libs.ktor.client.logging)
             implementation(libs.coroutines.core)
             implementation(libs.datastore.preferences)
             implementation(libs.room.runtime)

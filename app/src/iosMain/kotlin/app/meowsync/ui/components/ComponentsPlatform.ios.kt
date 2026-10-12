@@ -14,7 +14,7 @@ internal actual fun trackCoverUrl(track: Track, sizePx: Int): String? {
     return remoteCoverThumb(raw, sizePx)
 }
 
-/** iOS 播放壳未建（feature/player 仍 androidMain）——空渲染，槽高 0、chrome 不画。 */
+/** iOS 播放壳/DI 未建（`MiniPlayer` 虽在 commonMain，其 `koinViewModel` iOS 无图可取）——空渲染，槽高 0、chrome 不画。 */
 @Composable
 internal actual fun MiniPlayerContent(currentRoute: String?, onExpand: () -> Unit) {
 }

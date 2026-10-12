@@ -16,6 +16,10 @@ import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.client.plugins.cookies.HttpCookies
+import io.ktor.client.plugins.logging.DEFAULT
+import io.ktor.client.plugins.logging.LogLevel
+import io.ktor.client.plugins.logging.Logger
+import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
@@ -46,6 +50,9 @@ internal const val PLACEHOLDER_HOST = "meowsync.invalid"
  * - [onServerContact]/[onServerFailure]：可达性记账（同 ServerContactInterceptor，
  *   仅 server host:port、/ping 豁免、IO 失败才记账、取消不记账）
  * - [nowMs]：时钟注入（`_t` 注入与 cookie 过期判定；平台层提供）
+ * - [requestLogging]：Ktor Logging 开关——对齐原 okhttp 链
+ *   `if (BuildConfig.DEBUG) HttpLoggingInterceptor(BASIC)` 的 DEBUG 门控语义
+ *   （BuildConfig 为 androidMain 私有，开关由平台层注入；release/单测默认关）
  */
 class MeowSyncClientConfig(
     val baseUrl: () -> String?,
@@ -57,6 +64,7 @@ class MeowSyncClientConfig(
     val onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
     val onServerContact: (host: String, port: Int) -> Unit = { _, _ -> },
     val onServerFailure: () -> Unit = {},
+    val requestLogging: Boolean = false,
 )
 
 private const val TOKEN_HEADER = "x-download-token"
@@ -88,7 +96,11 @@ private fun Throwable.isCancellation(): Boolean =
  * ContentNegotiation（JsonUtil.json）→ HttpTimeout（10s 连/30s socket 读写，
  *   不设 requestTimeout 总时限——基线只有 withReadTimeout 单次读超时，
  *   OkHttp 引擎 socketTimeout→read+writeTimeout 即其等价物）→
- * HttpCookies（ms_session 内胆）→ MeowSyncTransport 插件：
+ * HttpCookies（ms_session 内胆）→ Logging（`requestLogging` 开启时装，
+ *   `LogLevel.INFO` = 请求/响应行+耗时，对齐 okhttp `Level.BASIC`；
+ *   严禁 HEADERS/BODY——Cookie/Authorization/x-download-token 不落日志；
+ *   `Logger.DEFAULT` 即 android→Logcat、darwin→NSLog）→
+ * MeowSyncTransport 插件：
  * 占位 host 重写 → UA → `_t` 反缓存 → `x-download-token` 写保护 →
  * 路径超时覆写；Send 钩子剥 Accept（retrofit 不发送，见下）；
  * 响应侧：server host:port 记账 → 非 2xx peek {code,message}（onHttpError）→
@@ -111,6 +123,14 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
         socketTimeoutMillis = 30_000
     }
     install(HttpCookies) { storage = config.cookieStorage }
+    // DEBUG 请求日志对等（基线 BuildConfig.DEBUG 门控由平台层注入
+    // requestLogging）：INFO 级只记 METHOD/URL/状态/耗时，零泄 header/body
+    if (config.requestLogging) {
+        install(Logging) {
+            logger = Logger.DEFAULT
+            level = LogLevel.INFO
+        }
+    }
     install(createClientPlugin("MeowSyncTransport") {
         onRequest { request, _ ->
             val base = config.baseUrl()?.let(::parseBaseUrl)
