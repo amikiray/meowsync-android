@@ -1,0 +1,76 @@
+package app.meowsync.core.network
+
+import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.AiLyricTranslateResponse
+import app.meowsync.core.model.AiStatusResponse
+import app.meowsync.core.model.AuthMeResponse
+import app.meowsync.core.model.AuthStatusResponse
+import app.meowsync.core.model.AuthUserResponse
+import app.meowsync.core.model.CredentialsBody
+import app.meowsync.core.model.ExternalLyricResponse
+import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.OkResponse
+import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.ServerPlaylistResponse
+import app.meowsync.core.model.ServerPlaylistsResponse
+import app.meowsync.core.model.SongMetaBody
+import app.meowsync.core.model.SongMetaResponse
+import app.meowsync.core.model.SyncPullResponse
+import app.meowsync.core.model.SyncPushRequest
+import app.meowsync.core.model.SyncPushResponse
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * §6.5 API 接口（commonMain 纯接口，原 Retrofit 注解已剥离——传输实现见
+ * [KtorMeowSyncApi]；签名与 Retrofit 版逐字一致）。
+ * base URL 动态化：全部路径挂在占位 host `meowsync.invalid` 上，由传输层
+ * 插件重写到当前 serverUrl（含 base-path 前缀）——Android 侧 okhttp 链
+ * （playback/download/ping 走 BaseUrlInterceptor）与 common Ktor 插件同口径。
+ * /ping 不走本接口——根级无前缀，见 PingRepository（§4.3）。
+ */
+interface MeowSyncApi {
+    // ── 鉴权 ──
+    suspend fun authStatus(): AuthStatusResponse
+    suspend fun authMe(): AuthMeResponse
+    suspend fun authSetup(body: CredentialsBody): AuthUserResponse
+    suspend fun authLogin(body: CredentialsBody): AuthUserResponse
+    suspend fun authLogout(): OkResponse
+
+    // ── 动态网易代理：apiName 只允许 §4.4 白名单（MusicRepository 层校验）──
+    suspend fun neteaseApi(
+        apiName: String,
+        params: Map<String, String>,
+    ): JsonObject
+
+    // ── 外部歌词（404 由包装层归一 null）──
+    suspend fun externalLyric(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+    ): ExternalLyricResponse
+
+    // ── AI 歌词翻译（§10.3 后处理；id = 网易云数字 / qq_<mid> / ytm|lrclib|kugou_<x>）──
+    suspend fun aiStatus(): AiStatusResponse
+    suspend fun aiLyricTranslate(
+        body: AiLyricTranslateBody,
+    ): AiLyricTranslateResponse
+
+    // ── archives ──
+    suspend fun serverPlaylists(): ServerPlaylistsResponse
+    suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse
+    suspend fun importPlaylist(body: ImportPlaylistBody): ServerPlaylistResponse
+    suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse
+    suspend fun deletePlaylist(id: Long): OkResponse
+
+    // ── 歌词偏移校准 ──
+    suspend fun songMeta(songId: String): SongMetaResponse
+    suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse
+
+    // ── 同步 ──
+    suspend fun syncPull(since: Long): SyncPullResponse
+    suspend fun syncPush(body: SyncPushRequest): SyncPushResponse
+
+    // ── 凭据感知 ──
+    suspend fun qqStatus(): QqStatusResponse
+}

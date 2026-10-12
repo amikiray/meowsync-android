@@ -2,10 +2,8 @@ package app.meowsync.core.network
 
 import app.meowsync.core.model.isPlayable
 import app.meowsync.core.util.JsonUtil
-import app.meowsync.di.buildOkHttpClient
+import app.meowsync.di.buildMeowSyncHttpClient
 import kotlinx.coroutines.test.runTest
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -14,8 +12,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
 /** §6.5 MusicRepository 类型化解包 + 请求参数透传 */
 class MusicRepositoryTest {
@@ -31,19 +27,15 @@ class MusicRepositoryTest {
         server = MockWebServer()
         server.start()
         urlStore = FakeServerUrlStore(server.url("/"))
-        val client: OkHttpClient = buildOkHttpClient(
-            cookieJar = SessionCookieJar(InMemoryCookieStore()),
-            serverUrlStore = urlStore,
-            tokenProvider = { null },
-            onSessionExpired = {},
-            userAgent = "MeowSync-Android/0.1.0-test (Android 35)",
+        api = KtorMeowSyncApi(
+            buildMeowSyncHttpClient(
+                cookies = SessionCookies(InMemoryCookieStore(), System::currentTimeMillis),
+                serverUrlStore = urlStore,
+                tokenProvider = { null },
+                onSessionExpired = {},
+                userAgent = "MeowSync-Android/0.1.0-test (Android 35)",
+            ),
         )
-        api = Retrofit.Builder()
-            .baseUrl("http://${BaseUrlInterceptor.PLACEHOLDER_HOST}/")
-            .client(client)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(MeowSyncApi::class.java)
         music = MusicRepository(api, json)
     }
 
