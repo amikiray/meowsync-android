@@ -2,8 +2,10 @@ package app.meowsync.feature.history
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.TrackMenuButton
@@ -71,6 +75,7 @@ fun HistoryScreen(
                 onNavigation = onBack,
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         if (tracks.isEmpty() && playlists.isEmpty()) {
             EmptyState(
@@ -80,43 +85,48 @@ fun HistoryScreen(
                 modifier = Modifier.fillMaxSize().padding(padding),
             )
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                if (playlists.isNotEmpty()) {
-                    stickyHeader(key = "pl_header") {
-                        SectionHeader("最近歌单")
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+                ) {
+                    if (playlists.isNotEmpty()) {
+                        stickyHeader(key = "pl_header") {
+                            SectionHeader("最近歌单")
+                        }
+                        itemsIndexed(
+                            playlists,
+                            key = { i, p -> "pl_$i:${p.id}" },
+                        ) { _, entry ->
+                            PlaylistHistoryRow(
+                                entry = entry,
+                                onClick = { viewModel.openPlaylistEntry(entry.id) },
+                            )
+                        }
                     }
-                    itemsIndexed(
-                        playlists,
-                        key = { i, p -> "pl_$i:${p.id}" },
-                    ) { _, entry ->
-                        PlaylistHistoryRow(
-                            entry = entry,
-                            onClick = { viewModel.openPlaylistEntry(entry.id) },
-                        )
+                    if (tracks.isNotEmpty()) {
+                        stickyHeader(key = "track_header") {
+                            SectionHeader("最近曲目")
+                        }
+                        itemsIndexed(
+                            tracks,
+                            key = { i, t -> "tr_$i:${t.id}" },
+                        ) { i, track ->
+                            TrackRow(
+                                track = track,
+                                onClick = { viewModel.playAt(i) },
+                                trailing = {
+                                    TrackMenuButton(
+                                        onPlayNext = { viewModel.addNext(track) },
+                                        onAddToQueue = { viewModel.addToQueue(track) },
+                                        onDownload = { viewModel.downloadTrack(track) },
+                                    )
+                                },
+                            )
+                        }
                     }
+                    item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                 }
-                if (tracks.isNotEmpty()) {
-                    stickyHeader(key = "track_header") {
-                        SectionHeader("最近曲目")
-                    }
-                    itemsIndexed(
-                        tracks,
-                        key = { i, t -> "tr_$i:${t.id}" },
-                    ) { i, track ->
-                        TrackRow(
-                            track = track,
-                            onClick = { viewModel.playAt(i) },
-                            trailing = {
-                                TrackMenuButton(
-                                    onPlayNext = { viewModel.addNext(track) },
-                                    onAddToQueue = { viewModel.addToQueue(track) },
-                                    onDownload = { viewModel.downloadTrack(track) },
-                                )
-                            },
-                        )
-                    }
-                }
-                item(key = "bottom_space") { Spacer(Modifier.height(24.dp)) }
             }
         }
     }

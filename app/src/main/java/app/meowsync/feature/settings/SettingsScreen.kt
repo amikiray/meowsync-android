@@ -3,10 +3,12 @@ package app.meowsync.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +52,8 @@ import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.feature.onboarding.NavTarget
 import app.meowsync.feature.onboarding.navigateTo
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -113,12 +117,14 @@ fun SettingsScreen(
             )
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .centeredMaxWidth(AdaptiveWidths.Settings),
         ) {
             // ── 服务器 ──
             SectionHeader("服务器")
@@ -132,7 +138,12 @@ fun SettingsScreen(
                 supportingMaxLines = 3,
                 leading = { TileIcon(PixelIcons.Server) },
             )
-            Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            ) {
                 GhostTextAction(
                     "测试连接",
                     onClick = viewModel::testConnection,
@@ -242,7 +253,7 @@ fun SettingsScreen(
                 leading = { TileIcon(PixelIcons.InfoBox) },
                 onClick = { showAbout = true },
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(8.dp))
         }
     }
 
@@ -316,7 +327,7 @@ private fun SectionHeader(title: String) {
         text = title,
         style = PixelTypography.title,
         color = PixelColors.pxPrimary,
-        modifier = Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 12.dp, top = 14.dp, end = 16.dp, bottom = 6.dp),
     )
 }
 
@@ -391,7 +402,7 @@ private fun DangerTile(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -401,7 +412,7 @@ private fun DangerTile(
                 tint = PixelColors.pxError,
                 modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
             PixelText(

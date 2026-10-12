@@ -3,7 +3,6 @@ package app.meowsync.feature.player
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
@@ -34,7 +33,7 @@ fun QualitySheet(
     onDismiss: () -> Unit,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
-        Column(Modifier.navigationBarsPadding()) {
+        Column {
             PixelText(
                 text = "默认音质",
                 style = PixelTypography.title,

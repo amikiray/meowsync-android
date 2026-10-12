@@ -2,7 +2,9 @@ package app.meowsync.feature.home
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -23,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.ServerPlaylist
 import app.meowsync.feature.playlist.PlaylistIdCodec
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredSideInset
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
@@ -40,7 +44,7 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * §13.4/§6.5 archives tab：固定区块头「服务端歌单」+「导入」`PixelButton(Small)`
+ * §13.4/§6.5 archives tab：固定区块头「云端歌单」+「导入」`PixelButton(Small)`
  * （原 FAB 导入入口迁入，三态下恒可达）；`GET /playlists` 渲染为
  * `PixelListItem` 行（leading 封面块 + 歌单名 marquee + 曲数 caption +
  * trailing 已下载徽标/⋮ 菜单）。行点击 → `srv_<dbId>`；行尾菜单：刷新
@@ -60,42 +64,54 @@ fun ArchivesTab(
 ) {
     // rememberLazyListState = rememberSaveable 底座：tab 来回切不丢滚动位置
     val listState = rememberLazyListState()
-    Column(Modifier.fillMaxSize()) {
-        HomeSectionHeader(
-            title = "服务端歌单",
-            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-        ) {
-            PixelButton(
-                label = "导入",
-                onClick = onImport,
-                size = PixelButtonSize.Small,
-                variant = PixelButtonVariant.Outline,
-            )
-        }
-        state.Render(onRetry = onRetry) { list ->
-            if (list.isEmpty()) {
-                PixelEmptyState(
-                    icon = PixelIcons.Archive,
-                    title = "还没有服务端歌单",
-                    supporting = "点「导入」从网易云歌单 ID 导入",
-                    actionLabel = "导入",
-                    onAction = onImport,
-                    modifier = Modifier.fillMaxSize(),
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val side = centeredSideInset(maxWidth, AdaptiveWidths.List)
+        Column(Modifier.fillMaxSize()) {
+            HomeSectionHeader(
+                title = "云端歌单",
+                modifier = Modifier.padding(
+                    start = 16.dp + side,
+                    end = 8.dp + side,
+                    top = 8.dp,
+                    bottom = 4.dp,
+                ),
+            ) {
+                PixelButton(
+                    label = "导入",
+                    onClick = onImport,
+                    size = PixelButtonSize.Small,
+                    variant = PixelButtonVariant.Outline,
                 )
-            } else {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(list, key = { it.id }) { p ->
-                        ArchivesRow(
-                            playlist = p,
-                            downloaded = downloadedCounts[PlaylistIdCodec.encodeSrv(p.id)] ?: 0,
-                            busy = busy,
-                            onClick = { onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id)) },
-                            onRefresh = { onRefreshRow(p) },
-                            onDelete = { onDeleteRow(p) },
-                            onDownloadAll = { onDownloadAll(p) },
-                        )
+            }
+            state.Render(onRetry = onRetry) { list ->
+                if (list.isEmpty()) {
+                    PixelEmptyState(
+                        icon = PixelIcons.Archive,
+                        title = "还没有云端歌单",
+                        supporting = "点「导入」从网易云歌单 ID 导入",
+                        actionLabel = "导入",
+                        onAction = onImport,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = side),
+                    ) {
+                        items(list, key = { it.id }) { p ->
+                            ArchivesRow(
+                                playlist = p,
+                                downloaded = downloadedCounts[PlaylistIdCodec.encodeSrv(p.id)] ?: 0,
+                                busy = busy,
+                                onClick = { onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id)) },
+                                onRefresh = { onRefreshRow(p) },
+                                onDelete = { onDeleteRow(p) },
+                                onDownloadAll = { onDownloadAll(p) },
+                            )
+                        }
+                        item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                     }
-                    item(key = "bottom_space") { Spacer(Modifier.height(24.dp)) }
                 }
             }
         }
@@ -124,7 +140,7 @@ private fun ArchivesRow(
         leading = {
             CoverImage(
                 url = remoteCoverThumb(playlist.coverImgUrl, 104),
-                modifier = Modifier.size(56.dp), // §6.4：与歌单库行同尺寸
+                modifier = Modifier.size(56.dp), // §6.4：与本地歌单行同尺寸
                 steps = 2,
                 contentDescription = null,
             )

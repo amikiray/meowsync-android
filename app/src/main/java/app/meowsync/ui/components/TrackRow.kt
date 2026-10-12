@@ -1,6 +1,7 @@
 package app.meowsync.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -100,18 +101,22 @@ fun TrackRow(
             }
         },
         trailing = {
-            SourceBadge(track)
-            if (track.isVip) SourceTag("VIP", color = PixelColors.pxWarn)
-            if (track.durationMs > 0) {
-                PixelText(
-                    text = formatDurationMs(track.durationMs),
-                    style = PixelTypography.mono,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SourceBadge(track)
+                if (track.isVip) SourceTag("VIP", color = PixelColors.pxWarn)
+                if (track.durationMs > 0) {
+                    PixelText(
+                        text = formatDurationMs(track.durationMs),
+                        style = PixelTypography.mono,
+                        color = PixelColors.pxTextDim,
+                        maxLines = 1,
+                    )
+                }
+                trailing()
             }
-            trailing()
         },
     )
 }
@@ -141,7 +146,6 @@ private fun RowScope.SourceBadge(track: Track) {
 private fun SourceTag(label: String, color: Color) {
     Box(
         Modifier
-            .padding(start = 6.dp)
             .pixelFrame(
                 shape = PixelCornerShape(steps = 2, step = 1.dp),
                 backgroundColor = color.copy(alpha = 0.12f),
