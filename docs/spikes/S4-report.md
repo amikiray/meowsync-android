@@ -183,7 +183,7 @@ $ git status --porcelain --untracked-files=all -- spikes/
 | …/commonMain/…/AppDatabase.kt | 47 | 1636 | c4b4e867a34ec25ca45784fdf7702750b5bdda791eacc402489a19c7a11ef54b |
 | …/commonMain/…/Daos.kt | 104 | 3163 | 9852f66a1d26b6404bea728f0bce3fe5553fc482fb809ba5f81c6b60816933e3 |
 | …/commonMain/…/DiGraph.kt | 56 | 2239 | 93fa38ec1ed3752591b70beea7833d2b4305a16237bc1de3a6ad6c7ace466c11 |
-| …/commonMain/…/Entities.kt | 69 | 1814 | cdc74cb68b8346422081fc901f6200ae2426252a5b875ecf496e54defa915817 |
+| …/commonMain/…/Entities.kt | 70 | 1915 | 6e9cb530683ccde3690065f0f516d923e8bf2754c4f4cdb5eab222482be353ae |
 | …/commonMain/…/Probe.kt | 126 | 5342 | 318902fc9f105dfd9b03ed1afbbae3ced83420280676a9de439da0dc9b556af1 |
 | …/commonMain/…/SessionStore.kt | 64 | 2398 | c5dc600fbd014a85fbac39814d9b17d083fea23e9733aa7d8cbb20208c1ce205 |
 | spikes/di-db/settings.gradle.kts | 18 | 557 | 366fbf8818e69f84aba9ccc22f27603ddb8b3e0831433f382ff48747d665e163 |

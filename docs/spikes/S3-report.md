@@ -5,7 +5,7 @@ S1 网络冒烟区原样可用），对 CJK 字体回退三选一定案：
 ① 接受系统回退 ② CTFontDescriptor 级联 ③ 构建期 fontTools 合并单 ttf。
 
 **结论：定案 ③（合并字体）。实测 CMP/Skia 的 `FontFamily(listOf(...))` 在 iOS
-不做成员间级联——只用列表首字体，缺字直接落 Skia font-manager 系统回退。
+不做缺字码点级联——缺字直接落 Skia font-manager 系统回退而非列表后续成员。
 严格 Silk→Fusion 链无法经 Compose API 表达；CoreText 层能表达但 CMP 渲染栈
 不经过它。合并 ttf 在标准 `Font(Res.font.…)` 路径上产出 silk 拉丁 + fusion
 CJK 的确定链，已实机渲染验证。**
@@ -32,8 +32,8 @@ CJK 的确定链，已实机渲染验证。**
 | `fusion_pixel_12.ttf` | 1,452,412 | `808faa9eefdfc830ab5c6cd797dce1cf42c751313598cad5087dd4f772890a01` |
 | `silkscreen_regular.ttf` | 32,220 | `c845473330b94c2079ce9af01c51ac8ba2d99c24f14c039843bbb8e642ebd8` |
 | `silkscreen_bold.ttf` | 30,632 | `768476aa712d4f5c3e18d3bce80f980a8bd3f72b7094d22ec5e768df3acfed61` |
-| `silkfusion_merged_regular.ttf`（探针产物） | 1,348,552 | `45c895c2d5e462259a87bdd49e39e747e08b5247567f5fd4f1ab0c7e317f8a6b` |
-| `silkfusion_merged_bold.ttf`（探针产物） | 1,347,012 | `aab89266d6d2c00925a511975c47577f4b60c6e7bb0d93240b5f2594975db3c8` |
+| `silkfusion_merged_regular.ttf`（探针产物） | 1,348,552 | `6c17eae107d730f94e1aa42eecfb941d2072bc86d18f08c0795e2e1bdc7bbb49` |
+| `silkfusion_merged_bold.ttf`（探针产物） | 1,346,984 | `064fb56626c27d823abc3f7cbf35c8b32748426425b7788fed85a76be46302df` |
 
 路径：`composeApp/src/commonMain/composeResources/font/`。CMP 资源管线需在
 `composeApp/build.gradle.kts` 加 `implementation(compose.components.resources)`
@@ -69,10 +69,11 @@ CJK 的确定链，已实机渲染验证。**
 
 合并探针脚本 `tools/merge_font.py`（fontTools 4.60.2；以 Silkscreen UPM1000
 为基座，Fusion UPM1200 轮廓/度量按 5/6 缩放、adv 重算，只收基座缺失码点，
-保留 Silk 原生拉丁字形与 hmtx/name/OS2）实测输出：
+保留 Silk 原生拉丁字形与 hmtx/name/OS2；产物 name 表 subfamily 自基座
+nameID 2 推导——bold 基座写 `Bold`/`{family}-Bold`）实测输出：
 
 ```
-$ python3 tools/merge_font.py <silk.ttf> <fusion.ttf> <out.ttf> regular
+$ python3 tools/merge_font.py <silk.ttf> <fusion.ttf> <out.ttf> "SilkFusion S3"
 merged: /tmp/s3-merge-check-regular.ttf
   base=.../silkscreen_regular.ttf upm=1000
   added 7355 fusion-only cps (missing-after-save=[])
@@ -124,7 +125,8 @@ Bold MeowSync 0123456789      ← Bold（验证 silk bold 真加载）
 
 ### 4.3 判读
 
-- `FontFamily(listOf(A,B))` 在 CMP-iOS：**只用首字体 A**；A 缺的字直接走
+- `FontFamily(listOf(A,B))` 在 CMP-iOS：**列表成员不做缺字码点级联**——
+  只用首字体 A；A 缺的字直接走
   Skia font-manager 系统回退（落点为一款比默认 PingFang 笔画更重的系统
   CJK 面，非豆腐块、非 B）。正序/反序对拍证明列表第二项在任何码点上
   都未被命中 → **成员间级联不存在**。
@@ -167,9 +169,10 @@ U+30FC 'ー': run fonts -> ["PingFangSC-Regular"]
 
 执行载体：`iosApp/iosAppUITests`（本 spike 新增 UI-test target，
 pbxproj/scheme 改动域内）。测试用例 `testPinyinKeyTaps`：
-`SPIKE_SCREEN=font + SPIKE_IME=1` 冷启动自动聚焦 → 坐标点按输入框
-（Compose TextField 不进 a11y 树，`app.textFields.firstMatch` 查不到——
-已记录）→ 键盘 A（拼音）逐键 `n i h a o` → 截图 → 空格 → 截图 →
+`SPIKE_SCREEN=font + SPIKE_IME=1` 冷启动自动聚焦 → 点按输入框
+（`app.textFields` 无匹配——a11y dump 显示元素存在、类型为 TextView，
+故定位用 `app.textViews["IME 测试输入框"]`，normalized 坐标点按留作兜底）
+→ 键盘 A（拼音）逐键 `n i h a o` → 截图 → 空格 → 截图 →
 🌐切盘 → 键盘 B（英文）重复对照。
 
 ### 6.2 结果（截图 `docs/spikes/assets/s3-ime-*.png`）
@@ -179,8 +182,9 @@ pbxproj/scheme 改动域内）。测试用例 `testPinyinKeyTaps`：
 - **候选落字**：`s3-ime-committed-nihao.png` —— 空格取首选，输入框落
   **「你好」**两个 CJK 字形（dark 像素 1855→1558 变化与 5 拉丁字母→2
   CJK 字一致），Compose `OutlinedTextField` 正确接收并渲染 IME 提交文本。
-- **对照**：`s3-ime-committed-english.png` —— 🌐 切英文盘后同序列落
-  纯拉丁 `nihao`，证前述 CJK 结果确实来自拼音 IME 而非注入。
+- **对照**：`s3-ime-committed-english.png` —— 🌐 切英文盘后同序列实录落
+  `你好mohair`（`mohair` 系英文盘 autocorrect 对 `nihao` 的改写，`你好`
+  为前一步已提交文本未被清空）——仍证前述 CJK 结果来自拼音 IME 而非注入。
 - 附 xcresult 全程录屏附件（`/tmp` 侧 `Screen Recording *.mp4`，
   不入仓）。
 
@@ -232,6 +236,8 @@ xcrun simctl io A1A4F1D7-2D56-4F4C-90EC-ADD07E2EA9A6 screenshot <out>.png
 xcodebuild ... -resultBundlePath /tmp/s3-kbtap.xcresult test \
   -only-testing iosAppUITests/iosAppUITests/testPinyinKeyTaps   # TEST SUCCEEDED
 xcrun xcresulttool export attachments --path /tmp/s3-kbtap.xcresult --output-path <dir>
+# 注：/tmp/s3-kbtap.xcresult 系 /tmp 瞬态产物、交付前已清理不可复取；
+# 上述 TEST SUCCEEDED 执行记录以 iosApp 工程 DerivedData metadata.db 为准。
 ```
 
 ## 10. 截图清单（docs/spikes/assets/）
@@ -239,11 +245,11 @@ xcrun xcresulttool export attachments --path /tmp/s3-kbtap.xcresult --output-pat
 | 文件 | 内容 |
 |---|---|
 | `s3-probe-g0-system.png` … `s3-probe-g5-merged.png` | 六组探针屏（28sp 样本行，像素对拍基准） |
-| `s3-full-screen.png` | 字体测试全屏（六组标签 + U+30FC 说明 + IME 输入框） |
+| `s3-full-screen.png` | 字体测试全屏（截自 IME 区块加入前的布局：六组标签 + U+30FC 说明，无 IME 输入框） |
 | `s3-ime-focused.png` | SPIKE_IME 自动聚焦 + 拼音键盘弹出 |
 | `s3-ime-marked-candidates.png` | 组字串 `nihao` 带下划线 + 顶部 CJK 候选条 |
 | `s3-ime-committed-nihao.png` | 空格取首选落字「你好」 |
-| `s3-ime-committed-english.png` | 切英文盘对照落 `nihao` 拉丁 |
+| `s3-ime-committed-english.png` | 切英文盘对照实录 `你好mohair`（`mohair` = autocorrect 改写 `nihao`） |
 | `s3-s1-screen-intact.png` | S1 网络冒烟屏回归完好 |
 
 ## 11. 变更文件清单与度量
@@ -255,9 +261,9 @@ xcrun xcresulttool export attachments --path /tmp/s3-kbtap.xcresult --output-pat
 | `.../commonMain/.../FontScreen.kt` | ?? | 207 行 |
 | `.../commonMain/.../Platform.kt` | M | 23 行（+`envValue` expect） |
 | `.../iosMain/.../Platform.ios.kt` | M | 76 行（+`envValue` actual） |
-| `composeResources/font/*.ttf` | ?? | 5 份，共 4,210,828 字节（哈希见 §2） |
-| `tools/merge_font.py` | ?? | 116 行 |
-| `iosApp/iosAppUITests/iosAppUITests.swift` | ?? | 57 行 |
+| `composeResources/font/*.ttf` | ?? | 5 份，共 4,210,800 字节（哈希见 §2） |
+| `tools/merge_font.py` | ?? | 120 行 |
+| `iosApp/iosAppUITests/iosAppUITests.swift` | ?? | 63 行 |
 | `iosApp.xcodeproj/project.pbxproj` | M | +ui-testing target/配置/Testables |
 | `xcshareddata/xcschemes/iosApp.xcscheme` | M | +TestableReference |
 

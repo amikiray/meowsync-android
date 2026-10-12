@@ -125,8 +125,8 @@ G0 所需 S2 可行路径：**存在且双保险**（③实测 + ④兜底）。
 
 | 文件 | 行数 | 字节 | 说明 |
 |---|---:|---:|---|
-| `spikes/avplayer/README.md` | 49 | 2332 | 工程说明+复跑手册 |
-| `spikes/avplayer/macos-probe/probe.swift` | 130 | 5012 | ①②③ 探针（macOS/iOS 同源） |
+| `spikes/avplayer/README.md` | 51 | 2560 | 工程说明+复跑手册 |
+| `spikes/avplayer/macos-probe/probe.swift` | 130 | 5035 | ①②③ 探针（macOS/iOS 同源） |
 | `spikes/avplayer/macos-probe/resource-probe.swift` | 243 | 10574 | ④ ResourceLoader 最小实现+探针 |
 | `spikes/avplayer/macos-probe/run-matrix.sh` | 58 | 3155 | 矩阵复跑脚本 |
 | `docs/spikes/S2-report.md` | 本文件 | — | 报告（SHA 见交付消息） |
@@ -152,4 +152,4 @@ SHA256 与精确度量见交付消息（写时点后补，免自指漂移）。
 3. bilibili 音频 DASH 形态是否普遍（本样本 1 个 bvid）；qq 有 `QQ_COOKIE` 时签名链是否可用未验（环境无 cookie）。
 4. 真机（非模拟器）AVPlayer 行为未验——模拟器媒体栈与真机同源但硬件解码路径不同，建议 Phase 1 前做一次真机 smoke。
 5. AVPlayer 对 vault 终链的并发 Range 窗口管理行为未压测（单 seek 验证充分；多并发 seek 压力面留给 Phase 2 P2 集成期）。
-6. **ATS 语境漏记**：`simctl spawn` 直跑的探针进程无 app bundle，ATS 根本不生效——矩阵中 IP-literal `http://` 各腿均是在无 ATS 约束语境下验证的。真 app bundle 下 `http://<IP>` 请求会被 ATS 拦（-1022），需在 Info.plist 配 `NSAppTransportSecurity` 例外（`NSAllowsLocalNetworking`/`NSAllowsArbitraryLoads` 或按域例外）方可在 IP-literal HTTP 部署下取流；S2 未在 app-bundle 语境复验 ATS 行为。
+6. **ATS 语境漏记**：`simctl spawn` 直跑的探针进程无 app bundle，ATS 根本不生效——矩阵中 IP-literal `http://` 各腿均是在无 ATS 约束语境下验证的。真 app bundle 下 `http://<IP>` 请求会被 ATS 拦（-1022），需在 Info.plist 配 `NSAppTransportSecurity` 例外（`NSAllowsLocalNetworking`/`NSAllowsArbitraryLoads`，域名部署时另可按域例外）方可在 IP-literal HTTP 部署下取流；S2 未在 app-bundle 语境复验 ATS 行为。
