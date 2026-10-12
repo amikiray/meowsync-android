@@ -47,6 +47,7 @@ import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.feature.onboarding.NavTarget
+import app.meowsync.feature.onboarding.navigateTo
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -305,22 +306,6 @@ fun SettingsScreen(
             dismissLabel = "取消",
             onDismiss = { showClearCacheDialog = false },
         )
-    }
-}
-
-/**
- * §13.1 路由跳转统一收口——逐字复刻 OnboardingScreen.kt 的 internal 同名件
- * （该件仍滞留 androidMain、本域外不可改；commonMain 编译期不可见，故本屏
- * 文件内私有持有一份。语义同：`launchSingleTop` + `clearBackStack` 时
- * `popUpTo(0) inclusive` 清栈。后续 onboarding/login 波次把共享收口上移
- * common 后本私有件可去重回落）。
- */
-private fun NavController.navigateTo(target: NavTarget) {
-    navigate(target.route) {
-        launchSingleTop = true
-        if (target.clearBackStack) {
-            popUpTo(0) { inclusive = true }
-        }
     }
 }
 
