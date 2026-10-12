@@ -7,10 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.SessionManager
-import app.meowsync.di.ApplicationScope
 import java.net.SocketTimeoutException
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -26,14 +23,13 @@ import kotlinx.coroutines.launch
  * `onPlayerError`（Android 集成面，assembleDebug/真机验收）。
  *
  * ⚠ 线程约定：`onPlayerError` 在播放器应用线程（主线程）触发；`QueueManager`→
- * `QueuePlayer` 调用有应用-looper 约束，而 `@ApplicationScope` 是 Default——
+ * `QueuePlayer` 调用有应用-looper 约束，而注入的 ApplicationScope 是 Default——
  * 协程必须显式 `Dispatchers.Main.immediate` 落回主线程。
  */
-@Singleton
-class PlaybackErrorHandler @Inject constructor(
+class PlaybackErrorHandler(
     private val queueManager: QueueManager,
     private val sessionManager: SessionManager,
-    @ApplicationScope private val scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) : Player.Listener {
 
     enum class ErrorAction { SKIP_NEXT, PAUSE_NETWORK, SESSION_EXPIRED, LOG_ONLY }

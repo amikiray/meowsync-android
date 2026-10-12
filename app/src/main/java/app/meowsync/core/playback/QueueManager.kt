@@ -2,9 +2,6 @@ package app.meowsync.core.playback
 
 import app.meowsync.core.data.QueueSnapshotDao
 import app.meowsync.core.model.Track
-import app.meowsync.di.ApplicationScope
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -30,14 +27,13 @@ class QueueFullException(message: String = "队列已满 ${QueueManager.MAX_QUEU
  *   调用与快照防抖持久化。
  * - 线程约定：`QueuePlayer` 调用须在播放器应用线程（主线程）——公开 API 不切换
  *   dispatcher，调用方（service/UI/controller 链路）保证主线程进入；
- *   快照防抖写跑在注入的 `@ApplicationScope`（只碰 state/dao，不碰 player）。
+ *   快照防抖写跑在注入的 ApplicationScope（只碰 state/dao，不碰 player）。
  */
-@Singleton
-class QueueManager @Inject constructor(
+class QueueManager(
     private val snapshotDao: QueueSnapshotDao,
     private val json: Json,
     private val registry: TrackRegistry,
-    @ApplicationScope private val scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     companion object {
         const val MAX_QUEUE_SIZE = 5000

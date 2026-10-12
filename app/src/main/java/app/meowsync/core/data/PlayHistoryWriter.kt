@@ -5,12 +5,9 @@ import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
-import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.history.HistoryDocCodec
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -36,13 +33,12 @@ import kotlinx.serialization.json.Json
  *
  * 挂接：`MeowSyncApp.onCreate` 调一次 `start()`（参照 `SyncRepository.start()` 模式）。
  */
-@Singleton
-class PlayHistoryWriter @Inject constructor(
+class PlayHistoryWriter(
     private val queueManager: QueueManager,
     private val sync: SyncRepository,
     private val store: SyncStore,
     private val json: Json,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) {
     private val started = AtomicBoolean(false)
 

@@ -33,8 +33,6 @@ import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.nav.StartDestinationCodec
 import app.meowsync.ui.theme.MeowSyncTheme
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import org.koin.android.ext.android.inject
 
 /**
  * §3.6/§13.2 应用壳 Activity：
@@ -56,16 +55,15 @@ import kotlinx.serialization.json.Json
  *   navController 归 AppScaffold 内部——目的流取不到，session 为域内最近似信号）
  *   或决策直达 home 时申请一次（拒绝照常播放，§8.3 口径）。
  */
-@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    @Inject lateinit var sessionManager: SessionManager
-    @Inject lateinit var playbackController: PlaybackController
-    @Inject lateinit var serverReachability: ServerReachability
-    @Inject lateinit var settings: SettingsRepository
-    @Inject lateinit var api: MeowSyncApi
-    @Inject lateinit var serverUrlStore: ServerUrlStore
-    @Inject lateinit var json: Json
+    private val sessionManager: SessionManager by inject()
+    private val playbackController: PlaybackController by inject()
+    private val serverReachability: ServerReachability by inject()
+    private val settings: SettingsRepository by inject()
+    private val api: MeowSyncApi by inject()
+    private val serverUrlStore: ServerUrlStore by inject()
+    private val json: Json by inject()
 
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)

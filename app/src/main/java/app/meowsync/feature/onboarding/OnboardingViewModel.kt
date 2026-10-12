@@ -10,8 +10,6 @@ import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
 import app.meowsync.core.network.PingResult
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,8 +90,7 @@ internal fun normalizeServerUrl(raw: String): UrlNormalization {
  * 的 flip（写地址 + `SessionCookieJar.clear()`——旧 host 的 ms_session
  * 失效，后续由 login 路由体现重新登录），与迁移清域同一 syncMutex 临界区。
  */
-@HiltViewModel
-class OnboardingViewModel @Inject constructor(
+class OnboardingViewModel(
     private val pingRepository: PingRepository,
     private val settings: SettingsRepository,
     private val api: MeowSyncApi,

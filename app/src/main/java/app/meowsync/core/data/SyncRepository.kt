@@ -6,10 +6,7 @@ import app.meowsync.core.model.SyncPushRequest
 import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
-import app.meowsync.di.ApplicationScope
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,14 +38,13 @@ import kotlinx.serialization.json.JsonPrimitive
  * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
  * `deleteSyncedPlaylist`/`updatePushableDoc` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
  */
-@Singleton
-class SyncRepository @Inject constructor(
+class SyncRepository(
     private val api: MeowSyncApi,
     private val store: SyncStore,
     private val applier: SyncApplier,
     private val json: Json,
     private val connectivity: ConnectivityObserver,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) {
     private val syncMutex = Mutex()
     private val started = AtomicBoolean(false)

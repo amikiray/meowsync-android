@@ -39,7 +39,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.NeteasePlaylistBrief
 import app.meowsync.core.model.SuggestItem
@@ -63,6 +62,7 @@ import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4/§6.7 search 屏：像素搜索条（ghost 返回键 + `PixelTextField` + 清空键）
@@ -75,7 +75,7 @@ import app.meowsync.ui.pixel.PixelTypography
 fun SearchScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
-    viewModel: SearchViewModel = hiltViewModel(),
+    viewModel: SearchViewModel = koinViewModel(),
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()

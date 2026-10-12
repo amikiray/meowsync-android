@@ -13,8 +13,6 @@ import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
 import java.util.concurrent.ConcurrentHashMap
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
@@ -48,8 +46,7 @@ data class LyricsResult(
  * `rawLrc` 返回未合并的主 LRC 原文——下载三件式工件落盘用（§11.3 步骤 4）。
  * `song-meta` 校准：正值 = 歌词提前显示（`displayTime = positionMs + offsetMs`）。
  */
-@Singleton
-class LyricsRepository @Inject constructor(
+class LyricsRepository(
     private val api: MeowSyncApi,
     private val music: MusicRepository,
     private val downloads: LocalFileLocator,

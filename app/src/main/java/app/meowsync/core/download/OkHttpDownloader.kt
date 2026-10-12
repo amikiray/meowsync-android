@@ -4,7 +4,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import javax.inject.Inject
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +22,7 @@ import okhttp3.Request
  *
  * 声明为 `open` 供 JVM 单测替换执行体（`TrackDownloadManager` 单测不碰真实网络）。
  */
-open class OkHttpDownloader @Inject constructor(client: OkHttpClient) {
+open class OkHttpDownloader(client: OkHttpClient) {
 
     /** 流式派生客户端：同 pool/拦截器，readTimeout 归零 */
     private val streamClient: OkHttpClient = client.newBuilder()

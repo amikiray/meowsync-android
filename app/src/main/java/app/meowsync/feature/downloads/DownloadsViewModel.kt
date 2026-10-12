@@ -12,8 +12,6 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.playback.TrackRegistry
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -145,8 +143,7 @@ internal fun DownloadRowUi.stubTrack(): Track = Track(
  * `StreamUrlResolver` 离线优先，本地工件命中时无需曲目元信息（§8.6 步骤 0），
  * 桩上的 ar/dt 仅用于播放器/队列 UI 展示（DEF-02/05）。
  */
-@HiltViewModel
-class DownloadsViewModel @Inject constructor(
+class DownloadsViewModel(
     private val downloadsManager: TrackDownloadManager,
     private val settings: SettingsRepository,
     private val trackRegistry: TrackRegistry,

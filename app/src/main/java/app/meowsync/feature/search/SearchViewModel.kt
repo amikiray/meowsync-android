@@ -15,8 +15,6 @@ import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.userMessage
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -39,8 +37,7 @@ import kotlinx.coroutines.launch
  *（单曲 cloudsearch / 歌单 search）；单曲行动作 = 播/下一首播/加队列/下载。
  */
 @OptIn(FlowPreview::class)
-@HiltViewModel
-class SearchViewModel @Inject constructor(
+class SearchViewModel(
     private val music: MusicRepository,
     private val controller: PlaybackController,
     private val queueManager: QueueManager,

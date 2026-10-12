@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
@@ -35,6 +34,7 @@ import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4/§6.15 history 屏：两个列表——「最近歌单」(`doc:meowsync-playlist-history`)
@@ -50,7 +50,7 @@ import app.meowsync.ui.pixel.PixelTypography
 fun HistoryScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
-    viewModel: HistoryViewModel = hiltViewModel(),
+    viewModel: HistoryViewModel = koinViewModel(),
 ) {
     val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()

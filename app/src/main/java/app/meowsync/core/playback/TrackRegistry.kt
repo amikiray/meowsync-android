@@ -1,8 +1,6 @@
 package app.meowsync.core.playback
 
 import app.meowsync.core.model.Track
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * §9.5 `TrackRegistry`——`Map<trackId, Track>` 应用级共享：
@@ -11,8 +9,7 @@ import javax.inject.Singleton
  *
  * 容量有界：access-order LRU 挤最旧（2×MAX_QUEUE_SIZE）；队列清空即全清。
  */
-@Singleton
-class TrackRegistry @Inject constructor() {
+class TrackRegistry {
 
     private val lock = Any()
     private val map = object : LinkedHashMap<String, Track>(256, 0.75f, true) {

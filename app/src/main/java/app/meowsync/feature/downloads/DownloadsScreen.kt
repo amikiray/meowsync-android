@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.feature.onboarding.popOrHome
@@ -57,6 +56,7 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelFrame
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §11.5/§6.14 下载管理屏（downloads 路由）：`downloads` Flow 驱动列表——
@@ -72,7 +72,7 @@ import app.meowsync.ui.pixel.pixelFrame
 @Composable
 fun DownloadsScreen(
     navController: NavController,
-    viewModel: DownloadsViewModel = hiltViewModel(),
+    viewModel: DownloadsViewModel = koinViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }

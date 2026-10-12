@@ -1,9 +1,6 @@
 package app.meowsync.di
 
-import android.content.Context
-import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.LocalFileLocator
-import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.ApiDownloadPlanResolver
 import app.meowsync.core.download.ConnectivityDownloadNetworkPort
 import app.meowsync.core.download.ConnectivityManagerChangeSignal
@@ -11,6 +8,7 @@ import app.meowsync.core.download.ContextDownloadServiceController
 import app.meowsync.core.download.DownloadLayout
 import app.meowsync.core.download.DownloadLogger
 import app.meowsync.core.download.DownloadNetworkPort
+import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.core.download.DownloadPlanResolver
 import app.meowsync.core.download.DownloadServiceController
 import app.meowsync.core.download.DownloadTransport
@@ -18,109 +16,61 @@ import app.meowsync.core.download.DownloadWakeLock
 import app.meowsync.core.download.LogDownloadLogger
 import app.meowsync.core.download.NetworkChangeSignal
 import app.meowsync.core.download.OkHttpDownloadTransport
+import app.meowsync.core.download.OkHttpDownloader
 import app.meowsync.core.download.PowerManagerDownloadWakeLock
 import app.meowsync.core.download.TrackDownloadManager
-import dagger.Binds
-import dagger.Module
-import dagger.Provides
-import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
-import dagger.hilt.components.SingletonComponent
-import javax.inject.Singleton
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.koin.android.ext.koin.androidContext
+import org.koin.dsl.bind
+import org.koin.dsl.module
 
-/** §17.4 U4 下载层装配 */
-@Module
-@InstallIn(SingletonComponent::class)
-interface DownloadModule {
-
-    /** §7.3 `LocalFileLocator` 由 `TrackDownloadManager` 实现（§11.2） */
-    @Binds
-    @Singleton
-    fun bindLocalFileLocator(impl: TrackDownloadManager): LocalFileLocator
-
-    @Binds
-    @Singleton
-    fun bindDownloadPlanResolver(impl: ApiDownloadPlanResolver): DownloadPlanResolver
-
-    @Binds
-    @Singleton
-    fun bindDownloadServiceController(
-        impl: ContextDownloadServiceController,
-    ): DownloadServiceController
-
-    @Binds
-    @Singleton
-    fun bindNetworkChangeSignal(
-        impl: ConnectivityManagerChangeSignal,
-    ): NetworkChangeSignal
-
-    @Binds
-    @Singleton
-    fun bindDownloadWakeLock(
-        impl: PowerManagerDownloadWakeLock,
-    ): DownloadWakeLock
-
-    /** T4：`DownloadTransport` 由 `OkHttpDownloader` 薄包实现（common 引擎只依赖口） */
-    @Binds
-    @Singleton
-    fun bindDownloadTransport(impl: OkHttpDownloadTransport): DownloadTransport
-
-    /** T4：`DownloadNetworkPort` 由 `ConnectivityObserver` 薄包实现 */
-    @Binds
-    @Singleton
-    fun bindDownloadNetworkPort(
-        impl: ConnectivityDownloadNetworkPort,
-    ): DownloadNetworkPort
-
-    /** T4：`DownloadLogger` 由 `android.util.Log` 薄包实现 */
-    @Binds
-    @Singleton
-    fun bindDownloadLogger(impl: LogDownloadLogger): DownloadLogger
-
-    companion object {
-        /** §11.3 工件根：`filesDir/downloads`（内部目录，无需运行时权限） */
-        @Provides
-        @Singleton
-        @JvmStatic
-        fun downloadLayout(@ApplicationContext context: Context): DownloadLayout =
-            DownloadLayout(context.filesDir)
-
+/** §17.4 U4 下载层装配（T5 Koin 化：原 @Binds 接口绑定以 `single{}bind` 对位，scope 不变） */
+val downloadModule =
+    module {
         /**
          * T4：`TrackDownloadManager` 已平移 commonMain（无 @Inject 构造）——
-         * 显式 @Provides 装配；workerDispatcher=Dispatchers.IO、
+         * 显式装配；workerDispatcher=Dispatchers.IO、
          * clock=System::currentTimeMillis 对齐搬迁前 @Inject 副构造口径。
+         * §7.3 `LocalFileLocator` 由 `TrackDownloadManager` 实现（§11.2）→ bind。
          */
-        @Provides
-        @Singleton
-        @JvmStatic
-        fun trackDownloadManager(
-            dao: DownloadDao,
-            transport: DownloadTransport,
-            planResolver: DownloadPlanResolver,
-            layout: DownloadLayout,
-            settings: SettingsRepository,
-            connectivity: DownloadNetworkPort,
-            serviceController: DownloadServiceController,
-            networkSignal: NetworkChangeSignal,
-            wakeLock: DownloadWakeLock,
-            logger: DownloadLogger,
-            @ApplicationScope scope: CoroutineScope,
-        ): TrackDownloadManager = TrackDownloadManager(
-            dao = dao,
-            transport = transport,
-            planResolver = planResolver,
-            layout = layout,
-            settings = settings,
-            connectivity = connectivity,
-            serviceController = serviceController,
-            networkSignal = networkSignal,
-            scope = scope,
-            workerDispatcher = Dispatchers.IO,
-            clock = System::currentTimeMillis,
-            wakeLock = wakeLock,
-            logger = logger,
-        )
+        single {
+            TrackDownloadManager(
+                dao = get(),
+                transport = get(),
+                planResolver = get(),
+                layout = get(),
+                settings = get(),
+                connectivity = get(),
+                serviceController = get(),
+                networkSignal = get(),
+                scope = get(applicationScopeQualifier),
+                workerDispatcher = Dispatchers.IO,
+                clock = System::currentTimeMillis,
+                wakeLock = get(),
+                logger = get(),
+            )
+        } bind LocalFileLocator::class
+
+        single { ApiDownloadPlanResolver(get(), get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
+        single { ContextDownloadServiceController(androidContext()) } bind DownloadServiceController::class
+        single { ConnectivityManagerChangeSignal(androidContext()) } bind NetworkChangeSignal::class
+        single { PowerManagerDownloadWakeLock(androidContext()) } bind DownloadWakeLock::class
+
+        /** T4：`DownloadTransport` 由 `OkHttpDownloader` 薄包实现（common 引擎只依赖口） */
+        single { OkHttpDownloadTransport(get()) } bind DownloadTransport::class
+
+        /** T4：`DownloadNetworkPort` 由 `ConnectivityObserver` 薄包实现 */
+        single { ConnectivityDownloadNetworkPort(get()) } bind DownloadNetworkPort::class
+
+        /** T4：`DownloadLogger` 由 `android.util.Log` 薄包实现 */
+        single { LogDownloadLogger() } bind DownloadLogger::class
+
+        /** §11.3 工件根：`filesDir/downloads`（内部目录，无需运行时权限） */
+        single { DownloadLayout(androidContext().filesDir) }
+
+        /** §11.2 下载聚合通知（channel `meowsync_downloads`） */
+        single { DownloadNotifier(androidContext()) }
+
+        // 原 unscoped @Inject → factory（OkHttpDownloadTransport 上游；streamClient 每实例派生）
+        factory { OkHttpDownloader(get()) }
     }
-}

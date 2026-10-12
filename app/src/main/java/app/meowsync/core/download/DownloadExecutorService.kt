@@ -6,8 +6,6 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import app.meowsync.core.data.DownloadStates
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
 
 /**
  * §11.2 自管前台服务（`foregroundServiceType="dataSync"`，manifest 已注册）：
@@ -29,11 +28,10 @@ import kotlinx.coroutines.launch
  * 注入 `TrackDownloadManager` 的副作用：service 拉起即实例化 manager，
  * 其 init 路径完成状态机恢复——保证「service 起 ⇒ 队列续跑」。
  */
-@AndroidEntryPoint
 class DownloadExecutorService : Service() {
 
-    @Inject lateinit var downloads: TrackDownloadManager
-    @Inject lateinit var notifier: DownloadNotifier
+    private val downloads: TrackDownloadManager by inject()
+    private val notifier: DownloadNotifier by inject()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var collectJob: Job? = null

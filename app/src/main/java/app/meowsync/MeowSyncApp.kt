@@ -6,33 +6,49 @@ import android.os.Bundle
 import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.network.SessionCookieJar
+import app.meowsync.di.appModule
+import app.meowsync.di.databaseModule
+import app.meowsync.di.downloadModule
+import app.meowsync.di.networkModule
+import app.meowsync.di.playbackModule
+import app.meowsync.di.viewModelModule
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import dagger.hilt.android.HiltAndroidApp
-import javax.inject.Inject
 import okhttp3.OkHttpClient
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
 
-@HiltAndroidApp
 class MeowSyncApp : Application() {
-
-    /** 触发即完成 §6.2 预热加载（init 从持久层回填 ms_session） */
-    @Inject lateinit var sessionCookieJar: SessionCookieJar
-
-    /** Coil 取图共享同一 OkHttpClient（Cookie+UA 回带，§6.1） */
-    @Inject lateinit var okHttpClient: OkHttpClient
-
-    /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
-    @Inject lateinit var syncRepository: SyncRepository
-
-    /** §12.1 本端播放历史写库回推 collector（内部幂等；只读 QueueManager StateFlow） */
-    @Inject lateinit var playHistoryWriter: PlayHistoryWriter
 
     /** started activity 计数——0→1 沿即「回前台」事件（不引 lifecycle-process） */
     private var startedActivities = 0
 
     override fun onCreate() {
         super.onCreate()
+        // T5 DI 换血：Hilt→Koin——模块装配与单例拓扑等价（di/*Module.kt 逐条对拍）
+        val koin = startKoin {
+            androidContext(this@MeowSyncApp)
+            modules(
+                appModule,
+                databaseModule,
+                networkModule,
+                playbackModule,
+                downloadModule,
+                viewModelModule,
+            )
+        }.koin
+
+        // 注入期副作用保持原 @Inject 字段语义（单例实例化顺序不变）：
+        /** 触发即完成 §6.2 预热加载（init 从持久层回填 ms_session） */
+        koin.get<SessionCookieJar>()
+        /** Coil 取图共享同一 OkHttpClient（Cookie+UA 回带，§6.1） */
+        val okHttpClient = koin.get<OkHttpClient>()
+        /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
+        val syncRepository = koin.get<SyncRepository>()
+        /** §12.1 本端播放历史写库回推 collector（内部幂等；只读 QueueManager StateFlow） */
+        val playHistoryWriter = koin.get<PlayHistoryWriter>()
+
         SingletonImageLoader.setSafe { ctx ->
             ImageLoader.Builder(ctx)
                 .components {

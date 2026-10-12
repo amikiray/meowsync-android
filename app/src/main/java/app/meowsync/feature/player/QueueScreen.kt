@@ -47,7 +47,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.model.Track
@@ -74,6 +73,7 @@ import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4 queue 屏：「之前的播放 / 正在播放 / Next Up / 队列」四区段 + 长按拖动排序 +
@@ -100,7 +100,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun QueueScreen(
     nav: NavController,
-    vm: QueueViewModel = hiltViewModel(),
+    vm: QueueViewModel = koinViewModel(),
 ) {
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()

@@ -2,13 +2,10 @@ package app.meowsync.core.playback
 
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.network.absoluteUrl
-import app.meowsync.di.ApplicationScope
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,13 +33,12 @@ import okhttp3.Request
  * - `start()` 幂等——`PlaybackController.init` 在 service 链拉起后调用一次即可，
  *   重复调用直接返回。
  */
-@Singleton
-class StreamPrefetcher @Inject constructor(
+class StreamPrefetcher(
     private val queueManager: QueueManager,
     private val resolver: StreamUrlResolver,
     private val client: OkHttpClient,
     private val serverUrlStore: ServerUrlStore,
-    @ApplicationScope private val scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
 
     private val started = AtomicBoolean(false)

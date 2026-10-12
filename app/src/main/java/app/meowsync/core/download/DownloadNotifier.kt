@@ -11,14 +11,10 @@ import androidx.core.content.ContextCompat
 import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.ui.nav.NavTrampolineActivity
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /** §11.2 前台服务启停门面实现（接口 `DownloadServiceController` 已迁 common `DownloadPorts`） */
-@Singleton
-class ContextDownloadServiceController @Inject constructor(
-    @ApplicationContext private val context: Context,
+class ContextDownloadServiceController(
+    private val context: Context,
 ) : DownloadServiceController {
     override fun ensureForeground() {
         runCatching {
@@ -47,9 +43,8 @@ class ContextDownloadServiceController @Inject constructor(
  * 「正在下载 x/y」，点击回 `downloads` 路由（MainActivity extra 约定
  * `navigate_to=downloads`，消费侧归 U5/U7）。
  */
-@Singleton
-class DownloadNotifier @Inject constructor(
-    @ApplicationContext private val context: Context,
+class DownloadNotifier(
+    private val context: Context,
 ) {
     private val manager get() = context.getSystemService(NotificationManager::class.java)
 

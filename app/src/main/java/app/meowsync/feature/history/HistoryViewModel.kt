@@ -13,8 +13,6 @@ import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.userMessage
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,8 +31,7 @@ import kotlinx.serialization.json.Json
  *（`doc:meowsync-play-history` / `doc:meowsync-playlist-history`）直通渲染；
  * 行点击 = 以整条历史为队列播放（QueueSource.HISTORY）。
  */
-@HiltViewModel
-class HistoryViewModel @Inject constructor(
+class HistoryViewModel(
     private val playlistCache: PlaylistCacheRepository,
     private val controller: PlaybackController,
     private val queueManager: QueueManager,

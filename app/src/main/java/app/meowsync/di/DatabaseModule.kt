@@ -1,6 +1,5 @@
 package app.meowsync.di
 
-import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -9,96 +8,105 @@ import app.meowsync.core.data.ConnectivityManagerObserver
 import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.KeyValueStore
+import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.PlaylistCacheRepository
 import app.meowsync.core.data.PlaylistTombstoneDao
 import app.meowsync.core.data.QueueSnapshotDao
 import app.meowsync.core.data.RoomSyncStore
+import app.meowsync.core.data.ServerSwitchJanitor
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.data.SyncApplier
 import app.meowsync.core.data.SyncMetaDao
+import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.data.SyncStore
 import app.meowsync.core.data.SyncedKvDao
 import app.meowsync.core.data.SyncedPlaylistDao
 import app.meowsync.core.data.buildAppDatabase
 import app.meowsync.core.data.createSettingsDataStore
-import dagger.Module
-import dagger.Provides
-import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
-import dagger.hilt.components.SingletonComponent
-import javax.inject.Singleton
 import kotlinx.serialization.json.Json
+import org.koin.android.ext.koin.androidContext
+import org.koin.dsl.bind
+import org.koin.dsl.module
 
-/** U2 持久化层装配（§7）：Room / DataStore / 平台 KV */
-@Module
-@InstallIn(SingletonComponent::class)
-object DatabaseModule {
+/** U2 持久化层装配（§7）：Room / DataStore / 平台 KV + data 域单体 */
+val databaseModule =
+    module {
+        /**
+         * Room KMP 化后（T3）：builder 工厂是平台 actual——Android 侧
+         * `applicationContext` + `Room.databaseBuilder`（原配置逐字：
+         * dbname/迁移链全保留，迁移注册收口在 `buildAppDatabase`）。
+         */
+        single<AppDatabase> { buildAppDatabase(androidContext().applicationContext) }
 
-    /**
-     * Room KMP 化后（T3）：builder 工厂是平台 actual——Android 侧
-     * `context.applicationContext` + `Room.databaseBuilder`（原配置逐字：
-     * dbname/迁移链全保留，迁移注册收口在 `buildAppDatabase`）。
-     */
-    @Provides
-    @Singleton
-    fun appDatabase(@ApplicationContext context: Context): AppDatabase =
-        buildAppDatabase(context.applicationContext)
+        // DAO 原属 unscoped @Provides（Room 内部缓存保同实例）→ factory 对位
+        factory<SyncedPlaylistDao> { get<AppDatabase>().syncedPlaylistDao() }
+        factory<SyncedKvDao> { get<AppDatabase>().syncedKvDao() }
+        factory<PlaylistTombstoneDao> { get<AppDatabase>().playlistTombstoneDao() }
+        factory<QueueSnapshotDao> { get<AppDatabase>().queueSnapshotDao() }
+        factory<DownloadDao> { get<AppDatabase>().downloadDao() }
+        factory<SyncMetaDao> { get<AppDatabase>().syncMetaDao() }
 
-    @Provides
-    fun syncedPlaylistDao(db: AppDatabase): SyncedPlaylistDao = db.syncedPlaylistDao()
+        single<SyncStore> { RoomSyncStore(get()) }
 
-    @Provides
-    fun syncedKvDao(db: AppDatabase): SyncedKvDao = db.syncedKvDao()
+        /** §7.2 DataStore `settings`（PreferenceDataStoreFactory + 平台路径提供者；路径与原委托同位） */
+        single<DataStore<Preferences>> {
+            createSettingsDataStore(androidContext().applicationContext)
+        }
 
-    @Provides
-    fun playlistTombstoneDao(db: AppDatabase): PlaylistTombstoneDao = db.playlistTombstoneDao()
+        /** 平台 KV（Android: `meowsync_prefs` SharedPreferences——appModule 同文件实例） */
+        single<KeyValueStore> { KeyValueStore(get()) }
 
-    @Provides
-    fun queueSnapshotDao(db: AppDatabase): QueueSnapshotDao = db.queueSnapshotDao()
+        // ── commonMain 化摘除 @Inject 后的显式装配（singleton 语义不变） ──
 
-    @Provides
-    fun downloadDao(db: AppDatabase): DownloadDao = db.downloadDao()
+        single { SettingsRepository(get<DataStore<Preferences>>(), get<KeyValueStore>()) }
+        single { SyncApplier() }
 
-    @Provides
-    fun syncMetaDao(db: AppDatabase): SyncMetaDao = db.syncMetaDao()
+        single {
+            PlaylistCacheRepository(
+                playlistDao = get(),
+                kvDao = get(),
+                json = get<Json>(),
+            )
+        }
 
-    @Provides
-    @Singleton
-    fun syncStore(db: AppDatabase): SyncStore = RoomSyncStore(db)
+        // ── data 域 @Singleton @Inject 构造器类（T5 Koin 收口，singleton 语义不变） ──
 
-    /** §7.2 DataStore `settings`（PreferenceDataStoreFactory + 平台路径提供者；路径与原委托同位） */
-    @Provides
-    @Singleton
-    fun settingsDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
-        createSettingsDataStore(context.applicationContext)
+        single {
+            SyncRepository(
+                api = get(),
+                store = get(),
+                applier = get(),
+                json = get(),
+                connectivity = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
 
-    /** 平台 KV（Android: `meowsync_prefs` SharedPreferences——AppModule 同文件实例） */
-    @Provides
-    @Singleton
-    fun keyValueStore(prefs: SharedPreferences): KeyValueStore = KeyValueStore(prefs)
+        single {
+            PlayHistoryWriter(
+                queueManager = get(),
+                sync = get(),
+                store = get(),
+                json = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
 
-    // ── commonMain 化摘除 @Inject 后的显式装配（singleton 语义不变） ──
+        single {
+            ServerSwitchJanitor(
+                settings = get(),
+                syncRepository = get(),
+                syncedPlaylistDao = get(),
+                syncedKvDao = get(),
+                playlistTombstoneDao = get(),
+                syncMetaDao = get(),
+                queueSnapshotDao = get(),
+                queueManager = get(),
+                downloadManager = get(),
+                lyricsRepository = get(),
+                sessionManager = get(),
+            )
+        }
 
-    @Provides
-    @Singleton
-    fun settingsRepository(
-        dataStore: DataStore<Preferences>,
-        kv: KeyValueStore,
-    ): SettingsRepository = SettingsRepository(dataStore, kv)
-
-    @Provides
-    @Singleton
-    fun syncApplier(): SyncApplier = SyncApplier()
-
-    @Provides
-    @Singleton
-    fun playlistCacheRepository(
-        playlistDao: SyncedPlaylistDao,
-        kvDao: SyncedKvDao,
-        json: Json,
-    ): PlaylistCacheRepository = PlaylistCacheRepository(playlistDao, kvDao, json)
-
-    @Provides
-    @Singleton
-    fun connectivityObserver(impl: ConnectivityManagerObserver): ConnectivityObserver = impl
-}
+        single { ConnectivityManagerObserver(androidContext()) } bind ConnectivityObserver::class
+    }

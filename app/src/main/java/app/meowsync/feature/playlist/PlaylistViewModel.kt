@@ -22,7 +22,6 @@ import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
-import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.playlist.PlaylistIdCodec.Ref
 import app.meowsync.feature.playlist.PlaylistIdCodec.Scope
 import app.meowsync.ui.components.AppNotices
@@ -30,8 +29,6 @@ import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
 import app.meowsync.ui.nav.Routes
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,8 +70,7 @@ data class PlaylistDetail(
  * `playlist_detail`+`song_detail` 分片拉成员，再套 PlaylistDoc 合并链）；
  * `srv_` → `GET /playlists/:id`；`nc_` → `playlist_detail` + 分片成员拉取。
  */
-@HiltViewModel
-class PlaylistViewModel @Inject constructor(
+class PlaylistViewModel(
     savedStateHandle: SavedStateHandle,
     private val api: MeowSyncApi,
     private val music: MusicRepository,
@@ -85,7 +81,7 @@ class PlaylistViewModel @Inject constructor(
     private val queueManager: QueueManager,
     settings: SettingsRepository,
     private val json: Json,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<Routes.Playlist>()

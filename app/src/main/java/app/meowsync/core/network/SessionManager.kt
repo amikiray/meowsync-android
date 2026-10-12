@@ -2,8 +2,6 @@ package app.meowsync.core.network
 
 import app.meowsync.core.model.AuthStatus
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,8 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** §6.8 会话事件总线 + 会话状态机 */
-@Singleton
-class SessionManager @Inject constructor(private val cookieJar: SessionCookieJar) {
+class SessionManager(private val cookieJar: SessionCookieJar) {
 
     sealed interface SessionEvent { data object SessionExpired : SessionEvent }
 

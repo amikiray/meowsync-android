@@ -29,7 +29,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.ui.pixel.PixelBadge
 import app.meowsync.ui.pixel.PixelButton
@@ -43,6 +42,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.1 路由跳转统一收口（U7 各屏共用）：
@@ -86,7 +86,7 @@ internal fun NavController.popOrHome() {
 @Composable
 fun OnboardingScreen(
     navController: NavController,
-    viewModel: OnboardingViewModel = hiltViewModel(),
+    viewModel: OnboardingViewModel = koinViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
 

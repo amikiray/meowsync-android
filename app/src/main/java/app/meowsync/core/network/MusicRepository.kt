@@ -20,7 +20,6 @@ import app.meowsync.core.model.SuggestResponse
 import app.meowsync.core.model.ToplistResponse
 import app.meowsync.core.model.Track
 import app.meowsync.core.model.TrackAllResponse
-import javax.inject.Inject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,7 +49,7 @@ fun JsonObject.unwrap200(context: String): JsonObject {
  * §6.5 `neteaseApi` 封装：白名单校验 + 信封断言 + 类型化解包。
  * song_url 逐曲懒请求（服务端 30/min 限流），禁止批量预取（§4.5）。
  */
-class MusicRepository @Inject constructor(
+class MusicRepository(
     private val api: MeowSyncApi,
     private val json: Json,
 ) {

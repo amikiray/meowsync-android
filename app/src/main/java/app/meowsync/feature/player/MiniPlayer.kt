@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
@@ -35,6 +34,7 @@ import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelProgressBar
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.2 MiniPlayer：封面缩略/标题艺人/播放暂停/下一首/细进度条。
@@ -65,7 +65,7 @@ fun MiniPlayer(
     // §13.2 隐藏路由集；routeBase() 统一剥 query/path（与 AppScaffold 显隐判定同口径）
     if (routeBase(currentRoute) in MINI_PLAYER_HIDDEN_ROUTES) return
 
-    val vm: PlayerViewModel = hiltViewModel()
+    val vm: PlayerViewModel = koinViewModel()
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val item = queue.current ?: return          // §13.2 无当前曲不渲染
     MiniPlayerBody(item = item, onExpand = onExpand, vm = vm)
@@ -79,7 +79,7 @@ fun MiniPlayer(
 fun MiniPlayer(
     item: QueueItem,
     onExpand: () -> Unit,
-) = MiniPlayerBody(item = item, onExpand = onExpand, vm = hiltViewModel())
+) = MiniPlayerBody(item = item, onExpand = onExpand, vm = koinViewModel())
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

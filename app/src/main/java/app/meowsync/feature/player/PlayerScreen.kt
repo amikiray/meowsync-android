@@ -70,7 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -107,6 +106,7 @@ import coil3.request.ImageRequest
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4 player 屏：封面大图（十字交叉渐隐）、可拖进度条、prev/play/next 主控、
@@ -138,7 +138,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PlayerScreen(
     nav: NavController,
-    vm: PlayerViewModel = hiltViewModel(),
+    vm: PlayerViewModel = koinViewModel(),
 ) {
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
