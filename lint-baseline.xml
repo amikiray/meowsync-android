@@ -24,25 +24,14 @@
     </issue>
 
     <issue
-        id="JvmStaticProvidesInObjectDetector"
-        message="@JvmStatic used for @Provides function in an object class"
-        errorLine1="        @JvmStatic"
-        errorLine2="        ~~~~~~~~~~">
+        id="UnusedAttribute"
+        message="Attribute `enableOnBackInvokedCallback` is only used in API level 33 and higher (current min is 26)"
+        errorLine1="        android:enableOnBackInvokedCallback=&quot;true&quot;"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/di/DownloadModule.kt"
-            line="59"
+            file="src/androidMain/AndroidManifest.xml"
+            line="17"
             column="9"/>
-    </issue>
-
-    <issue
-        id="AndroidGradlePluginVersion"
-        message="A newer version of Gradle than 8.14.3 is available: 8.14.5"
-        errorLine1="distributionUrl=https\://services.gradle.org/distributions/gradle-8.14.3-bin.zip"
-        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="$HOME/Code/meowsync-android/gradle/wrapper/gradle-wrapper.properties"
-            line="3"
-            column="17"/>
     </issue>
 
     <issue
@@ -51,7 +40,7 @@
         errorLine1="agp = &quot;8.13.0&quot;"
         errorLine2="      ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="2"
             column="7"/>
     </issue>
@@ -73,7 +62,7 @@
         errorLine1="composeBom = &quot;2025.09.00&quot;"
         errorLine2="             ~~~~~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="5"
             column="14"/>
     </issue>
@@ -84,7 +73,7 @@
         errorLine1="media3 = &quot;1.8.0&quot;"
         errorLine2="         ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="6"
             column="10"/>
     </issue>
@@ -95,7 +84,7 @@
         errorLine1="media3 = &quot;1.8.0&quot;"
         errorLine2="         ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="6"
             column="10"/>
     </issue>
@@ -106,7 +95,7 @@
         errorLine1="media3 = &quot;1.8.0&quot;"
         errorLine2="         ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="6"
             column="10"/>
     </issue>
@@ -117,7 +106,7 @@
         errorLine1="media3 = &quot;1.8.0&quot;"
         errorLine2="         ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="6"
             column="10"/>
     </issue>
@@ -128,7 +117,7 @@
         errorLine1="room = &quot;2.7.2&quot;"
         errorLine2="       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="7"
             column="8"/>
     </issue>
@@ -139,7 +128,7 @@
         errorLine1="room = &quot;2.7.2&quot;"
         errorLine2="       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="7"
             column="8"/>
     </issue>
@@ -150,7 +139,7 @@
         errorLine1="room = &quot;2.7.2&quot;"
         errorLine2="       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="7"
             column="8"/>
     </issue>
@@ -161,7 +150,7 @@
         errorLine1="hiltNavCompose = &quot;1.2.0&quot;"
         errorLine2="                 ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="9"
             column="18"/>
     </issue>
@@ -172,7 +161,7 @@
         errorLine1="navigation = &quot;2.9.4&quot;"
         errorLine2="             ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="10"
             column="14"/>
     </issue>
@@ -183,7 +172,7 @@
         errorLine1="datastore = &quot;1.1.7&quot;"
         errorLine2="            ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="11"
             column="13"/>
     </issue>
@@ -194,7 +183,7 @@
         errorLine1="lifecycle = &quot;2.9.4&quot;"
         errorLine2="            ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="17"
             column="13"/>
     </issue>
@@ -205,7 +194,7 @@
         errorLine1="lifecycle = &quot;2.9.4&quot;"
         errorLine2="            ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="17"
             column="13"/>
     </issue>
@@ -216,7 +205,7 @@
         errorLine1="activityCompose = &quot;1.10.1&quot;"
         errorLine2="                  ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="18"
             column="19"/>
     </issue>
@@ -227,40 +216,51 @@
         errorLine1="coreKtx = &quot;1.16.0&quot;"
         errorLine2="          ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="19"
             column="11"/>
     </issue>
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.kotlin.android than 2.2.21 is available: 2.4.20"
-        errorLine1="kotlin = &quot;2.2.21&quot;"
+        message="A newer version of org.jetbrains.kotlin.android than 2.3.21 is available: 2.4.21"
+        errorLine1="kotlin = &quot;2.3.21&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="3"
             column="10"/>
     </issue>
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.kotlin.plugin.compose than 2.2.21 is available: 2.4.20"
-        errorLine1="kotlin = &quot;2.2.21&quot;"
+        message="A newer version of org.jetbrains.kotlin.multiplatform than 2.3.21 is available: 2.4.21"
+        errorLine1="kotlin = &quot;2.3.21&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="3"
             column="10"/>
     </issue>
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.kotlin.plugin.serialization than 2.2.21 is available: 2.4.20"
-        errorLine1="kotlin = &quot;2.2.21&quot;"
+        message="A newer version of org.jetbrains.kotlin.plugin.compose than 2.3.21 is available: 2.4.21"
+        errorLine1="kotlin = &quot;2.3.21&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="3"
+            column="10"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.kotlin.plugin.serialization than 2.3.21 is available: 2.4.21"
+        errorLine1="kotlin = &quot;2.3.21&quot;"
+        errorLine2="         ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="3"
             column="10"/>
     </issue>
@@ -271,7 +271,7 @@
         errorLine1="hilt = &quot;2.57.2&quot;"
         errorLine2="       ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="8"
             column="8"/>
     </issue>
@@ -282,7 +282,7 @@
         errorLine1="hilt = &quot;2.57.2&quot;"
         errorLine2="       ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="8"
             column="8"/>
     </issue>
@@ -293,7 +293,7 @@
         errorLine1="hilt = &quot;2.57.2&quot;"
         errorLine2="       ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="8"
             column="8"/>
     </issue>
@@ -304,7 +304,7 @@
         errorLine1="okhttp = &quot;4.12.0&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
             column="10"/>
     </issue>
@@ -315,7 +315,7 @@
         errorLine1="okhttp = &quot;4.12.0&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
             column="10"/>
     </issue>
@@ -326,7 +326,7 @@
         errorLine1="okhttp = &quot;4.12.0&quot;"
         errorLine2="         ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
             column="10"/>
     </issue>
@@ -337,7 +337,7 @@
         errorLine1="kotlinxSerialization = &quot;1.9.0&quot;"
         errorLine2="                       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="14"
             column="24"/>
     </issue>
@@ -348,7 +348,7 @@
         errorLine1="coroutines = &quot;1.10.2&quot;"
         errorLine2="             ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="15"
             column="14"/>
     </issue>
@@ -359,7 +359,7 @@
         errorLine1="coroutines = &quot;1.10.2&quot;"
         errorLine2="             ~~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="15"
             column="14"/>
     </issue>
@@ -370,7 +370,7 @@
         errorLine1="coil = &quot;3.2.0&quot;"
         errorLine2="       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="16"
             column="8"/>
     </issue>
@@ -381,9 +381,97 @@
         errorLine1="coil = &quot;3.2.0&quot;"
         errorLine2="       ~~~~~~~">
         <location
-            file="$HOME/Code/meowsync-android/gradle/libs.versions.toml"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="16"
             column="8"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.robolectric:robolectric than 4.14.1 is available: 4.17"
+        errorLine1="robolectric = &quot;4.14.1&quot;"
+        errorLine2="              ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="22"
+            column="15"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of com.squareup.okio:okio than 3.10.2 is available: 3.18.2"
+        errorLine1="okio = &quot;3.10.2&quot;"
+        errorLine2="       ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="23"
+            column="8"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.runtime:runtime than 1.11.1 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.11.1&quot;"
+        errorLine2="                       ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="24"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="ConfigurationScreenWidthHeight"
+        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
+        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
+            line="486"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="ConfigurationScreenWidthHeight"
+        message="Using Configuration.screenWidthDp instead of LocalWindowInfo.current.containerSize"
+        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
+        errorLine2="                                          ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
+            line="486"
+            column="43"/>
+    </issue>
+
+    <issue
+        id="ConfigurationScreenWidthHeight"
+        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
+        errorLine1="            val cap = (cfg.screenHeightDp * COVER_HEIGHT_FRACTION).dp"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
+            line="491"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="ConfigurationScreenWidthHeight"
+        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
+        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
+            line="505"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="ConfigurationScreenWidthHeight"
+        message="Using Configuration.screenWidthDp instead of LocalWindowInfo.current.containerSize"
+        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
+        errorLine2="                                          ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
+            line="505"
+            column="43"/>
     </issue>
 
     <issue
@@ -393,7 +481,7 @@
         errorLine2="    ~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/ui/components/CoverImage.kt"
-            line="71"
+            line="85"
             column="5"/>
     </issue>
 
@@ -404,7 +492,7 @@
         errorLine2="    ~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/ui/components/EmptyState.kt"
-            line="26"
+            line="19"
             column="5"/>
     </issue>
 
@@ -415,7 +503,7 @@
         errorLine2="    ~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/ui/components/ErrorState.kt"
-            line="27"
+            line="32"
             column="5"/>
     </issue>
 
@@ -426,8 +514,30 @@
         errorLine2="    ~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/feature/player/QueueScreen.kt"
-            line="484"
+            line="547"
             column="5"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    var menuFor by remember { mutableStateOf&lt;Pair&lt;Long, Track>?>(null) }   // queueId + track"
+        errorLine2="                   ~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/QueueScreen.kt"
+            line="123"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="ChromeOsAbiSupport"
+        message="Missing x86_64 ABI support for ChromeOS"
+        errorLine1="            abiFilters += &quot;arm64-v8a&quot;"
+        errorLine2="                          ~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="20"
+            column="27"/>
     </issue>
 
     <issue
@@ -436,8 +546,8 @@
         errorLine1="        &lt;service android:name=&quot;.core.playback.MeowSyncPlaybackService&quot;"
         errorLine2="         ~~~~~~~">
         <location
-            file="src/main/AndroidManifest.xml"
-            line="26"
+            file="src/androidMain/AndroidManifest.xml"
+            line="27"
             column="10"/>
     </issue>
 
