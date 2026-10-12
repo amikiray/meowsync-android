@@ -34,7 +34,7 @@ import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4/§6.15 history 屏：两个列表——「最近歌单」(`doc:meowsync-playlist-history`)

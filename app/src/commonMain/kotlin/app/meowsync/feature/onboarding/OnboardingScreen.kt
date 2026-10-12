@@ -42,7 +42,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.1 路由跳转统一收口（U7 各屏共用）：
