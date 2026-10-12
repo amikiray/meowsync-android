@@ -1,7 +1,5 @@
 package app.meowsync.core.data
 
-import android.content.Context
-import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -9,38 +7,27 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
-import app.meowsync.core.network.DownloadTokenStore
-import app.meowsync.core.network.SharedPrefsServerUrlStore
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-/** §7.2 DataStore `settings` 文件（preferencesDataStore 委托） */
-internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "settings",
-)
 
 /**
  * §7.2 设置仓库（DataStore）。
  *
  * 协调点（task §4/§7.2）：`server_url` 与 `download_token` 两键须同时写
- * `SharedPrefsServerUrlStore`/`DownloadTokenStore`——拦截器（OkHttp 同步链）
- * 只能同步读 SharedPreferences，读不到 DataStore。写路径双写；读口走
- * DataStore Flow，并对「SP 已写而 DS 未写」的外部写场景做 SP 兜底回填。
+ * 同步读载体（原 `SharedPrefsServerUrlStore`/`DownloadTokenStore`——拦截器
+ * OkHttp 同步链只能同步读平台 KV，读不到 DataStore；KMP 化后该载体抽象为
+ * `KeyValueStore`，Android actual 落同一 SharedPreferences 文件同键位）。
+ * 写路径双写；读口走 DataStore Flow，并对「KV 已写而 DS 未写」的外部写场景
+ * 做 KV 兜底回填。
+ *
+ * 注入面：KMP 化摘除 `@Inject`（javax.inject 无 common 变体）——装配收口在
+ * `di/DatabaseModule` 显式 `@Provides`（singleton 语义不变）。
  */
-@Singleton
-class SettingsRepository @Inject constructor(
+class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
-    private val prefs: SharedPreferences,
+    private val kv: KeyValueStore,
 ) {
-    /** 同步读口的 SP 委托载体（与 U1 NetworkModule 绑定的同一 prefs 文件） */
-    private val serverUrlStore = SharedPrefsServerUrlStore(prefs)
-    private val tokenStore = DownloadTokenStore(prefs)
-
     // ── 键清单 §7.2 ──
     companion object {
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
@@ -63,8 +50,10 @@ class SettingsRepository @Inject constructor(
         const val DEFAULT_PIXEL_SCANLINES = true
         const val DEFAULT_PIXEL_DITHER = false
 
-        /** SP 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
+        /** 平台 KV 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
         private const val SP_KEY_SERVER_URL = "server_url"
+        /** 平台 KV 侧 download_token 键（DownloadTokenStore 私有键同字面值） */
+        private const val SP_KEY_DOWNLOAD_TOKEN = "download_token"
         const val QUALITY_HIGH = 320000
         const val QUALITY_STANDARD = 192000
         val THEME_MODES = setOf("system", "dark", "light")
@@ -79,13 +68,13 @@ class SettingsRepository @Inject constructor(
     }
 
     /**
-     * 带前缀的完整 base URL；未配置为空串。SP 兜底覆盖「外部先写 SP」场景——
-     * 回 SP 原始串而非 HttpUrl.toString()：DS 存的就是 trim 后原文，HttpUrl
+     * 带前缀的完整 base URL；未配置为空串。KV 兜底覆盖「外部先写平台 KV」场景——
+     * 回 KV 原始串而非 HttpUrl.toString()：DS 存的就是 trim 后原文，HttpUrl
      * 归一会补尾斜杠/编码，两读口形态须一致（否则设置页显示抖动）。
      */
     val serverUrl: Flow<String> = dataStore.data.map { p ->
         p[KEY_SERVER_URL]?.takeIf { it.isNotBlank() }
-            ?: prefs.getString(SP_KEY_SERVER_URL, null)?.trim()?.takeIf { it.isNotBlank() }
+            ?: kv.getString(SP_KEY_SERVER_URL)?.trim()?.takeIf { it.isNotBlank() }
             ?: ""
     }
 
@@ -108,7 +97,8 @@ class SettingsRepository @Inject constructor(
 
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */
     val downloadToken: Flow<String?> = dataStore.data.map { p ->
-        p[KEY_DOWNLOAD_TOKEN]?.takeIf { it.isNotBlank() } ?: tokenStore.token()
+        p[KEY_DOWNLOAD_TOKEN]?.takeIf { it.isNotBlank() }
+            ?: kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.takeIf { it.isNotBlank() }
     }
 
     /** /qq/status 缓存（冷启兜底，§4.7 isUnplayable 凭据感知） */
@@ -135,21 +125,22 @@ class SettingsRepository @Inject constructor(
     }
 
     /**
-     * 写 server_url：先写 SP（拦截器即刻可见），再落 DataStore。
-     * 归一化与 SharedPrefsServerUrlStore 同口径：trim；非 http(s) URL 视为清除。
+     * 写 server_url：先写平台 KV（拦截器即刻可见），再落 DataStore。
+     * 归一化与原口径同位：trim；非 http(s) URL 视为清除
+     *（isHttpUrl Android actual 即 `toHttpUrlOrNull() != null` 原判据）。
      */
     suspend fun setServerUrl(raw: String) {
-        val normalized = raw.trim().takeIf { it.isNotBlank() && it.toHttpUrlOrNull() != null }
-        serverUrlStore.set(normalized)
+        val normalized = raw.trim().takeIf { it.isNotBlank() && isHttpUrl(it) }
+        kv.setString(SP_KEY_SERVER_URL, normalized)
         dataStore.edit { p ->
             if (normalized == null) p[KEY_SERVER_URL] = "" else p[KEY_SERVER_URL] = normalized
         }
     }
 
-    /** 写 download_token：双写 SP + DataStore；blank/null = 清除 */
+    /** 写 download_token：双写平台 KV + DataStore；blank/null = 清除 */
     suspend fun setDownloadToken(token: String?) {
         val normalized = token?.trim()?.takeIf { it.isNotBlank() }
-        tokenStore.set(normalized)
+        kv.setString(SP_KEY_DOWNLOAD_TOKEN, normalized)
         dataStore.edit { p ->
             if (normalized == null) p.remove(KEY_DOWNLOAD_TOKEN) else p[KEY_DOWNLOAD_TOKEN] = normalized
         }

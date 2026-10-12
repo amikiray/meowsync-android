@@ -1,7 +1,5 @@
 package app.meowsync.core.data
 
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.serialization.json.Json
@@ -113,9 +111,11 @@ object LibIndexCodec {
  * §7.3 同步歌单→库视图仓库：synced_playlist / synced_kv 的查询面。
  * LWW 应用口不在此层——SyncRepository 的 pull/push-conflicts 直调
  * `SyncApplier.applyItem`（调用方包事务）。
+ *
+ * 注入面：KMP 化摘除 `@Inject`（javax.inject 无 common 变体）——
+ * `di/DatabaseModule` 显式 `@Provides`。
  */
-@Singleton
-class PlaylistCacheRepository @Inject constructor(
+class PlaylistCacheRepository(
     private val playlistDao: SyncedPlaylistDao,
     private val kvDao: SyncedKvDao,
     private val json: Json,

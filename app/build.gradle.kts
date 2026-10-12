@@ -73,6 +73,7 @@ kotlin {
             implementation(libs.coroutines.core)
             implementation(libs.datastore.preferences)
             implementation(libs.room.runtime)
+            implementation(libs.sqlite.bundled)
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
