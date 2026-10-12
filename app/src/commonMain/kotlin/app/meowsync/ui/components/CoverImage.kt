@@ -7,35 +7,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
-import app.meowsync.core.network.ServerUrlStore
-import app.meowsync.core.util.coverUrl
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.pixelBorder
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 
 /**
- * 封面取图用的服务端 base URL 载体（§8.7：`file_` 曲封面必须拼服务端路径）。
- * MainActivity 在 CompositionLocal 注入 NetworkModule 的同一 ServerUrlStore 单例。
- */
-val LocalServerUrlStore = compositionLocalOf<ServerUrlStore?> { null }
-
-/**
- * §8.7/§6.19 封面图（Coil3，共享 OkHttpClient——Cookie/UA 由
- * SingletonImageLoader 回带）。像素换皮：
+ * §8.7/§6.19 封面图（Coil3 KMP：Android 侧共享 OkHttpClient——Cookie/UA
+ * 由 SingletonImageLoader 回带；iOS 走 coil-network-ktor3 + darwin 引擎）。
+ * 像素换皮：
  * - `FilterQuality.None`——放大呈硬边马赛克（DESIGN §4 像素渲染）；
  * - 圆角 → 阶梯切角 `PixelCornerShape`：`corner` 仍作兼容参数，
  *   `steps <= 0` 时由其推导（大件封面 ≥8dp → steps=3，其余 steps=2，§4.1）；
@@ -62,7 +54,7 @@ fun CoverImage(
         CoverPlaceholder(Modifier.fillMaxSize())
         if (!url.isNullOrBlank()) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+                model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(url)
                     .crossfade(true)
                     .build(),
@@ -87,15 +79,23 @@ fun TrackCover(
     contentDescription: String? = track.name,
     steps: Int = 0,
 ) {
-    val base = LocalServerUrlStore.current?.currentHttpUrl()
     CoverImage(
-        url = track.coverUrl(base, sizePx),
+        url = trackCoverUrl(track, sizePx),
         modifier = modifier,
         corner = corner,
         contentDescription = contentDescription,
         steps = steps,
     )
 }
+
+/**
+ * 曲目封面 URL 解析钩子：`file_` 曲须拼服务端 base，而 `ServerUrlStore`/
+ * `coverUrl`（okhttp `HttpUrl` 链）仍滞留 androidMain——Android actual 读
+ * `LocalServerUrlStore` + `core/util/CoverUrls.kt`；iOS actual 暂仅远程
+ * 缩略（`remoteCoverThumb` 同口径），file_ 封面随服务端接入后续补。
+ */
+@Composable
+internal expect fun trackCoverUrl(track: Track, sizePx: Int): String?
 
 /**
  * 歌单封面（coverImgUrl 字符串源）：http→https 升级 + CDN 缩略。

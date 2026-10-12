@@ -2,8 +2,8 @@ package app.meowsync.ui.components
 
 import androidx.compose.runtime.Composable
 import app.meowsync.core.network.ApiException
-import java.io.IOException
-import java.net.SocketTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import kotlinx.io.IOException
 
 /**
  * §13.5 屏级状态约定：`Loading` → 骨架/Spinner；`Error` → ErrorState+重试；
@@ -15,7 +15,13 @@ sealed interface ScreenState<out T> {
     data class Error(val message: String, val retryable: Boolean = true) : ScreenState<Nothing>
 }
 
-/** Throwable → 用户可读文案（§4.13/§6.6 归一：429 提示、超时、通用网络错误） */
+/**
+ * Throwable → 用户可读文案（§4.13/§6.6 归一：429 提示、超时、通用网络错误）。
+ * 异常类型用 KMP 公共名：`SocketTimeoutException`（ktor-client-core expect，
+ * JVM actual = java.net.SocketTimeoutException 的 typealias）与
+ * `kotlinx.io.IOException`（JVM actual = java.io.IOException typealias）——
+ * Android 侧 `is` 判定与原 java 类型逐位等价，iOS 落到 ktor/kotlinx-io 公共类。
+ */
 fun Throwable.userMessage(): String = when (this) {
     is ApiException -> when {
         code == 429 -> "请求太频繁，稍后再试"
