@@ -1,6 +1,5 @@
 package app.meowsync.feature.player
 
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,7 +32,8 @@ import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelProgressBar
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import coil3.compose.LocalPlatformContext
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.2 MiniPlayer：封面缩略/标题艺人/播放暂停/下一首/细进度条。
@@ -89,12 +88,12 @@ private fun MiniPlayerBody(
     vm: PlayerViewModel,
 ) {
     val playback by vm.playback.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val context = LocalPlatformContext.current
 
     // MiniPlayer 无 snackbar 宿主——notice 用 Toast 兜底（队列满等边缘提示）
     LaunchedEffect(vm) {
         vm.notice.collect { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            showShortToast(context, msg)
         }
     }
 

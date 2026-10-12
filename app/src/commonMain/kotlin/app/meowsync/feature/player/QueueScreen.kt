@@ -1,6 +1,5 @@
 package app.meowsync.feature.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +37,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,7 +74,7 @@ import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4 queue 屏：「之前的播放 / 正在播放 / Next Up / 队列」四区段 + 长按拖动排序 +
@@ -97,6 +98,7 @@ import org.koin.androidx.compose.koinViewModel
  *   底衬/Trash 像素级叠在同位置 ⋮ 上，删除走 ⋯ 菜单）；
  * - 右下悬浮「跳回当前播放」钮——当前行滚出视口时出现（Finamp jumpToCurrent）。
  */
+@OptIn(ExperimentalComposeUiApi::class)   // CMP BackHandler 实验面（原 androidx.activity BackHandler 平移）
 @Composable
 fun QueueScreen(
     nav: NavController,

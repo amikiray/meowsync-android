@@ -1,6 +1,5 @@
 package app.meowsync.feature.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -45,7 +44,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -59,9 +60,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -100,13 +100,14 @@ import app.meowsync.ui.pixel.pixelShadow
 import app.meowsync.ui.pixel.rememberBayerBrush
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
 import coil3.request.ImageRequest
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4 player 屏：封面大图（十字交叉渐隐）、可拖进度条、prev/play/next 主控、
@@ -135,6 +136,7 @@ import org.koin.androidx.compose.koinViewModel
  *   移出滚动列钉于内容区底缘（超高内容时恒在屏、不参与滚动）；
  * - D-6 保留：内容列 `verticalScroll`（钉底行在列外），封面按视口高 42% 收顶（外屏 ~180dp）。
  */
+@OptIn(ExperimentalComposeUiApi::class)   // CMP BackHandler 实验面（原 androidx.activity BackHandler 平移）
 @Composable
 fun PlayerScreen(
     nav: NavController,
@@ -216,7 +218,7 @@ fun PlayerScreen(
                     onDragStart = { startOffset ->
                         velocityTracker.resetTracking()
                         velocityTracker.addPosition(
-                            android.os.SystemClock.uptimeMillis(),
+                            platformUptimeMillis(),
                             startOffset,
                         )
                     },
@@ -377,7 +379,7 @@ private val CONTENT_MAX_WIDTH_DP = 560.dp
  */
 @Composable
 private fun PixelPlayerBackdrop(coverUrl: String?) {
-    val context = LocalContext.current
+    val context = LocalPlatformContext.current
     Box(Modifier.fillMaxSize()) {
         Crossfade(
             targetState = coverUrl,
@@ -481,14 +483,19 @@ private fun PlayerContent(
         // 配置键覆盖旋转/折叠/分屏等真实重排（这些都会改 screenWidthDp/HeightDp）；
         // 底栏显隐不改配置 → 转场内整体布局几何冻结，列底缘超出部分随页滑出裁切、
         // 列内超高余量仍由既有 verticalScroll 兜底（反正页在滑走，不可见）。
-        val cfg = LocalConfiguration.current
+        // LocalConfiguration 无 CMP common 对应——LocalWindowInfo.containerSize（px→dp）
+        // 同口径取视口尺寸（OnboardingScreen 同法）：旋转/折叠/分屏/自由窗口改容器
+        // 尺寸即触发键控重测，键语义与原 screenWidthDp/HeightDp 一致。
+        val containerSize = LocalWindowInfo.current.containerSize
+        val screenHeight = with(LocalDensity.current) { containerSize.height.toDp() }
+        val screenWidth = with(LocalDensity.current) { containerSize.width.toDp() }
         val coverSize = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
+            track.id, screenHeight, screenWidth, failureHint != null,
         ) {
             // 内容列内宽上限（含平板限宽）：列限 CONTENT_MAX_WIDTH_DP 居中后 maxWidth 仍是
             // BoxWithConstraints 全宽
             val columnWidthCap = minOf(maxWidth, CONTENT_MAX_WIDTH_DP) - CONTENT_H_PADDING * 2
-            val cap = (cfg.screenHeightDp * COVER_HEIGHT_FRACTION).dp
+            val cap = (screenHeight * COVER_HEIGHT_FRACTION)
                 .coerceAtMost(520.dp)   // 平板高视口走 520 帽；手机仍由 0.42 屏高先触帽
                 .coerceAtMost(columnWidthCap)
                 .coerceAtLeast(0.dp)   // 极端窄视口（maxWidth < padding×2）防负 size 进 Modifier.size
@@ -502,7 +509,7 @@ private fun PlayerContent(
         // 转场内几何整体冻结、底缘超出部分随页滑出裁切（不可见）。配置键同 coverSize：
         // 旋转/折叠/分屏改配置仍重测。
         val contentHeight = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
+            track.id, screenHeight, screenWidth, failureHint != null,
         ) { maxHeight }
         // 两段式（Spotify/Finamp bottomActions 锚底语义）：weight(1f) 居中滚动内容区 +
         // 钉底操作行。操作行移出滚动列恒贴内容区底缘——超高内容时仍在屏、不随内容滚走
