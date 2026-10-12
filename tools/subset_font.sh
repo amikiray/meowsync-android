@@ -13,7 +13,7 @@
 set -euo pipefail
 
 SRC=${1:-/tmp/fusion-pixel/fusion-pixel-12px-monospaced-zh_hans.ttf}
-OUT=${2:-app/src/main/res/font/fusion_pixel_12.ttf}
+OUT=${2:-app/src/commonMain/composeResources/font/fusion_pixel_12.ttf}
 CHARSET=${3:-/tmp/gb2312.txt}
 
 python - <<'PY' > "$CHARSET"

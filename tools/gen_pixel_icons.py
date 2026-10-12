@@ -3,7 +3,7 @@
 
 Usage:
     python tools/gen_pixel_icons.py --svg-dir /path/to/pixelarticons/svg \
-        --out app/src/main/java/app/meowsync/ui/pixel/PixelIcons.kt
+        --out app/src/commonMain/kotlin/app/meowsync/ui/pixel/PixelIcons.kt
 
 - Every `<path d="…">` in each listed svg is transcribed verbatim (pixelarticons
   paths are axis-aligned M/h/v/H/V/z rect walks — Compose PathParser eats them

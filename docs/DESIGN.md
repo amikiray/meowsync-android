@@ -654,8 +654,8 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 
 | 资产 | 版本钉 | 下载 | 安装 |
 |---|---|---|---|
-| Fusion Pixel 12px monospaced TTF | release `2026.02.27`（命名 `fusion-pixel-font-12px-monospaced-ttf-v<ver>.zip`，已验证命名规则；也可用 `2025.07.15`） | `https://github.com/TakWolf/fusion-pixel-font/releases/download/2026.02.27/fusion-pixel-font-12px-monospaced-ttf-v2026.02.27.zip` | 解出 TTF → `pyftsubset`（下）→ `app/src/main/res/font/fusion_pixel_12.ttf` |
-| Silkscreen Regular+Bold | google/fonts | `ofl/silkscreen/Silkscreen-{Regular,Bold}.ttf` | `app/src/main/res/font/silkscreen_{regular,bold}.ttf` |
+| Fusion Pixel 12px monospaced TTF | release `2026.02.27`（命名 `fusion-pixel-font-12px-monospaced-ttf-v<ver>.zip`，已验证命名规则；也可用 `2025.07.15`） | `https://github.com/TakWolf/fusion-pixel-font/releases/download/2026.02.27/fusion-pixel-font-12px-monospaced-ttf-v2026.02.27.zip` | 解出 TTF → `pyftsubset`（下）→ `app/src/main/res/font/fusion_pixel_12.ttf` → `app/src/commonMain/composeResources/font/` |
+| Silkscreen Regular+Bold | google/fonts | `ofl/silkscreen/Silkscreen-{Regular,Bold}.ttf` | `app/src/main/res/font/silkscreen_{regular,bold}.ttf` → `app/src/commonMain/composeResources/font/`（合并入 `silkfusion_merged_{regular,bold}.ttf`） |
 | OFL 文本 ×2 | — | `https://github.com/TakWolf/fusion-pixel-font/blob/master/LICENSE-OFL`、`https://raw.githubusercontent.com/google/fonts/main/ofl/silkscreen/OFL.txt` | `app/src/main/assets/licenses/{fusion_pixel_ofl.txt,silkscreen_ofl.txt}` |
 
 **必须子集化**（整字体 ~30MB+）：只留 GB2312 + ASCII + 全角标点：

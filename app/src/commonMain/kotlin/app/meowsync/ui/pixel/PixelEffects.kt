@@ -1,6 +1,5 @@
 package app.meowsync.ui.pixel
 
-import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -20,16 +19,18 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 
 /**
  * DESIGN.md §5.15/8/9 像素效果：扫描线、Bayer 抖动、闪烁、reduced-motion 降级。
@@ -48,6 +49,14 @@ class PixelEffects(
 val LocalPixelEffects = staticCompositionLocalOf { PixelEffects() }
 
 /**
+ * 平台 reduced-motion 探测（DESIGN §9），actual 分台：
+ * - Android：读 `animator_duration_scale`（==0 即系统关动画）；
+ * - iOS：读 `UIAccessibilityIsReduceMotionEnabled()`。
+ */
+@Composable
+internal expect fun platformReducedMotionEnabled(): Boolean
+
+/**
  * 像素主题宿主：提供 [LocalPixelColors]（暗/亮）与 [LocalPixelEffects]。
  * 由 `MeowSyncTheme` 内嵌调用；`themeMode` 三态判定留在上层。
  */
@@ -58,14 +67,7 @@ fun PixelTheme(
     ditherEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val reducedMotion = remember {
-        Settings.Global.getFloat(
-            context.contentResolver,
-            Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f,
-        ) == 0f
-    }
+    val reducedMotion = platformReducedMotionEnabled()
     CompositionLocalProvider(
         LocalPixelColors provides if (darkTheme) PixelDarkColors else PixelLightColors,
         LocalPixelEffects provides PixelEffects(
@@ -142,18 +144,22 @@ fun rememberBayerBrush(
     return remember(enabled, argb, coverage) {
         if (!enabled) return@remember SolidColor(Color.Transparent)
         val threshold = (coverage * 16).toInt().coerceIn(0, 16)
-        val bmp = createBitmap(4, 4)
+        // CMP 等价于原 android.graphics.Bitmap 逐像素填充：ImageBitmap
+        // 初始全透明，只点亮相位格（未点亮格即原 argb=0 的透明像素）。
+        val bmp = ImageBitmap(4, 4)
+        val canvas = Canvas(bmp)
+        val litPaint = Paint().apply { this.color = Color(argb) }
         for (y in 0 until 4) {
             for (x in 0 until 4) {
-                bmp[x, y] = if (BAYER_4X4[y * 4 + x] < threshold) argb else 0
+                if (BAYER_4X4[y * 4 + x] < threshold) {
+                    canvas.drawRect(x.toFloat(), y.toFloat(), x + 1f, y + 1f, litPaint)
+                }
             }
         }
-        ShaderBrush(
-            android.graphics.BitmapShader(
-                bmp,
-                android.graphics.Shader.TileMode.REPEAT,
-                android.graphics.Shader.TileMode.REPEAT,
-            ),
-        )
+        // 平铺语义与 BitmapShader(REPEAT, REPEAT) 一致。
+        val shader = ImageShader(bmp, TileMode.Repeated, TileMode.Repeated)
+        object : ShaderBrush() {
+            override fun createShader(size: Size) = shader
+        }
     }
 }
