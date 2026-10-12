@@ -52,7 +52,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.1 login 屏——`login?setup=true` 双模（setup 首建管理员 / login 登录）。

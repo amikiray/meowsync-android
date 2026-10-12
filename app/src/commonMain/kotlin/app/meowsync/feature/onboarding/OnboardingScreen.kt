@@ -42,7 +42,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 // `navigateTo`/`popOrHome` 已随 T6d-S3 迁 commonMain
 //（feature/onboarding/OnboardingNav.kt，同包 internal——下方调用零改）。
