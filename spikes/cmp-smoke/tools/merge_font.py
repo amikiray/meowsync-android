@@ -13,6 +13,9 @@ glyph 轮廓与 hmtx 一律乘 1000/1200 缩放进 Silkscreen 坐标系，
 
 用法:
   python3 merge_font.py <base.ttf> <fallback.ttf> <out.ttf> <family_name>
+  # family_name 为产物 family 名（写 nameID 1/3/4/6，含空格需加引号），
+  # 如 "SilkFusion S3"——不是 style 词；subfamily（nameID 2/4/6 内的
+  # Regular/Bold 部分）自动从 base 的 nameID 2 推导，不经命令行传入。
 
 依赖: fontTools (pip install fontTools)
 """
@@ -40,7 +43,6 @@ def merge(base_path: str, fb_path: str, out_path: str, family: str) -> None:
     wanted = sorted(cp for cp in fb_cmap if cp not in base_cmap)
 
     new_glyphs = {}        # cp -> 新 glyph 名
-    copied_components = {} # fusion glyph 名 -> base 内新名（组件引用随主 glyph 展开后不再需要）
     xform = Transform(scale, 0, 0, scale, 0, 0)
 
     for i, cp in enumerate(wanted):
@@ -79,14 +81,16 @@ def merge(base_path: str, fb_path: str, out_path: str, family: str) -> None:
     base["post"].formatType = 3.0
     base["post"].extraNames = []
 
-    # name 表重命名（便于截图对拍时确认加载的是合并体）
+    # name 表重命名（便于截图对拍时确认加载的是合并体）；
+    # subfamily 从基座 nameID 2 推导（bold 基座 → "Bold"），不硬编码 "Regular"
     name = base["name"]
+    sub = name.getDebugName(2) or "Regular"
     for nid, val in (
         (1, family),
-        (2, "Regular"),
+        (2, sub),
         (3, f"{family}-S3spike-merge"),
-        (4, f"{family} Regular"),
-        (6, f"{family}-Regular"),
+        (4, f"{family} {sub}"),
+        (6, f"{family}-{sub}"),
     ):
         name.setName(val, nid, 3, 1, 0x409)
         name.setName(val, nid, 1, 0, 0)

@@ -12,7 +12,7 @@
   （spawn 的进程走的就是模拟器自己的 AVFoundation/网络栈，证据等级=真机模拟器实测；
   IP 字面量 http 未被 ATS 拦——spawn 进程无 Info.plist，实测放行；
   真 app bundle 下同请求会被 ATS 拦（-1022），需 Info.plist 配 ATS 例外
-  （`NSAllowsLocalNetworking`/`NSAllowsArbitraryLoads` 或按域例外），本 spike 未在 app-bundle 语境复验）。
+  （`NSAllowsLocalNetworking`/`NSAllowsArbitraryLoads`；域名部署时另可按域例外），本 spike 未在 app-bundle 语境复验）。
 
 ## 文件
 

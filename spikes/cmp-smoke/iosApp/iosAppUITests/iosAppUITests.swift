@@ -26,8 +26,14 @@ final class iosAppUITests: XCTestCase {
             for ch in s { app.keys[String(ch)].tap(); usleep(250_000) }
         }
 
-        // IME 输入框中心 y≈1062px → 354pt → normalized ≈0.405
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.405)).tap()
+        // IME 输入框：a11y dump 显示该元素类型为 TextView（app.textFields 无匹配），
+        // 故按 label 经 app.textViews 定位；取不到时兜底原 normalized 坐标点按（中心 y≈1062px → 354pt ≈0.405）
+        let imeField = app.textViews["IME 测试输入框"]
+        if imeField.exists {
+            imeField.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.405)).tap()
+        }
         sleep(1)
         shot("s3-kb0-focused")
 

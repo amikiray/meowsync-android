@@ -7,7 +7,8 @@ import androidx.room.PrimaryKey
 /**
  * S4 spike 六表——实体定义与 `app/.../core/data/Entities.kt` 逐字段对齐：
  * 表名、主键、字段名/类型/可空性、@ColumnInfo defaultValue 全部忠实照抄
- *（仅裁注释）。这是 Phase 1 持久层迁移的形状验收面。
+ *（仅裁注释与 `DownloadStates` 常量对象——状态机常量非 schema 面，
+ * Phase 1 随下载域整迁）。这是 Phase 1 持久层迁移的形状验收面。
  */
 
 @Entity(tableName = "synced_playlist")
