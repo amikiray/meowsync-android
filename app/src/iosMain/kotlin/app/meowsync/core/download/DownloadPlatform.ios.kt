@@ -5,6 +5,7 @@ import okio.FileSystem
 import okio.Path
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSystemFreeSize
+import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
 
 /**
@@ -20,6 +21,10 @@ actual class PlatformFile private constructor(internal val path: Path) {
     actual fun getName(): String = path.name
     actual fun getAbsolutePath(): String = path.toString()
 
+    actual fun exists(): Boolean = FileSystem.SYSTEM.exists(path)
+
+    actual fun getParentFile(): PlatformFile? = path.parent?.let { PlatformFile(it) }
+
     actual fun listFiles(): Array<PlatformFile>? =
         runCatching { FileSystem.SYSTEM.list(path) }.getOrNull()
             ?.map { PlatformFile(it) }
@@ -31,6 +36,9 @@ actual class PlatformFile private constructor(internal val path: Path) {
 
     actual fun delete(): Boolean =
         runCatching { FileSystem.SYSTEM.delete(path) }.isSuccess
+
+    actual fun renameTo(dest: PlatformFile): Boolean =
+        runCatching { FileSystem.SYSTEM.atomicMove(path, dest.path) }.isSuccess
 
     actual fun lastModified(): Long =
         FileSystem.SYSTEM.metadataOrNull(path)?.lastModifiedAtMillis ?: 0L
@@ -70,6 +78,52 @@ internal actual fun platformAvailableBytes(file: PlatformFile): Long {
     val attrs = NSFileManager.defaultManager
         .attributesOfFileSystemForPath(file.getAbsolutePath(), null) ?: return 0L
     return (attrs[NSFileSystemFreeSize] as? NSNumber)?.longLongValue ?: 0L
+}
+
+internal actual fun platformWriteText(file: PlatformFile, text: String) {
+    FileSystem.SYSTEM.write(file.path) { writeUtf8(text) }
+}
+
+/**
+ * iOS actual：NSLock 守卫的 HashMap——`remove(key, value)` 按 ConcurrentHashMap
+ * 条件移除语义实现；集合视图（keys/values/entries）返回快照副本，锁外迭代安全。
+ * T4 仅编译义务，Phase-2/4 真机并发校验。
+ */
+internal actual class PlatformConcurrentMap<K, V> actual constructor() : MutableMap<K, V> {
+    private val map = HashMap<K, V>()
+    private val lock = NSLock()
+
+    private inline fun <T> locked(block: () -> T): T {
+        lock.lock()
+        try {
+            return block()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    actual fun remove(key: K, value: V): Boolean = locked {
+        if (map[key] == value) {
+            map.remove(key)
+            true
+        } else {
+            false
+        }
+    }
+
+    override val size: Int get() = locked { map.size }
+    override fun isEmpty(): Boolean = locked { map.isEmpty() }
+    override fun containsKey(key: K): Boolean = locked { map.containsKey(key) }
+    override fun containsValue(value: V): Boolean = locked { map.containsValue(value) }
+    override fun get(key: K): V? = locked { map[key] }
+    override fun put(key: K, value: V): V? = locked { map.put(key, value) }
+    override fun putAll(from: Map<out K, V>): Unit = locked { map.putAll(from) }
+    override fun remove(key: K): V? = locked { map.remove(key) }
+    override fun clear(): Unit = locked { map.clear() }
+    override val keys: MutableSet<K> get() = locked { map.keys.toMutableSet() }
+    override val values: MutableCollection<V> get() = locked { map.values.toMutableList() }
+    override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
+        get() = locked { map.entries.toMutableSet() }
 }
 
 private fun hexValue(c: Char): Int = when (c) {

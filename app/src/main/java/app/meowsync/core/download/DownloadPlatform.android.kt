@@ -21,3 +21,11 @@ internal actual fun lastUrlPathSegment(url: String): String? =
 
 internal actual fun platformAvailableBytes(file: PlatformFile): Long =
     StatFs(file.absolutePath).availableBytes
+
+internal actual fun platformWriteText(file: PlatformFile, text: String) {
+    file.writeText(text)
+}
+
+/** Android actual：`PlatformConcurrentMap` 即 `ConcurrentHashMap`——与搬迁前逐位等价。 */
+internal actual typealias PlatformConcurrentMap<K, V> =
+    java.util.concurrent.ConcurrentHashMap<K, V>

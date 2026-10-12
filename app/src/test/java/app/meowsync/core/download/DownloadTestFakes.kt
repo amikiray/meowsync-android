@@ -4,13 +4,11 @@ import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.Track
-import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
-import okhttp3.OkHttpClient
 
 /**
  * 下载域共享测试 fakes（`ServerSwitchJanitorTest`/`OnboardingViewModelTest`
@@ -19,13 +17,25 @@ import okhttp3.OkHttpClient
  */
 
 /** 不碰网络的执行体——测试面不真跑 worker，被触达即断言信号 */
-class StubDownloader : OkHttpDownloader(OkHttpClient()) {
+class StubTransport : DownloadTransport {
     override suspend fun download(
         url: String,
-        partFile: File,
+        partFile: PlatformFile,
         onStart: suspend (Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
-    ): Result = error("unused")
+    ): DownloadResult = error("unused")
+}
+
+/**
+ * `ConnectivityObserver`（滞留 androidMain/T3 域）→ common 口
+ * `DownloadNetworkPort` 薄包——接口面逐方法同名委托，测试装配用。
+ */
+class ConnectivityPortAdapter(
+    private val observer: ConnectivityObserver,
+) : DownloadNetworkPort {
+    override val isOnline: Flow<Boolean> = observer.isOnline
+    override fun isOnlineNow(): Boolean = observer.isOnlineNow()
+    override fun isUnmeteredNow(): Boolean = observer.isUnmeteredNow()
 }
 
 class StubPlanResolver : DownloadPlanResolver {
@@ -60,11 +70,11 @@ fun testTrackDownloadManager(
     workerDispatcher: CoroutineDispatcher = StandardTestDispatcher(),
 ): TrackDownloadManager = TrackDownloadManager(
     dao = dao,
-    downloader = StubDownloader(),
+    transport = StubTransport(),
     planResolver = StubPlanResolver(),
     layout = layout,
     settings = settings,
-    connectivity = connectivity,
+    connectivity = ConnectivityPortAdapter(connectivity),
     serviceController = StubServiceController(),
     networkSignal = StubNetworkSignal(),
     scope = scope,

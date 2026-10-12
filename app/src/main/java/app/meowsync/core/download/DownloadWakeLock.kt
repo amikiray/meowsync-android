@@ -7,25 +7,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 活跃下载期 `PARTIAL_WAKE_LOCK` 持锁口（manifest `WAKE_LOCK` 权限已有）：
- * 首个 worker 起跑 acquire、全停 release——灭屏 CPU 休眠不拖停下载。
- * JVM 单测以 [DownloadWakeLock.NOOP]/fake 替换，不碰 PowerManager。
- */
-interface DownloadWakeLock {
-    fun acquire()
-    fun release()
-
-    companion object {
-        /** 单测/兜底默认实现：不持锁 */
-        val NOOP: DownloadWakeLock = object : DownloadWakeLock {
-            override fun acquire() {}
-            override fun release() {}
-        }
-    }
-}
-
-/**
- * PowerManager 实现：非引用计数单例锁，带兜底超时——正常路径 worker
+ * 活跃下载期 `PARTIAL_WAKE_LOCK` 持锁实现（manifest `WAKE_LOCK` 权限已有；
+ * 接口 `DownloadWakeLock` 已迁 common `DownloadPorts`）：
+ * 非引用计数单例锁，带兜底超时——正常路径 worker
  * completion 必 release；超时仅为异常路径（进程僵死等）的防泄漏网。
  */
 @Singleton
