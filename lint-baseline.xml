@@ -8,7 +8,7 @@
         errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/core/download/DownloadExecutorService.kt"
-            line="100"
+            line="98"
             column="17"/>
     </issue>
 
@@ -19,7 +19,7 @@
         errorLine2="        ~~~~~~~~~~~~~~">
         <location
             file="build.gradle.kts"
-            line="16"
+            line="17"
             column="9"/>
     </issue>
 
@@ -52,7 +52,7 @@
         errorLine2="    ~~~~~~~~~~~~~~~">
         <location
             file="build.gradle.kts"
-            line="12"
+            line="13"
             column="5"/>
     </issue>
 
@@ -113,6 +113,17 @@
 
     <issue
         id="GradleDependency"
+        message="A newer version of androidx.room than 2.7.2 is available: 2.8.5"
+        errorLine1="room = &quot;2.7.2&quot;"
+        errorLine2="       ~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="7"
+            column="8"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
         message="A newer version of androidx.room:room-compiler than 2.7.2 is available: 2.8.5"
         errorLine1="room = &quot;2.7.2&quot;"
         errorLine2="       ~~~~~~~">
@@ -142,17 +153,6 @@
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="7"
             column="8"/>
-    </issue>
-
-    <issue
-        id="GradleDependency"
-        message="A newer version of androidx.hilt:hilt-navigation-compose than 1.2.0 is available: 1.4.0"
-        errorLine1="hiltNavCompose = &quot;1.2.0&quot;"
-        errorLine2="                 ~~~~~~~">
-        <location
-            file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="9"
-            column="18"/>
     </issue>
 
     <issue
@@ -190,7 +190,29 @@
 
     <issue
         id="GradleDependency"
+        message="A newer version of androidx.lifecycle:lifecycle-viewmodel than 2.9.4 is available: 2.11.0"
+        errorLine1="lifecycle = &quot;2.9.4&quot;"
+        errorLine2="            ~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="17"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
         message="A newer version of androidx.lifecycle:lifecycle-viewmodel-compose than 2.9.4 is available: 2.11.0"
+        errorLine1="lifecycle = &quot;2.9.4&quot;"
+        errorLine2="            ~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="17"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.lifecycle:lifecycle-viewmodel-savedstate than 2.9.4 is available: 2.11.0"
         errorLine1="lifecycle = &quot;2.9.4&quot;"
         errorLine2="            ~~~~~~~">
         <location
@@ -217,18 +239,18 @@
         errorLine2="          ~~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="19"
+            line="33"
             column="11"/>
     </issue>
 
     <issue
-        id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.kotlin.android than 2.3.21 is available: 2.4.21"
-        errorLine1="kotlin = &quot;2.3.21&quot;"
-        errorLine2="         ~~~~~~~~">
+        id="GradleDependency"
+        message="A newer version of androidx.sqlite:sqlite-bundled than 2.5.2 is available: 2.7.1"
+        errorLine1="sqlite = &quot;2.5.2&quot;"
+        errorLine2="         ~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="3"
+            line="51"
             column="10"/>
     </issue>
 
@@ -267,42 +289,9 @@
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of com.google.dagger.hilt.android than 2.57.2 is available: 2.60.1"
-        errorLine1="hilt = &quot;2.57.2&quot;"
-        errorLine2="       ~~~~~~~~">
-        <location
-            file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="8"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="NewerVersionAvailable"
-        message="A newer version of com.google.dagger:hilt-android than 2.57.2 is available: 2.60.1"
-        errorLine1="hilt = &quot;2.57.2&quot;"
-        errorLine2="       ~~~~~~~~">
-        <location
-            file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="8"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="NewerVersionAvailable"
-        message="A newer version of com.google.dagger:hilt-android-compiler than 2.57.2 is available: 2.60.1"
-        errorLine1="hilt = &quot;2.57.2&quot;"
-        errorLine2="       ~~~~~~~~">
-        <location
-            file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="8"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="NewerVersionAvailable"
-        message="A newer version of com.squareup.okhttp3:logging-interceptor than 4.12.0 is available: 5.5.0"
-        errorLine1="okhttp = &quot;4.12.0&quot;"
-        errorLine2="         ~~~~~~~~">
+        message="A newer version of com.squareup.okhttp3:logging-interceptor than 5.3.2 is available: 5.5.0"
+        errorLine1="okhttp = &quot;5.3.2&quot;"
+        errorLine2="         ~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
@@ -311,9 +300,9 @@
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of com.squareup.okhttp3:mockwebserver than 4.12.0 is available: 5.5.0"
-        errorLine1="okhttp = &quot;4.12.0&quot;"
-        errorLine2="         ~~~~~~~~">
+        message="A newer version of com.squareup.okhttp3:mockwebserver than 5.3.2 is available: 5.5.0"
+        errorLine1="okhttp = &quot;5.3.2&quot;"
+        errorLine2="         ~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
@@ -322,9 +311,9 @@
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of com.squareup.okhttp3:okhttp than 4.12.0 is available: 5.5.0"
-        errorLine1="okhttp = &quot;4.12.0&quot;"
-        errorLine2="         ~~~~~~~~">
+        message="A newer version of com.squareup.okhttp3:okhttp than 5.3.2 is available: 5.5.0"
+        errorLine1="okhttp = &quot;5.3.2&quot;"
+        errorLine2="         ~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
             line="13"
@@ -345,6 +334,17 @@
     <issue
         id="NewerVersionAvailable"
         message="A newer version of org.jetbrains.kotlinx:kotlinx-coroutines-android than 1.10.2 is available: 1.11.0"
+        errorLine1="coroutines = &quot;1.10.2&quot;"
+        errorLine2="             ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="15"
+            column="14"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.kotlinx:kotlinx-coroutines-core than 1.10.2 is available: 1.11.0"
         errorLine1="coroutines = &quot;1.10.2&quot;"
         errorLine2="             ~~~~~~~~">
         <location
@@ -377,6 +377,17 @@
 
     <issue
         id="NewerVersionAvailable"
+        message="A newer version of io.coil-kt.coil3:coil-network-ktor3 than 3.2.0 is available: 3.6.3"
+        errorLine1="coil = &quot;3.2.0&quot;"
+        errorLine2="       ~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="16"
+            column="8"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
         message="A newer version of io.coil-kt.coil3:coil-network-okhttp than 3.2.0 is available: 3.6.3"
         errorLine1="coil = &quot;3.2.0&quot;"
         errorLine2="       ~~~~~~~">
@@ -388,12 +399,34 @@
 
     <issue
         id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.androidx.navigation:navigation-compose than 2.9.1 is available: 2.9.2"
+        errorLine1="navigationComposeJb = &quot;2.9.1&quot;"
+        errorLine2="                      ~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="23"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.ui:ui-backhandler than 1.10.2 is available: 1.12.1"
+        errorLine1="uiBackhandler = &quot;1.10.2&quot;"
+        errorLine2="                ~~~~~~~~">
+        <location
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="32"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
         message="A newer version of org.robolectric:robolectric than 4.14.1 is available: 4.17"
         errorLine1="robolectric = &quot;4.14.1&quot;"
         errorLine2="              ~~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="22"
+            line="36"
             column="15"/>
     </issue>
 
@@ -404,140 +437,74 @@
         errorLine2="       ~~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="23"
+            line="37"
             column="8"/>
     </issue>
 
     <issue
         id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.compose.runtime:runtime than 1.11.1 is available: 1.12.1"
-        errorLine1="composeMultiplatform = &quot;1.11.1&quot;"
+        message="A newer version of org.jetbrains.compose than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
         errorLine2="                       ~~~~~~~~">
         <location
             file="$HOME/meowsync-android/gradle/libs.versions.toml"
-            line="24"
+            line="46"
             column="24"/>
     </issue>
 
     <issue
-        id="ConfigurationScreenWidthHeight"
-        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
-        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
-        errorLine2="                      ~~~~~~~~~~~~~~~~~~">
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.components:components-resources than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
+        errorLine2="                       ~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
-            line="486"
-            column="23"/>
-    </issue>
-
-    <issue
-        id="ConfigurationScreenWidthHeight"
-        message="Using Configuration.screenWidthDp instead of LocalWindowInfo.current.containerSize"
-        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
-        errorLine2="                                          ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
-            line="486"
-            column="43"/>
-    </issue>
-
-    <issue
-        id="ConfigurationScreenWidthHeight"
-        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
-        errorLine1="            val cap = (cfg.screenHeightDp * COVER_HEIGHT_FRACTION).dp"
-        errorLine2="                       ~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
-            line="491"
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="46"
             column="24"/>
     </issue>
 
     <issue
-        id="ConfigurationScreenWidthHeight"
-        message="Using Configuration.screenHeightDp instead of LocalWindowInfo.current.containerSize"
-        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
-        errorLine2="                      ~~~~~~~~~~~~~~~~~~">
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.components:components-ui-tooling-preview than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
+        errorLine2="                       ~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
-            line="505"
-            column="23"/>
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="46"
+            column="24"/>
     </issue>
 
     <issue
-        id="ConfigurationScreenWidthHeight"
-        message="Using Configuration.screenWidthDp instead of LocalWindowInfo.current.containerSize"
-        errorLine1="            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,"
-        errorLine2="                                          ~~~~~~~~~~~~~~~~~">
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.foundation:foundation than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
+        errorLine2="                       ~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/feature/player/PlayerScreen.kt"
-            line="505"
-            column="43"/>
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="46"
+            column="24"/>
     </issue>
 
     <issue
-        id="ModifierParameter"
-        message="Modifier parameter should be the first optional parameter"
-        errorLine1="    modifier: Modifier = Modifier,"
-        errorLine2="    ~~~~~~~~">
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.runtime:runtime than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
+        errorLine2="                       ~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/ui/components/CoverImage.kt"
-            line="85"
-            column="5"/>
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="46"
+            column="24"/>
     </issue>
 
     <issue
-        id="ModifierParameter"
-        message="Modifier parameter should be the first optional parameter"
-        errorLine1="    modifier: Modifier = Modifier,"
-        errorLine2="    ~~~~~~~~">
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.compose.ui:ui than 1.10.2 is available: 1.12.1"
+        errorLine1="composeMultiplatform = &quot;1.10.2&quot;"
+        errorLine2="                       ~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/ui/components/EmptyState.kt"
-            line="19"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="ModifierParameter"
-        message="Modifier parameter should be the first optional parameter"
-        errorLine1="    modifier: Modifier = Modifier,"
-        errorLine2="    ~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/ui/components/ErrorState.kt"
-            line="32"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="ModifierParameter"
-        message="Modifier parameter should be named modifier"
-        errorLine1="    itemModifier: Modifier = Modifier,"
-        errorLine2="    ~~~~~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/feature/player/QueueScreen.kt"
-            line="547"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="RememberReturnType"
-        message="`remember` calls must not return `Unit`"
-        errorLine1="    var menuFor by remember { mutableStateOf&lt;Pair&lt;Long, Track>?>(null) }   // queueId + track"
-        errorLine2="                   ~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/feature/player/QueueScreen.kt"
-            line="123"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="RememberReturnType"
-        message="`remember` calls must not return `Unit`"
-        errorLine1="    var prevLines by remember(trackId) { mutableStateOf(lines) }"
-        errorLine2="                     ~~~~~~~~">
-        <location
-            file="src/main/java/app/meowsync/feature/player/LyricsScreen.kt"
-            line="306"
-            column="22"/>
+            file="$HOME/meowsync-android/gradle/libs.versions.toml"
+            line="46"
+            column="24"/>
     </issue>
 
     <issue
@@ -547,7 +514,7 @@
         errorLine2="                          ~~~~~~~~~~~">
         <location
             file="build.gradle.kts"
-            line="20"
+            line="21"
             column="27"/>
     </issue>
 
@@ -598,7 +565,7 @@
         errorLine2="        ~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/core/network/BaseUrl.kt"
-            line="28"
+            line="31"
             column="9"/>
     </issue>
 
@@ -609,7 +576,18 @@
         errorLine2="        ~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/core/network/BaseUrl.kt"
-            line="40"
+            line="43"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        prefs.edit().apply {"
+        errorLine2="        ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/core/data/DataPlatform.android.kt"
+            line="20"
             column="9"/>
     </issue>
 
@@ -620,7 +598,7 @@
         errorLine2="        ~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/core/network/SessionCookieJar.kt"
-            line="25"
+            line="19"
             column="9"/>
     </issue>
 
@@ -631,7 +609,7 @@
         errorLine2="                                                        ~~~~~~~~~~~~~~~~~~~~~~~">
         <location
             file="src/main/java/app/meowsync/core/playback/StreamResolvingDataSourceFactory.kt"
-            line="39"
+            line="38"
             column="57"/>
     </issue>
 

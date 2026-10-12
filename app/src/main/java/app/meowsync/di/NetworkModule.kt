@@ -80,6 +80,7 @@ val networkModule =
                 },
                 reachability = get(),
                 userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
+                requestLogging = BuildConfig.DEBUG,
             )
         }
 
@@ -114,6 +115,9 @@ val networkModule =
  * BaseUrl 重写/UA/`_t`/token/超时矩阵/会话失效/可达性记账/ms_session 全部
  * 由 common 插件与 [SessionCookies] 内胆提供——与 okhttp 链逐环同语义（见
  * [meowSyncHttpClient] 装配注释）。
+ * [requestLogging] 对齐 okhttp 链 `if (BuildConfig.DEBUG)` 门控：DI 侧传
+ * `BuildConfig.DEBUG`；单测默认关（JVM 无 Logcat 宿主，`Logger.DEFAULT`
+ * android 变体依赖 android.util.Log）。
  */
 internal fun buildMeowSyncHttpClient(
     cookies: SessionCookies,
@@ -123,6 +127,7 @@ internal fun buildMeowSyncHttpClient(
     userAgent: String,
     onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
     reachability: ServerReachability? = null,
+    requestLogging: Boolean = false,
 ): HttpClient = meowSyncHttpClient(
     OkHttp,
     MeowSyncClientConfig(
@@ -135,6 +140,7 @@ internal fun buildMeowSyncHttpClient(
         onHttpError = onHttpError,
         onServerContact = { host, port -> reachability?.noteContact(host, port) },
         onServerFailure = { reachability?.noteFailure() },
+        requestLogging = requestLogging,
     ),
 ) {
     engine {

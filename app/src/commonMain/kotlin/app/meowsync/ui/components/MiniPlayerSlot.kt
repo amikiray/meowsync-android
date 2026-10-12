@@ -48,9 +48,10 @@ fun MiniPlayerSlot(
 }
 
 /**
- * 槽内播放器实现——`feature/player/MiniPlayer.kt` 仍滞留 androidMain（
- * media3/koin-androidx 未 KMP 化），槽壳先上 common。Android actual
- * 原样转发 `MiniPlayer`；iOS actual 暂空渲染（壳高为 0、chrome 不画）。
+ * 槽内播放器实现——`MiniPlayer` 本体已随 feature/player 迁入 commonMain；
+ * expect 壳仅为 iOS 而留：iOS 播放壳未建、common DI 图无播放器装配
+ *（`MiniPlayer` 内 `koinViewModel` 在 iOS 无图可取），iOS actual 空渲染
+ *（壳高为 0、chrome 不画）；Android actual 原样转发 `MiniPlayer`。
  */
 @Composable
 internal expect fun MiniPlayerContent(currentRoute: String?, onExpand: () -> Unit)
