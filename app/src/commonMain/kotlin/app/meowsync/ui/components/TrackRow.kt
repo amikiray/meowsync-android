@@ -203,8 +203,8 @@ fun TrackMenuButton(
     }
 }
 
-/** "m:ss" 时长格式化（负值/越界归一） */
+/** "m:ss" 时长格式化（负值/越界归一）；common 无 String.format，手工补零同口径 */
 internal fun formatDurationMs(ms: Long): String {
     val totalSec = ms.coerceAtLeast(0L) / 1000
-    return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
 }

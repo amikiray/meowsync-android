@@ -75,6 +75,10 @@ kotlin {
             implementation(libs.compose.mp.material3)
             implementation(libs.compose.mp.components.resources)
             implementation(libs.compose.mp.components.ui.tooling.preview)
+            // T6b：ui/components 入 commonMain——coil3 本为 KMP artifact，仅取
+            // compose 集成层（AsyncImage/LocalPlatformContext）；网络后端不入
+            // common：Android 续用 okhttp（见下），iOS 由 iosMain ktor3 供。
+            implementation(libs.coil.compose)
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
@@ -83,6 +87,9 @@ kotlin {
         }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
+            // T6b：iOS 侧 AsyncImage 的 http(s) fetcher——ktor3 线复用仓内
+            // ktor-client-darwin 引擎；Android 不走此件（okhttp 单后端）。
+            implementation(libs.coil.network.ktor3)
         }
         androidUnitTest.dependencies {
             implementation(libs.ktor.client.mock)

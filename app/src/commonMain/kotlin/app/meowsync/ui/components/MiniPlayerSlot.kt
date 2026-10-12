@@ -9,7 +9,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
-import app.meowsync.feature.player.MiniPlayer
 import app.meowsync.ui.pixel.PixelColors
 
 /**
@@ -44,6 +43,14 @@ fun MiniPlayerSlot(
                 drawRect(shadow, topLeft = Offset(0f, -sh), size = Size(size.width, sh))
             },
     ) {
-        MiniPlayer(currentRoute = currentRoute, onExpand = onExpand)
+        MiniPlayerContent(currentRoute = currentRoute, onExpand = onExpand)
     }
 }
+
+/**
+ * 槽内播放器实现——`feature/player/MiniPlayer.kt` 仍滞留 androidMain（
+ * media3/koin-androidx 未 KMP 化），槽壳先上 common。Android actual
+ * 原样转发 `MiniPlayer`；iOS actual 暂空渲染（壳高为 0、chrome 不画）。
+ */
+@Composable
+internal expect fun MiniPlayerContent(currentRoute: String?, onExpand: () -> Unit)
