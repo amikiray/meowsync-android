@@ -42,7 +42,7 @@ fun AboutSheet(
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 32.dp),
+                .padding(bottom = 16.dp),
         ) {
             PixelText(
                 text = "MeowSync",

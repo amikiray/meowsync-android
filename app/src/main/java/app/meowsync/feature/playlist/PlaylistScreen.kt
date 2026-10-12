@@ -1,10 +1,14 @@
 package app.meowsync.feature.playlist
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,9 +39,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.LocalWindowWidthClass
+import app.meowsync.ui.adaptive.WindowWidthClass
+import app.meowsync.ui.adaptive.centeredContentPadding
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.Render
@@ -52,7 +65,6 @@ import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelLoader
 import app.meowsync.ui.pixel.PixelLoaderStyle
-import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
@@ -61,7 +73,7 @@ import app.meowsync.ui.pixel.pixelShadow
 
 /**
  * §13.4/§6.6 `playlist/{id}` 详情屏：`PixelTopBar`（D-9 空 insets 约定内建于
- * 组件）+ 头部专辑块（像素封面大图 + marquee 歌单名 + meta + 播放/乱序/下载
+ * 组件）+ 头部专辑块（像素封面大图 + 歌单名（≤2 行省略）+ meta + 播放/乱序/下载
  * `PixelButton` 行，对齐 Finamp `album_screen_content_flexible_space_bar.dart`
  * 的 cover → name/meta → action row → tracks 结构）；
  * 曲目 LazyColumn（keyed by index+id，千曲虚拟化渲染）；行点击 → playQueue；
@@ -162,11 +174,17 @@ fun PlaylistScreen(
                 },
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             state.Render(onRetry = viewModel::reload) { detail ->
                 // §6.6 PullToRefreshBox 仅包已加载曲目区——error/empty 由 Render 三态自持
                 val refreshState = rememberPullToRefreshState()
+                val widthClass = LocalWindowWidthClass.current
+                val viewportHeight = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.height.toDp()
+                }
+                val headerSpec = playlistHeaderSpec(widthClass, viewportHeight)
                 PullToRefreshBox(
                     isRefreshing = refreshing,
                     onRefresh = {
@@ -189,45 +207,65 @@ fun PlaylistScreen(
                         }
                     },
                 ) {
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        item(key = "header") {
-                            PlaylistHeader(
-                                detail = detail,
-                                onPlayAll = viewModel::playAll,
-                                onPlayShuffled = viewModel::playShuffled,
-                                onDownloadAll = viewModel::downloadAll,
-                            )
-                        }
-                        if (detail.tracks.isEmpty()) {
-                            item(key = "empty") {
-                                EmptyState(
-                                    icon = PixelIcons.ListBox,
-                                    title = "歌单为空",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(240.dp),
+                    if (headerSpec.twoPane) {
+                        Row(Modifier.fillMaxSize()) {
+                            Column(
+                                Modifier
+                                    .width(PLAYLIST_SIDE_PANE_WIDTH)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
+                            ) {
+                                PlaylistSidePane(
+                                    detail = detail,
+                                    coverSize = headerSpec.coverSize,
+                                    onPlayAll = viewModel::playAll,
+                                    onPlayShuffled = viewModel::playShuffled,
+                                    onDownloadAll = viewModel::downloadAll,
                                 )
                             }
-                        } else {
-                            // §13.4 keyed by index+id——同曲多入列不撞 key
-                            itemsIndexed(
-                                items = detail.tracks,
-                                key = { i, t -> "$i:${t.id}" },
-                            ) { i, track ->
-                                TrackRow(
-                                    track = track,
-                                    index = i + 1,
-                                    // 同 id 多入列 → 同 id 行都亮（Finamp 同语义）
-                                    isCurrent = track.id == queue.current?.track?.id,
-                                    isPlaying = isPlaying,
-                                    onClick = { viewModel.playAt(i) },
-                                    trailing = {
-                                        TrackMenuButton(
-                                            onPlayNext = { viewModel.addNext(track) },
-                                            onAddToQueue = { viewModel.addToQueue(track) },
-                                            onDownload = { viewModel.downloadTrack(track) },
-                                        )
-                                    },
+                            // 栏间 1dp pxBorder 竖线（像素描边语言）
+                            Spacer(
+                                Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(PixelColors.pxBorder),
+                            )
+                            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                                LazyColumn(
+                                    Modifier.fillMaxSize(),
+                                    contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+                                ) {
+                                    playlistTrackItems(
+                                        detail,
+                                        queue.current?.track?.id,
+                                        isPlaying,
+                                        viewModel,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+                            ) {
+                                item(key = "header") {
+                                    PlaylistHeader(
+                                        detail = detail,
+                                        coverSize = headerSpec.coverSize,
+                                        centerActions = headerSpec.centerActions,
+                                        onPlayAll = viewModel::playAll,
+                                        onPlayShuffled = viewModel::playShuffled,
+                                        onDownloadAll = viewModel::downloadAll,
+                                    )
+                                }
+                                playlistTrackItems(
+                                    detail,
+                                    queue.current?.track?.id,
+                                    isPlaying,
+                                    viewModel,
                                 )
                             }
                         }
@@ -239,101 +277,243 @@ fun PlaylistScreen(
 }
 
 /**
- * §6.6 头部（Finamp `album_screen` 骨架）：大封面块置顶（`FilterQuality.None`
- * 马赛克放大 + `steps=3` 大切角 + 4dp 硬投影）→ marquee 歌单名 `title` →
- * meta `bodySm` → `PixelButton(Medium)` 操作行；小屏（372×428 外屏）封面缩 120dp。
+ * §6.6 横向头部（Finamp `album_screen` 骨架的横排变体）：左封面块（`steps=3`
+ * 大切角 + 4dp 硬投影，边长由 [PlaylistHeaderSpec] 给定）→ 右 `title` 歌单名
+ * ≤2 行 + meta `bodySm` → `PixelButton(Medium)` 操作行（Medium 档限宽 480
+ * 居中，其余全宽）；底接 `PixelDivider`。
  */
 @Composable
 private fun PlaylistHeader(
     detail: PlaylistDetail,
+    coverSize: Dp,
+    centerActions: Boolean,
     onPlayAll: () -> Unit,
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
 ) {
-    // §6.6 小屏收缩：视口高判定同 LoginScreen（LocalWindowInfo.containerSize）
-    val compact = with(LocalDensity.current) {
-        LocalWindowInfo.current.containerSize.height.toDp()
-    } < 500.dp
-    val coverSize = if (compact) 120.dp else 160.dp
     Column(Modifier.fillMaxWidth()) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                CoverImage(
-                    url = remoteCoverThumb(detail.coverImgUrl, 300),
-                    modifier = Modifier
-                        .size(coverSize)
-                        .pixelShadow(
-                            offset = 4.dp,
-                            color = PixelColors.pxShadow,
-                            shape = PixelCornerShape(steps = 3, step = 2.dp),
-                        ),
-                    steps = 3,
-                    contentDescription = detail.title,
-                )
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                PlaylistCover(detail, coverSize)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    PlaylistMeta(detail, titleMaxLines = 2, descriptionMaxLines = 2)
+                }
             }
             Spacer(Modifier.height(12.dp))
-            PixelMarquee(
-                text = detail.title,
-                style = PixelTypography.title,
-                color = PixelColors.pxText,
-                modifier = Modifier.fillMaxWidth(),
+            PlaylistActionRow(
+                onPlayAll, onPlayShuffled, onDownloadAll,
+                modifier = if (centerActions) {
+                    Modifier.centeredMaxWidth(480.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
             )
-            detail.subtitle?.let {
-                Spacer(Modifier.height(4.dp))
-                PixelText(
-                    text = it,
-                    style = PixelTypography.bodySm,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            detail.description?.takeIf { it.isNotBlank() }?.let {
-                Spacer(Modifier.height(6.dp))
-                PixelText(
-                    text = it,
-                    style = PixelTypography.bodySm,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row {
-                PixelButton(
-                    label = "播放",
-                    onClick = onPlayAll,
-                    modifier = Modifier.weight(1f),
-                    size = PixelButtonSize.Medium,
-                    variant = PixelButtonVariant.Filled,
-                    icon = PixelIcons.Play,
-                    flat = true,
-                )
-                Spacer(Modifier.width(8.dp))
-                PixelButton(
-                    label = "乱序",
-                    onClick = onPlayShuffled,
-                    modifier = Modifier.weight(1f),
-                    size = PixelButtonSize.Medium,
-                    variant = PixelButtonVariant.Outline,
-                    icon = PixelIcons.Shuffle,
-                )
-                Spacer(Modifier.width(8.dp))
-                PixelButton(
-                    label = "下载",
-                    onClick = onDownloadAll,
-                    modifier = Modifier.weight(1f),
-                    size = PixelButtonSize.Medium,
-                    variant = PixelButtonVariant.Outline,
-                    icon = PixelIcons.Download,
-                )
-            }
             Spacer(Modifier.height(8.dp))
         }
         PixelDivider()
     }
 }
+
+/** 封面块：`FilterQuality.None` 马赛克放大 + `steps=3` 大切角 + 4dp 硬投影（cd = 歌单名） */
+@Composable
+private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
+    CoverImage(
+        url = remoteCoverThumb(detail.coverImgUrl, 300),
+        modifier = Modifier
+            .size(size)
+            .pixelShadow(
+                offset = 4.dp,
+                color = PixelColors.pxShadow,
+                shape = PixelCornerShape(steps = 3, step = 2.dp),
+            ),
+        steps = 3,
+        contentDescription = detail.title,
+    )
+}
+
+/** 歌单名/副题/描述文字列（横向/侧栏两形态共用，行数上限由调用方定） */
+@Composable
+private fun PlaylistMeta(
+    detail: PlaylistDetail,
+    titleMaxLines: Int,
+    descriptionMaxLines: Int,
+) {
+    PixelText(
+        text = detail.title,
+        style = PixelTypography.title,
+        color = PixelColors.pxText,
+        maxLines = titleMaxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
+    detail.subtitle?.let {
+        Spacer(Modifier.height(4.dp))
+        PixelText(
+            text = it,
+            style = PixelTypography.bodySm,
+            color = PixelColors.pxTextDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    detail.description?.takeIf { it.isNotBlank() }?.let {
+        Spacer(Modifier.height(6.dp))
+        PixelText(
+            text = it,
+            style = PixelTypography.bodySm,
+            color = PixelColors.pxTextDim,
+            maxLines = descriptionMaxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 三按钮横排操作行（播放 Filled flat / 乱序 Outline / 下载 Outline，各 weight(1f)） */
+@Composable
+private fun PlaylistActionRow(
+    onPlayAll: () -> Unit,
+    onPlayShuffled: () -> Unit,
+    onDownloadAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier) {
+        PixelButton(
+            label = "播放",
+            onClick = onPlayAll,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Filled,
+            icon = PixelIcons.Play,
+            flat = true,
+        )
+        Spacer(Modifier.width(8.dp))
+        PixelButton(
+            label = "乱序",
+            onClick = onPlayShuffled,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Outline,
+            icon = PixelIcons.Shuffle,
+        )
+        Spacer(Modifier.width(8.dp))
+        PixelButton(
+            label = "下载",
+            onClick = onDownloadAll,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Outline,
+            icon = PixelIcons.Download,
+        )
+    }
+}
+
+/** Expanded 双栏左栏：封面 → meta（描述 ≤4 行）→ 纵向三按钮（栏高不够时外层 verticalScroll 兜底） */
+@Composable
+private fun PlaylistSidePane(
+    detail: PlaylistDetail,
+    coverSize: Dp,
+    onPlayAll: () -> Unit,
+    onPlayShuffled: () -> Unit,
+    onDownloadAll: () -> Unit,
+) {
+    PlaylistCover(detail, coverSize)
+    Spacer(Modifier.height(12.dp))
+    PlaylistMeta(detail, titleMaxLines = 2, descriptionMaxLines = 4)
+    Spacer(Modifier.height(16.dp))
+    PixelButton(
+        label = "播放",
+        onClick = onPlayAll,
+        modifier = Modifier.fillMaxWidth(),
+        size = PixelButtonSize.Medium,
+        variant = PixelButtonVariant.Filled,
+        icon = PixelIcons.Play,
+        flat = true,
+    )
+    Spacer(Modifier.height(8.dp))
+    PixelButton(
+        label = "乱序",
+        onClick = onPlayShuffled,
+        modifier = Modifier.fillMaxWidth(),
+        size = PixelButtonSize.Medium,
+        variant = PixelButtonVariant.Outline,
+        icon = PixelIcons.Shuffle,
+    )
+    Spacer(Modifier.height(8.dp))
+    PixelButton(
+        label = "下载",
+        onClick = onDownloadAll,
+        modifier = Modifier.fillMaxWidth(),
+        size = PixelButtonSize.Medium,
+        variant = PixelButtonVariant.Outline,
+        icon = PixelIcons.Download,
+    )
+}
+
+/** 曲目区 items（横向/双栏两形态共用；key 契约 `empty` / `"$i:${t.id}"` 逐字不变） */
+private fun LazyListScope.playlistTrackItems(
+    detail: PlaylistDetail,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    viewModel: PlaylistViewModel,
+) {
+    if (detail.tracks.isEmpty()) {
+        item(key = "empty") {
+            EmptyState(
+                icon = PixelIcons.ListBox,
+                title = "歌单为空",
+                modifier = Modifier.fillMaxWidth().height(240.dp),
+            )
+        }
+    } else {
+        // §13.4 keyed by index+id——同曲多入列不撞 key
+        itemsIndexed(items = detail.tracks, key = { i, t -> "$i:${t.id}" }) { i, track ->
+            TrackRow(
+                track = track,
+                index = i + 1,
+                // 同 id 多入列 → 同 id 行都亮（Finamp 同语义）
+                isCurrent = track.id == currentTrackId,
+                isPlaying = isPlaying,
+                onClick = { viewModel.playAt(i) },
+                trailing = {
+                    TrackMenuButton(
+                        onPlayNext = { viewModel.addNext(track) },
+                        onAddToQueue = { viewModel.addToQueue(track) },
+                        onDownload = { viewModel.downloadTrack(track) },
+                    )
+                },
+            )
+        }
+    }
+    item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+}
+
+/** Expanded 左栏固定宽（裁决稿 §C4） */
+internal val PLAYLIST_SIDE_PANE_WIDTH = 340.dp
+
+/**
+ * 歌单头部形态：
+ * - Expanded（≥840）→ 双栏：左栏 340 固定（封面 = 340-32），右栏曲目；
+ * - 否则横向头部；视口高 <500dp（外屏/横屏短窗）→ 封面 96（保留 compact「封面更小」语义）；
+ *   Medium → 160 且三按钮行限宽 480 居中；Compact → 120。
+ * Expanded 优先于短高：双栏把整列高度留给曲目，左栏自带 verticalScroll 兜底（裁决稿原文）。
+ */
+internal data class PlaylistHeaderSpec(val twoPane: Boolean, val coverSize: Dp, val centerActions: Boolean)
+
+internal fun playlistHeaderSpec(widthClass: WindowWidthClass, viewportHeight: Dp): PlaylistHeaderSpec =
+    when {
+        widthClass == WindowWidthClass.Expanded ->
+            PlaylistHeaderSpec(
+                twoPane = true,
+                coverSize = PLAYLIST_SIDE_PANE_WIDTH - 32.dp,
+                centerActions = false,
+            )
+        viewportHeight < 500.dp ->
+            PlaylistHeaderSpec(
+                twoPane = false,
+                coverSize = 96.dp,
+                centerActions = widthClass == WindowWidthClass.Medium,
+            )
+        widthClass == WindowWidthClass.Medium ->
+            PlaylistHeaderSpec(twoPane = false, coverSize = 160.dp, centerActions = true)
+        else -> PlaylistHeaderSpec(twoPane = false, coverSize = 120.dp, centerActions = false)
+    }

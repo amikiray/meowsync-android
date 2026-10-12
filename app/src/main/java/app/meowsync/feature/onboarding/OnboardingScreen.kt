@@ -31,6 +31,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
+import app.meowsync.ui.components.SuppressSheetChrome
 import app.meowsync.ui.pixel.PixelBadge
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
@@ -94,6 +97,9 @@ fun OnboardingScreen(
         viewModel.navEvents.collect { navController.navigateTo(it) }
     }
 
+    // 隐藏路由屏：在场（含退场动画）抑制底部 chrome，容器不骤缩
+    SuppressSheetChrome()
+
     // §14 非首装再入（login/settings 跳入）给显式取消逃生口——除系统返回键外
     // 加左上角返回按钮；首装态 onboarding 是 startDestination，
     // previousBackStackEntry==null → 不显示。remember(navController) 包住求值：
@@ -140,7 +146,8 @@ private fun OnboardingContent(
             .fillMaxSize()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp),
+            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp)
+            .centeredMaxWidth(AdaptiveWidths.Form),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

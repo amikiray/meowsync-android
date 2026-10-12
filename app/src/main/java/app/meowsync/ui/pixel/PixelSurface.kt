@@ -135,12 +135,12 @@ fun PixelListItem(
                     drawRect(accent, size = Size(3.dp.toPx(), size.height))
                 }
             }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
             if (marqueeHeadline) {
@@ -159,6 +159,7 @@ fun PixelListItem(
                 )
             }
             if (supporting != null) {
+                Spacer(Modifier.height(2.dp))
                 PixelText(
                     text = supporting,
                     style = PixelTypography.bodySm,

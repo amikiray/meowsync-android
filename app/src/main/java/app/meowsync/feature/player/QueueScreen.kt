@@ -6,9 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +56,9 @@ import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
 import app.meowsync.core.playback.QueueState
 import app.meowsync.feature.onboarding.popOrHome
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredContentPadding
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
@@ -158,6 +163,7 @@ fun QueueScreen(
                 QueueFooter(queue)
             }
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         if (queue.items.isEmpty()) {
             PixelEmptyState(
@@ -370,123 +376,131 @@ private fun QueueList(
         { qid -> latestQueue.items.indexOfFirst { it.queueId == qid } }
     }
 
-    LazyColumn(state = listState, modifier = modifier) {
-        // 区段 1：之前的播放（禁拖；可点回播/可删）
-        if (queue.previousCount > 0) {
-            stickyHeader(key = "header_prev") { SectionHeader("之前的播放") }
-            itemsIndexed(
-                items = queue.items.subList(0, queue.previousCount),
-                key = { _, it -> it.queueId },
-            ) { rel, qi ->
-                QueueRow(
-                    index = rel,
-                    item = qi,
-                    isCurrent = false,
-                    isPlaying = isPlaying,
-                    draggable = false,
-                    dragState = dragState,
-                    dragMin = dragMin,
-                    dragMax = size - 1,
-                    onClick = { vm.playAtQueueId(qi.queueId) },
-                    onRemove = { vm.removeByQueueId(qi.queueId) },
-                    onMove = vm::move,
-                    resolveIndex = resolveIndex,
-                    itemModifier = Modifier.animateItem(),
-                    onMenu = { onMenu(qi.queueId, qi.track) },
-                )
+    // 列表本体保持 fillMaxSize（整屏可滚、拖拽/滑删手势区不缩）；
+    // 居中只走水平 contentPadding——不加 item（会打乱 currentRowLazyIndex 绝对下标）
+    BoxWithConstraints(modifier) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+        ) {
+            // 区段 1：之前的播放（禁拖；可点回播/可删）
+            if (queue.previousCount > 0) {
+                stickyHeader(key = "header_prev") { SectionHeader("之前的播放") }
+                itemsIndexed(
+                    items = queue.items.subList(0, queue.previousCount),
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    QueueRow(
+                        index = rel,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = false,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
             }
-        }
 
-        // 区段 2：当前播放（禁拖；点击 = 播放/暂停）
-        queue.current?.let { cur ->
-            stickyHeader(key = "header_current") { SectionHeader("正在播放") }
-            item(key = cur.queueId) {
-                QueueRow(
-                    index = queue.currentIndex,
-                    item = cur,
-                    isCurrent = true,
-                    isPlaying = isPlaying,
-                    draggable = false,
-                    dragState = dragState,
-                    dragMin = dragMin,
-                    dragMax = size - 1,
-                    onClick = { vm.togglePlayPause() },
-                    onRemove = { vm.removeByQueueId(cur.queueId) },
-                    onMove = vm::move,
-                    resolveIndex = resolveIndex,
-                    itemModifier = Modifier.animateItem(),
-                    onMenu = { onMenu(cur.queueId, cur.track) },
-                )
+            // 区段 2：当前播放（禁拖；点击 = 播放/暂停）
+            queue.current?.let { cur ->
+                stickyHeader(key = "header_current") { SectionHeader("正在播放") }
+                item(key = cur.queueId) {
+                    QueueRow(
+                        index = queue.currentIndex,
+                        item = cur,
+                        isCurrent = true,
+                        isPlaying = isPlaying,
+                        draggable = false,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.togglePlayPause() },
+                        onRemove = { vm.removeByQueueId(cur.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(cur.queueId, cur.track) },
+                    )
+                }
             }
-        }
 
-        // 区段 3：Next Up（可拖可删；区头带 clearNextUp）
-        if (queue.nextUp.isNotEmpty()) {
-            stickyHeader(key = "header_nextup") {
-                SectionHeader(
-                    title = "Next Up",
-                    trailing = {
-                        PixelButton(
-                            label = "清空",
-                            onClick = onClearNextUp,
-                            size = PixelButtonSize.Small,
-                            variant = PixelButtonVariant.Ghost,
-                        )
-                    },
-                )
+            // 区段 3：Next Up（可拖可删；区头带 clearNextUp）
+            if (queue.nextUp.isNotEmpty()) {
+                stickyHeader(key = "header_nextup") {
+                    SectionHeader(
+                        title = "Next Up",
+                        trailing = {
+                            PixelButton(
+                                label = "清空",
+                                onClick = onClearNextUp,
+                                size = PixelButtonSize.Small,
+                                variant = PixelButtonVariant.Ghost,
+                            )
+                        },
+                    )
+                }
+                itemsIndexed(
+                    items = queue.nextUp,
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    val index = nextUpStart + rel
+                    QueueRow(
+                        index = index,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = true,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
             }
-            itemsIndexed(
-                items = queue.nextUp,
-                key = { _, it -> it.queueId },
-            ) { rel, qi ->
-                val index = nextUpStart + rel
-                QueueRow(
-                    index = index,
-                    item = qi,
-                    isCurrent = false,
-                    isPlaying = isPlaying,
-                    draggable = true,
-                    dragState = dragState,
-                    dragMin = dragMin,
-                    dragMax = size - 1,
-                    onClick = { vm.playAtQueueId(qi.queueId) },
-                    onRemove = { vm.removeByQueueId(qi.queueId) },
-                    onMove = vm::move,
-                    resolveIndex = resolveIndex,
-                    itemModifier = Modifier.animateItem(),
-                    onMenu = { onMenu(qi.queueId, qi.track) },
-                )
-            }
-        }
 
-        // 区段 4：队列（可拖可删）
-        if (queue.mainQueue.isNotEmpty()) {
-            stickyHeader(key = "header_main") { SectionHeader("队列") }
-            itemsIndexed(
-                items = queue.mainQueue,
-                key = { _, it -> it.queueId },
-            ) { rel, qi ->
-                val index = mainStart + rel
-                QueueRow(
-                    index = index,
-                    item = qi,
-                    isCurrent = false,
-                    isPlaying = isPlaying,
-                    draggable = true,
-                    dragState = dragState,
-                    dragMin = dragMin,
-                    dragMax = size - 1,
-                    onClick = { vm.playAtQueueId(qi.queueId) },
-                    onRemove = { vm.removeByQueueId(qi.queueId) },
-                    onMove = vm::move,
-                    resolveIndex = resolveIndex,
-                    itemModifier = Modifier.animateItem(),
-                    onMenu = { onMenu(qi.queueId, qi.track) },
-                )
+            // 区段 4：队列（可拖可删）
+            if (queue.mainQueue.isNotEmpty()) {
+                stickyHeader(key = "header_main") { SectionHeader("队列") }
+                itemsIndexed(
+                    items = queue.mainQueue,
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    val index = mainStart + rel
+                    QueueRow(
+                        index = index,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = true,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
             }
-        }
 
-        item(key = "footer_spacer") { Spacer(Modifier.height(8.dp)) }
+            item(key = "footer_spacer") { Spacer(Modifier.height(8.dp)) }
+        }
     }
 }
 
@@ -762,7 +776,7 @@ private fun QueueFooter(queue: QueueState) {
         PixelDivider(thickness = 2.dp)
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .centeredMaxWidth(AdaptiveWidths.List)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -774,12 +788,22 @@ private fun QueueFooter(queue: QueueState) {
             )
             Spacer(Modifier.width(6.dp))
             PixelText(
-                text = "共 ${queue.items.size} 首 · ${formatTotalDuration(queue.items.sumOf { it.track.durationMs })}",
+                text = queueSummaryText(queue.items.map { it.track.durationMs }),
                 style = PixelTypography.bodySm,
                 color = PixelColors.pxTextDim,
                 maxLines = 1,
             )
         }
+    }
+}
+
+/** 底栏统计：全部条目时长已知（>0）才拼总时长，否则只「共 N 首」（防「共 1 首 · 0 秒」） */
+internal fun queueSummaryText(durationsMs: List<Long>): String {
+    val head = "共 ${durationsMs.size} 首"
+    return if (durationsMs.isNotEmpty() && durationsMs.all { it > 0L }) {
+        "$head · ${formatTotalDuration(durationsMs.sum())}"
+    } else {
+        head
     }
 }
 
