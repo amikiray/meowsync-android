@@ -717,7 +717,8 @@ private fun QueueRow(
                     item.failedReason?.let {
                         Icon(
                             PixelIcons.SquareAlert,
-                            contentDescription = "失败：$it",
+                            // 裸枚举名不朗读——走 §8.8 文案映射（播放页错误带同源）
+                            contentDescription = "失败：${failedReasonLabel(it)}",
                             tint = PixelColors.pxError,
                             modifier = Modifier
                                 .padding(start = 6.dp)

@@ -53,6 +53,10 @@ interface SyncedKvDao {
     @Query("UPDATE synced_kv SET localDirty = :dirty WHERE `key` = :key")
     suspend fun setLocalDirty(key: String, dirty: Boolean)
 
+    /** §12.3 推送面：全部 localDirty=1 待推行（lib:index 与白名单 doc:* 共用一份查询） */
+    @Query("SELECT * FROM synced_kv WHERE localDirty = 1")
+    suspend fun dirty(): List<SyncedKvEntity>
+
     /**
      * §12.2 reset 自愈清表用：只清干净行——localDirty=1 的待推值
      * （lib:index 本地未推变更）跨 reset 留存，否则回推知识丢失
@@ -267,6 +271,8 @@ interface SyncStore {
     suspend fun kv(key: String): SyncedKvEntity?
     suspend fun upsertKv(entity: SyncedKvEntity)
     suspend fun setKvDirty(key: String, dirty: Boolean)
+    /** localDirty=1 全部待推 kv 行（lib:index + 白名单 doc:* 共用查询面） */
+    suspend fun dirtyKvs(): List<SyncedKvEntity>
 
     suspend fun tombstone(playlistId: String): PlaylistTombstoneEntity?
     suspend fun putTombstone(entity: PlaylistTombstoneEntity)
@@ -313,6 +319,8 @@ class RoomSyncStore(private val db: AppDatabase) : SyncStore {
 
     override suspend fun setKvDirty(key: String, dirty: Boolean) =
         db.syncedKvDao().setLocalDirty(key, dirty)
+
+    override suspend fun dirtyKvs(): List<SyncedKvEntity> = db.syncedKvDao().dirty()
 
     override suspend fun tombstone(playlistId: String): PlaylistTombstoneEntity? =
         db.playlistTombstoneDao().byId(playlistId)

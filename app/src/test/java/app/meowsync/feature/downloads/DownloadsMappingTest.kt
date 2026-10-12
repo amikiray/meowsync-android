@@ -5,6 +5,9 @@ import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.model.Artist
 import app.meowsync.core.model.Track
+import app.meowsync.core.playback.UnplayableReason
+import app.meowsync.feature.player.failedReasonLabel
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +26,7 @@ class DownloadsMappingTest {
         playlistId: String? = null,
         title: String = "",
         artist: String = "",
+        durationMs: Long = 0,
     ) = DownloadEntity(
         trackId = "33894312",
         playlistId = playlistId,
@@ -38,6 +42,7 @@ class DownloadsMappingTest {
         updatedAt = 0,
         title = title,
         artist = artist,
+        durationMs = durationMs,
     )
 
     private val track = Track(
@@ -80,6 +85,93 @@ class DownloadsMappingTest {
         val row = entity(DownloadStates.QUEUED, playlistId = "srv_1").toRowUi(null)
         assertEquals("33894312", row.title)
         assertEquals("歌单：srv_1", row.subtitle)
+    }
+
+    @Test
+    fun `durationMs snapshot wins over registry`() {
+        // schema v3 快照列：冷启 registry 未暖也有据可播；非零实体列优先于 registry
+        val row = entity(DownloadStates.COMPLETED, durationMs = 240_000)
+            .toRowUi(track.copy(dt = 123_000))
+        assertEquals(240_000L, row.durationMs)
+    }
+
+    @Test
+    fun `durationMs falls back to registry when column is zero`() {
+        // 迁移存量行 durationMs=0 → 回退 registry；registry 也缺 → 0（桩不补 dt）
+        assertEquals(240_000L, entity(DownloadStates.COMPLETED).toRowUi(track.copy(dt = 240_000)).durationMs)
+        assertEquals(0L, entity(DownloadStates.COMPLETED).toRowUi(track).durationMs)
+        assertEquals(0L, entity(DownloadStates.COMPLETED).toRowUi(null).durationMs)
+    }
+
+    @Test
+    fun `stubTrack hydrates name artists and duration`() {
+        // DEF-02/05：registry miss 时行快照桩不再丢 ar/dt → 播放器/队列显示完整
+        val row = entity(
+            DownloadStates.COMPLETED,
+            title = "雨爱",
+            artist = "杨丞琳",
+            durationMs = 252_000,
+        ).toRowUi(null)
+        val stub = row.stubTrack()
+        assertEquals("33894312", stub.id)
+        assertEquals("雨爱", stub.name)
+        assertEquals("杨丞琳", stub.artistsText)
+        assertEquals(252_000L, stub.durationMs)
+    }
+
+    @Test
+    fun `stubTrack rejects non-artist subtitle fallbacks`() {
+        // subtitle 兜底链的 "歌单：…"/trackId 非艺人——不入 ar，宁显「未知艺术家」
+        val playlistRow = entity(DownloadStates.COMPLETED, playlistId = "srv_1").toRowUi(null)
+        assertTrue(playlistRow.stubTrack().ar.isEmpty())
+        assertEquals("未知艺术家", playlistRow.stubTrack().artistsText)
+        val bareRow = entity(DownloadStates.COMPLETED).toRowUi(null)
+        assertTrue(bareRow.stubTrack().ar.isEmpty())
+        assertEquals(0L, bareRow.stubTrack().durationMs)
+    }
+
+    @Test
+    fun `stubTrack uses raw artist column not subtitle fallback chain`() {
+        // 漏档回归：行渲染时 registry 命中——ar 空但 al 有值 → subtitle 落 albumName
+        // 档（渲染兜底链不动，仍显专辑名）；点击播放时 registry 已 miss → 桩只认
+        // entity.artist 原始列，专辑名不再漏进 ar 被标成艺人
+        val albumOnlyTrack = track.copy(ar = emptyList(), al = JsonPrimitive("叶惠美"))
+        val row = entity(DownloadStates.COMPLETED, title = "晴天").toRowUi(albumOnlyTrack)
+        assertEquals("叶惠美", row.subtitle)              // subtitle 渲染兜底链保持原样
+        assertEquals("", row.artist)                      // artist 原始列 = entity.artist
+        assertTrue(row.stubTrack().ar.isEmpty())
+
+        // artist 原始列非空才入 ar——与 subtitle 走到哪一档无关
+        val artistRow = entity(DownloadStates.COMPLETED, artist = "周杰伦")
+            .toRowUi(albumOnlyTrack)
+        assertEquals("周杰伦", artistRow.artist)
+        assertEquals("周杰伦", artistRow.stubTrack().artistsText)
+    }
+
+    // ── failedReasonLabel（§8.8 播放页错误带文案，feature/player 纯函数）──
+
+    @Test
+    fun `failedReasonLabel maps entire UnplayableReason family`() {
+        assertEquals("仅试听片段", failedReasonLabel(UnplayableReason.TRIAL_ONLY.name))
+        assertEquals("无可用音源", failedReasonLabel(UnplayableReason.UNLOCK_FAILED.name))
+        assertEquals("曲目不存在", failedReasonLabel(UnplayableReason.NOT_FOUND.name))
+        assertEquals("VIP 曲目暂不可播", failedReasonLabel(UnplayableReason.VIP.name))
+        assertEquals("离线且未下载", failedReasonLabel(UnplayableReason.NO_NETWORK_LOCAL_ONLY.name))
+        assertEquals("不支持的曲目", failedReasonLabel(UnplayableReason.UNSUPPORTED_ID.name))
+        assertEquals("未配置服务器", failedReasonLabel(UnplayableReason.SERVER_NOT_CONFIGURED.name))
+        assertEquals("音源地址异常", failedReasonLabel(UnplayableReason.MALFORMED_URL.name))
+        // 枚举扩充成员时本断言迫使显式补映射行——不落 else 裸名透出
+        assertEquals(8, UnplayableReason.entries.size)
+    }
+
+    @Test
+    fun `failedReasonLabel handles http unknown and passthrough`() {
+        assertEquals("服务器错误（404）", failedReasonLabel("HTTP_404"))
+        assertEquals("服务器错误（500）", failedReasonLabel("HTTP_500"))
+        assertEquals("播放失败", failedReasonLabel("UNKNOWN"))
+        // 未知码/非数字 HTTP 后缀保守原文透出，不臆造文案
+        assertEquals("SOMETHING_NEW", failedReasonLabel("SOMETHING_NEW"))
+        assertEquals("HTTP_abc", failedReasonLabel("HTTP_abc"))
     }
 
     @Test

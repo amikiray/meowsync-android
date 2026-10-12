@@ -21,21 +21,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * §12 `SyncRepository`：seq 分页拉取 + 最小集推送（`playlist:<id>` 墓碑 +
- * `lib:index`——**无 doc: push 路径**，§12.1 硬边界）。
+ * `lib:index` + 白名单 `doc:*`——§12.1 收窄为「两历史 doc 可推」，
+ * 见 `PlaylistCacheRepository.PUSHABLE_DOC_KEYS`）。
  *
  * 拉取（§12.2）：`since` 持久水位线（服务端 seq 域，只进不出）；`hasMore`
  * 以页内最大 seq 续拉；`reset=true`（水位越顶自愈）清同步表后按全量应用——
  * 清表与本页应用同一事务收口，墓碑表/localDirty 行跨 reset 留存；
  * 零进展页断连防空转；`serverTime` 不回喂。
- * 推送（§12.3）：未推墓碑 + dirty `lib:index`，按 ≤450/批切块（服务端
- * MAX_CHANGES=500 硬顶）；`conflicts` 采纳服务端现值（外层 key 权威）；
- * `applied` 标墓碑已推/清 lib 脏；`rejected` 记日志不静默重试。
+ * 推送（§12.3）：未推墓碑 + dirty kv 行（`lib:index` 对象值 / 白名单 `doc:*`
+ * 原文串——doc wire 形是 JSON 字符串原语，打包走 `JsonPrimitive(valueJson)`；
+ * 推送戳=行存 `updatedAt` 写时刻，非发送时刻），
+ * 按 ≤450/批切块（服务端 MAX_CHANGES=500 硬顶）；`conflicts` 采纳服务端现值
+ * （外层 key 权威）；`applied` 标墓碑已推/清 kv 脏；`rejected` 记日志不静默重试。
  * 触发（§12.3）：`start()` 由 connectivity 首值驱动首拉 + 网络恢复补拉；
  * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
- * `deleteSyncedPlaylist` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
+ * `deleteSyncedPlaylist`/`updatePushableDoc` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
  */
 @Singleton
 class SyncRepository @Inject constructor(
@@ -116,10 +120,44 @@ class SyncRepository @Inject constructor(
     internal suspend fun <T> withSyncLock(block: suspend () -> T): T =
         syncMutex.withLock { block() }
 
+    /**
+     * §12.1 白名单 `doc:*` 整文档写口（`PlayHistoryWriter` 专用）：`syncMutex`
+     * 内读改写 upsert `synced_kv(localDirty=true, updatedAt=clock)`，锁外防抖推送。
+     * transform 在锁内跑——读旧值与落新值同一临界区（与 deleteSyncedPlaylist
+     * 同一条锁纪律：锁外落笔可在换服 migrate 清表后留残行）。
+     * 非白名单键硬拒（require）——白名单外的 doc 推送是契约违例。
+     * transform 结果与现值相同 → 不 upsert/不标脏/不 requestPush
+     *（Web `knownContent` 回声判据同口径：同值覆写不产生推送）。
+     */
+    internal suspend fun updatePushableDoc(key: String, transform: (current: String?) -> String) {
+        require(key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS) {
+            "doc 推送白名单外键: $key"
+        }
+        val changed = syncMutex.withLock {
+            val current = store.kv(key)?.takeUnless { it.deleted }?.valueJson
+            val next = transform(current)
+            if (next == current) {
+                false
+            } else {
+                store.upsertKv(
+                    SyncedKvEntity(
+                        key = key,
+                        valueJson = next,
+                        updatedAt = clock(),
+                        deleted = false,
+                        localDirty = true,
+                    ),
+                )
+                true
+            }
+        }
+        if (changed) requestPush()
+    }
+
     /** §12.2 拉取流程——seq 水位分页循环 */
     suspend fun pullAll() = syncMutex.withLock { pullAllLocked() }
 
-    /** §12.3 推送流程——最小集：playlist 墓碑 + lib:index */
+    /** §12.3 推送流程——最小集：playlist 墓碑 + lib:index + 白名单 doc:* */
     suspend fun pushPending() = syncMutex.withLock { pushPendingLocked() }
 
     // ── 内部实现（锁内变体）──
@@ -149,15 +187,15 @@ class SyncRepository @Inject constructor(
             if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
         }
         store.putMeta(SyncMetaDao.KEY_LAST_PULL_AT, clock().toString())
-        // 远端应用可能带出本地赢回推（lib:index 标脏/墓碑回推标记）——排一趟 push
+        // 远端应用可能带出本地赢回推（lib:index/白名单 doc 标脏、墓碑回推标记）——排一趟 push
         if (hasPendingPush()) requestPush()
     }
 
     private suspend fun pushPendingLocked() {
         val tombs = store.unpushedTombstones()
-        val lib = store.kv(PlaylistCacheRepository.KEY_LIB_INDEX)
-            ?.takeIf { it.localDirty }
-        val changes = ArrayList<SyncChange>(tombs.size + 1)
+        // localDirty 行一份查询（§12.3）：lib:index 与白名单 doc:* 共用取数面
+        val dirtyKvs = store.dirtyKvs()
+        val changes = ArrayList<SyncChange>(tombs.size + dirtyKvs.size)
         for (t in tombs) {
             changes += SyncChange(
                 key = "${PlaylistCacheRepository.PLAYLIST_PREFIX}${t.playlistId}",
@@ -166,23 +204,8 @@ class SyncRepository @Inject constructor(
                 deleted = true,
             )
         }
-        if (lib != null) {
-            val value = if (lib.deleted) {
-                null
-            } else {
-                lib.valueJson?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
-            }
-            if (!lib.deleted && value == null) {
-                log("[sync] lib:index 本地值解析失败，跳过本趟推送")
-            }
-            if (lib.deleted || value != null) {
-                changes += SyncChange(
-                    key = PlaylistCacheRepository.KEY_LIB_INDEX,
-                    value = value,
-                    updatedAt = clock(),
-                    deleted = lib.deleted,
-                )
-            }
+        for (kv in dirtyKvs) {
+            kvPushChange(kv)?.let { changes += it }
         }
         // 单条 value >256KB 会让服务端整批 400——剔出超限项保批次（留在表里下趟照剔）
         val sendable = changes.filter { ch ->
@@ -211,8 +234,9 @@ class SyncRepository @Inject constructor(
                         store.markTombstonePushed(
                             key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX),
                         )
-                    }
-                    if (key == PlaylistCacheRepository.KEY_LIB_INDEX) {
+                    } else {
+                        // kv applied（lib:index / 白名单 doc:*）统一清脏——
+                        // 未知键的 setKvDirty 是无害空 UPDATE
                         store.setKvDirty(key, false)
                     }
                 }
@@ -225,9 +249,58 @@ class SyncRepository @Inject constructor(
         store.putMeta(SyncMetaDao.KEY_LAST_PUSH_AT, clock().toString())
     }
 
+    /**
+     * dirty kv 行 → push 项；白名单外/坏行 → null（log 留痕不静默）。
+     * `doc:*` wire 形是 **JSON 字符串原语**（整文档原文包一层串）——打包走
+     * `JsonPrimitive(valueJson)`，禁 parse 成数组（SyncApplier.kvValueText 的
+     * 解包对称面；`lib:index` 才是对象值）。
+     * `updatedAt` 取**行存戳（写时刻）**——Web `sync.js` `metaTs(lsKey)` 同口径；
+     * 打发送时刻会让离线/长退避后的脏行拿新戳冒充写戳，LWW 误赢且不产 conflict。
+     */
+    private fun kvPushChange(kv: SyncedKvEntity): SyncChange? = when {
+        kv.key == PlaylistCacheRepository.KEY_LIB_INDEX -> {
+            val value = if (kv.deleted) {
+                null
+            } else {
+                kv.valueJson?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
+            }
+            if (!kv.deleted && value == null) {
+                log("[sync] lib:index 本地值解析失败，跳过本趟推送")
+                null
+            } else {
+                SyncChange(
+                    key = kv.key,
+                    value = value,
+                    updatedAt = kv.updatedAt,
+                    deleted = kv.deleted,
+                )
+            }
+        }
+        kv.key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS -> {
+            if (!kv.deleted && kv.valueJson == null) {
+                log("[sync] ${kv.key} 本地值缺失，跳过本趟推送")
+                null
+            } else {
+                SyncChange(
+                    key = kv.key,
+                    // 墓碑行 value 恒 null；活行 = JsonPrimitive(原文串)
+                    value = if (kv.deleted) null else kv.valueJson?.let { JsonPrimitive(it) },
+                    updatedAt = kv.updatedAt,
+                    deleted = kv.deleted,
+                )
+            }
+        }
+        else -> {
+            // 白名单外 doc:* 不该有脏行（写面只进 updatePushableDoc）——防御性剔出
+            log("[sync] 非推送白名单的脏 kv 行，跳过: ${kv.key}")
+            null
+        }
+    }
+
     private suspend fun hasPendingPush(): Boolean =
         store.unpushedTombstones().isNotEmpty() ||
-            store.kv(PlaylistCacheRepository.KEY_LIB_INDEX)?.localDirty == true
+            // 只数「可推」键——非白名单脏行不致 requestPush 收尾复查空转
+            store.dirtyKvs().any { PlaylistCacheRepository.isPushableKvKey(it.key) }
 
     /** lib:index 读改写（§12.3）：保留未知字段，覆写 order/playlists/updatedAt，标脏待推 */
     private suspend fun rebuildLibIndexLocked() {

@@ -115,7 +115,8 @@ import kotlinx.coroutines.launch
  * nestedScroll 接管，overscroll 收层 = Spotify 同款）。
  *
  * 路由："player"（§13.1），由 U5 NavHost 挂 `PlayerScreen(navController)`。
- * 播放错误（§8.8）经 `playback.error` → snackbar 兜底展示。
+ * 播放错误（§8.8）经 `playback.error` → snackbar 兜底展示；曲名下另挂持久
+ * 错误带——failedReason（曲级，pxError）/playback.error（流级，pxWarn）共槽（DEF-04）。
  *
  * §6.8 像素换皮（结构对齐 Finamp `player_screen.dart` / `control_area.dart` /
  * `player_buttons.dart` / `feature_chips.dart` / `player_screen_album_image.dart` /
@@ -357,7 +358,7 @@ private const val COVER_HEIGHT_FRACTION = 0.42f
  */
 private val FIXED_CONTENT_DP = 360.dp
 
-/** failedReason 条件行占高：Spacer 6 + caption 单行 14（行高 14sp） */
+/** 错误带条件行（failedReason/playback.error 共槽）占高：Spacer 6 + caption 单行 14 */
 private val FAILED_REASON_DP = 20.dp
 
 /** 封面边长下限：触底后超出部分交给 verticalScroll 兜底（D-6，折叠外屏等极小视口） */
@@ -462,8 +463,14 @@ private fun PlayerContent(
     modifier: Modifier = Modifier,
 ) {
     val track = item.track
+    // §8.8 持久错误带（DEF-04）：`failedReason` 为队列项持久标记（SKIP_NEXT 标
+    // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 为 LOG_ONLY /
+    // PAUSE_NETWORK 出口——AppScaffold snackbar 消费即调 clearError，本行随之隐去
+    //（显示面只读不消费、不双清，纯展示不改播放行为）。failedReason 优先——
+    // 它是曲级事实，playback.error 文案（"网络中断，已暂停" 等）直显兜底
+    val failureHint = item.failedReason ?: playback.error
     // §6.8 视口自适应：封面吸收高度方差（视口余量 − 固定项，分项见 FIXED_CONTENT_DP）。
-    // failedReason 条件行出现时只缩封面、其余控件恒位；换曲 ScrollState 键控归零
+    // 错误带条件行出现时只缩封面、其余控件恒位；换曲 ScrollState 键控归零
     // （原 rememberScrollState 跨曲目保留偏移 → 底栏被顶出视口），极小视口封面触
     // MIN_COVER_DP 后仍由 verticalScroll 兜底可达（D-6）。次级操作行已移出滚动列
     // 钉于内容区底缘——超高内容时恒在屏、不参与滚动。
@@ -476,7 +483,7 @@ private fun PlayerContent(
         // 列内超高余量仍由既有 verticalScroll 兜底（反正页在滑走，不可见）。
         val cfg = LocalConfiguration.current
         val coverSize = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, item.failedReason != null,
+            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
         ) {
             // 内容列内宽上限（含平板限宽）：列限 CONTENT_MAX_WIDTH_DP 居中后 maxWidth 仍是
             // BoxWithConstraints 全宽
@@ -486,7 +493,7 @@ private fun PlayerContent(
                 .coerceAtMost(columnWidthCap)
                 .coerceAtLeast(0.dp)   // 极端窄视口（maxWidth < padding×2）防负 size 进 Modifier.size
             (maxHeight - FIXED_CONTENT_DP -
-                if (item.failedReason != null) FAILED_REASON_DP else 0.dp)
+                if (failureHint != null) FAILED_REASON_DP else 0.dp)
                 .coerceAtLeast(MIN_COVER_DP)
                 .coerceAtMost(cap)
         }
@@ -495,7 +502,7 @@ private fun PlayerContent(
         // 转场内几何整体冻结、底缘超出部分随页滑出裁切（不可见）。配置键同 coverSize：
         // 旋转/折叠/分屏改配置仍重测。
         val contentHeight = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, item.failedReason != null,
+            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
         ) { maxHeight }
         // 两段式（Spotify/Finamp bottomActions 锚底语义）：weight(1f) 居中滚动内容区 +
         // 钉底操作行。操作行移出滚动列恒贴内容区底缘——超高内容时仍在屏、不随内容滚走
@@ -546,13 +553,19 @@ private fun PlayerContent(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    item.failedReason?.let { reason ->
+                    failureHint?.let { hint ->
                         Spacer(Modifier.height(6.dp))
-                        // 单行钉死：FAILED_REASON_DP 按 caption 单行 14 预留高，多行会挤破布局
+                        // 单行钉死：FAILED_REASON_DP 按 caption 单行 14 预留高，多行会挤破布局。
+                        // 曲级 failedReason（pxError）与流级 playback.error（pxWarn）共用一槽
                         PixelText(
-                            text = "播放失败：$reason",
+                            text = if (item.failedReason != null) {
+                                "播放失败：${failedReasonLabel(hint)}"
+                            } else {
+                                hint   // playback.error 已是中文文案，不套前缀
+                            },
                             style = PixelTypography.caption,
-                            color = PixelColors.pxError,
+                            color = if (item.failedReason != null) PixelColors.pxError
+                            else PixelColors.pxWarn,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,

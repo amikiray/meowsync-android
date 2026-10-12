@@ -57,6 +57,9 @@ class FakeSyncStore : SyncStore {
         kvs[key]?.let { kvs[key] = it.copy(localDirty = dirty) }
     }
 
+    override suspend fun dirtyKvs(): List<SyncedKvEntity> =
+        kvs.values.filter { it.localDirty }
+
     override suspend fun tombstone(playlistId: String): PlaylistTombstoneEntity? =
         tombs[playlistId]
 
@@ -213,6 +216,8 @@ class FakeSyncedKvDao(
     override suspend fun setLocalDirty(key: String, dirty: Boolean) {
         kvFlow.value[key]?.let { kvFlow.value = kvFlow.value + (key to it.copy(localDirty = dirty)) }
     }
+    override suspend fun dirty(): List<SyncedKvEntity> =
+        kvFlow.value.values.filter { it.localDirty }
     override suspend fun clearPristine() {
         kvFlow.value = kvFlow.value.filterValues { it.localDirty }
     }
