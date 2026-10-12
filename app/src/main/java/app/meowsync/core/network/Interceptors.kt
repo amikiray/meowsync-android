@@ -37,10 +37,8 @@ class AntiCacheInterceptor(private val serverUrlStore: ServerUrlStore) : Interce
     }
 
     companion object {
-        fun isMediaPath(encodedPath: String): Boolean =
-            encodedPath.contains("/audio-proxy/") ||
-                encodedPath.contains("/downloads/songs/") ||
-                encodedPath.endsWith("/stream")
+        /** 判定本体已上提 commonMain `RequestPolicies`；保留限定名入口（调用/测试不变） */
+        fun isMediaPath(encodedPath: String): Boolean = RequestPolicies.isMediaPath(encodedPath)
     }
 }
 
@@ -53,25 +51,8 @@ class TimeoutOverrideInterceptor : Interceptor {
     }
 
     companion object {
-        /** 返回覆写值 ms；null = 用客户端默认（30s） */
-        fun timeoutForPath(encodedPath: String): Int? {
-            val segments = encodedPath.split('/').filter { it.isNotEmpty() }
-            val last = segments.lastOrNull()
-            val prev = segments.getOrNull(segments.size - 2)
-            val prev2 = segments.getOrNull(segments.size - 3)
-            return when {
-                last == "playlist_detail" || last == "playlist_track_all" -> 120_000
-                last == "song_detail" -> 60_000
-                last == "song_url" || last == "song_url_v1" -> 90_000
-                last == "external" && prev == "lyric" -> 80_000
-                last == "lyric-translate" && prev == "ai" -> 240_000   // 服务端翻译 deadline ~150s
-                last == "import" && prev == "playlists" -> 600_000
-                last == "refresh" && prev2 == "playlists" -> 600_000   // /playlists/{id}/refresh
-                last == "ping" -> 10_000
-                (last == "pull" || last == "push") && prev == "sync" -> 60_000
-                else -> null
-            }
-        }
+        /** 矩阵本体已上提 commonMain `RequestPolicies`；返回覆写值 ms，null = 客户端默认（30s） */
+        fun timeoutForPath(encodedPath: String): Int? = RequestPolicies.timeoutForPath(encodedPath)
     }
 }
 
@@ -135,16 +116,10 @@ class DownloadTokenInterceptor(
 
     private companion object {
         const val TOKEN_HEADER = "x-download-token"
-        val PROTECTED_SEGMENTS = setOf("downloads", "playlists", "sync", "song-meta")
-        val STREAM_TOKEN_OWNERS = setOf("qq", "bilibili")
 
-        fun needsToken(method: String, segments: List<String>): Boolean = when (method) {
-            "GET" -> segments.size >= 2 &&
-                segments.last() == "stream" &&
-                segments[segments.size - 2] in STREAM_TOKEN_OWNERS
-            "HEAD" -> false
-            else -> segments.any { it in PROTECTED_SEGMENTS }
-        }
+        /** 判定本体已上提 commonMain `RequestPolicies`（segments 常量同迁） */
+        fun needsToken(method: String, segments: List<String>): Boolean =
+            RequestPolicies.needsToken(method, segments)
     }
 }
 

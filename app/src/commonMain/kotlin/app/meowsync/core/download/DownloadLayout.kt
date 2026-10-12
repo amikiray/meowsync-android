@@ -1,13 +1,10 @@
 package app.meowsync.core.download
 
-import android.os.StatFs
-import java.io.File
-import java.net.URLDecoder
-import java.security.MessageDigest
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.encodeUtf8
 
 /**
- * §11.3 下载工件布局与命名（纯文件逻辑，JVM 可测）：
+ * §11.3 下载工件布局与命名（纯文件逻辑，JVM 可测；commonMain 化后
+ * 平台文件语义经 [PlatformFile] expect/actual 收口，Android 行为不变）：
  *
  * ```text
  * <filesDir>/downloads/<trackId>.<ext>          # 音频
@@ -20,17 +17,18 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * 文件名一律经 [safeName] 归一。DB `filePath` 存相对 `filesDir` 的路径。
  *
  * 构造收 `filesDir` 而非 `Context`：DI 侧 `DownloadLayout(context.filesDir)`，
- * 单测传临时目录；`StatFs` 经 [availableBytes] lambda 注入，测试可替换。
+ * 单测传临时目录；可用空间经 [availableBytes] lambda 注入（默认走
+ * `platformAvailableBytes`，Android=StatFs），测试可替换。
  */
 class DownloadLayout(
-    private val filesDir: File,
-    private val availableBytes: () -> Long = { StatFs(filesDir.absolutePath).availableBytes },
+    private val filesDir: PlatformFile,
+    private val availableBytes: () -> Long = { platformAvailableBytes(filesDir) },
 ) {
     /** `<filesDir>/downloads` */
-    val rootDir: File = File(filesDir, DIR_NAME)
+    val rootDir: PlatformFile = PlatformFile(filesDir, DIR_NAME)
 
     /** `<filesDir>/downloads/.tmp` */
-    val tmpDir: File = File(rootDir, TMP_DIR_NAME)
+    val tmpDir: PlatformFile = PlatformFile(rootDir, TMP_DIR_NAME)
 
     /**
      * 文件名安全化：路径分隔/控制/空白等非常规字符→`_`，并追加
@@ -42,44 +40,41 @@ class DownloadLayout(
         "${trackId.replace(UNSAFE_NAME_CHARS, "_")}-${nameHash(trackId)}"
 
     private fun nameHash(trackId: String): String =
-        MessageDigest.getInstance("SHA-1")
-            .digest(trackId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-            .take(NAME_HASH_LEN)
+        trackId.encodeUtf8().sha1().hex().take(NAME_HASH_LEN)
 
-    fun audioFile(trackId: String, ext: String): File =
-        File(rootDir, "${safeName(trackId)}.$ext")
+    fun audioFile(trackId: String, ext: String): PlatformFile =
+        PlatformFile(rootDir, "${safeName(trackId)}.$ext")
 
-    fun coverFile(trackId: String, ext: String): File =
-        File(rootDir, "${safeName(trackId)}.$ext.cover")
+    fun coverFile(trackId: String, ext: String): PlatformFile =
+        PlatformFile(rootDir, "${safeName(trackId)}.$ext.cover")
 
-    fun lyricsFile(trackId: String, ext: String): File =
-        File(rootDir, "${safeName(trackId)}.$ext.lrc")
+    fun lyricsFile(trackId: String, ext: String): PlatformFile =
+        PlatformFile(rootDir, "${safeName(trackId)}.$ext.lrc")
 
-    fun partFile(trackId: String): File =
-        File(tmpDir, "${safeName(trackId)}.part")
+    fun partFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.part")
 
-    fun coverPartFile(trackId: String): File =
-        File(tmpDir, "${safeName(trackId)}.cover.part")
+    fun coverPartFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.cover.part")
 
-    fun lyricsPartFile(trackId: String): File =
-        File(tmpDir, "${safeName(trackId)}.lrc.part")
+    fun lyricsPartFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.lrc.part")
 
     /**
      * rootDir 下该曲全部已落位工件（`<safeName>.<ext>[.cover|.lrc]` 前缀匹配）——
      * cancel 清扫兜底：cover/lyrics 落位后 DB 行尚未写路径的窗口也能扫到；
      * safeName 含 per-id hash，跨曲不撞前缀。
      */
-    fun artifactFiles(trackId: String): List<File> {
+    fun artifactFiles(trackId: String): List<PlatformFile> {
         val prefix = "${safeName(trackId)}."
-        return rootDir.listFiles { _, name -> name.startsWith(prefix) }?.toList().orEmpty()
+        return rootDir.listFiles()?.filter { it.getName().startsWith(prefix) }.orEmpty()
     }
 
     /** DB 相对路径 → 绝对 File（`filePath`/`coverPath`/`lyricsPath` 列的解析口） */
-    fun resolve(relPath: String): File = File(filesDir, relPath)
+    fun resolve(relPath: String): PlatformFile = PlatformFile(filesDir, relPath)
 
     /** 绝对 File → DB 相对路径（仅接受 filesDir 下文件） */
-    fun relative(file: File): String = file.relativeTo(filesDir).path
+    fun relative(file: PlatformFile): String = platformRelativePath(file, filesDir)
 
     fun ensureDirs() {
         tmpDir.mkdirs()
@@ -97,7 +92,7 @@ class DownloadLayout(
     ): Int =
         tmpDir.listFiles()
             ?.filter {
-                it.name.endsWith(PART_SUFFIX) && it.name !in protectedNames &&
+                it.getName().endsWith(PART_SUFFIX) && it.getName() !in protectedNames &&
                     nowMs - it.lastModified() > maxAgeMs
             }
             ?.count { it.delete() }
@@ -125,7 +120,7 @@ class DownloadLayout(
         FILENAME_STAR_RE.find(header)?.groupValues?.get(1)?.let { raw ->
             val trimmed = raw.trim().trim('"')
             val decoded = runCatching {
-                URLDecoder.decode(trimmed, Charsets.UTF_8.name())
+                formUrlDecode(trimmed)
             }.getOrDefault(trimmed)
             extOfName(decoded)?.let { return it }
         }
@@ -144,7 +139,7 @@ class DownloadLayout(
         contentType?.substringBefore(';')?.trim()?.lowercase()?.let(MIME_EXT::get)
 
     private fun extFromUrl(url: String?): String? {
-        val last = url?.toHttpUrlOrNull()?.pathSegments?.lastOrNull() ?: return null
+        val last = url?.let { lastUrlPathSegment(it) } ?: return null
         if ('.' !in last) return null
         return last.substringAfterLast('.').lowercase().takeIf { it.matches(EXT_RE) }
     }
