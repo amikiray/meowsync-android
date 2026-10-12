@@ -6,6 +6,7 @@ import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.TrackDownloadManager
+import app.meowsync.core.model.Artist
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
@@ -24,6 +25,10 @@ data class DownloadRowUi(
     val trackId: String,
     val title: String,
     val subtitle: String,
+    /** entity.artist 原始快照列——stubTrack 补 ar 只认本字段，不吃 subtitle 兜底链 */
+    val artist: String,
+    /** 曲长快照（ms）：entity v3 列优先，registry 兜底；0=未知（播放桩不补 dt） */
+    val durationMs: Long,
     val state: String,
     val stateLabel: String,
     /** 0..1；进行态展示进度条 */
@@ -64,6 +69,9 @@ internal fun errorLabel(error: String?): String? = when {
     else -> error
 }
 
+/** toRowUi subtitle 的 playlistId 兜底前缀 */
+private const val PLAYLIST_SUBTITLE_PREFIX = "歌单："
+
 internal fun formatBytes(bytes: Long): String {
     val kib = 1024.0
     return when {
@@ -87,7 +95,7 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
         artist.isNotBlank() -> artist
         track != null && track.ar.isNotEmpty() -> track.artistsText
         track?.albumName != null -> track.albumName!!
-        playlistId != null -> "歌单：$playlistId"
+        playlistId != null -> "$PLAYLIST_SUBTITLE_PREFIX$playlistId"
         else -> trackId
     }
     val sizeText = buildString {
@@ -98,6 +106,8 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
         trackId = trackId,
         title = title,
         subtitle = subtitle,
+        artist = artist,
+        durationMs = durationMs.takeIf { it > 0 } ?: track?.durationMs ?: 0,
         state = state,
         stateLabel = stateLabel(state),
         progress = progress.coerceIn(0f, 1f),
@@ -109,13 +119,31 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
 }
 
 /**
+ * §11.5 playDownloaded 离线桩（DEF-02/05）：registry miss 时按行快照补水——
+ * 曲名→name、艺人快照→ar、durationMs→dt，播放器/队列不再「未知艺术家 · 0 秒」。
+ * ar 只认 [DownloadRowUi.artist]（entity.artist 原始列），不吃 subtitle 兜底链——
+ * albumName/"歌单：…"/trackId 档均非艺人，宁显「未知艺术家」也不把专辑名/
+ * 歌单编码/裸 id 标成艺人；`StreamUrlResolver` 离线优先本地工件命中依旧不需
+ * 凭据（§8.6 步骤 0）。
+ */
+internal fun DownloadRowUi.stubTrack(): Track = Track(
+    id = trackId,
+    name = title,
+    ar = artist.takeIf { it.isNotBlank() }
+        ?.let { listOf(Artist(name = it)) }
+        ?: emptyList(),
+    dt = durationMs.takeIf { it > 0 },
+)
+
+/**
  * §11.5 下载管理屏 ViewModel：`downloads` Room Flow 直通 +
  * `wifi_only_downloads` 开关；行操作代理 `TrackDownloadManager`
  * （pause/resume/cancel 为 fire-and-forget，retryFailed 挂起）。
  *
  * 「COMPLETED 行点击 → 询问播放」经 `PlaybackController.playQueue` 构造
- * 单曲队列——`Track(id=trackId)` 即够：`StreamUrlResolver` 离线优先，
- * 本地工件命中时无需曲目元信息（§8.6 步骤 0）。
+ * 单曲队列：registry 命中的完整 Track 直通；miss 落 [stubTrack] 快照桩——
+ * `StreamUrlResolver` 离线优先，本地工件命中时无需曲目元信息（§8.6 步骤 0），
+ * 桩上的 ar/dt 仅用于播放器/队列 UI 展示（DEF-02/05）。
  */
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
@@ -167,10 +195,10 @@ class DownloadsViewModel @Inject constructor(
     fun playDownloaded(row: DownloadRowUi) {
         viewModelScope.launch {
             runCatching {
-                // registry 命中的完整 Track 优先（provider 凭据全）；
-                // 否则最小桩——`StreamUrlResolver` 离线优先，本地工件命中不需元信息
-                val track = trackRegistry.get(row.trackId)
-                    ?: Track(id = row.trackId, name = row.title)
+                // registry 命中的完整 Track 优先（provider 凭据全，行为不变）；
+                // 否则行快照桩（name/ar/dt 补水——DEF-02/05），`StreamUrlResolver`
+                // 离线优先，本地工件命中不需元信息
+                val track = trackRegistry.get(row.trackId) ?: row.stubTrack()
                 playbackController.playQueue(
                     items = listOf(track),
                     startIndex = 0,

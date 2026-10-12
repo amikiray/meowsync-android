@@ -319,6 +319,9 @@ class TrackDownloadManager internal constructor(
                             playlistId = playlistId ?: existing?.playlistId,
                             title = track.name,
                             artist = track.artistsText,
+                            // v3 曲长快照：与 title/artist 同款入队写点——冷启后
+                            // playDownloaded 桩补水 dt 用（DEF-02/05）
+                            durationMs = track.durationMs,
                             state = DownloadStates.QUEUED,
                             progress = if (hasPart) existing?.progress ?: 0f else 0f,
                             filePath = null,
