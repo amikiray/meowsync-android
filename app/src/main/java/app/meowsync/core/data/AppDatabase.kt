@@ -9,7 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * `meowsync.db` ——六表：
  * synced_playlist / synced_kv / playlist_tombstone / queue_snapshot / downloads / sync_meta。
  *
- * v1（§7.1 初版）→ v2：downloads +title/+artist 展示快照列。
+ * v1（§7.1 初版）→ v2：downloads +title/+artist 展示快照列；
+ * v2 → v3：downloads +durationMs 曲长快照（ms，DEF-02/05 桩补水源）。
  */
 @Database(
     entities = [
@@ -20,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         SyncMetaEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +40,13 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE downloads ADD COLUMN title TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE downloads ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** v2→v3：downloads 增 durationMs INTEGER NOT NULL DEFAULT 0（存量行补 0 → 显示回退链） */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

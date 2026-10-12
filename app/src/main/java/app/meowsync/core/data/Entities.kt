@@ -25,7 +25,7 @@ data class SyncedKvEntity(
     val valueJson: String?,                    // 墓碑行恒 null（deleted=1）
     val updatedAt: Long,
     val deleted: Boolean,
-    val localDirty: Boolean = false,           // 本地改过待推——仅 lib:index 用（doc: 永不推）
+    val localDirty: Boolean = false,           // 本地改过待推——lib:index 与 PUSHABLE_DOC_KEYS 内 doc 键用
 )
 
 @Entity(tableName = "playlist_tombstone")
@@ -50,6 +50,9 @@ data class DownloadEntity(
     // 不依赖进程内 trackRefs（冷启后仍有据可渲）
     @ColumnInfo(defaultValue = "") val title: String = "",
     @ColumnInfo(defaultValue = "") val artist: String = "",
+    // v3 新增（MIGRATION_2_3）：曲长快照（ms）——playDownloaded 桩补水与行展示
+    // 回退链用；存量行迁移补 0 → 回退 registry/0 同 v2 空串口径
+    @ColumnInfo(defaultValue = "0") val durationMs: Long = 0,
     val state: String,                         // QUEUED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED
     val progress: Float,                       // 0..1
     val filePath: String?,                     // 音频工件相对路径
