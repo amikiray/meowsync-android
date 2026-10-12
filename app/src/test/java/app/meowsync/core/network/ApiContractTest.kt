@@ -2,12 +2,12 @@ package app.meowsync.core.network
 
 import app.cash.turbine.test
 import app.meowsync.core.util.JsonUtil
+import app.meowsync.di.buildMeowSyncHttpClient
 import app.meowsync.di.buildOkHttpClient
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -21,19 +21,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
 /**
- * §4/§6 契约测试：真实 Retrofit+拦截器链 + MockWebServer。
+ * §4/§6 契约测试：真实 Ktor（OkHttp 引擎 + common 传输插件）+ okhttp 拦截器链 + MockWebServer。
  * 覆盖：信封 code!=200 → ApiException；401+x-ms-auth → SessionExpired+cookie 清；
  * 裸 401 不触发；_t 注入与豁免；UA 头；无 Origin；cookie 回带；白名单。
+ * api 走 KtorMeowSyncApi（Ktor 插件行为），裸 newCall 走 okhttp 链（残留面依旧）。
  */
 class ApiContractTest {
 
     private val json = JsonUtil.json
     private lateinit var server: MockWebServer
     private lateinit var urlStore: FakeServerUrlStore
+    private lateinit var cookies: SessionCookies
     private lateinit var cookieJar: SessionCookieJar
     private lateinit var sessionManager: SessionManager
     private lateinit var client: OkHttpClient
@@ -48,7 +48,8 @@ class ApiContractTest {
         server = MockWebServer()
         server.start()
         urlStore = FakeServerUrlStore(server.url("/"))
-        cookieJar = SessionCookieJar(InMemoryCookieStore())
+        cookies = SessionCookies(InMemoryCookieStore(), System::currentTimeMillis)
+        cookieJar = SessionCookieJar(cookies)
         sessionManager = SessionManager(cookieJar)
         client = buildOkHttpClient(
             cookieJar = cookieJar,
@@ -57,12 +58,15 @@ class ApiContractTest {
             onSessionExpired = sessionManager::notifySessionExpired,
             userAgent = testUa,
         )
-        api = Retrofit.Builder()
-            .baseUrl("http://${BaseUrlInterceptor.PLACEHOLDER_HOST}/")
-            .client(client)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(MeowSyncApi::class.java)
+        api = KtorMeowSyncApi(
+            buildMeowSyncHttpClient(
+                cookies = cookies,
+                serverUrlStore = urlStore,
+                tokenProvider = { token },
+                onSessionExpired = sessionManager::notifySessionExpired,
+                userAgent = testUa,
+            ),
+        )
         music = MusicRepository(api, json)
     }
 
@@ -162,12 +166,14 @@ class ApiContractTest {
         assertTrue(ua!!.matches(Regex("""MeowSync-Android/\S+ \(Android \d+\)""")))
     }
 
-    // ⑥ 无 Origin / Sec-Fetch 头
+    // ⑥ 无 Origin / Sec-Fetch 头；Retrofit 亦不发 Accept——ContentNegotiation 在
+    // Transform 阶段注入的 Accept 须被 Render 阶段剥除（onRequest 阶段移除是死代码）
     @Test
     fun `不发送 Origin 与 Sec-Fetch 浏览器头`() = runTest {
         server.enqueue(jsonResponse(200, """{"code":200,"data":{"authEnabled":false}}"""))
         api.authStatus()
         val recorded = server.takeRequest()
+        assertNull(recorded.getHeader("Accept"))
         assertNull(recorded.getHeader("Origin"))
         assertNull(recorded.getHeader("Sec-Fetch-Site"))
         assertNull(recorded.getHeader("Sec-Fetch-Mode"))
