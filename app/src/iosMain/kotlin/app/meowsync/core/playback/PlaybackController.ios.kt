@@ -32,4 +32,5 @@ actual class PlaybackController {
     actual suspend fun toggleLoop() {}
     actual suspend fun toggleShuffle() {}
     actual suspend fun setSpeed(speed: Float) {}
+    actual fun clearError() {}
 }
