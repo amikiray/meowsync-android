@@ -83,6 +83,20 @@ kotlin {
             // compose 集成层（AsyncImage/LocalPlatformContext）；网络后端不入
             // common：Android 续用 okhttp（见下），iOS 由 iosMain ktor3 供。
             implementation(libs.coil.compose)
+            // T6d：导航/DI 跨端依赖预置（供后续屏幕迁移消费，本轮无消费方）。
+            // navigation-compose 走 JetBrains fork（android 透传 androidx
+            // navigation-compose:2.9.4——与 androidMain 既有 pin 逐字对齐）；
+            // ui-backhandler 提供 common BackHandler（androidx.activity 无 KMP
+            // 产物；navigationevent 只落 common/ios 不触红线——见 toml）；
+            // lifecycle-runtime-compose androidx 坐标本即 KMP artifact
+            //（collectAsStateWithLifecycle common 可用）；
+            // koin-compose-viewmodel 供 common 侧 org.koin.compose.viewmodel.koinViewModel，
+            // 其 android 变体传递 androidx.activity:activity-compose:1.12.4
+            //（minCompileSdk36）仍由下方 implementation 约束钉回 1.10.1。
+            implementation(libs.navigation.compose.jb)
+            implementation(libs.ui.backhandler)
+            implementation(libs.lifecycle.runtime.compose)
+            implementation(libs.koin.compose.viewmodel)
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
