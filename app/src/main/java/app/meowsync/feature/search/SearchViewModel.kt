@@ -107,7 +107,15 @@ class SearchViewModel @Inject constructor(
 
     fun onQueryChange(value: String) {
         query.value = value
-        if (value.isBlank()) _suggestions.value = emptyList()
+        if (value.isBlank()) {
+            _suggestions.value = emptyList()
+            // 清空（X 钮 / 全删 / 空白输入）回引导态：searched 只进不出会让
+            // 结果区滞留在旧关键词的列表上；在途 searchJob 一并作废——
+            // 迟到的回包不得回填已清空的三态（await 抛 CancellationException
+            // 自然收口）。_keyword 保留：retry() 仍按最近提交词重搜。
+            _searched.value = false
+            searchJob?.cancel()
+        }
     }
 
     /** 在途搜索 job——新提交作废旧请求（回包晚到不得覆盖新关键词的三态） */
