@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.ui.nav.NavTrampolineActivity
+import app.meowsync.ui.nav.PendingNavigation
 
 /** §11.2 前台服务启停门面实现（接口 `DownloadServiceController` 已迁 common `DownloadPorts`） */
 class ContextDownloadServiceController(
@@ -80,7 +81,7 @@ class DownloadNotifier(
             0,
             Intent(context, NavTrampolineActivity::class.java)
                 .setAction(ACTION_NAVIGATE)
-                .putExtra(EXTRA_NAVIGATE_TO, ROUTE_DOWNLOADS)
+                .putExtra(EXTRA_NAVIGATE_TO, PendingNavigation.ROUTE_DOWNLOADS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -136,6 +137,8 @@ class DownloadNotifier(
         /** 通知导航 intent action（PI → NavTrampolineActivity → MainActivity 共用） */
         const val ACTION_NAVIGATE = "app.meowsync.action.NAVIGATE"
         const val EXTRA_NAVIGATE_TO = "navigate_to"
-        const val ROUTE_DOWNLOADS = "downloads"
+
+        // navigate_to 路由目标值单源在 commonMain `PendingNavigation`
+        //（ROUTE_DOWNLOADS/ROUTE_PLAYER——spec §5.3 常量解耦层），发送侧直引。
     }
 }

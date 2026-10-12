@@ -16,6 +16,20 @@ coroutines = "1.10.2"
 coil = "3.2.0"
 lifecycle = "2.9.4"
 activityCompose = "1.10.1"
+# T6d：JetBrains CMP 跨端 fork——android 变体透传 androidx.navigation-compose:2.9.4
+#（与仓内 navigation pin 逐字对齐、零漂移；fork 2.9.2 会重定向 androidx 2.9.7
+# 造成版本漂移，故取 2.9.1）。common/ios(uikit) 变体由 JetBrains 自构建，
+# androidx 坐标本体无 ios/uikit 变体（仅 androidJvm+jvm/linux stubs）。
+navigationComposeJb = "2.9.1"
+# T6d：CMP BackHandler 面（androidx.compose.ui.backhandler.BackHandler/
+# PredictiveBackHandler）。org.jetbrains.androidx.activity:activity-compose
+# 不存在（androidx.activity 全族无 KMP 产物）——CMP 等价物即本 artifact。
+# 版本取 CMP 对齐线 1.10.2：compose-mp-ui 1.10.2 本已传递同版本，声明钉住
+# 防传递漂移。注：其 common 依赖 androidx.navigationevent:navigationevent:1.0.x
+#（android aar minCompileSdk=36）——但 JB 发布的 android 变体不重复声明
+# 该传递，navigationevent 只落 common/ios 侧（实测 debugRuntimeClasspath
+# 无 navigationevent），minCompileSdk36 红线不触。
+uiBackhandler = "1.10.2"
 coreKtx = "1.16.0"
 junit = "4.13.2"
 turbine = "1.2.1"
@@ -71,6 +85,10 @@ lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel
 lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
 lifecycle-viewmodel-savedstate = { module = "androidx.lifecycle:lifecycle-viewmodel-savedstate", version.ref = "lifecycle" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+# T6d：commonMain 导航/DI 依赖（版本论证见 [versions] 注释）
+navigation-compose-jb = { module = "org.jetbrains.androidx.navigation:navigation-compose", version.ref = "navigationComposeJb" }
+ui-backhandler = { module = "org.jetbrains.compose.ui:ui-backhandler", version.ref = "uiBackhandler" }
+koin-compose-viewmodel = { module = "io.insert-koin:koin-compose-viewmodel", version.ref = "koin" }
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }

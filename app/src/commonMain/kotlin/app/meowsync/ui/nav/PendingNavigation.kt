@@ -1,9 +1,8 @@
 package app.meowsync.ui.nav
 
-import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.core.network.SessionManager
-import app.meowsync.core.playback.MeowSyncPlaybackService
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,8 +20,21 @@ import kotlinx.coroutines.flow.asSharedFlow
  * 路由，无双导航。
  *
  * 载荷直传 `Routes` 对象（`navigate(Any)` 类型安全路由重载），免字符串映射。
+ *
+ * commonMain 化（T6d）：`ROUTE_*` 目标串单源于此——发送侧（Android 通知 PI /
+ * NavTrampoline → `DownloadNotifier`/`MeowSyncPlaybackService`；iOS 端
+ * UNUserNotificationCenter 响应）与本侧 [routeFor] 共用同一组常量
+ *（spec §5.3：路由常量须解耦至 commonMain 可见层）；`AtomicReference` 换
+ * `kotlin.concurrent.atomics`（K/N 无 java.util.concurrent，语义同源）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 object PendingNavigation {
+    /** 下载聚合通知落地路由值——`navigate_to=downloads` */
+    const val ROUTE_DOWNLOADS = "downloads"
+
+    /** 播放会话通知体落地路由值——`navigate_to=player` */
+    const val ROUTE_PLAYER = "player"
+
     private val _events = MutableSharedFlow<Any>(
         extraBufferCapacity = 4,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -35,8 +47,8 @@ object PendingNavigation {
      * 恢复分支共用）；未识别目标返回 null（调用侧按忽略处理）。
      */
     fun routeFor(target: String?): Any? = when (target) {
-        DownloadNotifier.ROUTE_DOWNLOADS -> Routes.Downloads
-        MeowSyncPlaybackService.ROUTE_PLAYER -> Routes.Player
+        ROUTE_DOWNLOADS -> Routes.Downloads
+        ROUTE_PLAYER -> Routes.Player
         else -> null
     }
 
@@ -78,11 +90,11 @@ object PendingNavigation {
      * 只留最后一笔——等价 DROP_OLDEST）
      */
     fun holdForRestore(route: Any) {
-        held.set(route)
+        held.store(route)
     }
 
-    /** 取走挂起路由（getAndSet null）——一次性消费；无挂起返回 null */
-    fun consumeHeld(): Any? = held.getAndSet(null)
+    /** 取走挂起路由（exchange null，=java getAndSet）——一次性消费；无挂起返回 null */
+    fun consumeHeld(): Any? = held.exchange(null)
 }
 
 /**

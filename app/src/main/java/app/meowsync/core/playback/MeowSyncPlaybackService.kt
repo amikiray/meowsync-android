@@ -11,6 +11,7 @@ import app.meowsync.R
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.ui.nav.NavTrampolineActivity
+import app.meowsync.ui.nav.PendingNavigation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,7 +66,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
                     REQUEST_CODE_SESSION_ACTIVITY,
                     Intent(this, NavTrampolineActivity::class.java)
                         .setAction(DownloadNotifier.ACTION_NAVIGATE)
-                        .putExtra(DownloadNotifier.EXTRA_NAVIGATE_TO, ROUTE_PLAYER)
+                        .putExtra(DownloadNotifier.EXTRA_NAVIGATE_TO, PendingNavigation.ROUTE_PLAYER)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
@@ -110,8 +111,8 @@ class MeowSyncPlaybackService : MediaSessionService() {
         const val SESSION_ID = "meowsync-main"
         const val NOTIFICATION_CHANNEL_ID = "meowsync_playback"
 
-        /** 通知体落地路由值——`navigate_to=player`，MainActivity 启动决策消费 */
-        const val ROUTE_PLAYER = "player"
+        // 通知体落地路由值 `navigate_to=player` 单源已上 commonMain
+        // `PendingNavigation.ROUTE_PLAYER`（spec §5.3 常量解耦），此处直引。
 
         // 须与 DownloadNotifier 的 0 不同：PendingIntent 等价判定不含 extras，
         // 同 requestCode + FLAG_UPDATE_CURRENT 会覆写下载通知的 intent extras
