@@ -48,9 +48,19 @@ kotlin {
         // 显式 opt-in 抑制 Beta 警告
         freeCompilerArgs.add("-Xexpect-actual-classes")
     }
-    // T1：仅拉起编译（klib）；framework binaries/导出 留给 T6
-    iosArm64()
-    iosSimulatorArm64()
+    // T6e：iOS 壳接入——两 ios target 各产静态 framework `MeowSync`
+    //（baseName 与根仓 iosApp/ 工程 FRAMEWORK_SEARCH_PATHS/OTHER_LDFLAGS
+    // 引用一致；isStatic=true 免动态库 embed&sign 链，对齐 cmp-smoke spike
+    // 实证形态。framework 产物路径 app/build/xcode-frameworks/<cfg>/<sdk>）。
+    listOf(
+        iosArm64(),
+        iosSimulatorArm64(),
+    ).forEach {
+        it.binaries.framework {
+            baseName = "MeowSync"
+            isStatic = true
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
