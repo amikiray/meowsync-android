@@ -1,6 +1,5 @@
 package app.meowsync.feature.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
@@ -59,8 +60,9 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.abs
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.StateFlow
-import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4 lyrics 屏：逐行高亮滚动（当前行滚到视口垂直居中）、
@@ -81,6 +83,7 @@ import org.koin.androidx.compose.koinViewModel
  * - 顶栏右端模式钮 = `PixelButton(Small, Ghost)`，label 示当前态（双语/原文/译文）；
  * - 无扫描线叠文本区（§5.15——小字文本区不叠效果层）。
  */
+@OptIn(ExperimentalComposeUiApi::class)   // CMP BackHandler 实验面（原 androidx.activity BackHandler 平移）
 @Composable
 fun LyricsScreen(
     nav: NavController,
@@ -313,7 +316,7 @@ private fun SyncedLyrics(
             } else if (!inProgress && userScrollSeen) {
                 userScrollSeen = false
                 autoScrollSuppressedUntil =
-                    System.currentTimeMillis() + USER_SCROLL_PAUSE_MS
+                    Clock.System.now().toEpochMilliseconds() + USER_SCROLL_PAUSE_MS
             }
         }
     }
@@ -332,7 +335,7 @@ private fun SyncedLyrics(
         // 按新行高重居中（该趟直跳，见 prevLines）
         LaunchedEffect(currentLine, vpH, lines) {
             if (vpH <= 0 || currentLine < 0 ||
-                System.currentTimeMillis() < autoScrollSuppressedUntil ||
+                Clock.System.now().toEpochMilliseconds() < autoScrollSuppressedUntil ||
                 listState.isScrollInProgress
             ) {
                 return@LaunchedEffect

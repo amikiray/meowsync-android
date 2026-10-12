@@ -44,31 +44,8 @@ import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
 import org.koin.androidx.compose.koinViewModel
 
-/**
- * §13.1 路由跳转统一收口（U7 各屏共用）：
- * `clearBackStack` 时 `popUpTo(0) inclusive` 清栈——登录/ onboarding 完成
- * 进 home 后不允许返回到鉴权链路。
- */
-internal fun NavController.navigateTo(target: NavTarget) {
-    navigate(target.route) {
-        launchSingleTop = true
-        if (target.clearBackStack) {
-            popUpTo(0) { inclusive = true }
-        }
-    }
-}
-
-/**
- * 返回兜底（Q5/S2-4）：`popBackStack` 栈空返回 false 时兜底跳 home 清栈——
- * 通知落地单栈（routeFor 只映射 player/downloads，作 startDestination 时
- * 返回栈为空）返回键/关闭钮不会退壳白屏。queue/lyrics 不会真作落地页，
- * 对它们本收口是防御性兜底。player/queue/lyrics/downloads 四屏共用。
- */
-internal fun NavController.popOrHome() {
-    if (!popBackStack()) {
-        navigateTo(NavTarget("home", clearBackStack = true))
-    }
-}
+// `navigateTo`/`popOrHome` 已随 T6d-S3 迁 commonMain
+//（feature/onboarding/OnboardingNav.kt，同包 internal——下方调用零改）。
 
 /**
  * §13.1 onboarding 屏：server URL 输入（归一化提示 + http 明文警告）→
