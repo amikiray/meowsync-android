@@ -17,7 +17,8 @@ import kotlinx.serialization.json.intOrNull
  * 语义：
  * - LWW：`item.updatedAt >= local.updatedAt` 远端赢（平局远端胜——服务端已裁决）；
  *   严格小于则本地留存。playlist 本地赢不推回（§12.1 本端不推 playlist put）；
- *   `lib:index` 本地赢标 localDirty 走推送收敛。
+ *   `lib:index` 与白名单 `doc:*`（两历史 doc）本地赢标 localDirty 走推送收敛，
+ *   白名单外 `doc:*` 本地赢仅留存不推。
  * - `playlist:` 墓碑：远端赢（ts >= 本地行戳）才删行 + 记
  *   `playlist_tombstone(pushed=true)`——远端墓碑即权威删除。
  * - 持久墓碑防复活：本端墓碑比远端值新且本地缺席 → 拒收 + 重标 pushed=false
@@ -119,11 +120,12 @@ class SyncApplier @Inject constructor() {
                     localDirty = false,
                 ),
             )
-        } else if (item.key == PlaylistCacheRepository.KEY_LIB_INDEX && !local.localDirty) {
-            // 本地 lib:index 更新——远端旧值留在服务端会漂着，标脏回推收敛（§12.3）
+        } else if (!local.localDirty && PlaylistCacheRepository.isPushableKvKey(item.key)) {
+            // 本地赢的 lib:index / 白名单 doc:* ——远端旧值留在服务端会漂着，
+            // 标脏回推收敛（§12.3，与 lib:index 同语义）
             store.setKvDirty(item.key, true)
         }
-        // doc:* 本地赢 → 不推（§12.1 禁推 doc），仅留存
+        // 白名单外 doc:* 本地赢 → 不推（§12.1 白名单口径），仅留存
     }
 
     /**

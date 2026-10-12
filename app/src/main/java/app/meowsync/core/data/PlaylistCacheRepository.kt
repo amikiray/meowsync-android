@@ -142,6 +142,22 @@ class PlaylistCacheRepository @Inject constructor(
         const val PLAYLIST_PREFIX = "playlist:"
         const val DOC_PREFIX = "doc:"
 
+        /**
+         * §12.1 白名单 doc 推送面（自「doc 永不推」收窄）：仅两个播放历史整文档
+         * 可推——键面与 `HistoryDocCodec.DOC_*` 同源字面量。其它 `doc:*` 仍禁推。
+         */
+        val PUSHABLE_DOC_KEYS: Set<String> = setOf(
+            DOC_PREFIX + "meowsync-play-history",
+            DOC_PREFIX + "meowsync-playlist-history",
+        )
+
+        /**
+         * 可推送 kv 键判据：`lib:index` + 白名单 `doc:*`——pushPending /
+         * hasPendingPush / SyncApplier 本地赢回推三处共用，防判据漂移。
+         */
+        fun isPushableKvKey(key: String): Boolean =
+            key == KEY_LIB_INDEX || key in PUSHABLE_DOC_KEYS
+
         /** 纯函数排序（JVM 可测）：order 序 → 行优先；行缺→index 摘要占位；未登记行坠尾 */
         fun applyLibIndexOrder(
             rows: List<SyncedPlaylistEntity>,
