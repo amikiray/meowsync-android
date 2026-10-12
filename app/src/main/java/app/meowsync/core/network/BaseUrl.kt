@@ -12,8 +12,11 @@ import okhttp3.Response
  * 写路径：U7 onboarding/设置页负责调用 set()（U2 SettingsRepository 落 DataStore 时应同步调用，
  * 或直接以本 store 为 server_url 的持久化载体——见 SPEC §7.2 收口说明）。
  */
-interface ServerUrlStore {
+interface ServerUrlStore : ServerUrlProvider {
     fun currentHttpUrl(): HttpUrl?
+
+    /** commonMain `ServerUrlProvider` 桥：HttpUrl 序列化串透传（toString 归一形态不变） */
+    override fun currentHttpUrlString(): String? = currentHttpUrl()?.toString()
 }
 
 /** SharedPreferences 持久化实现（同步读满足拦截器需求；同一 prefs 文件与 CookieStore 共存）。 */

@@ -530,6 +530,17 @@
     </issue>
 
     <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    var prevLines by remember(trackId) { mutableStateOf(lines) }"
+        errorLine2="                     ~~~~~~~~">
+        <location
+            file="src/main/java/app/meowsync/feature/player/LyricsScreen.kt"
+            line="306"
+            column="22"/>
+    </issue>
+
+    <issue
         id="ChromeOsAbiSupport"
         message="Missing x86_64 ABI support for ChromeOS"
         errorLine1="            abiFilters += &quot;arm64-v8a&quot;"

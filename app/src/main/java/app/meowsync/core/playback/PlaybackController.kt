@@ -24,8 +24,13 @@ import kotlin.coroutines.resumeWithException
  * §8.3 UI 侧门面：`MediaController` 异步接入（进程内直连 `MeowSyncPlaybackService`）+
  * `QueueManager` 透传。命令统一走 QueueManager（唯一事实源），`playback` 由
  * controller 500ms 轮询刷新（进度条/歌词行高亮数据源）。
+ *
+ * T6c：commonMain `expect class PlaybackController` 的 Android actual——
+ * 类名/构造/成员面逐字保留（DI/ViewModel/测试引用零改），expect 只声明
+ * commonMain 用到的子集，其余成员（play/seekToPosition/playAtQueueId/
+ * skipByOffset/clearError 等）继续按平台类常规可用。
  */
-class PlaybackController(
+actual class PlaybackController(
     private val context: Context,
     private val queueManager: QueueManager,
     private val settings: SettingsRepository,
@@ -41,9 +46,9 @@ class PlaybackController(
     }
 
     private val _playback = MutableStateFlow(PlaybackUiState.IDLE)
-    val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
+    actual val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
 
-    val queueState: StateFlow<QueueState> = queueManager.queueState
+    actual val queueState: StateFlow<QueueState> = queueManager.queueState
 
     init {
         // 接入即触发 service 启动（attachPlayer + 快照恢复），保证 miniplayer「上次队列」态
@@ -84,11 +89,11 @@ class PlaybackController(
     }
 
     /** 队列命令前先保证服务已拉起（MediaController 连接 → service onCreate → attachPlayer） */
-    suspend fun playQueue(
+    actual suspend fun playQueue(
         items: List<Track>,
-        startIndex: Int = 0,
+        startIndex: Int,
         source: QueueSource,
-        order: PlaybackOrder = PlaybackOrder.LINEAR,
+        order: PlaybackOrder,
     ) {
         awaitController()
         queueManager.playQueue(tracks = items, startIndex = startIndex, source = source, order = order)
@@ -96,20 +101,20 @@ class PlaybackController(
 
     suspend fun play() { queueManager.play() }
     suspend fun pause() { queueManager.pause() }
-    suspend fun togglePlayPause() { queueManager.togglePlayPause() }
-    suspend fun seekTo(positionMs: Long) { queueManager.seekTo(positionMs) }
+    actual suspend fun togglePlayPause() { queueManager.togglePlayPause() }
+    actual suspend fun seekTo(positionMs: Long) { queueManager.seekTo(positionMs) }
     suspend fun seekToPosition(index: Int) { queueManager.playAt(index) }
 
     /** 按 `queueId` 跳播（§9.3 QueueScreen 行点击）：落点在 QueueManager 锁内解析，防下标漂移 */
     suspend fun playAtQueueId(queueId: Long) { queueManager.playAtQueueId(queueId) }
-    suspend fun next() { queueManager.skipToNext() }
-    suspend fun previous() { queueManager.skipToPrevious() }
+    actual suspend fun next() { queueManager.skipToNext() }
+    actual suspend fun previous() { queueManager.skipToPrevious() }
     suspend fun skipByOffset(offset: Int) { queueManager.skipByOffset(offset) }
-    suspend fun toggleLoop() { queueManager.toggleLoopMode() }
-    suspend fun toggleShuffle() { queueManager.togglePlaybackOrder() }
+    actual suspend fun toggleLoop() { queueManager.toggleLoopMode() }
+    actual suspend fun toggleShuffle() { queueManager.togglePlaybackOrder() }
 
     /** §8.2 倍速：生效于当前播放器 + 持久化 DataStore */
-    suspend fun setSpeed(speed: Float) {
+    actual suspend fun setSpeed(speed: Float) {
         queueManager.setSpeed(speed)
         settings.setPlaybackSpeed(speed)
     }

@@ -10,10 +10,10 @@ import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
+import app.meowsync.core.network.isSslError
 import app.meowsync.feature.onboarding.NavTarget
-import java.io.IOException
-import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
+import kotlinx.io.IOException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,19 +29,21 @@ import kotlinx.serialization.json.Json
  * - 401 → 用户名或密码错误（裸 401 不带 x-ms-auth，不触发登出——拦截器已保证）；
  * - 409 → setup 语义「管理员已存在」（authEnabled 部署首建后重入 setup）；
  * - 429 → 限流（auth-login 桶 20/10min/IP + 8/10min/账号）；
- * - 其余 ApiException 透传服务端 message；SSLException 单独归因（自签名证书），
+ * - 其余 ApiException 透传服务端 message；SSL 类单独归因（自签名证书），
  *   其余 IO 类归一「网络错误」（ApiException 是 IOException 子类，判序不可换）。
+ * T6c：`java.io.IOException`→`kotlinx.io.IOException`（JVM 上即前者的 typealias，
+ * `is` 判据不变）；`SSLException`→`isSslError(e)` 平台谓词（android 同族判定）。
  */
-internal fun loginErrorMessage(e: Throwable, isSetup: Boolean): String = when (e) {
-    is ApiException -> when (e.code) {
+internal fun loginErrorMessage(e: Throwable, isSetup: Boolean): String = when {
+    e is ApiException -> when (e.code) {
         401 -> if (isSetup) "创建账号失败：${e.message}" else "用户名或密码错误"
         409 -> "管理员已存在，请直接登录"
         429 -> "请求太频繁，请稍后再试"
         else -> e.message.takeUnless { it.isNullOrBlank() } ?: "服务器错误（${e.code}）"
     }
-    is SSLException ->
+    isSslError(e) ->
         "证书校验失败：服务器证书不受信任（自签名？），请改用 http:// 或部署受信证书"
-    is IOException -> "网络错误：无法连接服务器"
+    e is IOException -> "网络错误：无法连接服务器"
     else -> e.message?.takeIf { it.isNotBlank() } ?: "未知错误"
 }
 

@@ -33,6 +33,9 @@ internal actual fun settingsDataStorePath(context: Any?): Path {
 
 internal actual fun isHttpUrl(raw: String): Boolean = raw.toHttpUrlOrNull() != null
 
+internal actual fun normalizeHttpUrlOrNull(raw: String): String? =
+    raw.toHttpUrlOrNull()?.toString()
+
 /**
  * 兼容构造签名（T3 前 `SettingsRepository` 构造面为 `(DataStore, SharedPreferences)`）：
  * 域外调用/测试（如 `feature/TestFakes` 的

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.meowsync.core.data.ServerSwitchJanitor
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.data.normalizeHttpUrlOrNull
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.PingRepository
 import app.meowsync.core.network.SessionCookieJar
@@ -20,7 +21,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * §13.1 路由跳转指令（route 串见 §13.1 路由表）。
@@ -50,7 +50,7 @@ internal fun pingErrorMessage(fail: PingResult.Fail): String = when (fail) {
 
 /** server URL 归一化结果（纯数据，JVM 可测） */
 data class UrlNormalization(
-    /** 归一化后的 http(s) URL 原文（`HttpUrl.toString()`，尾部带 `/`）；非法输入为 null */
+    /** 归一化后的 http(s) URL 原文（android=`HttpUrl.toString()`，尾部带 `/`）；非法输入为 null */
     val url: String?,
     /** `http://` 明文连接标记（UI 警告文案用） */
     val cleartext: Boolean,
@@ -61,22 +61,25 @@ data class UrlNormalization(
 /**
  * §13.1 onboarding server URL 归一化：
  * - trim；无 scheme 时补 `http://`（自建部署多为 LAN 明文，https 需显式输入）；
- * - `toHttpUrlOrNull` 解析——非 http(s) scheme、缺 host 等一律判非法；
- * - base-path 原样透传（`/meowsync` 不变）；仅空路径由 HttpUrl 序列化为 `/`。
+ * - `normalizeHttpUrlOrNull` 平台解析（android=okhttp `toHttpUrlOrNull`，
+ *   接受/拒绝集合与序列化输出不变）——非 http(s) scheme、缺 host 等一律判非法；
+ * - base-path 原样透传（`/meowsync` 不变）；仅空路径序列化为 `/`。
  */
 internal fun normalizeServerUrl(raw: String): UrlNormalization {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return UrlNormalization(url = null, cleartext = false, error = null)
     val withScheme = if ("://" in trimmed) trimmed else "http://$trimmed"
-    val http = withScheme.toHttpUrlOrNull()
+    val url = normalizeHttpUrlOrNull(withScheme)
         ?: return UrlNormalization(
             url = null,
             cleartext = false,
             error = "地址格式不正确，示例：http://192.168.1.5:3101 或 https://nas.lan/meowsync",
         )
     return UrlNormalization(
-        url = http.toString(),
-        cleartext = http.scheme == "http",
+        url = url,
+        // scheme 判据等价 `http.scheme == "http"`：归一化串 scheme 段小写
+        // 且恒含 "://"（okhttp/ktor 序列化同形），前缀判定逐字等价
+        cleartext = url.startsWith("http://"),
         error = null,
     )
 }

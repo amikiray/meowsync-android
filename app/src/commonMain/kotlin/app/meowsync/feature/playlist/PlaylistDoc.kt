@@ -86,7 +86,7 @@ object PlaylistDoc {
     fun applyTrackOrder(list: List<Track>, order: List<String>?): List<Track> {
         if (order.isNullOrEmpty()) return list
         val pos = HashMap<String, Int>(order.size)
-        order.forEachIndexed { i, id -> pos.putIfAbsent(id, i) }
+        order.forEachIndexed { i, id -> if (id !in pos) pos[id] = i }
         val listed = ArrayList<Pair<Track, Int>>(list.size)
         val unlisted = ArrayList<Track>()
         for (t in list) {

@@ -2,6 +2,7 @@ package app.meowsync.core.util
 
 import app.meowsync.core.model.Track
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * §8.7 封面 URL 归一（与 Web 端 songCoverUrl/coverSizeUrl 同口径）。
@@ -24,3 +25,17 @@ fun Track.coverUrl(base: HttpUrl?, sizePx: Int = 192): String? {
     val raw = picUrl ?: albumOrNull?.picUrl ?: return null
     return thumbUrl(raw.toHttps(), sizePx)
 }
+
+/**
+ * Android actual：base 串重解析 `HttpUrl` 后走原 `newBuilder` 链——
+ * 输出与上方扩展逐字等价（base 由 `currentHttpUrl()?.toString()` 提供，重解析必成）。
+ */
+internal actual fun platformCoverFileUrl(base: String, trackId: String, coverV: Long?): String? =
+    base.toHttpUrlOrNull()?.newBuilder()
+        ?.addPathSegments("downloads/songs")
+        ?.addPathSegment(trackId)
+        ?.addPathSegment("file")
+        ?.addQueryParameter("playlistId", "local_uploads")
+        ?.addQueryParameter("kind", "cover")
+        ?.apply { coverV?.let { addQueryParameter("v", it.toString()) } }
+        ?.build()?.toString()

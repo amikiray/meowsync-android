@@ -1,7 +1,7 @@
 package app.meowsync.core.data
 
-import android.util.Log
 import app.meowsync.core.download.TrackDownloadManager
+import app.meowsync.core.util.platformLogWarn
 import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.QueueManager
@@ -49,9 +49,9 @@ class ServerSwitchJanitor(
     private val sessionManager: SessionManager,
 ) {
 
-    /** 测试钩子：失败项日志（prod 落 logcat；单测替换收集断言） */
+    /** 测试钩子：失败项日志（prod 落 logcat/平台日志口；单测替换收集断言） */
     internal var warnLog: (String, Throwable) -> Unit = { msg, e ->
-        runCatching { Log.w(TAG, msg, e) }
+        runCatching { platformLogWarn(TAG, msg, e) }
     }
 
     /**

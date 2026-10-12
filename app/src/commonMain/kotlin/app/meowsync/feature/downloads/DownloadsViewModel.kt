@@ -72,10 +72,16 @@ private const val PLAYLIST_SUBTITLE_PREFIX = "歌单："
 
 internal fun formatBytes(bytes: Long): String {
     val kib = 1024.0
+    // `"%.1f".format` 等价：HALF_UP 一位小数（字节域非负），整值补一位小数点——
+    // %.1f 恒带一位小数（"12"→"12.0"），Double.toString 最短串形态一致
+    fun d1(v: Double): String {
+        val r = kotlin.math.floor(v * 10.0 + 0.5) / 10.0
+        return if (r == r.toLong().toDouble()) "${r.toLong()}.0" else r.toString()
+    }
     return when {
-        bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (kib * kib * kib))
-        bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (kib * kib))
-        bytes >= 1L shl 10 -> "%.1f KB".format(bytes / kib)
+        bytes >= 1L shl 30 -> "${d1(bytes / (kib * kib * kib))} GB"
+        bytes >= 1L shl 20 -> "${d1(bytes / (kib * kib))} MB"
+        bytes >= 1L shl 10 -> "${d1(bytes / kib)} KB"
         else -> "$bytes B"
     }
 }

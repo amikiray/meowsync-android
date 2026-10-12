@@ -9,11 +9,14 @@ import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.lyrics.LyricsResult
 import app.meowsync.core.lyrics.attachTranslations
 import app.meowsync.core.model.Track
-import app.meowsync.core.network.ServerUrlStore
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -32,10 +35,11 @@ import kotlinx.coroutines.launch
  * 取词链；行高亮由 `playback.positionMs` 驱动（UI 侧算 `currentLyricIndex`）。
  * ±0.5s 校准写 `PUT /song-meta/<id>`（§4.10/§10.3 可选挂载——本屏已挂）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class LyricsViewModel(
     private val controller: PlaybackController,
     private val lyrics: LyricsRepository,
-    private val serverUrlStore: ServerUrlStore,
+    private val serverUrlStore: ServerUrlProvider,
     private val settings: SettingsRepository,
     private val appScope: CoroutineScope,
 ) : ViewModel() {
@@ -70,23 +74,26 @@ class LyricsViewModel(
     private val _lyricPositionMs = MutableStateFlow(0L)
     val lyricPositionMs: StateFlow<Long> = _lyricPositionMs.asStateFlow()
 
-    /** 最近一次 playback 发射的 nanoTime 戳（流逝测量用单调钟，不随校时跳变） */
-    @Volatile
-    private var lastEmitAt = 0L
+    /**
+     * 最近一次 playback 发射的单调钟时刻（流逝测量用单调钟，不随校时跳变）。
+     * `TimeSource.Monotonic`/`AtomicReference` 承载原 `System.nanoTime`/`@Volatile`
+     * 同义（kotlin.time 单调钟与 JVM nanoTime 同源；null=尚未收到首发射，
+     * 与 `lastEmitAt=0` 哨兵同判据）。
+     */
+    private val lastEmitAt = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
     /**
      * §13.4 显示模式乐观写在途标记：cycleDisplayMode 置位后，DS 对首笔写的延迟
      * 回射会先携带旧值到达——仅当回射值 == 本标记（落笔值）才采信并清位，
      * 其余发射一律丢弃，防快速连点时 _ui 被打回过期间值。写读均在
-     * viewModelScope 主线程 + StateFlow update 原子语义下 volatile 足够，不引锁。
+     * viewModelScope 主线程 + AtomicReference load/store 序足够，不引锁。
      */
-    @Volatile
-    private var pendingModeWrite: String? = null
+    private val pendingModeWrite = AtomicReference<String?>(null)
 
     init {
         viewModelScope.launch {
             playback.collect { p ->
-                lastEmitAt = System.nanoTime()
+                lastEmitAt.store(TimeSource.Monotonic.markNow())
                 _lyricPositionMs.value = p.positionMs
             }
         }
@@ -94,14 +101,12 @@ class LyricsViewModel(
             while (true) {
                 delay(LYRIC_TICK_MS)
                 val p = playback.value
-                // 首个 emission 前 lastEmitAt=0：退化透传（守卫防天文偏移）；
+                // 首个 emission 前 lastEmitAt=null：退化透传（守卫防天文偏移）；
                 // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
-                val elapsed = if (lastEmitAt > 0) {
-                    ((System.nanoTime() - lastEmitAt) / 1_000_000L)
-                        .coerceIn(0L, MAX_INTERP_MS)
-                } else {
-                    0L
-                }
+                val elapsed = lastEmitAt.load()
+                    ?.elapsedNow()?.inWholeMilliseconds
+                    ?.coerceIn(0L, MAX_INTERP_MS)
+                    ?: 0L
                 _lyricPositionMs.value = if (p.isPlaying) {
                     p.positionMs + (elapsed * p.speed).toLong()
                 } else {
@@ -113,13 +118,13 @@ class LyricsViewModel(
         // 显示模式持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）
         viewModelScope.launch {
             settings.lyricDisplayMode.collect { mode ->
-                val pending = pendingModeWrite
+                val pending = pendingModeWrite.load()
                 if (pending == null) {
                     _ui.update { it.copy(displayMode = mode) }
                 } else if (mode == pending) {
                     // 在途写落盘回射到达：采信并解除守卫；pending 期间其余
                     // 发射皆为乐观期的过期回射（连点时 DS 先回旧值），丢弃
-                    pendingModeWrite = null
+                    pendingModeWrite.store(null)
                     _ui.update { it.copy(displayMode = mode) }
                 }
             }
@@ -216,7 +221,7 @@ class LyricsViewModel(
     /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
     fun cycleDisplayMode() {
         val next = nextLyricDisplayMode(_ui.value.displayMode)
-        pendingModeWrite = next   // 先立在途守卫：落盘前的过期回射不得打回 _ui
+        pendingModeWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
         _ui.update { it.copy(displayMode = next) }
         viewModelScope.launch { settings.setLyricDisplayMode(next) }
     }
@@ -248,7 +253,7 @@ class LyricsViewModel(
     }
 
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
-        track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
+        coverUrl(track, serverUrlStore, sizePx)
 
     private fun launch(block: suspend () -> Unit) {
         viewModelScope.launch { block() }

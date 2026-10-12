@@ -6,8 +6,12 @@ import app.meowsync.core.model.SyncPushRequest
 import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.min
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -38,6 +42,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
  * `deleteSyncedPlaylist`/`updatePushableDoc` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class SyncRepository(
     private val api: MeowSyncApi,
     private val store: SyncStore,
@@ -47,13 +52,16 @@ class SyncRepository(
     private val appScope: CoroutineScope,
 ) {
     private val syncMutex = Mutex()
+    // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean/@Volatile
+    // 的公共对等型（CAS/load/store 同语义；JVM 即同源实现）
     private val started = AtomicBoolean(false)
     private var pushJob: Job? = null
     private var pullRetryJob: Job? = null
-    @Volatile private var lastPullTry = 0L
+    private val lastPullTry = AtomicLong(0L)
 
     /** 测试钩子：时钟 / 防抖窗 / 退避底数可替换；日志收集可断言 */
-    internal var clock: () -> Long = System::currentTimeMillis
+    @OptIn(ExperimentalTime::class)
+    internal var clock: () -> Long = { Clock.System.now().toEpochMilliseconds() }
     internal var pushDebounceMs: Long = DEBOUNCE_MS
     internal var retryBaseMs: Long = RETRY_BASE_MS
     internal var pullRetryMs: Long = PULL_RETRY_MS
@@ -77,7 +85,7 @@ class SyncRepository(
 
     /** §12.3 回前台补拉（距上次 pull 发起 >60s 才发——事件不刷请求） */
     fun onForeground() {
-        if (clock() - lastPullTry >= foregroundPullMs) requestSync()
+        if (clock() - lastPullTry.load() >= foregroundPullMs) requestSync()
     }
 
     /**
@@ -159,7 +167,7 @@ class SyncRepository(
     // ── 内部实现（锁内变体）──
 
     private suspend fun pullAllLocked() {
-        lastPullTry = clock()
+        lastPullTry.store(clock())
         var since = store.since().coerceAtLeast(0L)   // 非法 since 防呆
         var guard = 0
         while (true) {
@@ -205,7 +213,8 @@ class SyncRepository(
         }
         // 单条 value >256KB 会让服务端整批 400——剔出超限项保批次（留在表里下趟照剔）
         val sendable = changes.filter { ch ->
-            val bytes = (ch.value?.toString() ?: "null").toByteArray(Charsets.UTF_8).size
+            // encodeToByteArray()=UTF-8 默认编码（Charsets.UTF_8 的公共对等）
+            val bytes = (ch.value?.toString() ?: "null").encodeToByteArray().size
             if (bytes > MAX_VALUE_BYTES) {
                 log("[sync] 单条 value 超 256KB 上限，跳过推送: ${ch.key}")
                 false

@@ -65,6 +65,10 @@ kotlin {
             implementation(libs.sqlite.bundled)
             // T5：koin-core 进 commonMain 为 T6 common DI 图铺路（本轮无 common 装配）
             implementation(libs.koin.core)
+            // T6c：ViewModel/viewModelScope/SavedStateHandle 进 commonMain
+            //（lifecycle 2.9.x 本即 KMP artifact；import 面零改）
+            implementation(libs.lifecycle.viewmodel)
+            implementation(libs.lifecycle.viewmodel.savedstate)
             // T6a：CMP UI 栈入 commonMain（ui/pixel+ui/theme 迁移目标面）。
             // android 变体透传到 androidx.compose 同名 artifact（包名不变、
             // 无重类），androidMain 的 BOM 系显式声明继续共存；iOS 落到

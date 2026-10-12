@@ -3,6 +3,8 @@ package app.meowsync.core.playback
 import app.meowsync.core.data.QueueSnapshotDao
 import app.meowsync.core.model.Track
 import kotlin.random.Random
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -642,8 +644,11 @@ class QueueManager(
     /** 立即写快照（防抖任务与 detach 路径共用；internal 供单测等待-free roundtrip） */
     internal suspend fun writeSnapshot() {
         val s = _queueState.value
+        // kotlin.time.Clock：System.currentTimeMillis 的公共对等（墙钟毫秒戳）
+        @OptIn(ExperimentalTime::class)
+        val savedAt = Clock.System.now().toEpochMilliseconds()
         val snapshot = QueueSnapshot(
-            savedAt = System.currentTimeMillis(),
+            savedAt = savedAt,
             items = s.items.map { QueueSnapshot.SnapshotItem(it.queueId, it.seq, it.track, it.source) },
             currentIndex = s.currentIndex,
             nextUpCount = s.nextUpCount,

@@ -1,6 +1,5 @@
 package app.meowsync.feature.settings
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.meowsync.core.data.SettingsRepository
@@ -9,9 +8,14 @@ import app.meowsync.core.network.PingRepository
 import app.meowsync.core.network.PingResult
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
+import app.meowsync.core.util.platformClearAppCacheDir
+import app.meowsync.core.util.platformIoDispatcher
 import app.meowsync.feature.onboarding.NavTarget
 import app.meowsync.feature.onboarding.pingErrorMessage
+import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,9 +45,12 @@ data class AccountInfo(
  * §14 设置屏 ViewModel：DataStore 五档设置 + 账号信息 + 服务器测试/更换 +
  * 缓存清理 + 退出登录。全部写操作走 `SettingsRepository`（双写 SP 同步口）。
  *
- * 缓存清理需要 `Context`（Coil `SingletonImageLoader` + `cacheDir`）——由
- * Screen 侧在点击时传入，保持本 VM 可 JVM 构造。
+ * 缓存清理需要 `PlatformContext`（Coil `SingletonImageLoader` + 平台
+ * cacheDir 缝 `platformClearAppCacheDir`——`PlatformContext` 在 Android 即
+ * `Context` typealias，Screen 侧调用面零变）——由 Screen 在点击时传入，
+ * 保持本 VM 可 JVM 构造。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class SettingsViewModel(
     private val settings: SettingsRepository,
     private val api: MeowSyncApi,
@@ -204,8 +211,9 @@ class SettingsViewModel(
 
     // ── §14 服务器行：测试连接 + 更换（跳 onboarding） ──────────
 
-    /** 「测试连接」防连点：CAS 认领后才发 ping（update 间隙也可能被二次点入） */
-    private val pingInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 「测试连接」防连点：CAS 认领后才发 ping（update 间隙也可能被二次点入）。
+     * kotlin.concurrent.atomics —— java AtomicBoolean 的公共对等型（CAS 同源）。 */
+    private val pingInFlight = AtomicBoolean(false)
 
     /** 「测试连接」：ping 当前已配 base URL（根级 /ping，§4.3）；在飞时忽略重复点击 */
     fun testConnection() {
@@ -239,7 +247,7 @@ class SettingsViewModel(
                     )
                 }
             } finally {
-                pingInFlight.set(false)
+                pingInFlight.store(false)
                 _ephemeral.update { it.copy(pingInFlight = false) }
             }
         }
@@ -267,13 +275,17 @@ class SettingsViewModel(
 
     // ── §14 清除缓存：Coil memory+disk + 应用 cacheDir（不下歌、不登出） ──
 
-    fun clearCaches(context: Context) {
+    fun clearCaches(context: PlatformContext) {
         viewModelScope.launch {
             val ok = runCatching {
                 SingletonImageLoader.get(context).memoryCache?.clear()
-                withContext(Dispatchers.IO) {
+                // 阻塞磁盘段走平台 IO 调度器（android=Dispatchers.IO 逐字；
+                // iOS 无 IO dispatcher→Default，coroutines 原生同型回落）
+                withContext(platformIoDispatcher) {
                     SingletonImageLoader.get(context).diskCache?.clear()
-                    context.cacheDir?.listFiles()?.forEach { it.deleteRecursively() }
+                    // 应用 cacheDir 清空走平台缝（android=原 cacheDir 遍历逐字；
+                    // iOS=NSCachesDirectory 同口径）
+                    platformClearAppCacheDir(context)
                 }
             }.isSuccess
             _ephemeral.update {

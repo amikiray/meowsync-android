@@ -1,7 +1,8 @@
 package app.meowsync.core.network
 
 import app.meowsync.core.model.AuthStatus
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** §6.8 会话事件总线 + 会话状态机 */
+@OptIn(ExperimentalAtomicApi::class)
 class SessionManager(private val cookieJar: SessionCookieJar) {
 
     sealed interface SessionEvent { data object SessionExpired : SessionEvent }
@@ -30,13 +32,15 @@ class SessionManager(private val cookieJar: SessionCookieJar) {
      * 快路径下 snackbar「登录已过期」误弹。`logout` 入口置位，UI 层沿判定
      * 处 [consumeVoluntaryLogoutEdge] 消费后跳过过期文案（导航照常）。
      */
+    // kotlin.concurrent.atomics：java.util.concurrent.AtomicBoolean 的公共
+    // 对等型（CAS 语义同源，JVM 即其实现）
     private val voluntaryLogoutEdge = AtomicBoolean(false)
 
     /**
-     * 消费语义——getAndSet(false) 至多吞一次 LOGGED_OUT 沿；logout 与真
-     * 过期沿交错的竞态误吞可接受（提示缺失而非错误提示）。
+     * 消费语义——exchange(false)（=java getAndSet）至多吞一次 LOGGED_OUT 沿；
+     * logout 与真过期沿交错的竞态误吞可接受（提示缺失而非错误提示）。
      */
-    fun consumeVoluntaryLogoutEdge(): Boolean = voluntaryLogoutEdge.getAndSet(false)
+    fun consumeVoluntaryLogoutEdge(): Boolean = voluntaryLogoutEdge.exchange(false)
 
     /**
      * 按 /auth/status 三态判定写 _state/username（§4.2 部署形态三态）。
@@ -94,7 +98,7 @@ class SessionManager(private val cookieJar: SessionCookieJar) {
     }
 
     suspend fun logout(api: MeowSyncApi) {
-        voluntaryLogoutEdge.set(true)
+        voluntaryLogoutEdge.store(true)
         try {
             api.authLogout()
         } catch (e: CancellationException) {
