@@ -11,9 +11,7 @@ import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
 import app.meowsync.feature.onboarding.NavTarget
-import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
-import javax.inject.Inject
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -54,8 +52,7 @@ internal fun loginErrorMessage(e: Throwable, isSetup: Boolean): String = when (e
  * 防护性路由：init 拉 `/auth/status`——`authEnabled=false`（开放部署）或
  * 已 authenticated 的部署不该停在本页 → 直达 home（§验收）。
  */
-@HiltViewModel
-class LoginViewModel @Inject constructor(
+class LoginViewModel(
     private val api: MeowSyncApi,
     private val sessionManager: SessionManager,
     private val json: Json,

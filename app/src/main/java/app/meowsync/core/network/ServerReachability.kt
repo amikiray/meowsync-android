@@ -1,10 +1,6 @@
 package app.meowsync.core.network
 
 import app.meowsync.core.data.ConnectivityObserver
-import app.meowsync.di.ApplicationScope
-import dagger.Lazy
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -64,15 +60,14 @@ private const val BASE_RECHECK_MS = 1_000L
  *
  * 初值 true 乐观防冷启动闪横幅——首个探测 ~即时失败也会即时纠正。
  *
- * `pingRepository` 以 `Lazy` 破 DI 环：PingRepository → OkHttpClient →
+ * `pingRepository` 以惰性槽（`() ->`）破 DI 环：PingRepository → OkHttpClient →
  * ServerContactInterceptor → 本类（看门狗首探发生在图建完之后，无早取）。
  */
-@Singleton
-class ServerReachability @Inject constructor(
-    private val pingRepository: Lazy<PingRepository>,
+class ServerReachability(
+    private val pingRepository: () -> PingRepository,
     private val serverUrlStore: ServerUrlStore,
     connectivity: ConnectivityObserver,
-    @ApplicationScope scope: CoroutineScope,
+    scope: CoroutineScope,
 ) {
     private val _reachable = MutableStateFlow(true)
 
@@ -185,7 +180,7 @@ class ServerReachability @Inject constructor(
             return
         }
         val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-            pingRepository.get().ping(base).toReachable()
+            pingRepository().ping(base).toReachable()
         } ?: false
         if (lastContactAt > probeStart) return
         _reachable.value = result

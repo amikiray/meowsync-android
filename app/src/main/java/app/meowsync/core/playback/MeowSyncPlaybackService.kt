@@ -11,14 +11,13 @@ import app.meowsync.R
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.ui.nav.NavTrampolineActivity
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
 
 /**
  * §8.1–8.4 播放前台服务：`MediaSessionService` + ExoPlayer。
@@ -28,14 +27,15 @@ import kotlinx.coroutines.launch
  * - `onTaskRemoved`：未播放划卡收服务；播放中保留（FGS `mediaPlayback` 系统托管）。
  * - 冷启：`attachPlayer` → `restoreSnapshot`（恢复后不自动播，§9.6）+ 持久化倍速恢复（§8.2）。
  */
-@AndroidEntryPoint
 class MeowSyncPlaybackService : MediaSessionService() {
 
-    @Inject lateinit var exoPlayer: ExoPlayer
-    @Inject lateinit var queueManager: QueueManager
-    @Inject lateinit var playbackErrorHandler: PlaybackErrorHandler
-    @Inject lateinit var mediaItemMapper: MediaItemMapper
-    @Inject lateinit var settings: SettingsRepository
+    // `by inject()` 惰性解析——首访问即 onCreate（Koin 图已由 MeowSyncApp 建好）；
+    // exoPlayer 是 factory 定义，每次注入新建实例，同原 unscoped 口径
+    private val exoPlayer: ExoPlayer by inject()
+    private val queueManager: QueueManager by inject()
+    private val playbackErrorHandler: PlaybackErrorHandler by inject()
+    private val mediaItemMapper: MediaItemMapper by inject()
+    private val settings: SettingsRepository by inject()
 
     private var mediaSession: MediaSession? = null
 

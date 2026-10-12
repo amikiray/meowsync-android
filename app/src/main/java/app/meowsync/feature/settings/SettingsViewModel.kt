@@ -9,12 +9,9 @@ import app.meowsync.core.network.PingRepository
 import app.meowsync.core.network.PingResult
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
-import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.onboarding.NavTarget
 import app.meowsync.feature.onboarding.pingErrorMessage
 import coil3.SingletonImageLoader
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,14 +44,13 @@ data class AccountInfo(
  * 缓存清理需要 `Context`（Coil `SingletonImageLoader` + `cacheDir`）——由
  * Screen 侧在点击时传入，保持本 VM 可 JVM 构造。
  */
-@HiltViewModel
-class SettingsViewModel @Inject constructor(
+class SettingsViewModel(
     private val settings: SettingsRepository,
     private val api: MeowSyncApi,
     private val sessionManager: SessionManager,
     private val pingRepository: PingRepository,
     private val json: Json,
-    @ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     data class UiState(

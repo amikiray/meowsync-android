@@ -3,7 +3,6 @@ package app.meowsync.core.network
 import app.meowsync.core.model.PingResponse
 import java.io.IOException
 import java.net.SocketTimeoutException
-import javax.inject.Inject
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +46,7 @@ sealed interface PingResult {
  * 故不走 Retrofit——裸 OkHttp 调 `scheme://host[:port]/ping`（剥离用户路径前缀）。
  * 不吞 CancellationException（取消正常向上传播）。
  */
-class PingRepository @Inject constructor(
+class PingRepository(
     private val client: OkHttpClient,
     private val json: Json,
 ) {

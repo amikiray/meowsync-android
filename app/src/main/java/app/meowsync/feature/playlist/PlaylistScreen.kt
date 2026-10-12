@@ -33,7 +33,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
@@ -58,6 +57,7 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelShadow
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4/§6.6 `playlist/{id}` 详情屏：`PixelTopBar`（D-9 空 insets 约定内建于
@@ -75,7 +75,7 @@ import app.meowsync.ui.pixel.pixelShadow
 @Composable
 fun PlaylistScreen(
     onBack: () -> Unit,
-    viewModel: PlaylistViewModel = hiltViewModel(),
+    viewModel: PlaylistViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()

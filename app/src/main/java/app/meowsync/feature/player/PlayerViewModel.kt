@@ -12,8 +12,6 @@ import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,8 +28,7 @@ import kotlinx.coroutines.launch
  *（activity 作用域）与 PlayerScreen（backstack 作用域）各持实例也不丢状态。
  * 结构编辑与播放命令均经 `viewModelScope` 下发，瞬态提示走 [notice]。
  */
-@HiltViewModel
-class PlayerViewModel @Inject constructor(
+class PlayerViewModel(
     private val controller: PlaybackController,
     private val queueManager: QueueManager,
     private val settings: SettingsRepository,

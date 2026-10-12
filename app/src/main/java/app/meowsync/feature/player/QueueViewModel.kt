@@ -9,8 +9,6 @@ import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.coverUrl
 import app.meowsync.core.data.DownloadStates
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,8 +23,7 @@ import kotlinx.coroutines.launch
  *（`previousCount`/`current`/`nextUp`/`mainQueue` 派生属性已在 QueueState 上，§9.1）。
  * 编辑命令（拖动排序/左滑删/清空待播）经 `viewModelScope` 下发，失败走 [notice]。
  */
-@HiltViewModel
-class QueueViewModel @Inject constructor(
+class QueueViewModel(
     private val queueManager: QueueManager,
     private val downloads: TrackDownloadManager,
     private val serverUrlStore: ServerUrlStore,

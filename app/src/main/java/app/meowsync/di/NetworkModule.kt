@@ -25,94 +25,84 @@ import app.meowsync.core.network.SharedPrefsCookieStore
 import app.meowsync.core.network.SharedPrefsServerUrlStore
 import app.meowsync.core.network.TimeoutOverrideInterceptor
 import app.meowsync.core.network.UserAgentInterceptor
+import app.meowsync.core.network.MusicRepository
+import app.meowsync.core.network.PingRepository
 import app.meowsync.core.network.meowSyncHttpClient
-import dagger.Module
-import dagger.Provides
-import dagger.hilt.InstallIn
-import dagger.hilt.components.SingletonComponent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import java.util.concurrent.TimeUnit
-import javax.inject.Singleton
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
+import org.koin.dsl.module
 
-@Module
-@InstallIn(SingletonComponent::class)
-object NetworkModule {
+private const val TAG = "MeowSyncApi"
+private const val LOG_BODY_MAX = 200
 
-    @Provides
-    @Singleton
-    fun cookieStore(prefs: SharedPreferences): CookieStore = SharedPrefsCookieStore(prefs)
+/** §6 网络栈装配 + network 域单体（T5 Koin 化，scope 逐条保持原口径） */
+val networkModule =
+    module {
+        single<CookieStore> { SharedPrefsCookieStore(get()) }
+        single<ServerUrlStore> { SharedPrefsServerUrlStore(get()) }
+        single<DownloadTokenStore> { DownloadTokenStore(get()) }
 
-    @Provides
-    @Singleton
-    fun serverUrlStore(prefs: SharedPreferences): ServerUrlStore = SharedPrefsServerUrlStore(prefs)
+        /** §6.2 会话 cookie 内胆（commonMain）——SessionCookieJar 与 Ktor HttpCookies 共享 */
+        single { SessionCookies(get<CookieStore>(), System::currentTimeMillis) }
+        single { SessionCookieJar(get<SessionCookies>()) }
 
-    @Provides
-    @Singleton
-    fun downloadTokenStore(prefs: SharedPreferences): DownloadTokenStore = DownloadTokenStore(prefs)
+        /** §6.1 单例 OkHttpClient——Coil / ExoPlayer OkHttpDataSource / OkHttpDownloader / PingRepository 复用 */
+        single<OkHttpClient> {
+            buildOkHttpClient(
+                cookieJar = get(),
+                serverUrlStore = get(),
+                tokenProvider = get<DownloadTokenStore>()::token,
+                onSessionExpired = get<SessionManager>()::notifySessionExpired,
+                reachability = get(),
+                onHttpError = { status, error ->
+                    Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
+                },
+                userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
+            )
+        }
 
-    /** §6.2 会话 cookie 内胆（commonMain）——SessionCookieJar 与 Ktor HttpCookies 共享 */
-    @Provides
-    @Singleton
-    fun sessionCookies(store: CookieStore): SessionCookies =
-        SessionCookies(store, System::currentTimeMillis)
+        /** §6.1/§6.5 API 传输 Ktor client——OkHttp 引擎保网络栈一致，行为由 common 插件提供 */
+        single<HttpClient> {
+            buildMeowSyncHttpClient(
+                cookies = get(),
+                serverUrlStore = get(),
+                tokenProvider = get<DownloadTokenStore>()::token,
+                onSessionExpired = get<SessionManager>()::notifySessionExpired,
+                onHttpError = { status, error ->
+                    Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
+                },
+                reachability = get(),
+                userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
+            )
+        }
 
-    @Provides
-    @Singleton
-    fun sessionCookieJar(cookies: SessionCookies): SessionCookieJar = SessionCookieJar(cookies)
+        single<MeowSyncApi> { KtorMeowSyncApi(get()) }
 
-    /** §6.1 单例 OkHttpClient——Coil / ExoPlayer OkHttpDataSource / OkHttpDownloader / PingRepository 复用 */
-    @Provides
-    @Singleton
-    fun okHttpClient(
-        cookieJar: SessionCookieJar,
-        sessionManager: SessionManager,
-        serverUrlStore: ServerUrlStore,
-        tokenStore: DownloadTokenStore,
-        reachability: ServerReachability,
-    ): OkHttpClient = buildOkHttpClient(
-        cookieJar = cookieJar,
-        serverUrlStore = serverUrlStore,
-        tokenProvider = tokenStore::token,
-        onSessionExpired = sessionManager::notifySessionExpired,
-        reachability = reachability,
-        onHttpError = { status, error ->
-            Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
-        },
-        userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
-    )
+        // ── network 域 @Inject 构造器类（scope 与原注解同口径） ──
 
-    private const val TAG = "MeowSyncApi"
-    private const val LOG_BODY_MAX = 200
+        single { SessionManager(get()) }
 
-    /** §6.1/§6.5 API 传输 Ktor client——OkHttp 引擎保网络栈一致，行为由 common 插件提供 */
-    @Provides
-    @Singleton
-    fun httpClient(
-        cookies: SessionCookies,
-        sessionManager: SessionManager,
-        serverUrlStore: ServerUrlStore,
-        tokenStore: DownloadTokenStore,
-        reachability: ServerReachability,
-    ): HttpClient = buildMeowSyncHttpClient(
-        cookies = cookies,
-        serverUrlStore = serverUrlStore,
-        tokenProvider = tokenStore::token,
-        onSessionExpired = sessionManager::notifySessionExpired,
-        onHttpError = { status, error ->
-            Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
-        },
-        reachability = reachability,
-        userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
-    )
+        // 原 unscoped → factory
+        factory { MusicRepository(get(), get()) }
+        factory { PingRepository(get(), get()) }
 
-    @Provides
-    @Singleton
-    fun meowSyncApi(client: HttpClient): MeowSyncApi = KtorMeowSyncApi(client)
-}
+        /**
+         * `pingRepository` 以 `() ->` 惰性槽破 DI 环（原 dagger.Lazy 等价）：
+         * PingRepository → OkHttpClient → ServerContactInterceptor → 本类
+         * （看门狗首探发生在图建完之后，无早取）。
+         */
+        single {
+            ServerReachability(
+                pingRepository = { get() },
+                serverUrlStore = get(),
+                connectivity = get(),
+                scope = get(applicationScopeQualifier),
+            )
+        }
+    }
 
 /**
  * §6.1 Ktor 传输装配（internal 供单测复用同一链路）：

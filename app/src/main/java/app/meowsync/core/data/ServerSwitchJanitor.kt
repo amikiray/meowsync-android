@@ -5,8 +5,6 @@ import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.QueueManager
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -37,8 +35,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * 自愈路径（sync reset、下载 reap、session 探针）兜底。
  * `CancellationException` 不吞——协程取消语义不可破坏。
  */
-@Singleton
-class ServerSwitchJanitor @Inject constructor(
+class ServerSwitchJanitor(
     private val settings: SettingsRepository,
     private val syncRepository: SyncRepository,
     private val syncedPlaylistDao: SyncedPlaylistDao,

@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
@@ -61,6 +60,7 @@ import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.abs
 import kotlinx.coroutines.flow.StateFlow
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4 lyrics 屏：逐行高亮滚动（当前行滚到视口垂直居中）、
@@ -84,7 +84,7 @@ import kotlinx.coroutines.flow.StateFlow
 @Composable
 fun LyricsScreen(
     nav: NavController,
-    vm: LyricsViewModel = hiltViewModel(),
+    vm: LyricsViewModel = koinViewModel(),
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()

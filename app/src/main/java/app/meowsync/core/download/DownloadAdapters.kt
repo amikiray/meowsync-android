@@ -20,9 +20,6 @@ import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
 import app.meowsync.core.util.YT_TRACK_ID_RE
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -37,15 +34,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 // ── T4 拆分：本文件收编 `TrackDownloadManager` 原 android 尾部 impl ──
-// 引擎本体已平移 commonMain；以下类仍为纯 android 实现（Hilt 装配走 DownloadModule）。
+// 引擎本体已平移 commonMain；以下类仍为纯 android 实现（Koin 装配见 DownloadModule）。
 
 /**
  * `DownloadTransport` 生产实现：`OkHttpDownloader` 薄包（§11 方案 B 执行体）。
  * `OkHttpDownloader.Result` → common `DownloadResult` 字段一一映射；
  * `HttpFailure` → `DownloadHttpException`（引擎经 `code` 归因 401→AUTH 等）。
  */
-@Singleton
-class OkHttpDownloadTransport @Inject constructor(
+class OkHttpDownloadTransport(
     private val downloader: OkHttpDownloader,
 ) : DownloadTransport {
     override suspend fun download(
@@ -77,8 +73,7 @@ class OkHttpDownloadTransport @Inject constructor(
  * common 口 `DownloadNetworkPort` 的 Android 实现：`ConnectivityObserver`
  * 薄包（接口面逐方法同名委托——T3 域组件，本类只做接线不加行为）。
  */
-@Singleton
-class ConnectivityDownloadNetworkPort @Inject constructor(
+class ConnectivityDownloadNetworkPort(
     private val observer: ConnectivityObserver,
 ) : DownloadNetworkPort {
     override val isOnline: Flow<Boolean> = observer.isOnline
@@ -91,8 +86,7 @@ class ConnectivityDownloadNetworkPort @Inject constructor(
  * JVM 单测未 mock android.util.Log——runCatching 静默，prod 正常落 logcat
  * （口径与搬迁前引擎内 logWarn/logInfo 一致）。
  */
-@Singleton
-class LogDownloadLogger @Inject constructor() : DownloadLogger {
+class LogDownloadLogger : DownloadLogger {
     override fun info(msg: String) {
         runCatching { Log.i(TAG, msg) }
     }
@@ -107,8 +101,8 @@ class LogDownloadLogger @Inject constructor() : DownloadLogger {
 }
 
 /** ConnectivityManager 默认网络回调包装（§11.2 wifi_only 调度用；接口见 common `DownloadPorts`） */
-class ConnectivityManagerChangeSignal @Inject constructor(
-    @ApplicationContext context: Context,
+class ConnectivityManagerChangeSignal(
+    context: Context,
 ) : NetworkChangeSignal {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 
@@ -142,8 +136,7 @@ class ConnectivityManagerChangeSignal @Inject constructor(
  *   响应仍复用 `QqLyricResponse` 模型）；网易系 `lyric → lyric_new → external` 级联；
  *   `bv_/yt_` 仅 external 链（track 缺失则跳过）。
  */
-@Singleton
-class ApiDownloadPlanResolver @Inject constructor(
+class ApiDownloadPlanResolver(
     private val api: MeowSyncApi,
     private val music: MusicRepository,
     private val serverUrlStore: ServerUrlStore,

@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
@@ -46,6 +45,7 @@ import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelFrame
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，历史/设置 ghost 图标，
@@ -65,7 +65,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
-    viewModel: HomeViewModel = hiltViewModel(),
+    viewModel: HomeViewModel = koinViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
     val archives by viewModel.archives.collectAsStateWithLifecycle()

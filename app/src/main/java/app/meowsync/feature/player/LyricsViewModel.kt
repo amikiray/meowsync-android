@@ -14,9 +14,6 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
-import app.meowsync.di.ApplicationScope
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -35,13 +32,12 @@ import kotlinx.coroutines.launch
  * 取词链；行高亮由 `playback.positionMs` 驱动（UI 侧算 `currentLyricIndex`）。
  * ±0.5s 校准写 `PUT /song-meta/<id>`（§4.10/§10.3 可选挂载——本屏已挂）。
  */
-@HiltViewModel
-class LyricsViewModel @Inject constructor(
+class LyricsViewModel(
     private val controller: PlaybackController,
     private val lyrics: LyricsRepository,
     private val serverUrlStore: ServerUrlStore,
     private val settings: SettingsRepository,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
@@ -179,7 +175,7 @@ class LyricsViewModel @Inject constructor(
      * `/ai/lyric-translate` 译文 LRC，按时间窗附着回写 `lines`。译文是增强不是门禁——
      * 全链 runCatching 静默。
      *
-     * 跑在注入的 `@ApplicationScope`（非 viewModelScope）：切歌不中止在途翻译，
+     * 跑在注入的 ApplicationScope（非 viewModelScope）：切歌不中止在途翻译，
      * 服务端完成即落库、下次命中零成本（web 同策略）；回写前查 trackId 属主。
      */
     private fun postProcessTranslation(track: Track, result: LyricsResult) {

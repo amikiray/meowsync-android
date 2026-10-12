@@ -16,8 +16,6 @@ import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
 import app.meowsync.core.util.YT_TRACK_ID_RE
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,8 +35,7 @@ import okhttp3.HttpUrl
  * - §3.2 补：`notePrefetchedStream`——预热器 302 终链捕获回写口，与 `resolve()`
  *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）。
  */
-@Singleton
-class StreamUrlResolver @Inject constructor(
+class StreamUrlResolver(
     private val music: MusicRepository,
     private val downloads: LocalFileLocator,
     private val settings: SettingsRepository,

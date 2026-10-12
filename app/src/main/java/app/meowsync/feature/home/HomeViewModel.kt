@@ -18,15 +18,12 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueSource
-import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.history.HistoryDocCodec
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.AppNotices
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,8 +52,7 @@ enum class HomeTab { LIBRARY, ARCHIVES }
  * - archives tab = `GET /playlists`（手动/下拉刷新）+ 导入/刷新/删除/下载整单；
  * - 下拉触发 `SyncRepository.syncNow()`（先拉后推）。
  */
-@HiltViewModel
-class HomeViewModel @Inject constructor(
+class HomeViewModel(
     private val api: MeowSyncApi,
     private val playlistCache: PlaylistCacheRepository,
     private val tombstones: PlaylistTombstoneDao,
@@ -65,7 +61,7 @@ class HomeViewModel @Inject constructor(
     private val controller: PlaybackController,
     settings: SettingsRepository,
     private val json: Json,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     // ── library tab ──

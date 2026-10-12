@@ -39,7 +39,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import app.meowsync.feature.onboarding.navigateTo
 import app.meowsync.ui.pixel.PixelButton
@@ -53,6 +52,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
+import org.koin.androidx.compose.koinViewModel
 
 /**
  * §13.1 login 屏——`login?setup=true` 双模（setup 首建管理员 / login 登录）。
@@ -68,7 +68,7 @@ import app.meowsync.ui.pixel.PixelTypography
 @Composable
 fun LoginScreen(
     navController: NavController,
-    viewModel: LoginViewModel = hiltViewModel(),
+    viewModel: LoginViewModel = koinViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
 

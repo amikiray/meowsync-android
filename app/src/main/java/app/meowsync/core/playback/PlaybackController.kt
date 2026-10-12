@@ -7,11 +7,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.Track
-import app.meowsync.di.ApplicationScope
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.Executor
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -29,13 +25,12 @@ import kotlin.coroutines.resumeWithException
  * `QueueManager` 透传。命令统一走 QueueManager（唯一事实源），`playback` 由
  * controller 500ms 轮询刷新（进度条/歌词行高亮数据源）。
  */
-@Singleton
-class PlaybackController @Inject constructor(
-    @ApplicationContext private val context: Context,
+class PlaybackController(
+    private val context: Context,
     private val queueManager: QueueManager,
     private val settings: SettingsRepository,
     private val prefetcher: StreamPrefetcher,
-    @ApplicationScope private val scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
 
     private val controllerFuture by lazy {

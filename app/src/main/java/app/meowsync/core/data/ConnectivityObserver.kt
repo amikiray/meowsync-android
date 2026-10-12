@@ -4,9 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -28,9 +25,8 @@ interface ConnectivityObserver {
 }
 
 /** ConnectivityManager NetworkCallback 包装 */
-@Singleton
-class ConnectivityManagerObserver @Inject constructor(
-    @ApplicationContext context: Context,
+class ConnectivityManagerObserver(
+    context: Context,
 ) : ConnectivityObserver {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 

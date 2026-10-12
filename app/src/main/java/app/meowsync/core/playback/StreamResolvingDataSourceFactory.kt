@@ -8,7 +8,6 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import java.io.IOException
-import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
@@ -21,7 +20,7 @@ import kotlinx.coroutines.withTimeout
  *
  * `DataSource.open` 在 ExoPlayer loader 线程，`runBlocking` 安全；加 30s 上限防死（§18）。
  */
-class StreamResolvingDataSourceFactory @Inject constructor(
+class StreamResolvingDataSourceFactory(
     private val upstream: DefaultDataSource.Factory,
     private val resolver: StreamUrlResolver,
 ) : DataSource.Factory {
