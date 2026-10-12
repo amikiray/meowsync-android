@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.androidx.room)
     alias(libs.plugins.hilt)
 }
 
@@ -66,12 +67,25 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.okio)
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.content.negotiation)
+            implementation(libs.ktor.serialization.kotlinx.json)
+            implementation(libs.coroutines.core)
+            implementation(libs.datastore.preferences)
+            implementation(libs.room.runtime)
+        }
+        androidMain.dependencies {
+            implementation(libs.ktor.client.okhttp)
         }
         // compose 编译器插件对所有 target 编译生效并要求 classpath 上存在 compose runtime；
         // iOS 侧以 CMP runtime 满足该检查（也正好是 Phase 1 UI 迁移的目标库）。
         // 不放 commonMain，避免与 androidx.compose.runtime 在 android classpath 上重类
         iosMain.dependencies {
             implementation(libs.compose.mp.runtime)
+            implementation(libs.ktor.client.darwin)
+        }
+        androidUnitTest.dependencies {
+            implementation(libs.ktor.client.mock)
         }
     }
 }
@@ -81,6 +95,18 @@ kotlin {
 dependencies {
     add("kspAndroid", libs.hilt.compiler)
     add("kspAndroid", libs.room.compiler)
+    add("kspIosArm64", libs.room.compiler)
+    add("kspIosSimulatorArm64", libs.room.compiler)
+
+    // ktor-client-okhttp 3.6.0 传递要求 okhttp 5.5.0，其 aar metadata
+    // minCompileSdk=37 超出 AGP 8.13.0 上限（36）；钉回 5.3.2（minCompileSdk=1，
+    // 与 ktor 编译基线同 okhttp5 族，catalog 内 okhttp3 家族已对齐该版本）。
+    // AGP 支持 compileSdk≥37 后可摘除本钉版并升级 okhttp 至 5.5.x。
+    constraints {
+        implementation("com.squareup.okhttp3:okhttp") {
+            version { strictly("5.3.2") }
+        }
+    }
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -115,4 +141,15 @@ dependencies {
     testImplementation(libs.turbine)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.robolectric)
+}
+
+ksp {
+    // 非 JVM target 上 Room 必须生成 Kotlin 而非 Java 源（2.7.x 对 KSP 已默认，
+    // 显式钉住防默认值漂移）。
+    arg("room.generateKotlin", "true")
+}
+
+room {
+    // 对齐 AppDatabase exportSchema=false：本目录不落文件，仅登记位置。
+    schemaDirectory("$projectDir/schemas")
 }
