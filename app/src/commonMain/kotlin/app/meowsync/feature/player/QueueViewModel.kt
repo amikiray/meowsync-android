@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.model.Track
-import app.meowsync.core.network.ServerUrlStore
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.coverUrl
@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 class QueueViewModel(
     private val queueManager: QueueManager,
     private val downloads: TrackDownloadManager,
-    private val serverUrlStore: ServerUrlStore,
+    private val serverUrlStore: ServerUrlProvider,
 ) : ViewModel() {
 
     val queueState: StateFlow<QueueState> = queueManager.queueState
@@ -45,7 +45,7 @@ class QueueViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
-        track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
+        coverUrl(track, serverUrlStore, sizePx)
 
     /**
      * 点击行跳播——按 `queueId` 传参，落点在 QueueManager 锁内实时解析

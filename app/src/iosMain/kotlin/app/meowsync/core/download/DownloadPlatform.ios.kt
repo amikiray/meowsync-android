@@ -84,6 +84,9 @@ internal actual fun platformWriteText(file: PlatformFile, text: String) {
     FileSystem.SYSTEM.write(file.path) { writeUtf8(text) }
 }
 
+internal actual fun platformReadText(file: PlatformFile): String =
+    FileSystem.SYSTEM.read(file.path) { readUtf8() }
+
 /**
  * iOS actual：NSLock 守卫的 HashMap——`remove(key, value)` 按 ConcurrentHashMap
  * 条件移除语义实现；集合视图（keys/values/entries）返回快照副本，锁外迭代安全。
@@ -108,6 +111,13 @@ internal actual class PlatformConcurrentMap<K, V> actual constructor() : Mutable
             true
         } else {
             false
+        }
+    }
+
+    actual fun putIfAbsent(key: K, value: V): V? = locked {
+        if (map.containsKey(key)) map[key] else {
+            map[key] = value
+            null
         }
     }
 

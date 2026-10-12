@@ -6,7 +6,7 @@ import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.model.Track
-import app.meowsync.core.network.ServerUrlStore
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
@@ -33,7 +33,7 @@ class PlayerViewModel(
     private val queueManager: QueueManager,
     private val settings: SettingsRepository,
     private val downloads: TrackDownloadManager,
-    private val serverUrlStore: ServerUrlStore,
+    private val serverUrlStore: ServerUrlProvider,
 ) : ViewModel() {
 
     /** 队列唯一事实源（§9.1） */
@@ -58,9 +58,9 @@ class PlayerViewModel(
     private val _notice = Channel<String>(Channel.BUFFERED)
     val notice: Flow<String> = _notice.receiveAsFlow()
 
-    /** §8.7 封面 URL 归一（file_ 曲经 ServerUrlStore 拼服务端路径） */
+    /** §8.7 封面 URL 归一（file_ 曲经 ServerUrlProvider 拼服务端路径） */
     fun coverUrl(track: Track, sizePx: Int): String? =
-        track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
+        coverUrl(track, serverUrlStore, sizePx)
 
     // ── 播放控制（§17.6：按钮链路与 QueueManager 语义一致）──
 
@@ -138,7 +138,11 @@ internal fun formatDurationMs(ms: Long): String {
     val h = totalSec / 3600
     val m = (totalSec % 3600) / 60
     val s = totalSec % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    // `"%d:%02d:%02d"/"%d:%02d".format` 等价手写：h/m/s 均为 Long 非负值——
+    // %d 无前导零即原样 toString；%02d 等价 padStart(2,'0')（域内 m/s≤59，
+    // 小时位 m≤59 同口径）
+    fun pad2(v: Long) = v.toString().padStart(2, '0')
+    return if (h > 0) "$h:${pad2(m)}:${pad2(s)}" else "$m:${pad2(s)}"
 }
 
 /** 进度条/细条分数：duration<=0 → 0f；结果夹取 [0,1] */
@@ -147,7 +151,12 @@ internal fun progressFraction(positionMs: Long, durationMs: Long): Float =
 
 /** 倍速展示标签：1.0→"1.0x"、1.25→"1.25x"、0.5→"0.5x" */
 internal fun speedLabel(speed: Float): String {
-    var s = "%.2f".format(java.util.Locale.US, speed).trimEnd('0').trimEnd('.')
+    // `"%.2f".format(Locale.US, speed)` 等价：HALF_UP（绝对值域，负半值离零）
+    // 百位四舍五入后 Double.toString 最短串——与 trimEnd('0').trimEnd('.') 产出
+    // 逐字一致（0.5→"0.5"、1.0→"1.0"、1.25→"1.25"；NaN/Inf 退化形亦同）
+    val cents = kotlin.math.floor(kotlin.math.abs(speed.toDouble()) * 100.0 + 0.5) / 100.0 *
+        kotlin.math.sign(speed.toDouble())
+    var s = cents.toString()
     if ('.' !in s) s += ".0"
     return "${s}x"
 }

@@ -15,6 +15,7 @@ import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.MeowSyncClientConfig
 import app.meowsync.core.network.ServerContactInterceptor
 import app.meowsync.core.network.ServerReachability
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.ServerUrlStore
 import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.network.SessionCookies
@@ -33,6 +34,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
+import org.koin.dsl.bind
 import org.koin.dsl.module
 
 private const val TAG = "MeowSyncApi"
@@ -42,7 +44,9 @@ private const val LOG_BODY_MAX = 200
 val networkModule =
     module {
         single<CookieStore> { SharedPrefsCookieStore(get()) }
-        single<ServerUrlStore> { SharedPrefsServerUrlStore(get()) }
+        // T6c：bind ServerUrlProvider——commonMain VM 的 currentHttpUrlString 窄口
+        // 与 ServerUrlStore 同实例（DatabaseModule ConnectivityObserver 同式 bind）
+        single<ServerUrlStore> { SharedPrefsServerUrlStore(get()) } bind ServerUrlProvider::class
         single<DownloadTokenStore> { DownloadTokenStore(get()) }
 
         /** §6.2 会话 cookie 内胆（commonMain）——SessionCookieJar 与 Ktor HttpCookies 共享 */

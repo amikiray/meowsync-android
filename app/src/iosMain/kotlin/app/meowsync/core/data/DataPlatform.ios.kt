@@ -54,3 +54,14 @@ internal actual fun isHttpUrl(raw: String): Boolean {
     val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
     return schemeOk && url.host.isNotBlank()
 }
+
+internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
+    // 与上方 isHttpUrl 同判据集；序列化形对齐 okhttp `HttpUrl.toString()`——
+    // okhttp 空 path 输出尾斜杠（"http://host/"），ktor Url 空 encodedPath
+    // 序列化无尾斜杠，此处补齐；path 非空时两解析器均原样回写。
+    val url = runCatching { Url(raw) }.getOrNull() ?: return null
+    val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
+    if (!schemeOk || url.host.isBlank()) return null
+    val s = url.toString()
+    return if (url.encodedPath.isEmpty()) "$s/" else s
+}

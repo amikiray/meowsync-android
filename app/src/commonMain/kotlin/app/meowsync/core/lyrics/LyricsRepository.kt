@@ -1,6 +1,8 @@
 package app.meowsync.core.lyrics
 
 import app.meowsync.core.data.LocalFileLocator
+import app.meowsync.core.download.PlatformConcurrentMap
+import app.meowsync.core.download.platformReadText
 import app.meowsync.core.model.AiLyricTranslateBody
 import app.meowsync.core.model.QqLyricResponse
 import app.meowsync.core.model.SongMetaBody
@@ -12,7 +14,8 @@ import app.meowsync.core.network.unwrap200
 import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
-import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
@@ -46,6 +49,7 @@ data class LyricsResult(
  * `rawLrc` 返回未合并的主 LRC 原文——下载三件式工件落盘用（§11.3 步骤 4）。
  * `song-meta` 校准：正值 = 歌词提前显示（`displayTime = positionMs + offsetMs`）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class LyricsRepository(
     private val api: MeowSyncApi,
     private val music: MusicRepository,
@@ -71,20 +75,22 @@ class LyricsRepository(
 
     // ── AI 译文（A3，对齐 web usePlayer.postProcessLyrics ②号步）──
 
-    /** 会话级 AI 开关探针：成功才记忆——探针失败（网络/404）下轮重探 */
-    @Volatile
-    private var aiEnabledCache: Boolean? = null
+    /**
+     * 会话级 AI 开关探针：成功才记忆——探针失败（网络/404）下轮重探。
+     * `AtomicReference` 承载原 `@Volatile var` 同序可见性（JVM 同源实现）。
+     */
+    private val aiEnabledCache = AtomicReference<Boolean?>(null)
 
     suspend fun aiEnabled(): Boolean =
-        aiEnabledCache ?: runCatching { api.aiStatus() }
+        aiEnabledCache.load() ?: runCatching { api.aiStatus() }
             .getOrNull()
             ?.takeIf { it.code == 200 }
             ?.enabled
-            ?.also { aiEnabledCache = it }
+            ?.also { aiEnabledCache.store(it) }
             ?: false
 
     /** 译文会话记忆：含 null 负结果（skip/already-zh/无词不重打）；请求异常不落缓存 */
-    private val translationCache = HashMap<String, String?>()
+    private val translationCache = AtomicReference<Map<String, String?>>(emptyMap())
 
     /**
      * `POST /ai/lyric-translate`：返回已带原时间戳的译文 LRC 文本；
@@ -92,13 +98,13 @@ class LyricsRepository(
      * 请求异常/code!=200 → 不落缓存（下轮可重试）；200 响应缓存 tlyric 归一值（含 null 负结果）。
      */
     suspend fun lyricTranslation(lyricId: String): String? {
-        synchronized(translationCache) {
-            if (translationCache.containsKey(lyricId)) return translationCache[lyricId]
+        translationCache.load().let {
+            if (it.containsKey(lyricId)) return it[lyricId]
         }
         val resp = runCatching { api.aiLyricTranslate(AiLyricTranslateBody(lyricId)) }
             .getOrNull()?.takeIf { it.code == 200 } ?: return null
         val t = resp.tlyric?.takeIf { it.isNotBlank() }
-        synchronized(translationCache) { translationCache[lyricId] = t }
+        cacheUpdate(translationCache) { it[lyricId] = t }
         return t
     }
 
@@ -109,9 +115,9 @@ class LyricsRepository(
      * 在飞 deferred 完成即自摘，跟随后进者拿到旧结果属可容窗口。
      */
     fun clearSessionCaches() {
-        aiEnabledCache = null
-        synchronized(translationCache) { translationCache.clear() }
-        synchronized(bundleCache) { bundleCache.clear() }
+        aiEnabledCache.store(null)
+        cacheUpdate(translationCache) { it.clear() }
+        cacheUpdate(bundleCache) { it.clear() }
     }
 
     /**
@@ -131,13 +137,48 @@ class LyricsRepository(
     /** (展示结果, 主词原文) 双产物——fetch/rawLrc 共用一条链避免重复请求 */
     private class Bundle(val result: LyricsResult, val raw: String?)
 
+    /**
+     * 不可变快照 CAS 写口（SessionCookies/TrackRegistry 同式）：commonMain 无
+     * `synchronized`——`AtomicReference<Map>` CAS 换图承载原 synchronized(map)
+     * 临界区语义；LinkedHashMap 迭代序=插入序，「摘除并回插尾端」复刻 JVM
+     * access-order 提新，容量检查挤最旧（首项）= `removeEldestEntry` 同口径。
+     */
+    private fun <V> cacheUpdate(
+        ref: AtomicReference<Map<String, V>>,
+        block: (MutableMap<String, V>) -> Unit,
+    ) {
+        while (true) {
+            val cur = ref.load()
+            val next = LinkedHashMap<String, V>(cur.size + 1)
+            next.putAll(cur)
+            block(next)
+            if (ref.compareAndSet(cur, next)) return
+        }
+    }
+
     // ── A2 bundle 级缓存（LRU access-order cap 48）+ 在途去重 ──
 
-    private val bundleCache = object : LinkedHashMap<String, Bundle>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bundle>): Boolean =
-            size > BUNDLE_CACHE_CAP
+    private val bundleCache = AtomicReference<Map<String, Bundle>>(emptyMap())
+    private val bundleInflight = PlatformConcurrentMap<String, CompletableDeferred<Bundle>>()
+
+    private fun bundleCacheGet(id: String): Bundle? {
+        while (true) {
+            val cur = bundleCache.load()
+            val b = cur[id] ?: return null
+            // access-order：命中提至最新端
+            val next = LinkedHashMap<String, Bundle>(cur.size + 1)
+            next.putAll(cur)
+            next.remove(id)
+            next[id] = b
+            if (bundleCache.compareAndSet(cur, next)) return b
+        }
     }
-    private val bundleInflight = ConcurrentHashMap<String, CompletableDeferred<Bundle>>()
+
+    private fun bundleCachePut(id: String, b: Bundle) = cacheUpdate(bundleCache) { m ->
+        m.remove(id)
+        m[id] = b
+        if (m.size > BUNDLE_CACHE_CAP) m.keys.firstOrNull()?.let(m::remove)
+    }
 
     /**
      * 同 `track.id` 重复取词直接命中缓存；并发首个未完成时后入者 await 同一结果。
@@ -148,7 +189,7 @@ class LyricsRepository(
      * 回到 putIfAbsent 竞争自领 leader（收敛由竞争天然保证）。
      */
     private suspend fun bundleCached(track: Track): Bundle {
-        synchronized(bundleCache) { bundleCache[track.id] }?.let { return it }
+        bundleCacheGet(track.id)?.let { return it }
         while (true) {
             val mine = CompletableDeferred<Bundle>()
             val existing = bundleInflight.putIfAbsent(track.id, mine)
@@ -169,7 +210,7 @@ class LyricsRepository(
                 val b = bundle(track)
                 if (b.result.lines.isNotEmpty()) {
                     // 先于 complete 落缓存——deferred 完成点之后到达者直接走缓存
-                    synchronized(bundleCache) { bundleCache[track.id] = b }
+                    bundleCachePut(track.id, b)
                 }
                 mine.complete(b)
                 return b
@@ -192,7 +233,7 @@ class LyricsRepository(
         Bundle(result = localResult(trackId), raw = null)
 
     private suspend fun localResult(trackId: String): LyricsResult {
-        val text = downloads.lyricsFile(trackId)?.let { runCatching { it.readText() }.getOrNull() }
+        val text = downloads.lyricsFile(trackId)?.let { runCatching { platformReadText(it) }.getOrNull() }
             ?: return LyricsResult.Empty
         val parsed = LrcParser.parse(text)
         return if (parsed.isNotEmpty()) {

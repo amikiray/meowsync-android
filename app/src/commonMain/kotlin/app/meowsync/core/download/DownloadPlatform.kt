@@ -49,6 +49,9 @@ internal expect fun platformAvailableBytes(file: PlatformFile): Long
  */
 internal expect fun platformWriteText(file: PlatformFile, text: String)
 
+/** `file` UTF-8 文本读入（Android 等价 `File.readText`；与 [platformWriteText] 对称口） */
+internal expect fun platformReadText(file: PlatformFile): String
+
 /**
  * 引擎活跃态表（`activeJobs`/`trackRefs`/`lastPersist*`）的并发 map 抽象（T4 解耦层）。
  *
@@ -63,4 +66,7 @@ internal expect fun platformWriteText(file: PlatformFile, text: String)
 internal expect class PlatformConcurrentMap<K, V>() : MutableMap<K, V> {
     /** ConcurrentHashMap 式条件移除：仅当前值 == [value] 才删（worker 交接防护） */
     fun remove(key: K, value: V): Boolean
+
+    /** ConcurrentHashMap 式「缺席才写」：已存在返回现值，缺席写入并返回 null（in-flight 去重竞争） */
+    fun putIfAbsent(key: K, value: V): V?
 }

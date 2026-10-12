@@ -5,6 +5,13 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 
+/**
+ * T6c：commonMain `expect class SessionCookieJar` 的 Android 落地——
+ * `actual typealias` 使旧 `SessionCookieJar` 引用面（DI/拦截器链/测试构造
+ * 调用与 `CookieJar` 接口面）逐字不失效；本类承载搬迁前的全部实现。
+ */
+actual typealias SessionCookieJar = OkHttpSessionCookieJar
+
 /** SharedPreferences 持久化实现（同步读契约；与 ServerUrlStore 同 prefs 文件共存）。 */
 class SharedPrefsCookieStore(private val prefs: SharedPreferences) : CookieStore {
     override fun load(): String? = prefs.getString(KEY, null)
@@ -25,7 +32,7 @@ class SharedPrefsCookieStore(private val prefs: SharedPreferences) : CookieStore
  * Ktor 传输路径经 [SessionCookiesStorage] 接入同一内胆——DI 下两者共享
  * 同一 [SessionCookies] 单例，会话态天然一致。
  */
-class SessionCookieJar(private val sessionCookies: SessionCookies) : CookieJar {
+class OkHttpSessionCookieJar(private val sessionCookies: SessionCookies) : CookieJar {
     constructor(store: CookieStore) : this(
         SessionCookies(store, System::currentTimeMillis),
     )

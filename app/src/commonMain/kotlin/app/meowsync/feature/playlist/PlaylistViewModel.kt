@@ -3,7 +3,6 @@ package app.meowsync.feature.playlist
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.navigation.toRoute
 import app.meowsync.core.data.PlaylistCacheRepository
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.data.SyncRepository
@@ -29,6 +28,7 @@ import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
 import app.meowsync.ui.nav.Routes
+import app.meowsync.ui.nav.toPlaylistRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +84,8 @@ class PlaylistViewModel(
     private val appScope: CoroutineScope,
 ) : ViewModel() {
 
-    private val route = savedStateHandle.toRoute<Routes.Playlist>()
+    // android actual 委托 `toRoute<Routes.Playlist>()`（URL 解码语义逐字不变）
+    private val route = savedStateHandle.toPlaylistRoute()
     private val ref: Ref? = PlaylistIdCodec.decode(route.id)
 
     private val _state = MutableStateFlow<ScreenState<PlaylistDetail>>(ScreenState.Loading)
@@ -311,7 +312,7 @@ class PlaylistViewModel(
                 val byId = HashMap<String, Track>(trackIds.size)
                 for (chunk in trackIds.chunked(SONG_DETAIL_BATCH)) {
                     for (song in music.songDetail(chunk)) {
-                        if (song.id.isNotBlank()) byId.putIfAbsent(song.id, song)
+                        if (song.id.isNotBlank() && song.id !in byId) byId[song.id] = song
                     }
                 }
                 trackIds.mapNotNull { byId[it] }
