@@ -1,8 +1,8 @@
 package app.meowsync.core.data
 
 import app.meowsync.core.model.SyncItem
-import javax.inject.Inject
-import javax.inject.Singleton
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -25,12 +25,15 @@ import kotlinx.serialization.json.intOrNull
  *   回推墓碑；远端戳 >= 墓碑 → 远端真改过，复活合法，表项作废。
  * - 未来戳钳制：远端 updatedAt 超 `now + 5min`（与服务端 FUTURE_TOLERANCE_MS
  *   同源）时簿记戳钳到当前刻——值照采纳，脏钟不压制本地写很多年。
+ *
+ * 注入面：KMP 化摘除 `@Inject`（javax.inject 无 common 变体）——
+ * `di/DatabaseModule` 显式 `@Provides`。
  */
-@Singleton
-class SyncApplier @Inject constructor() {
+class SyncApplier {
 
-    /** 测试可替换时钟（未来戳钳制用例） */
-    internal var clock: () -> Long = System::currentTimeMillis
+    /** 测试可替换时钟（未来戳钳制用例）；epoch ms 戳，Kotlin/Native 无 java.lang.System 故走 kotlin.time.Clock */
+    @OptIn(ExperimentalTime::class)
+    internal var clock: () -> Long = { Clock.System.now().toEpochMilliseconds() }
 
     suspend fun applyItem(store: SyncStore, item: SyncItem) {
         val key = item.key

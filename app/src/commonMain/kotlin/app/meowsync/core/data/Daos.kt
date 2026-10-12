@@ -5,7 +5,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
-import androidx.room.withTransaction
+import androidx.room.immediateTransaction
+import androidx.room.useWriterConnection
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -296,8 +297,10 @@ interface SyncStore {
 
 /** Room 持久层实现——DB 事务边界即合并原子性边界。 */
 class RoomSyncStore(private val db: AppDatabase) : SyncStore {
+    // Room KMP 口径：androidx.room.withTransaction（room-ktx/JVM 侧 API）的 common
+    // 等价物 = useWriterConnection + immediateTransaction（官方迁移文档明示）。
     override suspend fun <T> inTransaction(block: suspend () -> T): T =
-        db.withTransaction(block)
+        db.useWriterConnection { it.immediateTransaction { block() } }
 
     override suspend fun playlist(playlistId: String): SyncedPlaylistEntity? =
         db.syncedPlaylistDao().byId(playlistId)
