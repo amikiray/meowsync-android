@@ -15,18 +15,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * §11.2 前台服务启停门面（manager 对 Android `startForegroundService` 的唯一依赖点；
- * JVM 单测 fake 断言调用）。
- */
-interface DownloadServiceController {
-    /** 活跃任务 0→>0：拉起 dataSync FGS（后台启动限制下失败仅吞掉，不影响任务） */
-    fun ensureForeground()
-
-    /** 活跃任务归零：请服务收尾（ACTION_STOP → stopSelf） */
-    fun requestStop()
-}
-
+/** §11.2 前台服务启停门面实现（接口 `DownloadServiceController` 已迁 common `DownloadPorts`） */
 @Singleton
 class ContextDownloadServiceController @Inject constructor(
     @ApplicationContext private val context: Context,

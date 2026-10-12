@@ -16,9 +16,12 @@ expect class PlatformFile {
     fun getName(): String
     fun getAbsolutePath(): String
 
+    fun exists(): Boolean
+    fun getParentFile(): PlatformFile?
     fun listFiles(): Array<PlatformFile>?
     fun mkdirs(): Boolean
     fun delete(): Boolean
+    fun renameTo(dest: PlatformFile): Boolean
     fun lastModified(): Long
 
     constructor(parent: PlatformFile, child: String)
@@ -38,3 +41,26 @@ internal expect fun lastUrlPathSegment(url: String): String?
 
 /** `file` 所在文件系统可用字节数（Android 等价 `StatFs(path).availableBytes`） */
 internal expect fun platformAvailableBytes(file: PlatformFile): Long
+
+/**
+ * `file` 覆写 UTF-8 文本（Android 等价 `File.writeText`——父目录须已存在，
+ * 不在此建；java `writeText` 是 Kotlin 扩展函数不能被 expect 成员/typealias
+ * 匹配，故以顶层 expect 函数收口）。
+ */
+internal expect fun platformWriteText(file: PlatformFile, text: String)
+
+/**
+ * 引擎活跃态表（`activeJobs`/`trackRefs`/`lastPersist*`）的并发 map 抽象（T4 解耦层）。
+ *
+ * - androidMain：`actual typealias = java.util.concurrent.ConcurrentHashMap`——含
+ *   双参 `remove` 条件移除，与搬迁前逐位等价；
+ * - iosMain：NSLock 守卫的 HashMap 薄包（T4 仅编译义务，Phase-2/4 真机并发校验）。
+ *
+ * 继承 `MutableMap` 使引擎 `map[k]`/`map[k]=v`/`.size`/`.values` 等原调用点
+ * 逐字保留；`Job.invokeOnCompletion` 回调在非挂起语境跑——Mutex 守卫方案
+ * 在此不可用（lock 是 suspend），故取本 expect 薄口保持原并发粒度。
+ */
+internal expect class PlatformConcurrentMap<K, V>() : MutableMap<K, V> {
+    /** ConcurrentHashMap 式条件移除：仅当前值 == [value] 才删（worker 交接防护） */
+    fun remove(key: K, value: V): Boolean
+}

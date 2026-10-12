@@ -2,7 +2,6 @@ package app.meowsync.core.download
 
 import android.content.SharedPreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
@@ -26,7 +25,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -168,7 +166,7 @@ private class FakeDownloadDao : DownloadDao {
 }
 
 /** 可编程执行体（不碰网络）：handler 自定义或直接写假数据 */
-private class FakeDownloader : OkHttpDownloader(OkHttpClient()) {
+private class FakeTransport : DownloadTransport {
     val calls = AtomicInteger(0)
 
     var handler: suspend (
@@ -176,20 +174,20 @@ private class FakeDownloader : OkHttpDownloader(OkHttpClient()) {
         partFile: File,
         onStart: suspend (Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
-    ) -> Result = { _, part, onStart, onProgress ->
+    ) -> DownloadResult = { _, part, onStart, onProgress ->
         onStart(FAKE_BYTES)
         part.parentFile?.mkdirs()
         part.writeBytes(ByteArray(FAKE_BYTES.toInt()) { 1 })
         onProgress(FAKE_BYTES, FAKE_BYTES)
-        OkHttpDownloader.Result(FAKE_BYTES, FAKE_BYTES, "audio/mpeg", null, "http://fake/audio.mp3")
+        DownloadResult(FAKE_BYTES, FAKE_BYTES, "audio/mpeg", null, "http://fake/audio.mp3")
     }
 
     override suspend fun download(
         url: String,
-        partFile: File,
+        partFile: PlatformFile,
         onStart: suspend (Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
-    ): Result {
+    ): DownloadResult {
         calls.incrementAndGet()
         return handler(url, partFile, onStart, onProgress)
     }
@@ -271,7 +269,7 @@ class DownloadStateMachineTest {
     private lateinit var filesDir: File
     private lateinit var layout: DownloadLayout
     private lateinit var dao: FakeDownloadDao
-    private lateinit var downloader: FakeDownloader
+    private lateinit var transport: FakeTransport
     private lateinit var resolver: FakePlanResolver
     private lateinit var connectivity: FakeConnectivityObserver
     private lateinit var controller: FakeServiceController
@@ -284,11 +282,11 @@ class DownloadStateMachineTest {
     private fun newManager() {
         manager = TrackDownloadManager(
             dao = dao,
-            downloader = downloader,
+            transport = transport,
             planResolver = resolver,
             layout = layout,
             settings = settings,
-            connectivity = connectivity,
+            connectivity = ConnectivityPortAdapter(connectivity),
             serviceController = controller,
             networkSignal = networkSignal,
             scope = scope,
@@ -310,7 +308,7 @@ class DownloadStateMachineTest {
         filesDir = tmp.newFolder("files")
         layout = DownloadLayout(filesDir) { Long.MAX_VALUE }
         dao = FakeDownloadDao()
-        downloader = FakeDownloader()
+        transport = FakeTransport()
         resolver = FakePlanResolver()
         connectivity = FakeConnectivityObserver(initial = true).apply { unmetered = true }
         controller = FakeServiceController()
@@ -345,8 +343,8 @@ class DownloadStateMachineTest {
         assertEquals(DownloadStates.COMPLETED, r.state)
         assertEquals("t-33894312", r.title)                 // v2 新列：曲名/艺人快照
         assertEquals("未知艺术家", r.artist)
-        assertEquals(FakeDownloader.FAKE_BYTES, r.bytes)
-        assertEquals(FakeDownloader.FAKE_BYTES, r.totalBytes)
+        assertEquals(FakeTransport.FAKE_BYTES, r.bytes)
+        assertEquals(FakeTransport.FAKE_BYTES, r.totalBytes)
         assertNotNull(r.downloadedAt)
         assertNull(r.error)
         // 三件式落位（safeName 带 hash 后缀——以 layout 实际命名为准）
@@ -380,10 +378,10 @@ class DownloadStateMachineTest {
                 ),
             )
         }
-        val callsBefore = downloader.calls.get()
+        val callsBefore = transport.calls.get()
         listOf("t0", "t1", "t2", "t3").forEach { manager.enqueue(track(it), "pl2") }
         scope.runCurrent()
-        assertEquals(callsBefore, downloader.calls.get())   // 无新任务拉起
+        assertEquals(callsBefore, transport.calls.get())   // 无新任务拉起
         assertEquals(DownloadStates.COMPLETED, row("t0")!!.state)
         assertEquals(DownloadStates.RUNNING, row("t1")!!.state)
         assertEquals(DownloadStates.QUEUED, row("t2")!!.state)
@@ -432,11 +430,11 @@ class DownloadStateMachineTest {
     @Test
     fun `RUNNING 中 pause 中断 worker`() = runTest(scheduler) {
         val gate = CompletableDeferred<Unit>()
-        downloader.handler = { _, part, onStart, _ ->
+        transport.handler = { _, part, onStart, _ ->
             onStart(10_000)
             gate.await()            // 挂起直到 cancel
             part.writeBytes(byteArrayOf(1))
-            OkHttpDownloader.Result(1, 10_000, null, null, "http://fake")
+            DownloadResult(1, 10_000, null, null, "http://fake")
         }
         manager.enqueue(track("w"), null)
         scope.advanceUntilIdle()
@@ -444,7 +442,7 @@ class DownloadStateMachineTest {
         manager.pause("w")
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.PAUSED, row("w")!!.state)
-        assertEquals(1, downloader.calls.get())
+        assertEquals(1, transport.calls.get())
     }
 
     @Test
@@ -465,11 +463,11 @@ class DownloadStateMachineTest {
     @Test
     fun `RUNNING 中 cancel 立即删行删 part`() = runTest(scheduler) {
         val gate = CompletableDeferred<Unit>()
-        downloader.handler = { _, part, onStart, _ ->
+        transport.handler = { _, part, onStart, _ ->
             onStart(10_000)
             part.writeBytes(byteArrayOf(9))     // 半截 .part
             gate.await()
-            OkHttpDownloader.Result(1, 10_000, null, null, "http://fake")
+            DownloadResult(1, 10_000, null, null, "http://fake")
         }
         manager.enqueue(track("z"), null)
         scope.advanceUntilIdle()
@@ -493,19 +491,19 @@ class DownloadStateMachineTest {
         manager.enqueue(track("z1"), null)      // 幂等返回但会 wake pump
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.PAUSED, row("z1")!!.state)
-        assertEquals(0, downloader.calls.get())
+        assertEquals(0, transport.calls.get())
     }
 
     @Test
     fun `pause 后在飞进度帧不复活 RUNNING`() = runTest(scheduler) {
         val gate = CompletableDeferred<Unit>()
         var progressCb: (suspend (Long, Long?) -> Unit)? = null
-        downloader.handler = { _, part, onStart, onProgress ->
+        transport.handler = { _, part, onStart, onProgress ->
             onStart(10_000)
             progressCb = onProgress
             part.writeBytes(byteArrayOf(9))
             gate.await()                        // 挂起直到 cancel
-            OkHttpDownloader.Result(9, 10_000, null, null, "http://fake")
+            DownloadResult(9, 10_000, null, null, "http://fake")
         }
         manager.enqueue(track("pp"), null)
         scope.advanceUntilIdle()
@@ -526,7 +524,7 @@ class DownloadStateMachineTest {
     fun `RUNNING cancel 收敛后再 enqueue → 不双写 part`() = runTest(scheduler) {
         val gate = CompletableDeferred<Unit>()
         val attempt = AtomicInteger(0)
-        downloader.handler = { _, part, onStart, _ ->
+        transport.handler = { _, part, onStart, _ ->
             val n = attempt.incrementAndGet()
             onStart(10)
             if (n == 1) {
@@ -535,7 +533,7 @@ class DownloadStateMachineTest {
             } else {
                 part.writeBytes(byteArrayOf(7))     // 重下 1 字节
             }
-            OkHttpDownloader.Result(1, 10, "audio/mpeg", null, "http://fake")
+            DownloadResult(1, 10, "audio/mpeg", null, "http://fake")
         }
         manager.enqueue(track("re"), null)
         scope.advanceUntilIdle()
@@ -581,7 +579,7 @@ class DownloadStateMachineTest {
 
     @Test
     fun `IO 失败 → FAILED(error)`() = runTest(scheduler) {
-        downloader.handler = { _, _, _, _ -> throw IOException("disk gone") }
+        transport.handler = { _, _, _, _ -> throw IOException("disk gone") }
         manager.enqueue(track("e"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.FAILED, row("e")!!.state)
@@ -590,16 +588,16 @@ class DownloadStateMachineTest {
 
     @Test
     fun `HTTP 失败码 → FAILED(HTTP_x)；401→AUTH`() = runTest(scheduler) {
-        downloader.handler = { _, _, _, _ ->
-            throw OkHttpDownloader.HttpFailure(503, "unavailable")
+        transport.handler = { _, _, _, _ ->
+            throw DownloadHttpException(503, "unavailable")
         }
         manager.enqueue(track("h5"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.FAILED, row("h5")!!.state)
         assertEquals("HTTP_503", row("h5")!!.error)
 
-        downloader.handler = { _, _, _, _ ->
-            throw OkHttpDownloader.HttpFailure(401, "unauthorized")
+        transport.handler = { _, _, _, _ ->
+            throw DownloadHttpException(401, "unauthorized")
         }
         manager.enqueue(track("h4"), null)
         scope.advanceUntilIdle()
@@ -610,7 +608,7 @@ class DownloadStateMachineTest {
     fun `存储不足 → FAILED(INSUFFICIENT_STORAGE)`() = runTest(scheduler) {
         val tight = DownloadLayout(filesDir) { 0L }
         val m = TrackDownloadManager(
-            dao, downloader, resolver, tight, settings, connectivity,
+            dao, transport, resolver, tight, settings, ConnectivityPortAdapter(connectivity),
             controller, networkSignal, scope, dispatcher, { nowMs },
         )
         m.enqueue(track("s"), null)
@@ -635,14 +633,14 @@ class DownloadStateMachineTest {
     @Test
     fun `断网失败记 PAUSED；回网自动复活`() = runTest(scheduler) {
         connectivity.onlineFlow.value = false
-        downloader.handler = { _, _, _, _ -> throw IOException("no route") }
+        transport.handler = { _, _, _, _ -> throw IOException("no route") }
         manager.enqueue(track("n"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.PAUSED, row("n")!!.state)
         assertEquals("NETWORK", row("n")!!.error)
 
         // 回网：恢复 handler + online 事件 → 自动 QUEUED 跑完
-        downloader.handler = FakeDownloader().handler
+        transport.handler = FakeTransport().handler
         connectivity.onlineFlow.value = true
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.COMPLETED, row("n")!!.state)
@@ -665,7 +663,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track("wf"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.QUEUED, row("wf")!!.state)
-        assertEquals(0, downloader.calls.get())
+        assertEquals(0, transport.calls.get())
 
         // 同网 metered→unmetered：isOnline 不变，靠 NetworkChangeSignal 唤醒
         connectivity.unmetered = true
@@ -689,7 +687,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track("wo"), null)
         scope.advanceUntilIdle()
         assertEquals(DownloadStates.QUEUED, row("wo")!!.state)
-        assertEquals(0, downloader.calls.get())
+        assertEquals(0, transport.calls.get())
         // 用户关开关只写 DataStore——wifiOnly watcher 须发 wake 唤醒 pump
         settings.setWifiOnly(false)
         scope.advanceUntilIdle()
@@ -727,7 +725,7 @@ class DownloadStateMachineTest {
     fun `残留 RUNNING 行 → 冷启动回 QUEUED 并续跑`() = runTest(scheduler) {
         dao.upsert(dlRow("stale", DownloadStates.RUNNING, error = null))
         val m = TrackDownloadManager(
-            dao, downloader, resolver, layout, settings, connectivity,
+            dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
             controller, networkSignal, scope, dispatcher, { nowMs },
         )
         scope.advanceUntilIdle()
@@ -740,8 +738,8 @@ class DownloadStateMachineTest {
     fun `cover 失败仅记备注；lyrics 仍落位`() = runTest(scheduler) {
         resolver.cover = RemoteArtifact.Url("http://fake/cover-bad")
         resolver.lyrics = RemoteArtifact.Text("[00:00.00]ok")
-        val audioHandler = downloader.handler
-        downloader.handler = { url, part, onStart, onProgress ->
+        val audioHandler = transport.handler
+        transport.handler = { url, part, onStart, onProgress ->
             if (url.contains("cover-bad")) throw IOException("cover 404")
             audioHandler(url, part, onStart, onProgress)
         }
@@ -758,12 +756,12 @@ class DownloadStateMachineTest {
     fun `并发度门 2：第三首排队等槽位`() = runTest(scheduler) {
         val gates = Array(2) { CompletableDeferred<Unit>() }
         var callIdx = AtomicInteger(0)
-        downloader.handler = { _, part, onStart, _ ->
+        transport.handler = { _, part, onStart, _ ->
             val i = callIdx.getAndIncrement()
             onStart(100)
             if (i < 2) gates[i].await()
             part.writeBytes(byteArrayOf(1))
-            OkHttpDownloader.Result(1, 100, null, null, "http://fake")
+            DownloadResult(1, 100, null, null, "http://fake")
         }
         manager.enqueueAll(listOf(track("j0"), track("j1"), track("j2")), null)
         scope.advanceUntilIdle()
