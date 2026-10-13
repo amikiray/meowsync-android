@@ -1,5 +1,6 @@
 package app.meowsync.feature.playlist
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -32,17 +34,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.core.util.NETEASE_ID_RE
+import app.meowsync.core.util.ServerProvenance
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.LocalWindowWidthClass
 import app.meowsync.ui.adaptive.WindowWidthClass
@@ -60,6 +66,7 @@ import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
+import app.meowsync.ui.pixel.PixelDialog
 import app.meowsync.ui.pixel.PixelDivider
 import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
@@ -70,6 +77,7 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTopBar
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelShadow
+import kotlinx.coroutines.launch
 
 /**
  * §13.4/§6.6 `playlist/{id}` 详情屏：`PixelTopBar`（D-9 空 insets 约定内建于
@@ -81,7 +89,14 @@ import app.meowsync.ui.pixel.pixelShadow
  * `PixelLoader(Spin)` 步进菊花口径。
  *
  * W4 像素换皮：顶部菜单仍挂 `DropdownMenu` 行为壳（切角/`pxSurfaceHi` 底/
- * `pxBorder` 描边注入，同 `TrackMenuButton` 口径），ViewModel 调用零改动。
+ * `pxBorder` 描边注入，同 `TrackMenuButton` 口径）。
+ *
+ * ⋮ 菜单按 scope 分档（local_uploads 伪单整组不挂）：
+ * srv_ →「从网易云重新拉取」（仅 `refreshable` 数字 nid 行——镜像/uploads
+ * 服务端必败 400）+「删除歌单」；lib_ →「从曲库移除」；nc_ →「导入到云端
+ * 歌单」+「在网易云打开」（两项均仅数字 nid 挂载）。删除/移除均先经
+ * `PixelDialog` 轻确认（srv_ 删除级联清服务器文件，lib_ 移除同步删 Web
+ * 端歌单+镜像；确认钮 fire-once 防重组前连点重发）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,7 +107,10 @@ fun PlaylistScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val pullRefreshing by viewModel.pullRefreshing.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    // 屏内事件触发的 snackbar（外链无接收应用等）——VM notice 之外的本地提示通道
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
@@ -101,17 +119,27 @@ fun PlaylistScreen(
         viewModel.close.collect { onBack() }
     }
 
-    // §6.6 下拉刷新指示态：reload 终态（Ready/Error）到达即收口——
-    // srv_/nc_ 经 Loading 翻转、lib_ 重演有新发射时都走这里
-    var refreshing by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state) {
-        if (state !is ScreenState.Loading) refreshing = false
-    }
+    // §6.6 下拉刷新指示态由 VM pullRefreshing 驱动：PullToRefreshBox 仅包 Ready
+    // 内容区 → 下拉必走 srv_/nc_ 保内容刷新路径，在途置位、终态（成功/失败 notice）
+    // 收口；lib_ Room 重演近即时，不翻指示（首载/错误重试不显示本指示器）
 
-    val title = (state as? ScreenState.Ready)?.data?.title ?: "歌单"
-    val scope = (state as? ScreenState.Ready)?.data?.scope
+    val detail = (state as? ScreenState.Ready)?.data
+    val title = detail?.title ?: "歌单"
+    val scope = detail?.scope
     // local_uploads 伪单：刷新/删除均被服务端硬拒——整组菜单直接不挂
-    val isUploads = (state as? ScreenState.Ready)?.data?.isUploadsPlaylist == true
+    val isUploads = detail?.isUploadsPlaylist == true
+    val refreshable = detail?.refreshable == true
+    val isMirror = detail?.provenance == ServerProvenance.Mirror
+    // nc_ 原单网易云数字 id——菜单「导入到云端歌单」/「在网易云打开」仅数字 id 时挂载
+    val ncNeteaseId = detail
+        ?.takeIf { it.scope == PlaylistIdCodec.Scope.NC }
+        ?.routeId
+        ?.let { PlaylistIdCodec.decode(it)?.raw }
+        ?.takeIf { NETEASE_ID_RE.matches(it) }
+    // rememberLazyListState = rememberSaveable 底座：保内容刷新/重组不丢滚动位置
+    val listState = rememberLazyListState()
+    val context = LocalContext.current
+    var confirmDelete by remember { mutableStateOf(false) }
 
     Scaffold(
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
@@ -121,7 +149,8 @@ fun PlaylistScreen(
                 onNavigation = onBack,
                 actions = {
                     if ((scope == PlaylistIdCodec.Scope.SRV ||
-                            scope == PlaylistIdCodec.Scope.LIB) && !isUploads
+                            scope == PlaylistIdCodec.Scope.LIB ||
+                            scope == PlaylistIdCodec.Scope.NC) && !isUploads
                     ) {
                         var menuOpen by remember { mutableStateOf(false) }
                         Box {
@@ -140,34 +169,98 @@ fun PlaylistScreen(
                                 shadowElevation = 0.dp,
                                 border = BorderStroke(1.dp, PixelColors.pxBorder),
                             ) {
-                                if (scope == PlaylistIdCodec.Scope.SRV) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            PixelText("刷新歌单", style = PixelTypography.body)
-                                        },
-                                        onClick = {
-                                            menuOpen = false
-                                            viewModel.refreshServer()
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = {
-                                        PixelText(
-                                            text = if (scope == PlaylistIdCodec.Scope.LIB) {
-                                                "从曲库移除"
-                                            } else {
-                                                "删除歌单"
+                                when (scope) {
+                                    PlaylistIdCodec.Scope.SRV -> {
+                                        // 仅上游可重拉行（数字 nid）——镜像/上传项服务端必败 400
+                                        if (refreshable) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    PixelText(
+                                                        "从网易云重新拉取",
+                                                        style = PixelTypography.body,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.refreshServer()
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                PixelText(
+                                                    "删除歌单",
+                                                    style = PixelTypography.body,
+                                                    color = PixelColors.pxError,
+                                                )
                                             },
-                                            style = PixelTypography.body,
-                                            color = PixelColors.pxError,
+                                            onClick = {
+                                                menuOpen = false
+                                                confirmDelete = true
+                                            },
                                         )
-                                    },
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.deletePlaylist()
-                                    },
-                                )
+                                    }
+                                    PlaylistIdCodec.Scope.LIB -> {
+                                        DropdownMenuItem(
+                                            text = {
+                                                PixelText(
+                                                    "从曲库移除",
+                                                    style = PixelTypography.body,
+                                                    color = PixelColors.pxError,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                confirmDelete = true
+                                            },
+                                        )
+                                    }
+                                    PlaylistIdCodec.Scope.NC -> {
+                                        // 导入/外链两项均依赖数字 nid（VM 侧同条件再守一层）
+                                        if (ncNeteaseId != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    PixelText(
+                                                        "导入到云端歌单",
+                                                        style = PixelTypography.body,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.importToServer()
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    PixelText(
+                                                        "在网易云打开",
+                                                        style = PixelTypography.body,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    // 无浏览器/受限资料档案设备上 startActivity
+                                                    // 抛 ActivityNotFoundException——回落屏内 snackbar
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(
+                                                                Intent.ACTION_VIEW,
+                                                                neteasePlaylistUrl(ncNeteaseId).toUri(),
+                                                            ),
+                                                        )
+                                                    }.onFailure {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                "没有可打开链接的应用",
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
                             }
                         }
                     }
@@ -186,20 +279,15 @@ fun PlaylistScreen(
                 }
                 val headerSpec = playlistHeaderSpec(widthClass, viewportHeight)
                 PullToRefreshBox(
-                    isRefreshing = refreshing,
-                    onRefresh = {
-                        viewModel.reload()
-                        // srv_/nc_ reload 同步翻 ScreenState.Loading（loadJob 起跳即写），
-                        // 指示态挂到终态由 LaunchedEffect(state) 清；lib_/早退路径不翻
-                        // Loading（Room 重演等值去重可零发射）——同步仍在终态即刻收口，
-                        // 指示器不挂死
-                        refreshing = viewModel.state.value is ScreenState.Loading
-                    },
+                    // srv_/nc_ 保内容刷新在途置位（「从网易云重新拉取」同路）；
+                    // lib_ Room 重演近即时不置位，指示器随拉动距离自收不挂死
+                    isRefreshing = pullRefreshing,
+                    onRefresh = { viewModel.reload() },
                     state = refreshState,
                     modifier = Modifier.fillMaxSize(),
                     indicator = {
                         // §6.3 同款：拉动中/刷新中 PixelLoader 步进菊花
-                        if (refreshing || refreshState.distanceFraction > 0f) {
+                        if (pullRefreshing || refreshState.distanceFraction > 0f) {
                             PixelLoader(
                                 style = PixelLoaderStyle.Spin,
                                 modifier = Modifier.align(Alignment.TopCenter),
@@ -234,6 +322,7 @@ fun PlaylistScreen(
                             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                                 LazyColumn(
                                     Modifier.fillMaxSize(),
+                                    state = listState,
                                     contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
                                 ) {
                                     playlistTrackItems(
@@ -249,6 +338,7 @@ fun PlaylistScreen(
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                             LazyColumn(
                                 Modifier.fillMaxSize(),
+                                state = listState,
                                 contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
                             ) {
                                 item(key = "header") {
@@ -272,6 +362,47 @@ fun PlaylistScreen(
                     }
                 }
             }
+        }
+    }
+
+    // 删除/移除二次确认：srv_ 删除服务端级联清下载队列+音频文件；
+    // lib_ 移除推 tombstone 同步删 Web 端歌单（VM 顺清服务端镜像）——即点即发不可恢复
+    if (confirmDelete) {
+        // fire-once：onConfirm 落帧到重组移除对话框之间，连点第二击仍命中旧帧
+        // 会重发 deletePlaylist——flag 活在 confirmDelete 组合域内，重开对话框即复位
+        var deleteFired by remember { mutableStateOf(false) }
+        when (scope) {
+            PlaylistIdCodec.Scope.SRV -> PixelDialog(
+                title = "删除歌单",
+                text = srvDeleteDialogText(isMirror),
+                icon = PixelIcons.WarningDiamond,
+                confirmLabel = "删除",
+                onConfirm = {
+                    confirmDelete = false
+                    if (!deleteFired) {
+                        deleteFired = true
+                        viewModel.deletePlaylist()
+                    }
+                },
+                dismissLabel = "取消",
+                onDismiss = { confirmDelete = false },
+            )
+            PlaylistIdCodec.Scope.LIB -> PixelDialog(
+                title = "从曲库移除",
+                text = LIB_REMOVE_DIALOG_TEXT,
+                icon = PixelIcons.WarningDiamond,
+                confirmLabel = "移除",
+                onConfirm = {
+                    confirmDelete = false
+                    if (!deleteFired) {
+                        deleteFired = true
+                        viewModel.deletePlaylist()
+                    }
+                },
+                dismissLabel = "取消",
+                onDismiss = { confirmDelete = false },
+            )
+            else -> Unit
         }
     }
 }
@@ -368,7 +499,13 @@ private fun PlaylistMeta(
     }
 }
 
-/** 三按钮横排操作行（播放 Filled flat / 乱序 Outline / 下载 Outline，各 weight(1f)） */
+/**
+ * 三按钮横排操作行（播放 Filled flat / 乱序 Outline / 下载 Outline，各 weight(1f)）。
+ * 下载钮文案恒为「下载到本机」（对齐 archives 菜单项消歧——下载目的地命名不丢）；
+ * 图标 + 5 字需 ~120dp/钮（16×2 横垫 + 28 图标组 + 60 字宽，body 12sp），
+ * 三钮行宽 < [DOWNLOAD_LABEL_MIN_ROW] 时仅弃图标保文案——无图标 ~92dp/钮
+ * 可落 Compact 328 档 ~104dp 槽位（图标冗余：文案已点名目的地）。
+ */
 @Composable
 private fun PlaylistActionRow(
     onPlayAll: () -> Unit,
@@ -376,34 +513,37 @@ private fun PlaylistActionRow(
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier) {
-        PixelButton(
-            label = "播放",
-            onClick = onPlayAll,
-            modifier = Modifier.weight(1f),
-            size = PixelButtonSize.Medium,
-            variant = PixelButtonVariant.Filled,
-            icon = PixelIcons.Play,
-            flat = true,
-        )
-        Spacer(Modifier.width(8.dp))
-        PixelButton(
-            label = "乱序",
-            onClick = onPlayShuffled,
-            modifier = Modifier.weight(1f),
-            size = PixelButtonSize.Medium,
-            variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Shuffle,
-        )
-        Spacer(Modifier.width(8.dp))
-        PixelButton(
-            label = "下载",
-            onClick = onDownloadAll,
-            modifier = Modifier.weight(1f),
-            size = PixelButtonSize.Medium,
-            variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Download,
-        )
+    BoxWithConstraints(modifier) {
+        val showDownloadIcon = maxWidth >= DOWNLOAD_LABEL_MIN_ROW
+        Row(Modifier.fillMaxWidth()) {
+            PixelButton(
+                label = "播放",
+                onClick = onPlayAll,
+                modifier = Modifier.weight(1f),
+                size = PixelButtonSize.Medium,
+                variant = PixelButtonVariant.Filled,
+                icon = PixelIcons.Play,
+                flat = true,
+            )
+            Spacer(Modifier.width(8.dp))
+            PixelButton(
+                label = "乱序",
+                onClick = onPlayShuffled,
+                modifier = Modifier.weight(1f),
+                size = PixelButtonSize.Medium,
+                variant = PixelButtonVariant.Outline,
+                icon = PixelIcons.Shuffle,
+            )
+            Spacer(Modifier.width(8.dp))
+            PixelButton(
+                label = "下载到本机",
+                onClick = onDownloadAll,
+                modifier = Modifier.weight(1f),
+                size = PixelButtonSize.Medium,
+                variant = PixelButtonVariant.Outline,
+                icon = if (showDownloadIcon) PixelIcons.Download else null,
+            )
+        }
     }
 }
 
@@ -440,7 +580,8 @@ private fun PlaylistSidePane(
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
-        label = "下载",
+        // 侧栏整行宽（308dp）充足——新文案无条件落位
+        label = "下载到本机",
         onClick = onDownloadAll,
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
@@ -489,6 +630,28 @@ private fun LazyListScope.playlistTrackItems(
 
 /** Expanded 左栏固定宽（裁决稿 §C4） */
 internal val PLAYLIST_SIDE_PANE_WIDTH = 340.dp
+
+/**
+ * 三钮行下载钮「图标+文案」落位下限：3×(~120dp/钮) + 2×8dp 间距 → 376dp；
+ * 低于此值仅去图标，「下载到本机」文案不变（无图标 ~92dp/钮，328dp 档 ~104dp 槽位可落）。
+ */
+internal val DOWNLOAD_LABEL_MIN_ROW = 376.dp
+
+/** srv_ 删除确认正文（JVM 直测）：镜像/非镜像两口径——与 ArchivesTab 删除确认同文案 */
+internal fun srvDeleteDialogText(mirror: Boolean): String =
+    if (mirror) {
+        "将删除服务器上的镜像及其已下载文件；本地歌单不受影响。"
+    } else {
+        "将删除云端歌单及服务器上对应的已下载文件。"
+    }
+
+/** lib_「从曲库移除」确认正文（JVM 直测） */
+internal const val LIB_REMOVE_DIALOG_TEXT =
+    "将同步删除 Web 端同名歌单；服务器上的镜像与已下载文件也会一并清理。"
+
+/** nc_「在网易云打开」原单外链（JVM 直测） */
+internal fun neteasePlaylistUrl(nid: String): String =
+    "https://music.163.com/#/playlist?id=$nid"
 
 /**
  * 歌单头部形态：

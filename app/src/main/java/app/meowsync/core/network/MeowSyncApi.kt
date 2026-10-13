@@ -70,6 +70,10 @@ interface MeowSyncApi {
     @POST("/playlists/{id}/refresh") suspend fun refreshPlaylist(@Path("id") id: Long): ServerPlaylistResponse
     @DELETE("/playlists/{id}") suspend fun deletePlaylist(@Path("id") id: Long): OkResponse
 
+    // ── 下载镜像（web 删本地歌单时清服务端镜像副本同口径；@Path 默认转义即 encodeURIComponent）──
+    @DELETE("/downloads/local/mirror/{localId}")
+    suspend fun removeLocalMirror(@Path("localId") localId: String): OkResponse
+
     // ── 歌词偏移校准 ──
     @GET("/song-meta/{id}") suspend fun songMeta(@Path("id") songId: String): SongMetaResponse
     @PUT("/song-meta/{id}") suspend fun putSongMeta(@Path("id") songId: String, @Body body: SongMetaBody): SongMetaResponse

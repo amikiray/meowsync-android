@@ -296,6 +296,7 @@ class FakeMeowSyncApi : MeowSyncApi {
         error("unused")
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
     override suspend fun syncPull(since: Long): SyncPullResponse = error("unused")
     override suspend fun syncPush(body: SyncPushRequest): SyncPushResponse = error("unused")
 }
