@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * §12.1/§13.6 本端播放历史上报：`QueueManager` 既有 StateFlow 只读驱动，
@@ -56,6 +60,13 @@ class PlayHistoryWriter(
     private val lastRecordedTrackId = AtomicReference<String?>(null)
 
     /**
+     * 最近已记曲条目的封面数据有无——`PlayingTrackCoverHydrator` 同 id 水合回填后
+     *（id 闸不动），凭本闸捕「无封面→有封面」跃迁重记，slim 条目原位愈合
+     *（否则裸条永留 `doc:meowsync-play-history`，Web/他端每次回播再污染）。
+     */
+    private val lastRecordedHadCover = AtomicBoolean(true)
+
+    /**
      * 最近已记歌单键（`playlistHistoryId` 映射后的历史 id；不可入库源=null）——
      * playlist-history 独立闸：同曲换歌单源时曲 id 闸不动，本闸仍能捕到源变化
      */
@@ -74,6 +85,7 @@ class PlayHistoryWriter(
                     // current==null 沿（clearAll/换服清库）：重置两闸——
                     // 旧闸会把其后同曲/同源重播误当「已记」吞掉
                     lastRecordedTrackId.store(null)
+                    lastRecordedHadCover.store(true)
                     lastRecordedPlaylistKey.store(null)
                     return@collect
                 }
@@ -81,7 +93,9 @@ class PlayHistoryWriter(
                 val playlistKey = source
                     ?.takeIf { it.type == QueueItemSourceType.PLAYLIST }
                     ?.let { playlistHistoryId(it.id) }
-                val trackDirty = track.id != lastRecordedTrackId.load()
+                val hasCover = hasCoverData(track)
+                val trackDirty = track.id != lastRecordedTrackId.load() ||
+                    (hasCover && !lastRecordedHadCover.load())
                 val playlistDirty = playlistKey != lastRecordedPlaylistKey.load()
                 if (!trackDirty && !playlistDirty) return@collect
                 // 先写后钉闸：写失败不钉——下一次发射自然重试。
@@ -94,10 +108,26 @@ class PlayHistoryWriter(
                     .onFailure { log("[history] 歌单历史写入失败: ${it.message}") }
                     .isSuccess
                 if (playlistOk) lastRecordedPlaylistKey.store(playlistKey)
-                if (playOk && playlistOk) lastRecordedTrackId.store(track.id)
+                if (playOk && playlistOk) {
+                    lastRecordedTrackId.store(track.id)
+                    lastRecordedHadCover.store(hasCover)
+                }
             }
         }
     }
+
+    /**
+     * 条目封面数据有无——镜像 `HistoryDocCodec.slimTrack` 落库字段：
+     * top-level `picUrl` / slimAlbum 合流的 `al.picUrl`∪`album.picUrl`
+     *（二者独立检查——与 slimAlbum 的 `?:` 合流同口径，不走 `albumOrNull`
+     * 首非空短路）/ `file.hasCover`（`/downloads/...&kind=cover` 侧链）。
+     */
+    private fun hasCoverData(track: Track): Boolean =
+        track.picUrl != null || track.file?.hasCover == true ||
+            track.al.picUrlOrNull() != null || track.album.picUrlOrNull() != null
+
+    private fun JsonElement?.picUrlOrNull(): String? =
+        ((this as? JsonObject)?.get("picUrl") as? JsonPrimitive)?.contentOrNull
 
     /** play-history：slimTrack prepend + id 去重 + 截 20（Web recordPlayHistory 同口径） */
     private suspend fun recordPlayHistory(track: Track) {

@@ -16,6 +16,7 @@ import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.playback.MediaItemMapper
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.PlaybackErrorHandler
+import app.meowsync.core.playback.PlayingTrackCoverHydrator
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.StreamPrefetcher
 import app.meowsync.core.playback.StreamResolvingDataSourceFactory
@@ -72,6 +73,18 @@ val playbackModule =
                 connectivity = get(),
                 registry = get(),
                 baseUrlStore = get(),
+            )
+        }
+        /**
+         * §12.9 在播曲封面水合（slimTrack 历史条/下载 stub 进队后封面兜底——
+         * `start()` 由 `MeowSyncApp.onCreate` 驱动，iOS `iosPlaybackModule` 同条目）。
+         */
+        single {
+            PlayingTrackCoverHydrator(
+                queueManager = get(),
+                music = get(),
+                connectivity = get(),
+                appScope = get(applicationScopeQualifier),
             )
         }
         single {
