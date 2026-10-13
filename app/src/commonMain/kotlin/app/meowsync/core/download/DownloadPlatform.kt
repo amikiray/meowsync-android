@@ -53,6 +53,14 @@ internal expect fun platformWriteText(file: PlatformFile, text: String)
 internal expect fun platformReadText(file: PlatformFile): String
 
 /**
+ * `file://` URI 终链串——`StreamUrlResolver` 本地完成件短路产物。
+ * androidMain actual：`File.toURI().toString()`（`file:/abs/path` 形态，
+ * 与搬迁前 `downloads.audioFile(...)?.toURI().toString()` 逐字同一调用链）；
+ * iosMain actual：`NSURL.fileURLWithPath(...).absoluteString`。
+ */
+internal expect fun platformFileUri(file: PlatformFile): String
+
+/**
  * 引擎活跃态表（`activeJobs`/`trackRefs`/`lastPersist*`）的并发 map 抽象（T4 解耦层）。
  *
  * - androidMain：`actual typealias = java.util.concurrent.ConcurrentHashMap`——含

@@ -28,6 +28,9 @@ internal actual fun platformWriteText(file: PlatformFile, text: String) {
 
 internal actual fun platformReadText(file: PlatformFile): String = file.readText()
 
+/** Android actual：`File.toURI().toString()`——`file:/abs/path` 形态逐字同一。 */
+internal actual fun platformFileUri(file: PlatformFile): String = file.toURI().toString()
+
 /** Android actual：`PlatformConcurrentMap` 即 `ConcurrentHashMap`——与搬迁前逐位等价。 */
 internal actual typealias PlatformConcurrentMap<K, V> =
     java.util.concurrent.ConcurrentHashMap<K, V>

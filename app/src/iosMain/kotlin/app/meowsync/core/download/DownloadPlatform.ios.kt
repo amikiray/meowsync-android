@@ -4,6 +4,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import okio.FileSystem
 import okio.Path
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSURL
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
@@ -86,6 +87,15 @@ internal actual fun platformWriteText(file: PlatformFile, text: String) {
 
 internal actual fun platformReadText(file: PlatformFile): String =
     FileSystem.SYSTEM.read(file.path) { readUtf8() }
+
+/**
+ * iOS actual：`NSURL.fileURLWithPath(...).absoluteString`——`file:///abs/path`
+ * 形态（android `File.toURI()` 产出 `file:/abs/path`，scheme 一致、斜杠数
+ * 差异不影响 `file:` 前缀判定与 AVPlayer/NSURL 装载）。
+ */
+internal actual fun platformFileUri(file: PlatformFile): String =
+    NSURL.fileURLWithPath(file.getAbsolutePath()).absoluteString
+        ?: "file://${file.getAbsolutePath()}"   // absoluteString 理论非空——兜底直拼
 
 /**
  * iOS actual：NSLock 守卫的 HashMap——`remove(key, value)` 按 ConcurrentHashMap
