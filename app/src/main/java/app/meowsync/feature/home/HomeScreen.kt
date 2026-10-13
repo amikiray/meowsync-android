@@ -75,6 +75,7 @@ fun HomeScreen(
     val downloadedCounts by viewModel.downloadedCounts.collectAsStateWithLifecycle()
     val downloadedTotal by viewModel.downloadedTotal.collectAsStateWithLifecycle()
     val syncing by viewModel.syncing.collectAsStateWithLifecycle()
+    val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -133,6 +134,8 @@ fun HomeScreen(
                     state = archives,
                     downloadedCounts = downloadedCounts,
                     busy = busy,
+                    pullRefreshing = archivesRefreshing,
+                    onPullRefresh = viewModel::pullRefreshArchives,
                     onImport = { showImportDialog = true },
                     onOpenPlaylist = onOpenPlaylist,
                     onRetry = viewModel::refreshArchives,
@@ -221,32 +224,43 @@ private fun QuickActionCard(
 }
 
 /**
- * Finamp `FinampSectionHeader` 对应物：左 `title` 档区块标题 + 右侧动作槽
+ * Finamp `FinampSectionHeader` 对应物：左 `title` 档区块标题（可选 `caption`
+ * 说明行，`caption` 档 `pxTextDim` 钉在标题正下方）+ 右侧动作槽
  * （「全部」/切换钮/导入钮）。横向内边距由调用方按容器（列表/网格）给定。
  */
 @Composable
 internal fun HomeSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    caption: String? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
         modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PixelText(
-            text = title,
-            style = PixelTypography.title,
-            color = PixelColors.pxText,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            PixelText(
+                text = title,
+                style = PixelTypography.title,
+                color = PixelColors.pxText,
+                maxLines = 1,
+            )
+            if (caption != null) {
+                PixelText(
+                    text = caption,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                )
+            }
+        }
         action?.invoke(this)
     }
 }
 
 /**
- * 「已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
+ * 「本机已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
  * `caption` 字（CJK 文案不走 8sp `chip`，对齐 TrackRow 内 SourceTag 口径）。
  */
 @Composable
@@ -261,7 +275,7 @@ internal fun DownloadedTag(count: Int) {
         ),
     ) {
         PixelText(
-            text = "已下载 $count",
+            text = "本机已下载 $count",
             style = PixelTypography.caption,
             color = color,
             maxLines = 1,
@@ -272,8 +286,16 @@ internal fun DownloadedTag(count: Int) {
 
 /** 两种导航形态共用的 items（顺序 = HomeTab 序：0 本地歌单 / 1 云端歌单） */
 private val HomeNavItems = listOf(
-    PixelNavItem(icon = PixelIcons.ListBox, label = "本地歌单"),
-    PixelNavItem(icon = PixelIcons.Archive, label = "云端歌单"),
+    PixelNavItem(
+        icon = PixelIcons.ListBox,
+        label = "本地歌单",
+        contentDescription = "本地歌单，与 Web 端同步",
+    ),
+    PixelNavItem(
+        icon = PixelIcons.Cloud,
+        label = "云端歌单",
+        contentDescription = "云端歌单，服务端歌单与下载镜像",
+    ),
 )
 
 private fun HomeTab.navIndex(): Int = if (this == HomeTab.LIBRARY) 0 else 1
@@ -320,6 +342,7 @@ private fun ImportPlaylistDialog(
     PixelDialog(
         title = "导入网易云歌单",
         onDismiss = onDismiss,
+        text = "输入网易云歌单 ID 或分享链接；导入后歌单保存在服务器，出现在「云端歌单」",
         confirmLabel = "导入",
         onConfirm = { if (!busy && input.isNotBlank()) onConfirm(input) },
         dismissLabel = "取消",

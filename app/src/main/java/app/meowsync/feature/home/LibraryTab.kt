@@ -168,7 +168,7 @@ fun LibraryTab(
                                 EmptyState(
                                     icon = PixelIcons.ListBox,
                                     title = "还没有本地歌单",
-                                    subtitle = "在 Web 端收藏/创建歌单后下拉同步",
+                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
                                 )
                             }
@@ -249,7 +249,7 @@ fun LibraryTab(
                                 EmptyState(
                                     icon = PixelIcons.ListBox,
                                     title = "还没有本地歌单",
-                                    subtitle = "在 Web 端收藏/创建歌单后下拉同步",
+                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                                 )
                             }
@@ -284,7 +284,11 @@ private fun LibrarySectionHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    HomeSectionHeader(title = "本地歌单", modifier = modifier) {
+    HomeSectionHeader(
+        title = "本地歌单",
+        caption = "Web 端歌单库 · 下拉同步",
+        modifier = modifier,
+    ) {
         val toGrid = viewMode == LibraryViewMode.List
         PixelIconButton(
             icon = if (toGrid) PixelIcons.Grid2x2 else PixelIcons.BulletList,
@@ -371,7 +375,7 @@ private fun RecentTracksRow(
 /**
  * 歌单列表行：`PixelListItem`（leading 48dp 像素封面，主行 marquee 歌单名，
  * 次行曲数/占位状态，trailing 「已下载 x」徽标）。
- * `fromIndexOnly` 占位行整行降透明度（与可用行视觉区分）。
+ * `fromIndexOnly` 占位行整行降透明度且不可点（已删除/同步中幽灵行无详情可跳）。
  */
 @Composable
 private fun LibraryPlaylistRow(
@@ -388,7 +392,7 @@ private fun LibraryPlaylistRow(
             "${brief.trackCount} 首"
         },
         modifier = Modifier.alpha(if (brief.fromIndexOnly) 0.55f else 1f),
-        onClick = onClick,
+        onClick = if (brief.fromIndexOnly) null else onClick,
         leading = {
             CoverImage(
                 url = remoteCoverThumb(brief.coverImgUrl, 112),
@@ -415,7 +419,8 @@ private fun LibraryPlaylistCard(
     onClick: () -> Unit,
 ) {
     PixelCard(
-        onClick = onClick,
+        // fromIndexOnly 幽灵行不可点（同列表行口径）
+        onClick = if (brief.fromIndexOnly) null else onClick,
         elevated = true,
         modifier = Modifier.fillMaxWidth(),
     ) {
