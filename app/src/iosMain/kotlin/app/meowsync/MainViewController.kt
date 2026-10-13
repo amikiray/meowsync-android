@@ -13,6 +13,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
+import app.meowsync.core.playback.IosPlaybackHost
+import app.meowsync.core.playback.IosQueuePlayer
+import app.meowsync.core.playback.PlaybackController
+import app.meowsync.di.startIosKoin
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelLoader
 import app.meowsync.ui.pixel.PixelLoaderStyle
@@ -20,6 +24,7 @@ import app.meowsync.ui.pixel.PixelPanel
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.theme.MeowSyncTheme
+import platform.Foundation.NSLog
 import platform.UIKit.UIViewController
 
 /**
@@ -31,11 +36,26 @@ import platform.UIKit.UIViewController
  * + `body`（Fusion Pixel，CJK 主力）证明合并字体经 CMP composeResources
  * 管线在 iOS 真渲染；`PixelPanel` 切角描边 + Scan loader 证像素组件树可用。
  *
- * 刻意不接 `AppScaffold`/`NavHost`：那需要 iOS 侧 Koin DI 图
- *（Playback/网络/存储 actual 装配），属后续分片范围，不在 G1 门内。
+ * W2a 起本函数兼作 iOS 播放链启动点：`startIosKoin` 建播放域 DI 图 +
+ * 显式 `attachPlayer`（等价 Android `PlaybackController.init →
+ * MediaController` 连接拉起 service 的语义——AVAudioSession/锁屏命令/
+ * 快照恢复提前激活，miniplayer「上次队列」态可用）。选型=显式 attach
+ * 而非 `playQueue` 懒拉起：锁屏控件/会话在首次播放前就位，与 android
+ * 「controller 接入即拉起 service」同强度；attach 非幂等重入会重放
+ * 队列打断在播，故 `host.player == null` 守卫（SwiftUI 可多次回调
+ * makeUIViewController）。仍刻意不接 `AppScaffold`/`NavHost`——
+ * ViewModel/全量 app DI 图属 Phase 3。
  */
-fun MainViewController(): UIViewController =
-    ComposeUIViewController { IosShellScreen() }
+fun MainViewController(): UIViewController {
+    runCatching {
+        val koin = startIosKoin()
+        val host = koin.get<IosPlaybackHost>()
+        if (host.player == null) host.attachPlayer(koin.get<IosQueuePlayer>())
+        // 暖机：init 起 prefetch + 500ms playback 轮询（内部 ensureAttached 幂等兜底）
+        koin.get<PlaybackController>()
+    }.onFailure { NSLog("%@", "iOS 播放域接线失败：${it.message ?: it.toString()}") }
+    return ComposeUIViewController { IosShellScreen() }
+}
 
 @Composable
 private fun IosShellScreen() {
