@@ -1,7 +1,9 @@
 package app.meowsync.feature.player
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -143,10 +145,13 @@ import kotlinx.coroutines.launch
  * - D-6 保留：内容列 `verticalScroll`（钉底行在列外），封面按视口高 42% 收顶（外屏 ~180dp）。
  */
 @Composable
-fun PlayerScreen(
+fun AnimatedContentScope.PlayerScreen(
     nav: NavController,
     vm: PlayerViewModel = hiltViewModel(),
 ) {
+    // 仅退场转场运行期（pop 滑出 / 被前推保层）冻结几何；进场/静置态跟随实测
+    val exiting = transition.let { it.isRunning && it.targetState == EnterExitState.PostExit }
+
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
     val quality by vm.audioQuality.collectAsStateWithLifecycle()
@@ -219,17 +224,17 @@ fun PlayerScreen(
     var showQualitySheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
-    // pop 时容器 snap 收缩（底栏重现缩高、Expanded NavRail 缩宽），整层仍按首测
-    // 尺寸绘制：底衬 Crop 不重采样、内层布局零感知、sheet 全身下滑盖过重现的
+    // pop 时容器 snap 收缩（底栏重现缩高、Expanded NavRail 缩宽），整层仍按冻结
+    // 前尺寸绘制：底衬 Crop 不重采样、内层布局零感知、sheet 全身下滑盖过重现的
     // MiniPlayer/TabBar/NavRail——顶/右缘锚定（镜像列内 wrapContent 先例），
-    // 底/左越界滑出屏外。配置键同下方闩死注释约定：旋转/折叠重测。
+    // 底/左越界滑出屏外。几何取 rememberSettledViewport：仅本 entry 退场转场
+    // 运行期冻结，进场/静置/配置变更跟随实测自愈——旧 remember(config键) 首测
+    // 闩死在配置重组时先于新测量求值 → 闩旧值永不愈合（平板旋转封面出窗实症）。
     // 注：主防线已上移至 LocalSheetChromeSuppressed（chrome 延迟到 sheet dispose
-    // 才回归 → pop 期间容器不再收缩）；本闩死改作 belt-and-suspenders，兜住
-    // 其余尺寸骤变源（回归窗口内的新转场、配置变更等）。
+    // 才回归 → pop 期间容器不再收缩）；本冻结改作 belt-and-suspenders，兜住
+    // 其余尺寸骤变源（回归窗口内的新转场等）。
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val cfg = LocalConfiguration.current
-        val sheetWidth = remember(cfg.screenWidthDp, cfg.screenHeightDp) { maxWidth }
-        val sheetHeight = remember(cfg.screenWidthDp, cfg.screenHeightDp) { maxHeight }
+        val (sheetWidth, sheetHeight) = rememberSettledViewport(exiting, maxWidth, maxHeight)
         Box(
             modifier = Modifier
                 .wrapContentWidth(Alignment.End, unbounded = true)
@@ -307,6 +312,7 @@ fun PlayerScreen(
                     )
                 } else {
                     PlayerContent(
+                        exiting = exiting,
                         item = item,
                         playback = playback,
                         queue = queue,
@@ -432,6 +438,25 @@ internal fun twoPaneCoverSize(maxWidth: Dp, maxHeight: Dp): Dp {
 }
 
 /**
+ * 视口几何「退场冻结」：exiting（本 entry 退场转场运行中——pop 滑出 / 被前推
+ * 保层）时钉住最近一次实测约束，chrome 重现/NavRail 左插等容器骤变下布局不跳变；
+ * 其余状态（进场/静置/配置变更）每轮跟随实测 maxWidth/maxHeight，转场结束沿即
+ * 自愈——替代旧 remember(config键) 首测闩死（配置重组先于新测量求值 → 闩旧值
+ * 永不愈合，平板旋转封面出窗实症）。`Dp.Unspecified` 兜底首组帧（不可能 exiting）。
+ */
+@Composable
+private fun rememberSettledViewport(exiting: Boolean, maxWidth: Dp, maxHeight: Dp): Pair<Dp, Dp> {
+    var settledW by remember { mutableStateOf(Dp.Unspecified) }
+    var settledH by remember { mutableStateOf(Dp.Unspecified) }
+    if (!exiting) {
+        settledW = maxWidth
+        settledH = maxHeight
+    }
+    return (if (settledW != Dp.Unspecified) settledW else maxWidth) to
+        (if (settledH != Dp.Unspecified) settledH else maxHeight)
+}
+
+/**
  * §6.8 底衬：封面缩到 48px 再 `FilterQuality.None` 全屏放大 → 马赛克色块；
  * 叠 `pxBg@78%` 暗罩 + `pixelScanline(0.05)` + Bayer 抖动网点（dither 开关默认关
  * 时为透明刷，零开销）。换曲 150ms `LinearEasing` 交叉淡化。
@@ -493,6 +518,7 @@ private fun PlayerTopBar(onClose: () -> Unit) {
 
 @Composable
 private fun PlayerContent(
+    exiting: Boolean,
     item: QueueItem,
     playback: PlaybackUiState,
     queue: QueueState,
@@ -526,56 +552,44 @@ private fun PlayerContent(
     // MIN_COVER_DP 后仍由 verticalScroll 兜底可达（D-6）。次级操作行已移出滚动列
     // 钉于内容区底缘——超高内容时恒在屏、不参与滚动。
     BoxWithConstraints(modifier.fillMaxSize()) {
-        // §6.8 视口自适应 + pop 转场几何闩死（coverSize + contentHeight 同键首测）：
+        // §6.8 视口自适应 + 退场转场几何冻结（effW/effH 经 rememberSettledViewport）：
         // pop 起刻 MiniPlayer/HomeTabBar 重现使视口瞬时变矮，若随 maxHeight 联动，
-        // 封面缩 + 内容列重排会在 280ms 滑出窗内先跳再放（实测抖动+上跳）。remember
-        // 配置键覆盖旋转/折叠/分屏等真实重排（这些都会改 screenWidthDp/HeightDp）；
-        // 底栏显隐不改配置 → 转场内整体布局几何冻结，列底缘超出部分随页滑出裁切、
-        // 列内超高余量仍由既有 verticalScroll 兜底（反正页在滑走，不可见）。
+        // 封面缩 + 内容列重排会在 280ms 滑出窗内先跳再放（实测抖动+上跳）；queue/lyrics
+        // 前推保层期（本 entry exitTransition 运行中）同理冻结。退场运行期外一律跟随
+        // 实测约束——旋转/折叠/分屏/chrome 动画结束后自愈，替代旧 remember(config键)
+        // 首测闩死（配置重组先于新测量求值 → 闩旧值永不愈合，平板旋转封面出窗实症）。
+        // 冻结窗口内列底缘超出部分随页滑出裁切、列内超高余量仍由既有 verticalScroll
+        // 兜底（反正页在滑走，不可见）。
         val cfg = LocalConfiguration.current
-        // 双栏形态同键闩死：pop 窗内 MiniPlayer/TabBar 重现使视口变矮，近方形窗口下
-        // 「宽>高」可能翻转——形态必须随配置键冻结，不随 maxHeight 联动
-        val twoPane = remember(cfg.screenHeightDp, cfg.screenWidthDp) {
-            isPlayerTwoPane(maxWidth, maxHeight)
-        }
-        val coverSize = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null, twoPane,
-        ) {
-            if (twoPane) {
-                twoPaneCoverSize(maxWidth, maxHeight)
-            } else {
-                // 内容列内宽上限（含平板限宽）：列限 CONTENT_MAX_WIDTH_DP 居中后 maxWidth 仍是
-                // BoxWithConstraints 全宽
-                val columnWidthCap = minOf(maxWidth, CONTENT_MAX_WIDTH_DP) - CONTENT_H_PADDING * 2
-                val cap = (cfg.screenHeightDp * COVER_HEIGHT_FRACTION).dp
-                    .coerceAtMost(520.dp)   // 平板高视口走 520 帽；手机仍由 0.42 屏高先触帽
-                    .coerceAtMost(columnWidthCap)
-                    .coerceAtLeast(0.dp)   // 极端窄视口（maxWidth < padding×2）防负 size 进 Modifier.size
-                (maxHeight - FIXED_CONTENT_DP -
-                    if (failureHint != null) FAILED_REASON_DP else 0.dp)
-                    .coerceAtLeast(MIN_COVER_DP)
-                    .coerceAtMost(cap)
-            }
+        val (effW, effH) = rememberSettledViewport(exiting, maxWidth, maxHeight)
+        // 双栏形态由冻结后几何派生：退场期 effW/effH 不动 → 近方形窗口「宽>高」不翻转
+        val twoPane = isPlayerTwoPane(effW, effH)
+        val coverSize = if (twoPane) {
+            twoPaneCoverSize(effW, effH)
+        } else {
+            // 内容列内宽上限（含平板限宽）：列限 CONTENT_MAX_WIDTH_DP 居中后 effW 仍是
+            // BoxWithConstraints 全宽
+            val columnWidthCap = minOf(effW, CONTENT_MAX_WIDTH_DP) - CONTENT_H_PADDING * 2
+            val cap = (cfg.screenHeightDp * COVER_HEIGHT_FRACTION).dp
+                .coerceAtMost(520.dp)   // 平板高视口走 520 帽；手机仍由 0.42 屏高先触帽
+                .coerceAtMost(columnWidthCap)
+                .coerceAtLeast(0.dp)   // 极端窄视口（effW < padding×2）防负 size 进 Modifier.size
+            (effH - FIXED_CONTENT_DP -
+                if (failureHint != null) FAILED_REASON_DP else 0.dp)
+                .coerceAtLeast(MIN_COVER_DP)
+                .coerceAtMost(cap)
         }
         // §8.7 封面按显示 px 请求（原固定 720：1080px 手机满铺 ~910px、平板双栏
         // ~1500px+ 均欠采样，FilterQuality.None 下读成糊块）——coverSize 转 px
         // 后经 coverRequestPx 收敛进 320..1600 请求带宽，URL 键控同 coverSize 语义
         val coverPx = coverRequestPx(coverSize)
         val coverUrl = remember(track.id, coverPx) { coverUrlForSize(coverPx) }
-        // 内容列高度同闩：fillMaxSize 会跟收缩后视口走，pop 窗内 weight Box 变矮/
-        // 钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 记首测视口高，
-        // 转场内几何整体冻结、底缘超出部分随页滑出裁切（不可见）。配置键同 coverSize：
-        // 旋转/折叠/分屏改配置仍重测。requiredHeight 越界（约束收缩后超出）会被夹回
-        // 界内居中 = 列顶 −(旧高−新高)/2 上跳，故前置 wrapContentHeight(Top, unbounded)
-        // 顶锚定放行——同下行 wrapContentWidth(End) 的横向先例。
-        val contentHeight = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
-        ) { maxHeight }
-        // 双栏专用宽度闩：Expanded 下 pop 回 home 时左侧 HomeNavRail 即刻出现、NavHost 变窄 88dp；
-        // 记首测宽并贴右对齐（Rail 从左侧插入，右缘不动）→ 转场内横向几何同样冻结
-        val contentWidth = remember(
-            track.id, cfg.screenHeightDp, cfg.screenWidthDp, failureHint != null,
-        ) { maxWidth }
+        // 内容列几何 = effH/effW：fillMaxSize 会跟收缩后视口走，退场窗内 weight Box
+        // 变矮/钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 越界（约束收缩
+        // 后超出）会被夹回界内居中 = 列顶 −(旧高−新高)/2 上跳，故前置
+        // wrapContentHeight(Top, unbounded) 顶锚定放行——同下方双栏 Row 分支
+        // wrapContentWidth(End, unbounded) 的横向先例（Expanded 下 pop 回 home 时
+        // HomeNavRail 自左侧插入、右缘不动 → 右锚）。
         // 两段式（Spotify/Finamp bottomActions 锚底语义）：weight(1f) 居中滚动内容区 +
         // 钉底操作行。操作行移出滚动列恒贴内容区底缘——超高内容时仍在屏、不随内容滚走
         // （pin 的收益）；短内容列仍 wrap 居中，但余量不再均分上下而集中于运输键与
@@ -587,9 +601,9 @@ private fun PlayerContent(
                 Modifier
                     .fillMaxWidth()
                     .wrapContentWidth(Alignment.End, unbounded = true)
-                    .requiredWidth(contentWidth)
+                    .requiredWidth(effW)
                     .wrapContentHeight(Alignment.Top, unbounded = true)
-                    .requiredHeight(contentHeight),
+                    .requiredHeight(effH),
             ) {
                 Box(
                     Modifier.weight(1f).fillMaxHeight(),
@@ -609,8 +623,8 @@ private fun PlayerContent(
                     // 被卷出视口（U-LAYOUT2 缺陷——真机 SeekBar 裁剩 4px、运输行
                     // 整组出窗）。紧凑态改两段式：信息区+次级行入滚动列让位，
                     // SeekBar+运输行钉底恒在屏（钉组 ~150dp，199dp 视口也装得下）。
-                    // 由闩死 contentHeight 派生——转场几何冻结键集合不变。
-                    if (isPlayerTwoPaneCompact(contentHeight)) {
+                    // 由 effH 派生——与冻结几何同源，退场期判定不翻转。
+                    if (isPlayerTwoPaneCompact(effH)) {
                         Box(
                             Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center,
@@ -762,7 +776,7 @@ private fun PlayerContent(
                 Modifier
                     .fillMaxWidth()
                     .wrapContentHeight(Alignment.Top, unbounded = true)
-                    .requiredHeight(contentHeight),
+                    .requiredHeight(effH),
             ) {
                 Box(
                     Modifier
