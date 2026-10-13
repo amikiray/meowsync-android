@@ -9,8 +9,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -81,6 +84,11 @@ interface MeowSyncApi {
         @Query("playlistId") playlistId: String,
         @Query("kind") kind: String,
     ): okhttp3.ResponseBody
+
+    // ── UGC 曲词源绑定（web usePlayer hydrateMatchBinding/rematchUnbound 契约）──
+    // 读口幂等；写口最坏 ~55s（超时矩阵覆写 60s），Android 无否决簿不捎 excludeIds
+    @GET("/match/state") suspend fun matchState(@Query("trackId") trackId: String): MatchStateResponse
+    @POST("/match/retry") suspend fun retryMatch(@Body body: RetryMatchBody): RetryMatchResponse
 
     // ── 歌词偏移校准 ──
     @GET("/song-meta/{id}") suspend fun songMeta(@Path("id") songId: String): SongMetaResponse
