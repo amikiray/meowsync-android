@@ -2,6 +2,11 @@ package app.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,16 +18,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.Track
 import app.meowsync.core.playback.QueueItem
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.nav.routeBase
 import app.meowsync.ui.pixel.PixelColors
@@ -33,6 +49,7 @@ import app.meowsync.ui.pixel.PixelProgressBar
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 import coil3.compose.LocalPlatformContext
+import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -99,56 +116,201 @@ private fun MiniPlayerBody(
 
     var menuTrack by remember { mutableStateOf<Track?>(null) }
 
+    // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
+    //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
+    val trackId = item.track.id
+    val positionMs = playback.positionMs
+    val durationMs = playback.durationMs
+    var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
+    // 松手/点按的目标位暂存：进度线先钉在这里，等轮询追平或超时再交还实时值
+    var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
+    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    val dragging = !dragValue.isNaN()
+    val effectivePosition = if (dragging) {
+        (dragValue * durationMs).toLong()
+    } else {
+        pendingSeekMs ?: positionMs
+    }
+    // pointerInput 内取用最新值，避免 durationMs/positionMs 抖动重启手势协程
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentPositionMs by rememberUpdatedState(positionMs)
+    val currentOnSeek by rememberUpdatedState(vm::seekTo)
+
+    // 轮询追平 pending 目标即提前归还实时进度
+    LaunchedEffect(positionMs, pendingSeekMs) {
+        val pending = pendingSeekMs ?: return@LaunchedEffect
+        // 容差内命中；或方向感知判落地（前向越过目标 / 后向低于发起侧水位——
+        // 陈旧轮询不误触发提前归还，落地后前漂出容差窗也不冻结）
+        if (pendingSeekSettled(positionMs, pending, pendingSeekFromMs ?: positionMs)) {
+            pendingSeekMs = null
+            pendingSeekFromMs = null
+        }
+    }
+    // 超时兜底：seek 未生效/轮询停滞时归还，防进度线钉死在目标位
+    LaunchedEffect(pendingSeekMs) {
+        if (pendingSeekMs == null) return@LaunchedEffect
+        delay(PENDING_SEEK_TIMEOUT_MS)
+        pendingSeekMs = null
+        pendingSeekFromMs = null
+    }
+
     // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot
-    Column(Modifier.fillMaxWidth()) {
-        PixelProgressBar(
-            progress = { progressFraction(playback.positionMs, playback.durationMs) },
-            height = 3.dp,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .combinedClickable(
-                    onClick = onExpand,
-                    onLongClick = { menuTrack = item.track },
-                )
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TrackCover(
-                track = item.track,
-                sizePx = MINI_COVER_PX,
-                modifier = Modifier.size(40.dp),
-                contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
-                steps = 2,
+    // 外层 Box：透明手势带作为最末子节点叠最顶 z（hit-order 先天抢占行区），
+    // 通栏 16dp 顶对齐 = 覆盖进度线 + 行顶 ~13dp——带体透明，视觉零改动
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
+            PixelProgressBar(
+                progress = { progressFraction(effectivePosition, durationMs) },
+                height = 3.dp,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                PixelMarquee(
-                    text = item.track.name,
-                    style = PixelTypography.body,
-                )
-                PixelText(
-                    text = item.track.artistsText,
-                    style = PixelTypography.caption,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .combinedClickable(
+                        onClick = onExpand,
+                        onLongClick = { menuTrack = item.track },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .centeredMaxWidth(AdaptiveWidths.List)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TrackCover(
+                        track = item.track,
+                        sizePx = MINI_COVER_PX,
+                        modifier = Modifier.size(40.dp),
+                        contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
+                        steps = 2,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        PixelMarquee(
+                            text = item.track.name,
+                            style = PixelTypography.body,
+                        )
+                        PixelText(
+                            text = item.track.artistsText,
+                            style = PixelTypography.caption,
+                            color = PixelColors.pxTextDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    PixelIconButton(
+                        icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                        onClick = { vm.togglePlayPause() },
+                        contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                        boxed = false,
+                    )
+                    PixelIconButton(
+                        icon = PixelIcons.SkipNext,
+                        onClick = { vm.next() },
+                        contentDescription = "下一首",
+                        boxed = false,
+                    )
+                }
             }
-            PixelIconButton(
-                icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
-                onClick = { vm.togglePlayPause() },
-                contentDescription = if (playback.isPlaying) "暂停" else "播放",
-                boxed = false,
-            )
-            PixelIconButton(
-                icon = PixelIcons.SkipNext,
-                onClick = { vm.next() },
-                contentDescription = "下一首",
-                boxed = false,
+        }
+
+        // 手势带（透明）：durationMs<=0 整条不渲染，否则通栏 16dp 顶对齐，
+        // 覆盖 3dp 进度线 + 行顶 ~13dp——行是 combinedClickable 展开区，
+        // 损失顶部一条点击高可接受；带区在外层 Box 最末 = z 序最顶，hit-order
+        // 先见事件，seek 天然抢占行 tap/长按
+        if (durationMs > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(SEEK_BAND_HEIGHT)
+                    .semantics {
+                        contentDescription = "拖动调整播放进度"
+                        progressBarRangeInfo = ProgressBarRangeInfo(
+                            progressFraction(effectivePosition, durationMs),
+                            0f..1f,
+                        )
+                        setProgress("seek") { v ->
+                            miniSeekTargetMs(v, durationMs)?.let { target ->
+                                pendingSeekMs = target
+                                // 发起侧水位：semantics lambda 随重组见最新 positionMs
+                                pendingSeekFromMs = positionMs
+                                vm.seekTo(target)
+                                true
+                            } ?: false
+                        }
+                    }
+                    // 点按：Initial pass 自算 fraction，命中才消费 up → 带区
+                    // seek 抢占行内 tap/展开；不消费 down/move，
+                    // waitForUpOrCancellation 的 Final-pass 消费检查让任意拖动
+                    // 提前取消本检测（不误 seek）
+                    .pointerInput(trackId) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            val up = waitForUpOrCancellation(PointerEventPass.Initial)
+                            // 长按放行：按住超阈值说明走行内长按/按住路径——
+                            // 不 seek 不 consume，combinedClickable 拿到未消费
+                            // up 正常收尾（防菜单弹出 + 误 seek）
+                            val heldTooLong = up != null &&
+                                up.uptimeMillis - down.uptimeMillis >
+                                viewConfiguration.longPressTimeoutMillis
+                            if (up != null && !heldTooLong && size.width > 0) {
+                                miniSeekTargetMs(
+                                    up.position.x / size.width,
+                                    currentDurationMs,
+                                )?.let { target ->
+                                    up.consume()
+                                    // 无拖动阶段：pending 即即时反馈
+                                    pendingSeekMs = target
+                                    // 发起侧水位（手势协程内经 rememberUpdatedState 取最新值）
+                                    pendingSeekFromMs = currentPositionMs
+                                    currentOnSeek(target)
+                                }
+                            }
+                        }
+                    }
+                    // 横拖：起拖阈值后进拖动态，拖动中 dragValue 驱动进度线
+                    // 即时反馈，松手 target = pending + seek
+                    .pointerInput(trackId) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                if (size.width > 0) {
+                                    dragValue = (offset.x / size.width).coerceIn(0f, 1f)
+                                    pendingSeekMs = null   // 覆盖残留 pending
+                                    pendingSeekFromMs = null
+                                }
+                            },
+                            onDragEnd = {
+                                // 活读 state：pointerInput lambda 跨重组存活，
+                                // 组合期 dragging 快照会陈
+                                val endValue = dragValue
+                                if (!endValue.isNaN()) {
+                                    miniSeekTargetMs(endValue, currentDurationMs)
+                                        ?.let { target ->
+                                            // 钉住目标位，待轮询追平
+                                            pendingSeekMs = target
+                                            pendingSeekFromMs = currentPositionMs   // 发起侧水位
+                                            currentOnSeek(target)
+                                        }
+                                }
+                                dragValue = Float.NaN
+                            },
+                            onDragCancel = { dragValue = Float.NaN },
+                        ) { change, _ ->
+                            if (!dragValue.isNaN() && size.width > 0) {
+                                dragValue = (change.position.x / size.width)
+                                    .coerceIn(0f, 1f)
+                            }
+                        }
+                    },
             )
         }
     }
@@ -167,3 +329,20 @@ private fun MiniPlayerBody(
 }
 
 private const val MINI_COVER_PX = 96
+
+/** 细进度线手势带高：透明覆盖 3dp 进度线 + 下行顶 ~13dp */
+private val SEEK_BAND_HEIGHT = 16.dp
+
+/**
+ * pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度（同 SeekBar；
+ * 追平容差窗 750ms 收在共享 `pendingSeekSettled` 内——PlayerScreen.kt）
+ */
+private const val PENDING_SEEK_TIMEOUT_MS = 1500L
+
+/** 手势带 fraction → seek 目标 ms：fraction 夹取 [0,1]；duration 非正 → null（不 seek） */
+internal fun miniSeekTargetMs(fraction: Float, durationMs: Long): Long? =
+    if (durationMs <= 0L) {
+        null
+    } else {
+        (fraction.coerceIn(0f, 1f) * durationMs).toLong()
+    }

@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
@@ -39,6 +41,7 @@ import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelNavBar
 import app.meowsync.ui.pixel.PixelNavItem
+import app.meowsync.ui.pixel.PixelNavRail
 import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
@@ -48,10 +51,9 @@ import app.meowsync.ui.pixel.pixelFrame
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
- * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，历史/设置 ghost 图标，
+ * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，搜索/设置 ghost 图标，
  * D-9 `WindowInsets(0)` 由 PixelTopBar 默认值承接）+ 固定 quick action 条
- * （搜索/下载/历史，Finamp `quick_action_button.dart` 的方形图标卡形态，
- * 横向排开占满宽）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
+ * （下载/历史两卡，居中限宽 560）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
  * （MiniPlayerSlot 之下），选中态由壳层 `homeTab` 持有并透传。
  *
  * §6.5：导入入口由 FAB 迁入 ArchivesTab 区块头「导入」`PixelButton(Small)`；
@@ -65,6 +67,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -73,6 +76,7 @@ fun HomeScreen(
     val downloadedCounts by viewModel.downloadedCounts.collectAsStateWithLifecycle()
     val downloadedTotal by viewModel.downloadedTotal.collectAsStateWithLifecycle()
     val syncing by viewModel.syncing.collectAsStateWithLifecycle()
+    val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -92,9 +96,9 @@ fun HomeScreen(
                 windowInsets = WindowInsets(0), // D-9：insets 置空约定原样保留
                 actions = {
                     PixelIconButton(
-                        icon = PixelIcons.Clock,
-                        onClick = onOpenHistory,
-                        contentDescription = "播放历史",
+                        icon = PixelIcons.Search,
+                        onClick = onOpenSearch,
+                        contentDescription = "搜索",
                         boxed = false,
                     )
                     PixelIconButton(
@@ -106,11 +110,12 @@ fun HomeScreen(
                 },
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
             QuickActionsRow(
-                onOpenSearch = onOpenSearch,
+                downloadedTotal = downloadedTotal,
                 onOpenDownloads = onOpenDownloads,
                 onOpenHistory = onOpenHistory,
             )
@@ -119,19 +124,19 @@ fun HomeScreen(
                     playlists = library,
                     recent = recent,
                     downloadedCounts = downloadedCounts,
-                    downloadedTotal = downloadedTotal,
                     tombstonedIds = tombstonedIds,
                     refreshing = syncing,
                     onRefresh = viewModel::syncNow,
                     onOpenPlaylist = onOpenPlaylist,
-                    onOpenDownloads = onOpenDownloads,
-                    onPlayRecent = viewModel::playRecent,
+                    onPlayRecent = { i -> viewModel.playRecent(i); onOpenPlayer() },
                     onShowAllRecent = onOpenHistory,
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
                     state = archives,
                     downloadedCounts = downloadedCounts,
                     busy = busy,
+                    pullRefreshing = archivesRefreshing,
+                    onPullRefresh = viewModel::pullRefreshArchives,
                     onImport = { showImportDialog = true },
                     onOpenPlaylist = onOpenPlaylist,
                     onRetry = viewModel::refreshArchives,
@@ -155,31 +160,29 @@ fun HomeScreen(
     }
 }
 
+/** 下载卡 caption：N>0 显示「下载 · N」，否则「下载」（JVM 直测） */
+internal fun downloadsQuickLabel(downloadedTotal: Int): String =
+    if (downloadedTotal > 0) "下载 · $downloadedTotal" else "下载"
+
 /**
- * §6.3 quick action 条（Finamp `home_screen_quick_action_button.dart` 对应）：
- * 三个方形图标卡横向排开占满宽——48dp 图标格简化为 20dp 像素图标 + caption。
+ * §6.3 quick action 条（Finamp：搜索在 app bar，quick actions 为补充入口）：
+ * 两卡 [下载 · N, 历史]，整行居中限宽 QuickActions(560)。
  */
 @Composable
 private fun QuickActionsRow(
-    onOpenSearch: () -> Unit,
+    downloadedTotal: Int,
     onOpenDownloads: () -> Unit,
     onOpenHistory: () -> Unit,
 ) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .centeredMaxWidth(AdaptiveWidths.QuickActions)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         QuickActionCard(
-            icon = PixelIcons.Search,
-            label = "搜索",
-            onClick = onOpenSearch,
-            modifier = Modifier.weight(1f),
-        )
-        QuickActionCard(
             icon = PixelIcons.Download,
-            label = "下载",
+            label = downloadsQuickLabel(downloadedTotal),
             onClick = onOpenDownloads,
             modifier = Modifier.weight(1f),
         )
@@ -222,32 +225,43 @@ private fun QuickActionCard(
 }
 
 /**
- * Finamp `FinampSectionHeader` 对应物：左 `title` 档区块标题 + 右侧动作槽
+ * Finamp `FinampSectionHeader` 对应物：左 `title` 档区块标题（可选 `caption`
+ * 说明行，`caption` 档 `pxTextDim` 钉在标题正下方）+ 右侧动作槽
  * （「全部」/切换钮/导入钮）。横向内边距由调用方按容器（列表/网格）给定。
  */
 @Composable
 internal fun HomeSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    caption: String? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
         modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PixelText(
-            text = title,
-            style = PixelTypography.title,
-            color = PixelColors.pxText,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            PixelText(
+                text = title,
+                style = PixelTypography.title,
+                color = PixelColors.pxText,
+                maxLines = 1,
+            )
+            if (caption != null) {
+                PixelText(
+                    text = caption,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                )
+            }
+        }
         action?.invoke(this)
     }
 }
 
 /**
- * 「已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
+ * 「本机已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
  * `caption` 字（CJK 文案不走 8sp `chip`，对齐 TrackRow 内 SourceTag 口径）。
  */
 @Composable
@@ -262,7 +276,7 @@ internal fun DownloadedTag(count: Int) {
         ),
     ) {
         PixelText(
-            text = "已下载 $count",
+            text = "本机已下载 $count",
             style = PixelTypography.caption,
             color = color,
             maxLines = 1,
@@ -271,21 +285,46 @@ internal fun DownloadedTag(count: Int) {
     }
 }
 
-/** §6.3 底栏 Tab 条（AppScaffold bottomBar 挂载，仅 home 路由显示）→ `PixelNavBar` */
+/** 两种导航形态共用的 items（顺序 = HomeTab 序：0 本地歌单 / 1 云端歌单） */
+private val HomeNavItems = listOf(
+    PixelNavItem(
+        icon = PixelIcons.ListBox,
+        label = "本地歌单",
+        contentDescription = "本地歌单，与 Web 端同步",
+    ),
+    PixelNavItem(
+        icon = PixelIcons.Cloud,
+        label = "云端歌单",
+        contentDescription = "云端歌单，服务端歌单与下载镜像",
+    ),
+)
+
+private fun HomeTab.navIndex(): Int = if (this == HomeTab.LIBRARY) 0 else 1
+private fun homeTabAt(index: Int): HomeTab = if (index == 0) HomeTab.LIBRARY else HomeTab.ARCHIVES
+
+/** §6.3 底栏 Tab 条（Compact/Medium，AppScaffold bottomBar 挂载，仅 home 路由）→ `PixelNavBar` */
 @Composable
 fun HomeTabBar(
     selected: HomeTab,
     onSelect: (HomeTab) -> Unit,
 ) {
     PixelNavBar(
-        items = listOf(
-            PixelNavItem(icon = PixelIcons.ListBox, label = "歌单库"),
-            PixelNavItem(icon = PixelIcons.Archive, label = "服务端歌单"),
-        ),
-        selectedIndex = if (selected == HomeTab.LIBRARY) 0 else 1,
-        onSelect = { index ->
-            onSelect(if (index == 0) HomeTab.LIBRARY else HomeTab.ARCHIVES)
-        },
+        items = HomeNavItems,
+        selectedIndex = selected.navIndex(),
+        onSelect = { onSelect(homeTabAt(it)) },
+    )
+}
+
+/** Expanded 宽屏侧导航（AppScaffold content 左侧挂载，仅 home 路由）→ `PixelNavRail` */
+@Composable
+fun HomeNavRail(
+    selected: HomeTab,
+    onSelect: (HomeTab) -> Unit,
+) {
+    PixelNavRail(
+        items = HomeNavItems,
+        selectedIndex = selected.navIndex(),
+        onSelect = { onSelect(homeTabAt(it)) },
     )
 }
 
@@ -304,6 +343,7 @@ private fun ImportPlaylistDialog(
     PixelDialog(
         title = "导入网易云歌单",
         onDismiss = onDismiss,
+        text = "输入网易云歌单 ID 或分享链接；导入后歌单保存在服务器，出现在「云端歌单」",
         confirmLabel = "导入",
         onConfirm = { if (!busy && input.isNotBlank()) onConfirm(input) },
         dismissLabel = "取消",

@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -45,6 +47,8 @@ import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.lyrics.LyricLine
 import app.meowsync.feature.onboarding.popOrHome
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -79,7 +83,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * - 当前行 = `pxPrimary` 字 + 左 `4dp` 实心指针块（530ms 闪烁）+
  *   `pxPrimary@10%` 行底 + 内容微缩放（graphicsLayer，不改行高——消
  *   逐行高亮行高跳变，pixel 字体不放大字号同理）；
- * - 底部 = OffsetBar（PixelButton Small + mono 值）+ `3dp` 分段进度 + play 钮；
+ * - 底部 = OffsetBar（PixelButton Medium + mono 值）+ `3dp` 分段进度 + play 钮；
  * - 顶栏右端模式钮 = `PixelButton(Small, Ghost)`，label 示当前态（双语/原文/译文）；
  * - 无扫描线叠文本区（§5.15——小字文本区不叠效果层）。
  */
@@ -125,32 +129,65 @@ fun LyricsScreen(
                             failed = ui.offsetSaveFailed,
                             onAdjust = vm::adjustOffset,
                             onReset = vm::resetOffset,
+                            modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
                         )
                     }
                     PixelDivider(thickness = 1.dp)
-                    // 迷你播放条：3dp 分段进度 + play/pause（看词时仍可控制）
+                    // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
                     PixelProgressBar(
                         progress = { progressFraction(playback.positionMs, playback.durationMs) },
                         height = 3.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    // 迷你运输行：prev/play/next 三钮居中 + 右侧 mono「位置 / 总长」。
+                    // 右格等权镜像槽兜住时间标签预算——标签超宽椭圆化截断而非叠压
+                    // SkipNext（360dp+≥1h 时长场景）
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
+                            .centeredMaxWidth(AdaptiveWidths.List)
+                            .padding(horizontal = 8.dp)
+                            .fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PixelIconButton(
-                            icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
-                            onClick = { vm.togglePlayPause() },
-                            contentDescription = if (playback.isPlaying) "暂停" else "播放",
-                            boxed = false,
-                        )
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PixelIconButton(
+                                icon = PixelIcons.SkipPrevious,
+                                onClick = { vm.previous() },
+                                contentDescription = "上一首",
+                                boxed = false,
+                            )
+                            PixelIconButton(
+                                icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                                onClick = { vm.togglePlayPause() },
+                                contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                                boxed = false,
+                            )
+                            PixelIconButton(
+                                icon = PixelIcons.SkipNext,
+                                onClick = { vm.next() },
+                                contentDescription = "下一首",
+                                boxed = false,
+                            )
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                            PixelText(
+                                text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
+                                style = PixelTypography.mono,
+                                color = PixelColors.pxTextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
                     }
                 }
             }
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         // §13.4 显示模式过滤：行数恒不变（copy 保 timeMs/seek 语义）；行高变化
         // 经 SyncedLyrics 的 lines 入键 effect 直跳重居中（同 AI 译文 attach 路径）
@@ -264,7 +301,9 @@ private fun StaticLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) 
                 style = PixelTypography.lyric,
                 color = PixelColors.pxText,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(vertical = 8.dp),
+                modifier = Modifier
+                    .widthIn(max = AdaptiveWidths.Text)
+                    .padding(vertical = 8.dp),
             )
         }
     }
@@ -459,9 +498,10 @@ private fun LyricRow(
             }
             .padding(horizontal = 28.dp, vertical = 10.dp),
     ) {
+        // 文字列限宽 640 居中（高亮行底/指针由外层 Row 画，仍通栏）
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .centeredMaxWidth(AdaptiveWidths.Text)
                 .scale(if (highlighted) LYRIC_CURRENT_SCALE else 1f),
         ) {
             PixelText(
@@ -507,8 +547,9 @@ private fun LyricRow(
 }
 
 /**
- * §4.10/§6.10 offset 校准条：`PixelButton(Small, Outline)` ±0.5s + `mono` 值
- * + Ghost 复位（原 semantics 文案逐字保留——「减少/增加歌词偏移 0.5 秒」）。
+ * §4.10/§6.10 offset 校准条：`PixelButton(Medium, Outline)` ±0.5s + `mono` 值
+ * + Ghost 复位（三钮同行等高 40dp；原 semantics 文案逐字保留——
+ * 「减少/增加歌词偏移 0.5 秒」）。
  */
 @Composable
 fun OffsetBar(
@@ -529,7 +570,7 @@ fun OffsetBar(
         PixelButton(
             label = "-0.5s",
             onClick = { onAdjust(-LyricsViewModel.OFFSET_STEP_MS) },
-            size = PixelButtonSize.Small,
+            size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
             enabled = !saving,
             contentDescription = "减少歌词偏移 0.5 秒",
@@ -548,7 +589,7 @@ fun OffsetBar(
         PixelButton(
             label = "+0.5s",
             onClick = { onAdjust(LyricsViewModel.OFFSET_STEP_MS) },
-            size = PixelButtonSize.Small,
+            size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
             enabled = !saving,
             contentDescription = "增加歌词偏移 0.5 秒",
@@ -558,7 +599,7 @@ fun OffsetBar(
             PixelButton(
                 label = "复位",
                 onClick = onReset,
-                size = PixelButtonSize.Small,
+                size = PixelButtonSize.Medium,
                 variant = PixelButtonVariant.Ghost,
                 enabled = !saving,
             )
@@ -614,3 +655,10 @@ internal fun lyricDisplayModeLabel(mode: String): String = when (mode) {
     SettingsRepository.LYRIC_MODE_TRANSLATION -> "译文"
     else -> "双语"
 }
+
+// ── 迷你运输行（纯函数，PlayerLayoutLogicTest 直测）────────────────────────
+
+/** 歌词页迷你运输行时间：总长已知→「m:ss / m:ss」，未知→仅位置 */
+internal fun lyricsTimeLabel(positionMs: Long, durationMs: Long): String =
+    if (durationMs > 0L) "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}"
+    else formatDurationMs(positionMs)

@@ -8,6 +8,7 @@ import app.meowsync.core.lyrics.LyricLine
 import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.lyrics.LyricsResult
 import app.meowsync.core.lyrics.attachTranslations
+import app.meowsync.core.lyrics.isUgcTrack
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.PlaybackController
@@ -53,6 +54,8 @@ class LyricsViewModel(
         val lines: List<LyricLine> = emptyList(),
         val synced: Boolean = false,
         val source: String? = null,
+        /** 词属主键（web lyricOwnerKey 口径）：song-meta 读写挂载 id；null 回退 trackId */
+        val ownerId: String? = null,
         /** §4.10 song-meta 偏移（正值=歌词提前显示：displayTime = positionMs + offsetMs） */
         val offsetMs: Int = 0,
         val savingOffset: Boolean = false,
@@ -130,6 +133,13 @@ class LyricsViewModel(
             }
         }
 
+        // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）
+        viewModelScope.launch {
+            lyrics.bindingEvents.collect { id ->
+                if (_ui.value.trackId == id) queueState.value.current?.track?.let { load(it) }
+            }
+        }
+
         // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）
         viewModelScope.launch {
             queueState
@@ -151,15 +161,22 @@ class LyricsViewModel(
             loading = true,
             displayMode = _ui.value.displayMode,
         )
-        // 取词与 song-meta 偏移并行（两路互不依赖，串行白等一个 RTT）
-        val (result, offset) = coroutineScope {
+        // meta 校准键（web lyricOwnerKey 口径）：file_/qq_/数字 id 曲词源可预知
+        // （preOwnerKey）——取词与 song-meta 偏移并行不白等 RTT；UGC 曲词源经绑定
+        // 水合/首配才知，延到取词完成后按 result.ownerId ?: track.id 查
+        val preKey = lyrics.preOwnerKey(track)
+        val (result, ownerKey, offset) = coroutineScope {
             val resultDeferred = async {
                 runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
             }
-            val offsetDeferred = async {
-                runCatching { lyrics.lyricOffsetMs(track.id) }.getOrDefault(0)
+            val offsetDeferred = preKey?.let { key ->
+                async { runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0) }
             }
-            resultDeferred.await() to offsetDeferred.await()
+            val r = resultDeferred.await()
+            val key = preKey ?: (r.ownerId ?: track.id)
+            val off = offsetDeferred?.await()
+                ?: runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0)
+            Triple(r, key, off)
         }
         _ui.update {
             if (it.trackId == track.id) {
@@ -168,11 +185,19 @@ class LyricsViewModel(
                     lines = result.lines,
                     synced = result.synced,
                     source = result.source,
+                    ownerId = ownerKey,
                     offsetMs = offset,
                 )
             } else it   // 取词返回时曲目已切换 → 丢弃
         }
         postProcessTranslation(track, result)
+        // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
+        // 「有字」不算「有词」）→ 未绑定 UGC 曲后台自动首配一次（web
+        // rematchUnbound：绑上网易词源换滚动词是严格升级）。非阻塞后台链——
+        // 命中经 bindingEvents 热重载；每曲每会话一次，闸/释槽语义在 repo
+        if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L }) {
+            appScope.launch { lyrics.rematchUnbound(track) }
+        }
     }
 
     /**
@@ -197,7 +222,8 @@ class LyricsViewModel(
                 val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runCatching
                 // 服务端某路径漏发 [offset:] 时用主词 offset 兜底——否则译文整体失窗
                 // 静默不附着。rawLrc 走 bundleCached 零成本复用在途 bundle；
-                // file_ 曲 raw=null → fb=null 安全（主词无 offset 本就该 0）
+                // file_ 词源虽携 raw 原文，但 file_ 曲不可达此路径——
+                // translatableLyricId 对 file_ id 恒归 null
                 val fb = LrcParser.offsetMs(lyrics.rawLrc(track))
                 val trans = LrcParser.parse(tlyric, fallbackOffsetMs = fb)
                 if (trans.isEmpty()) return@runCatching
@@ -218,6 +244,11 @@ class LyricsViewModel(
 
     fun togglePlayPause() = launch { controller.togglePlayPause() }
 
+    fun previous() = launch { controller.previous() }
+
+    /** = `QueueManager.skipToNext`（不走 player.seekToNext——loop ONE 下语义漂移，§9.4） */
+    fun next() = launch { controller.next() }
+
     /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
     fun cycleDisplayMode() {
         val next = nextLyricDisplayMode(_ui.value.displayMode)
@@ -226,15 +257,16 @@ class LyricsViewModel(
         viewModelScope.launch { settings.setLyricDisplayMode(next) }
     }
 
-    /** ±0.5s 校准：乐观更新 + PUT /song-meta；失败回滚并标 offsetSaveFailed */
+    /** ±0.5s 校准：乐观更新 + PUT /song-meta/<ownerId>；失败回滚并标 offsetSaveFailed */
     fun adjustOffset(deltaMs: Int) {
         val cur = _ui.value
         val trackId = cur.trackId ?: return
+        val ownerKey = cur.ownerId ?: trackId    // 校准随词源走（web lyricOwnerKey 同键）
         val next = (cur.offsetMs + deltaMs).coerceIn(OFFSET_RANGE)
         if (next == cur.offsetMs) return
         _ui.update { it.copy(offsetMs = next, savingOffset = true, offsetSaveFailed = false) }
         viewModelScope.launch {
-            val ok = lyrics.setLyricOffsetMs(trackId, next)
+            val ok = lyrics.setLyricOffsetMs(ownerKey, next)
             _ui.update {
                 if (it.trackId != trackId) it else it.copy(
                     offsetMs = if (ok) it.offsetMs else cur.offsetMs,   // 失败回滚

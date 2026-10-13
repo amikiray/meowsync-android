@@ -9,8 +9,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -62,6 +65,21 @@ interface MeowSyncApi {
     suspend fun importPlaylist(body: ImportPlaylistBody): ServerPlaylistResponse
     suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse
     suspend fun deletePlaylist(id: Long): OkResponse
+
+    // ── 下载镜像（web 删本地歌单时清服务端镜像副本同口径；路径段经传输层段编码——原 @Path 等价输出）──
+    suspend fun removeLocalMirror(localId: String): OkResponse
+
+    // ── file_ 上传曲歌词工件（kind=lyrics 原文——raw 响应体文本；下载侧裸 OkHttp 同款 URL）──
+    suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String
+
+    // ── UGC 曲词源绑定（web usePlayer hydrateMatchBinding/rematchUnbound 契约）──
+    // 读口幂等；写口最坏 ~55s（RequestPolicies 超时矩阵覆写 60s），Android 无否决簿不捎 excludeIds
+    suspend fun matchState(trackId: String): MatchStateResponse
+    suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse
 
     // ── 歌词偏移校准 ──
     suspend fun songMeta(songId: String): SongMetaResponse

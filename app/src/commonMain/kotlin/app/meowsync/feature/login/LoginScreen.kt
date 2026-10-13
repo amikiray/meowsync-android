@@ -41,6 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import app.meowsync.feature.onboarding.navigateTo
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
+import app.meowsync.ui.components.SuppressSheetChrome
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -75,6 +78,9 @@ fun LoginScreen(
     LaunchedEffect(navController) {
         viewModel.navEvents.collect { navController.navigateTo(it) }
     }
+
+    // 隐藏路由屏：在场（含退场动画）抑制底部 chrome，容器不骤缩
+    SuppressSheetChrome()
 
     // 非 startDestination 再入（settings「去登录」/session 过期跳入）给显式返回
     // 逃生口——复刻 OnboardingScreen canGoBack 范式（S3-1）；login 作
@@ -127,7 +133,8 @@ private fun LoginContent(
             .fillMaxSize()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp),
+            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp)
+            .centeredMaxWidth(AdaptiveWidths.Form),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

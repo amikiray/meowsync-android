@@ -9,8 +9,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -64,6 +67,14 @@ class StubMeowSyncApi : MeowSyncApi {
         error("unused")
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String = error("unused")
+    override suspend fun matchState(trackId: String): MatchStateResponse = error("unused")
+    override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse = error("unused")
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         error("unused")

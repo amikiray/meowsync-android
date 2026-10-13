@@ -5,9 +5,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.feature.onboarding.popOrHome
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredSideInset
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
@@ -61,8 +66,8 @@ import org.koin.compose.viewmodel.koinViewModel
 /**
  * §11.5/§6.14 下载管理屏（downloads 路由）：`downloads` Flow 驱动列表——
  * 曲名/艺人、状态徽标、分段进度条、大小；暂停/继续/删除单行；
- * 顶部「仅 Wi-Fi」开关、「重试失败」、「全部取消」、Finamp
- * `downloads_overview.dart` 式汇总卡；COMPLETED 行点击 → 询问播放（单曲队列）。
+ * 顶部「仅 Wi-Fi」开关、Finamp `downloads_overview.dart` 式汇总卡
+ * （「重试失败」「全部取消」迁入卡内右下）；COMPLETED 行点击 → 询问播放（单曲队列）。
  *
  * 像素换皮（W6）：`PixelTopBar`（D-9 空 insets 约定内建于组件）、
  * `PixelSettingTile`+`PixelSwitch` 顶部开关、状态 = Spin loader/Check/
@@ -87,75 +92,65 @@ fun DownloadsScreen(
                 onNavigation = { navController.popOrHome() },
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            // ── 顶部控制：仅 Wi-Fi 开关 + 重试失败 + 全部取消 ──
-            PixelSettingTile(
-                headline = "仅 Wi-Fi 下载",
-                trailing = {
-                    PixelSwitch(
-                        checked = uiState.wifiOnly,
-                        onCheckedChange = viewModel::setWifiOnly,
-                    )
-                },
-                onClick = { viewModel.setWifiOnly(!uiState.wifiOnly) },
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GhostTextAction(
-                    label = "重试失败",
-                    onClick = viewModel::retryFailed,
-                    enabled = uiState.hasFailed,
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val side = centeredSideInset(maxWidth, AdaptiveWidths.List)
+            Column(Modifier.fillMaxSize()) {
+                // ── 仅 Wi-Fi 开关（重试/全部取消已迁入汇总卡）──
+                PixelSettingTile(
+                    headline = "仅 Wi-Fi 下载",
+                    modifier = Modifier.padding(horizontal = side),
+                    trailing = {
+                        PixelSwitch(
+                            checked = uiState.wifiOnly,
+                            onCheckedChange = viewModel::setWifiOnly,
+                        )
+                    },
+                    onClick = { viewModel.setWifiOnly(!uiState.wifiOnly) },
                 )
-                GhostTextAction(
-                    label = "全部取消",
-                    onClick = { showClearAllDialog = true },
-                    color = PixelColors.pxError,
-                    enabled = uiState.rows.isNotEmpty(),
-                )
-            }
-            PixelDivider()
+                PixelDivider()
 
-            if (uiState.rows.isEmpty()) {
-                PixelEmptyState(
-                    icon = PixelIcons.Download,
-                    title = "暂无下载任务",
-                    supporting = "在歌单或曲目菜单中发起下载",
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    // §6.14 Finamp downloads_overview 汇总块——随列表滚走，给小屏留行高
-                    item(contentType = "summary") {
-                        DownloadsSummary(
-                            completed = uiState.rows.count {
-                                it.state == DownloadStates.COMPLETED
-                            },
-                            completedBytes = uiState.rows
-                                .filter { it.state == DownloadStates.COMPLETED }
-                                .sumOf { it.bytes },
-                            inFlight = uiState.inFlightCount,
-                        )
-                    }
-                    items(uiState.rows, key = { it.trackId }) { row ->
-                        DownloadRow(
-                            row = row,
-                            onPause = { viewModel.pause(row.trackId) },
-                            onResume = { viewModel.resume(row.trackId) },
-                            onCancel = { deleteCandidate = row.trackId },
-                            onClick = { playCandidate = row.trackId },
-                            clickEnabled = row.state == DownloadStates.COMPLETED,
-                        )
-                        PixelDivider()
+                if (uiState.rows.isEmpty()) {
+                    PixelEmptyState(
+                        icon = PixelIcons.Download,
+                        title = "暂无下载任务",
+                        supporting = "在歌单或曲目菜单中点「下载到本机」",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = side),
+                    ) {
+                        // §6.14 Finamp downloads_overview 汇总块——随列表滚走，给小屏留行高
+                        item(contentType = "summary") {
+                            DownloadsSummary(
+                                completed = uiState.rows.count {
+                                    it.state == DownloadStates.COMPLETED
+                                },
+                                completedBytes = uiState.rows
+                                    .filter { it.state == DownloadStates.COMPLETED }
+                                    .sumOf { it.bytes },
+                                inFlight = uiState.inFlightCount,
+                                retryEnabled = uiState.hasFailed,
+                                cancelAllEnabled = uiState.rows.isNotEmpty(),
+                                onRetryFailed = viewModel::retryFailed,
+                                onCancelAll = { showClearAllDialog = true },
+                            )
+                        }
+                        items(uiState.rows, key = { it.trackId }) { row ->
+                            DownloadRow(
+                                row = row,
+                                onPause = { viewModel.pause(row.trackId) },
+                                onResume = { viewModel.resume(row.trackId) },
+                                onCancel = { deleteCandidate = row.trackId },
+                                onClick = { playCandidate = row.trackId },
+                                clickEnabled = row.state == DownloadStates.COMPLETED,
+                            )
+                            PixelDivider()
+                        }
+                        item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                     }
                 }
             }
@@ -165,7 +160,7 @@ fun DownloadsScreen(
     if (showClearAllDialog) {
         PixelDialog(
             title = "全部取消",
-            text = "将删除全部下载任务与本地下载文件，确定继续？",
+            text = "将删除全部下载任务与本机下载文件，确定继续？",
             icon = PixelIcons.WarningDiamond,
             confirmLabel = "全部取消",
             onConfirm = { viewModel.cancelAll(); showClearAllDialog = false },
@@ -205,12 +200,20 @@ fun DownloadsScreen(
     }
 }
 
-/** §6.14 顶部汇总块：`PixelCard` 内「已下载 N 首 · X MB」+ 进行中计数。 */
+/**
+ * §6.14 顶部汇总块：`PixelCard` 内「已下载 N 首 · X MB」+ 进行中计数；
+ * 卡内下方右侧「重试失败」「全部取消」Ghost 动作（原顶部独立行迁入——
+ * phone 实宽 ≈332dp，与汇总文案同行会挤压截断）。
+ */
 @Composable
 private fun DownloadsSummary(
     completed: Int,
     completedBytes: Long,
     inFlight: Int,
+    retryEnabled: Boolean,
+    cancelAllEnabled: Boolean,
+    onRetryFailed: () -> Unit,
+    onCancelAll: () -> Unit,
 ) {
     PixelCard(
         modifier = Modifier
@@ -248,12 +251,32 @@ private fun DownloadsSummary(
                 )
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GhostTextAction(
+                label = "重试失败",
+                onClick = onRetryFailed,
+                enabled = retryEnabled,
+            )
+            GhostTextAction(
+                label = "全部取消",
+                onClick = onCancelAll,
+                color = PixelColors.pxError,
+                enabled = cancelAllEnabled,
+            )
+        }
     }
 }
 
 /**
  * §6.14 下载行：占位封面块 + marquee 曲名/艺人 + 状态徽标（Spin/Check/
- * 方形警示牌）+ 行底 6dp `PixelProgressBar` + mono 大小/错误行 + 行操作。
+ * 方形警示牌）+ 行底 6dp `PixelProgressBar` + 行操作；大小文案按
+ * [downloadSizeSlot] 落位（副标题末尾 / 进度条右侧 / 错误行右侧）。
  * 布局复刻 `PixelListItem` 槽位节奏（12dp 横垫、leading 48、trailing 组）。
  */
 @Composable
@@ -265,6 +288,7 @@ private fun DownloadRow(
     onClick: () -> Unit,
     clickEnabled: Boolean,
 ) {
+    val slot = downloadSizeSlot(row.inFlight, row.errorText != null)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -297,16 +321,16 @@ private fun DownloadRow(
                     modifier = Modifier.size(20.dp),
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 PixelMarquee(
                     text = row.title,
                     style = PixelTypography.body,
                     color = PixelColors.pxText,
                 )
-                if (row.subtitle.isNotBlank()) {
+                downloadSubtitleLine(row.subtitle, row.sizeText, slot)?.let { line ->
                     PixelText(
-                        text = row.subtitle,
+                        text = line,
                         style = PixelTypography.bodySm,
                         color = PixelColors.pxTextDim,
                         maxLines = 1,
@@ -321,47 +345,51 @@ private fun DownloadRow(
 
         if (row.inFlight) {
             Spacer(Modifier.height(6.dp))
-            PixelProgressBar(
-                progress = { row.progress },
-                modifier = Modifier.fillMaxWidth(),
-                height = 6.dp,
-                // 状态语义（§2.1）：进行中 pxInfo，排队/暂停压暗
-                color = if (row.state == DownloadStates.RUNNING) {
-                    PixelColors.pxInfo
-                } else {
-                    PixelColors.pxTextDim
-                },
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PixelText(
-                text = row.errorText ?: row.sizeText,
-                style = if (row.errorText != null) {
-                    PixelTypography.caption
-                } else {
-                    PixelTypography.mono
-                },
-                color = if (row.errorText != null) {
-                    PixelColors.pxError
-                } else {
-                    PixelColors.pxTextDim
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (row.errorText != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelProgressBar(
+                    progress = { row.progress },
+                    modifier = Modifier.weight(1f),
+                    height = 6.dp,
+                    // 状态语义（§2.1）：进行中 pxInfo，排队/暂停压暗
+                    color = if (row.state == DownloadStates.RUNNING) {
+                        PixelColors.pxInfo
+                    } else {
+                        PixelColors.pxTextDim
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
                 PixelText(
                     text = row.sizeText,
                     style = PixelTypography.mono,
                     color = PixelColors.pxTextDim,
+                    maxLines = 1,
                 )
+            }
+        }
+
+        // 错误行：仅失败/异常文案独立一行（常态大小已并入副标题，不再单列）
+        if (row.errorText != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PixelText(
+                    text = row.errorText,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxError,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (slot == DownloadSizeSlot.ErrorLine) {
+                    PixelText(
+                        text = row.sizeText,
+                        style = PixelTypography.mono,
+                        color = PixelColors.pxTextDim,
+                    )
+                }
             }
         }
     }
@@ -522,3 +550,20 @@ private fun GhostTextAction(
         )
     }
 }
+
+/** 大小文案落位：进行中→进度条右侧；有错误→错误行右侧；常态→并入副标题 */
+internal enum class DownloadSizeSlot { Subtitle, Progress, ErrorLine }
+
+internal fun downloadSizeSlot(inFlight: Boolean, hasError: Boolean): DownloadSizeSlot = when {
+    inFlight -> DownloadSizeSlot.Progress
+    hasError -> DownloadSizeSlot.ErrorLine
+    else -> DownloadSizeSlot.Subtitle
+}
+
+/** 副标题行：Subtitle 槽 = 「副标题 · 大小」（副标题空则只显大小）；其余槽仅副标题（空→null 不渲染） */
+internal fun downloadSubtitleLine(subtitle: String, sizeText: String, slot: DownloadSizeSlot): String? =
+    if (slot == DownloadSizeSlot.Subtitle) {
+        listOf(subtitle, sizeText).filter { it.isNotBlank() }.joinToString(" · ")
+    } else {
+        subtitle.takeIf { it.isNotBlank() }
+    }

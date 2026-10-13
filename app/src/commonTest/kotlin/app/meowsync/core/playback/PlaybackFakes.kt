@@ -18,8 +18,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -220,8 +223,8 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
 }
 
 /**
- * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`songMeta`/`qqStatus` 可编程；
- * 其余方法 error("unused") 防误用。
+ * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/
+ * `matchState`/`retryMatch`/`qqStatus` 可编程；其余方法 error("unused") 防误用。
  */
 class FakeMeowSyncApi : MeowSyncApi {
     val calls = mutableListOf<String>()
@@ -231,6 +234,8 @@ class FakeMeowSyncApi : MeowSyncApi {
     }
     var externalLyricHandler: (String, String, String, Long) -> ExternalLyricResponse =
         { _, _, _, _ -> error("unexpected externalLyric call") }
+    var fileArtifactHandler: (String, String, String) -> String =
+        { id, _, _ -> error("unexpected fileSongArtifact call: $id") }
     var songMetaHandler: (String) -> SongMetaResponse = { SongMetaResponse(200, it, 0) }
     var putSongMetaHandler: (String, SongMetaBody) -> SongMetaResponse =
         { id, body -> SongMetaResponse(200, id, body.offsetMs) }
@@ -238,6 +243,10 @@ class FakeMeowSyncApi : MeowSyncApi {
     var aiStatusHandler: () -> AiStatusResponse = { AiStatusResponse(200, enabled = false) }
     var aiLyricTranslateHandler: (AiLyricTranslateBody) -> AiLyricTranslateResponse =
         { error("unexpected aiLyricTranslate call") }
+    // suspend 类型以便测例模拟在途请求挂起（CE 取消释槽路径）；非挂起 lambda 照旧可赋
+    var matchStateHandler: suspend (String) -> MatchStateResponse = { MatchStateResponse(200) }
+    var retryMatchHandler: suspend (RetryMatchBody) -> RetryMatchResponse =
+        { error("unexpected retryMatch call") }
 
     override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
         calls += "neteaseApi($apiName, $params)"
@@ -252,6 +261,25 @@ class FakeMeowSyncApi : MeowSyncApi {
     ): ExternalLyricResponse {
         calls += "externalLyric($id)"
         return externalLyricHandler(id, title, artist, durationSec)
+    }
+
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String {
+        calls += "fileSongArtifact($id)"
+        return fileArtifactHandler(id, playlistId, kind)
+    }
+
+    override suspend fun matchState(trackId: String): MatchStateResponse {
+        calls += "matchState($trackId)"
+        return matchStateHandler(trackId)
+    }
+
+    override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {
+        calls += "retryMatch(${body.trackId})"
+        return retryMatchHandler(body)
     }
 
     override suspend fun songMeta(songId: String): SongMetaResponse = songMetaHandler(songId)
@@ -282,6 +310,7 @@ class FakeMeowSyncApi : MeowSyncApi {
         error("unused")
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
     override suspend fun syncPull(since: Long): SyncPullResponse = error("unused")
     override suspend fun syncPush(body: SyncPushRequest): SyncPushResponse = error("unused")
 }

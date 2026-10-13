@@ -29,3 +29,29 @@ private class OkHttpHttpUrlBuilder(url: HttpUrl) : HttpUrlBuilder {
 
     override fun build(): String = delegate.build().toString()
 }
+
+/**
+ * Android actual：`HttpUrl` 读面直委——与 common `proxiedCoverUrl`/`isProxiedImg`
+ * 引用的 okhttp 语义逐字同构（`port` 生效端口、`defaultPort` 判据、
+ * `resolve` 相对引用、`queryParameter` 解码单值）。
+ */
+internal actual fun platformParseHttpUrl(url: String): ParsedHttpUrl? =
+    url.toHttpUrlOrNull()?.let(::OkHttpParsedUrl)
+
+private class OkHttpParsedUrl(private val url: HttpUrl) : ParsedHttpUrl {
+    override val scheme: String get() = url.scheme
+    override val host: String get() = url.host
+    override val port: Int get() = url.port
+    override val username: String get() = url.username
+    override val password: String get() = url.password
+    override val encodedPath: String get() = url.encodedPath
+
+    override fun queryParameter(name: String): String? = url.queryParameter(name)
+
+    override fun isDefaultPort(): Boolean = url.port == HttpUrl.defaultPort(url.scheme)
+
+    override fun resolve(link: String): ParsedHttpUrl? =
+        url.resolve(link)?.let(::OkHttpParsedUrl)
+
+    override fun urlString(): String = url.toString()
+}

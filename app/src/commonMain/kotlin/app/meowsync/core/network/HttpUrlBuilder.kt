@@ -32,3 +32,53 @@ internal interface HttpUrlBuilder {
  * 的产物重解析必成（实现侧已归一），null 等价「无可用 base」。
  */
 internal expect fun platformHttpUrlBuilder(base: String): HttpUrlBuilder?
+
+/**
+ * 已解析 http(s) URL 的只读视图——`proxiedCoverUrl`/`isProxiedImg`（封面
+ * img-proxy 归一）对 okhttp `HttpUrl` 读面（scheme/host/port/userinfo/
+ * encodedPath/query/resolve）的 KMP 窄桥。
+ *
+ * - androidMain actual：`HttpUrl` 直委——`port` 为生效端口、
+ *   `isDefaultPort` = `port == HttpUrl.defaultPort(scheme)`、
+ *   `resolve` = `HttpUrl.resolve` 逐字语义；
+ * - iosMain actual：ktor `Url` 同构映射（`user`/`password` null→""、
+ *   `port` 生效端口 = specifiedPort ?: protocol.defaultPort、
+ *   `resolve` 经 `URLBuilder.takeFrom` 相对引用合并）。
+ */
+internal interface ParsedHttpUrl {
+    /** scheme 小写（http/https——解析入口已滤他 scheme） */
+    val scheme: String
+
+    /** 归一 host（`HttpUrl.host` 口径——小写） */
+    val host: String
+
+    /** 生效端口（显式端口或 scheme 默认端口） */
+    val port: Int
+
+    /** userinfo 用户名（缺省 ""） */
+    val username: String
+
+    /** userinfo 密码（缺省 ""） */
+    val password: String
+
+    /** 已编码 path（`/` 起头） */
+    val encodedPath: String
+
+    /** 单值 query 参数（解码后；无此键 → null） */
+    fun queryParameter(name: String): String?
+
+    /** 生效端口 == scheme 默认端口（http=80/https=443） */
+    fun isDefaultPort(): Boolean
+
+    /** `HttpUrl.resolve(link)` 等价——相对引用按本 URL 解析；解析失败 → null */
+    fun resolve(link: String): ParsedHttpUrl?
+
+    /** `HttpUrl.toString()` 等价序列化终串 */
+    fun urlString(): String
+}
+
+/**
+ * 绝对 http(s) URL 解析（android 口径 `toHttpUrlOrNull()`——非 http(s)
+ * scheme/非法串 → null；协议相对 `//host` 不在此升格，调用方自补 scheme）。
+ */
+internal expect fun platformParseHttpUrl(url: String): ParsedHttpUrl?

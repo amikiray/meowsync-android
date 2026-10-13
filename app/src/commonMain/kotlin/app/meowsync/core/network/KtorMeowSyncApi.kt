@@ -9,8 +9,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -27,17 +30,25 @@ import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.URLBuilder
+import io.ktor.http.appendPathSegments
 import io.ktor.http.contentType
 import kotlinx.serialization.json.JsonObject
 
 /**
- * [MeowSyncApi] 的 Ktor client 实现（19 端点，与原 Retrofit 接口一一对应）。
+ * [MeowSyncApi] 的 Ktor client 实现（23 端点，与原 Retrofit 接口一一对应）。
  * 请求一律发往占位 host `meowsync.invalid`——与 Retrofit 时代 `baseUrl` 约定
  * 一致，由 [meowSyncHttpClient] 装配的传输插件重写到当前 serverUrl。
  * 路径变量字面拼接（原接口 `@Path` 参数）：`neteaseApi` 原注解为
  * `encoded = true`（"qq/lyric" 这类复合 apiName 依赖字面展开），其余路径
- * 参数实际取值均为字母数字/下划线，字面拼接与原 encoded 输出等价。
+ * 参数实际取值均为字母数字/下划线，字面拼接与原 encoded 输出等价；
+ * `removeLocalMirror` 的 localId 无字符集保证，走 URLBuilder 段编码（@Path
+ * 默认转义等价）。
+ * `fileSongArtifact` 为 raw 响应体文本口（原 `okhttp3.ResponseBody.string()`
+ * 对位 `bodyAsText()`）——`/downloads/songs/` 命中 RequestPolicies 媒体路径
+ * `_t` 豁免，与原链同口径。
  */
 class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
 
@@ -109,6 +120,31 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
 
     override suspend fun deletePlaylist(id: Long): OkResponse =
         client.delete(placeholder("/playlists/$id")).body()
+
+    // ── 下载镜像（localId 无字符集保证——段编码对齐原 @Path 默认转义输出）──
+    override suspend fun removeLocalMirror(localId: String): OkResponse =
+        client.delete(
+            URLBuilder(placeholder("/downloads/local/mirror"))
+                .apply { appendPathSegments(listOf(localId)) }
+                .buildString(),
+        ).body()
+
+    // ── file_ 上传曲歌词工件（raw 文本——原 ResponseBody.string() 等价）──
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String = client.get(placeholder("/downloads/songs/$id/file")) {
+        parameter("playlistId", playlistId)
+        parameter("kind", kind)
+    }.bodyAsText()
+
+    // ── UGC 曲词源绑定 ──
+    override suspend fun matchState(trackId: String): MatchStateResponse =
+        client.get(placeholder("/match/state")) { parameter("trackId", trackId) }.body()
+
+    override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse =
+        client.post(placeholder("/match/retry")) { jsonBody(body) }.body()
 
     // ── 歌词偏移校准 ──
     override suspend fun songMeta(songId: String): SongMetaResponse =
