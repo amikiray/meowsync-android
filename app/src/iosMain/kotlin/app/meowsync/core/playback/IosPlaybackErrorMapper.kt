@@ -28,7 +28,7 @@ internal data class IosPlaybackErrorClassification(
 
 /**
  * §8.8 iOS 播放错误面（AVPlayer 侧）——`AVPlayerItem` 失败
- * （`AVPlayerItemFailedToPlay` 通知 / status KVO=Failed）与解析层失败
+ * （`AVPlayerItemFailedToPlay` 通知 / status 轮询检出 Failed）与解析层失败
  * 统一入口；NSError/errorLog 归因 → common [classifyPlaybackError] 语义表，
  * 动作分发与 android `PlaybackErrorHandler` 逐环同构。
  *

@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
  *   （**不自动播**，§9.6）+ 持久化倍速恢复（§8.2）。
  * - `detachPlayer`：桥释放 → 意图观察停 → 会话停用 → `QueueManager.detachPlayer`
  *   （其内部采样末位置并立即落盘，对齐 service onTaskRemoved/onDestroy 语义）
- *   → `IosQueuePlayer.release`（摘 KVO/周期观测）。
+ *   → `IosQueuePlayer.release`（摘 status 轮询/周期观测/通知观测）。
  *
  * 宿主接入点（iosApp/ SwiftUI 或 framework 消费方，本单元不接）：
  * ```
@@ -104,7 +104,7 @@ class IosPlaybackHost(
         audioSessionCenter.deactivate()
         queueManager.detachPlayer()
         // `QueuePlayer` 接口面无 release 口——`IosQueuePlayer.release` 摘
-        // AVPlayer timeControlStatus KVO + periodic observer + item 观测；
+        // AVPlayer status 轮询 + periodic observer + item 通知观测；
         // 非 IosQueuePlayer 实现视为无资源面可摘，跳过（登记：接口无 release）。
         (player as? IosQueuePlayer)?.release()
         player = null
