@@ -57,7 +57,7 @@ import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.pixelFrame
 
 /**
- * §13.4/§6.5 archives tab：固定区块头「云端歌单」+「导入」`PixelButton(Small)`
+ * §13.4/§6.5 archives tab：固定区块头「已下载」+「导入」`PixelButton(Small)`
  * （原 FAB 导入入口迁入，三态下恒可达）；`GET /playlists` 渲染为
  * `PixelListItem` 行（leading 封面块 + 歌单名 marquee + 曲数 caption +
  * trailing 出处徽标/已下载徽标/⋮ 菜单）。行点击 → `srv_<dbId>`；行尾菜单：
@@ -88,7 +88,7 @@ fun ArchivesTab(
         val side = centeredSideInset(maxWidth, AdaptiveWidths.List)
         Column(Modifier.fillMaxSize()) {
             HomeSectionHeader(
-                title = "云端歌单",
+                title = "已下载",
                 caption = "服务端歌单 · 导入或随下载产生",
                 modifier = Modifier.padding(
                     start = 16.dp + side,
@@ -131,7 +131,7 @@ fun ArchivesTab(
                             item(key = "empty") {
                                 PixelEmptyState(
                                     icon = PixelIcons.Cloud,
-                                    title = "还没有云端歌单",
+                                    title = "还没有已下载",
                                     supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
                                     actionLabel = "导入",
                                     onAction = onImport,
@@ -180,13 +180,13 @@ fun ArchivesTab(
 
 /**
  * 删除确认正文（JVM 直测）：镜像行删的是服务器镜像与其已下载文件；
- * 其余（网易云导入/默认）删云端歌单本体及服务器对应已下载文件。
+ * 其余（网易云导入/默认）删该云端歌单本体及服务器对应已下载文件。
  */
 internal fun archivesDeleteDialogText(p: ServerPlaylist): String =
     if (p.provenance() == ServerProvenance.Mirror) {
-        "将删除服务器上的镜像及其已下载文件；本地歌单不受影响。"
+        "将删除服务器上的镜像及其已下载文件；我的歌单不受影响。"
     } else {
-        "将删除云端歌单及服务器上对应的已下载文件。"
+        "将删除该云端歌单及服务器上对应的已下载文件。"
     }
 
 @Composable
@@ -214,7 +214,7 @@ private fun ArchivesRow(
                     104,
                     LocalServerUrlProvider.current,
                 ),
-                modifier = Modifier.size(56.dp), // §6.4：与本地歌单行同尺寸
+                modifier = Modifier.size(56.dp), // §6.4：与我的歌单行同尺寸
                 steps = 2,
                 contentDescription = null,
             )

@@ -130,7 +130,7 @@ fun PlaylistScreen(
     val isUploads = detail?.isUploadsPlaylist == true
     val refreshable = detail?.refreshable == true
     val isMirror = detail?.provenance == ServerProvenance.Mirror
-    // nc_ 原单网易云数字 id——菜单「导入到云端歌单」/「在网易云打开」仅数字 id 时挂载
+    // nc_ 原单网易云数字 id——菜单「导入到我的歌单」/「在网易云打开」仅数字 id 时挂载
     val ncNeteaseId = detail
         ?.takeIf { it.scope == PlaylistIdCodec.Scope.NC }
         ?.routeId
@@ -224,7 +224,7 @@ fun PlaylistScreen(
                                             DropdownMenuItem(
                                                 text = {
                                                     PixelText(
-                                                        "导入到云端歌单",
+                                                        "导入到我的歌单",
                                                         style = PixelTypography.body,
                                                     )
                                                 },
@@ -649,9 +649,9 @@ internal val DOWNLOAD_LABEL_MIN_ROW = 376.dp
 /** srv_ 删除确认正文（JVM 直测）：镜像/非镜像两口径——与 ArchivesTab 删除确认同文案 */
 internal fun srvDeleteDialogText(mirror: Boolean): String =
     if (mirror) {
-        "将删除服务器上的镜像及其已下载文件；本地歌单不受影响。"
+        "将删除服务器上的镜像及其已下载文件；我的歌单不受影响。"
     } else {
-        "将删除云端歌单及服务器上对应的已下载文件。"
+        "将删除该云端歌单及服务器上对应的已下载文件。"
     }
 
 /** lib_「从曲库移除」确认正文（JVM 直测） */

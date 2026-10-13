@@ -82,7 +82,7 @@ class PlaylistUxLogicTest {
     @Test
     fun `srv delete dialog text - mirror`() {
         assertEquals(
-            "将删除服务器上的镜像及其已下载文件；本地歌单不受影响。",
+            "将删除服务器上的镜像及其已下载文件；我的歌单不受影响。",
             srvDeleteDialogText(mirror = true),
         )
     }
@@ -90,7 +90,7 @@ class PlaylistUxLogicTest {
     @Test
     fun `srv delete dialog text - non mirror`() {
         assertEquals(
-            "将删除云端歌单及服务器上对应的已下载文件。",
+            "将删除该云端歌单及服务器上对应的已下载文件。",
             srvDeleteDialogText(mirror = false),
         )
     }

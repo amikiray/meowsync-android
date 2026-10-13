@@ -66,7 +66,7 @@ interface MeowSyncApi {
     suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse
     suspend fun deletePlaylist(id: Long): OkResponse
 
-    // ── 下载镜像（web 删本地歌单时清服务端镜像副本同口径；路径段经传输层段编码——原 @Path 等价输出）──
+    // ── 下载镜像（web 删我的歌单时清服务端镜像副本同口径；路径段经传输层段编码——原 @Path 等价输出）──
     suspend fun removeLocalMirror(localId: String): OkResponse
 
     // ── file_ 上传曲歌词工件（kind=lyrics 原文——raw 响应体文本；下载侧裸 OkHttp 同款 URL）──

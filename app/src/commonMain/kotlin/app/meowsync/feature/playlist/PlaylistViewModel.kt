@@ -547,7 +547,7 @@ class PlaylistViewModel(
             Scope.LIB -> viewModelScope.launch {
                 runCatching { sync.deleteSyncedPlaylist(r.raw) }
                     .onSuccess {
-                        // 对齐 web usePlaylistLibrary：删本地歌单顺带清服务端镜像+文件。
+                        // 对齐 web usePlaylistLibrary：删我的歌单顺带清服务端镜像+文件。
                         // fire-and-forget 挂 appScope——_close 后屏 pop/VM 销毁，在途调用不丢
                         appScope.launch { runCatching { api.removeLocalMirror(r.raw) } }
                         AppNotices.post("已从曲库移除")
@@ -562,7 +562,7 @@ class PlaylistViewModel(
         }
     }
 
-    /** 「导入到云端歌单」在途防重——连点菜单项不重复 POST */
+    /** 「导入到我的歌单」在途防重——连点菜单项不重复 POST */
     private val importInFlight = AtomicBoolean(false)
 
     /**
@@ -580,7 +580,7 @@ class PlaylistViewModel(
                 runCatching { apiCall(json) { api.importPlaylist(ImportPlaylistBody(nid)) } }
                     .onSuccess { resp ->
                         if (resp.code == 200) {
-                            notify("已导入到云端歌单")
+                            notify("已导入到我的歌单")
                             // 回播列表变化——HomeViewModel 收集 refreshArchives 带出新增行
                             ServerPlaylistEvents.postChanged()
                         } else {

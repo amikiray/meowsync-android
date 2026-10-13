@@ -44,7 +44,7 @@ val LocalWindowWidthClass: ProvidableCompositionLocal<WindowWidthClass> =
 
 /** 宽度 token（裁决稿 §A）。 */
 object AdaptiveWidths {
-    /** 浏览型列表：本地歌单/云端歌单/歌单曲目/历史/下载/搜索/队列；MiniPlayer 内容行 */
+    /** 浏览型列表：我的歌单/已下载/歌单曲目/历史/下载/搜索/队列；MiniPlayer 内容行 */
     val List: Dp = 720.dp
     val Settings: Dp = 640.dp
     val Form: Dp = 480.dp
