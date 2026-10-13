@@ -61,6 +61,22 @@ class DownloadLayout(
         PlatformFile(tmpDir, "${safeName(trackId)}.lrc.part")
 
     /**
+     * iOS `downloadTask` resumeData 暂存件（`.tmp/<safe>.resume`——
+     * `IosUrlSessionDownloadTransport` 写盘/消费的本件命名规范同位源；
+     * android 无此件——delete/清扫路径对缺件 no-op）。cover/lrc 副件
+     * 经同一 transport 下载同样可产 `<kind>.resume` 件，命名规范
+     *（`<part 名去 .part>.resume`）与三件套对称。
+     */
+    fun resumePartFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.resume")
+
+    fun coverResumePartFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.cover.resume")
+
+    fun lyricsResumePartFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.lrc.resume")
+
+    /**
      * rootDir 下该曲全部已落位工件（`<safeName>.<ext>[.cover|.lrc]` 前缀匹配）——
      * cancel 清扫兜底：cover/lyrics 落位后 DB 行尚未写路径的窗口也能扫到；
      * safeName 含 per-id hash，跨曲不撞前缀。
@@ -89,6 +105,10 @@ class DownloadLayout(
      * §11.4 孤儿 .part 清理：`.tmp` 下 `lastModified` 超龄的残件删除（默认 >24h）。
      * [protectedNames] 内的文件名跳过——调用方传入仍被非终态行引用的
      * `.part` 名（QUEUED/RUNNING/PAUSED 均有续传语义）。返回删除数。
+     *
+     * 清扫面扩至 `.resume` 件（iOS downloadTask resumeData 暂存）——
+     * 取消回调异步落盘晚于行删除的场景按孤儿件超龄清，防无界泄漏；
+     * 非终态行的 `.resume` 名同样由 [protectedNames] 保护。
      */
     fun reapOrphanParts(
         nowMs: Long,
@@ -97,7 +117,8 @@ class DownloadLayout(
     ): Int =
         tmpDir.listFiles()
             ?.filter {
-                it.getName().endsWith(PART_SUFFIX) && it.getName() !in protectedNames &&
+                (it.getName().endsWith(PART_SUFFIX) || it.getName().endsWith(RESUME_SUFFIX)) &&
+                    it.getName() !in protectedNames &&
                     nowMs - it.lastModified() > maxAgeMs
             }
             ?.count { it.delete() }
@@ -153,6 +174,7 @@ class DownloadLayout(
         const val DIR_NAME = "downloads"
         const val TMP_DIR_NAME = ".tmp"
         const val PART_SUFFIX = ".part"
+        const val RESUME_SUFFIX = ".resume"
         const val DEFAULT_EXT = "mp3"
         const val MIN_FREE_MARGIN = 64L * 1024 * 1024         // §11.4 存储余量
         const val ORPHAN_MAX_AGE_MS = 24L * 60 * 60 * 1000    // §11.4 残件超龄阈值
