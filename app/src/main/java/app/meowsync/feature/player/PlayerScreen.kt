@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -318,7 +319,7 @@ fun AnimatedContentScope.PlayerScreen(
                         queue = queue,
                         quality = quality,
                         downloadState = downloadStates[item.track.id],
-                        coverUrlForSize = { px -> vm.coverUrl(item.track, px) },
+                        coverUrlsForSize = { px -> vm.coverUrls(item.track, px) },
                         onTogglePlayPause = vm::togglePlayPause,
                         onPrev = vm::previous,
                         onNext = vm::next,
@@ -524,7 +525,7 @@ private fun PlayerContent(
     queue: QueueState,
     quality: Int,
     downloadState: String?,
-    coverUrlForSize: (Int) -> String?,
+    coverUrlsForSize: (Int) -> List<String>,
     onTogglePlayPause: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -581,9 +582,10 @@ private fun PlayerContent(
         }
         // §8.7 封面按显示 px 请求（原固定 720：1080px 手机满铺 ~910px、平板双栏
         // ~1500px+ 均欠采样，FilterQuality.None 下读成糊块）——coverSize 转 px
-        // 后经 coverRequestPx 收敛进 320..1600 请求带宽，URL 键控同 coverSize 语义
+        // 后经 coverRequestPx 收敛进 320..1600 请求带宽，URL 键控同 coverSize 语义；
+        // ytimg 大图取候选链（maxres→sd→hq 固定档），缺档由 PlayerCover 顺链降档
         val coverPx = coverRequestPx(coverSize)
-        val coverUrl = remember(track.id, coverPx) { coverUrlForSize(coverPx) }
+        val coverUrls = remember(track.id, coverPx) { coverUrlsForSize(coverPx) }
         // 内容列几何 = effH/effW：fillMaxSize 会跟收缩后视口走，退场窗内 weight Box
         // 变矮/钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 越界（约束收缩
         // 后超出）会被夹回界内居中 = 列顶 −(旧高−新高)/2 上跳，故前置
@@ -609,7 +611,7 @@ private fun PlayerContent(
                     Modifier.weight(1f).fillMaxHeight(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    PlayerCover(trackId = track.id, coverUrl = coverUrl, size = coverSize)
+                    PlayerCover(trackId = track.id, coverUrls = coverUrls, size = coverSize)
                 }
                 Column(
                     Modifier
@@ -795,7 +797,7 @@ private fun PlayerContent(
                     ) {
                         Spacer(Modifier.height(8.dp))
 
-                        PlayerCover(trackId = track.id, coverUrl = coverUrl, size = coverSize)
+                        PlayerCover(trackId = track.id, coverUrls = coverUrls, size = coverSize)
 
                         Spacer(Modifier.height(20.dp))
 
@@ -1030,10 +1032,11 @@ private fun PlayerSecondaryActions(
  * §6.8 大封面：`steps=3` 大切角 + `2dp` 描边 + `4dp` 硬投影，`FilterQuality.None`
  * 放大呈硬边像素；边长由调用方按视口余量核算（原 42% 封顶语义上移至
  * PlayerContent，视口装不下时封面收缩、触底 MIN_COVER_DP 后 D-6 滚动兜底）。
- * targetState 携带曲目 id+url——渐隐旧帧渲染旧封面、新帧渲染新封面。
+ * targetState 携带曲目 id+候选链——渐隐旧帧渲染旧封面、新帧渲染新封面
+ *（帧须自带链：退场帧仍按自身链取图，不被新帧候选串扰）。
  */
 @Composable
-private fun PlayerCover(trackId: String, coverUrl: String?, size: Dp) {
+private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
     val shape = PixelCornerShape(steps = 3, step = 2.dp)
     Box(
         modifier = Modifier
@@ -1041,10 +1044,15 @@ private fun PlayerCover(trackId: String, coverUrl: String?, size: Dp) {
             .pixelShadow(offset = 4.dp, color = PixelColors.pxShadow, shape = shape),
     ) {
         Crossfade(
-            targetState = trackId to coverUrl,
+            targetState = trackId to coverUrls,
             animationSpec = tween(150, easing = LinearEasing),
             label = "cover",
-        ) { (_, frameUrl) ->
+        ) { (_, frameUrls) ->
+            // ytimg 大图走固定档位（maxres→sd→hq）——缺档上游 404，Error 时顺链
+            // 降档重试。游标逐帧持有：content slot 按 targetState 分组组合——渐隐
+            // 窗内旧帧保自身已收敛 index（不被新链头重渲染闪占位、旧帧 Error 也
+            // 推不进新帧游标），新帧恒从 0 起；末档失败保持 Error 透出占位图标
+            var frameIndex by remember(frameUrls) { mutableIntStateOf(0) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1052,6 +1060,7 @@ private fun PlayerCover(trackId: String, coverUrl: String?, size: Dp) {
                     .background(PixelColors.pxSurfaceHi),
                 contentAlignment = Alignment.Center,
             ) {
+                val frameUrl = frameUrls.getOrNull(frameIndex)
                 if (frameUrl == null) {
                     Icon(
                         PixelIcons.Music,
@@ -1064,6 +1073,16 @@ private fun PlayerCover(trackId: String, coverUrl: String?, size: Dp) {
                         model = frameUrl,
                         contentDescription = null,   // 标题文本紧邻其下，图片仅装饰
                         modifier = Modifier.fillMaxSize(),
+                        // 错误换档：缺档 404 → 顺链降档（onState 为请求事件回调，
+                        // 组合外直写游标安全；内容 lambda 里判 Error + LaunchedEffect
+                        // 有陈旧 Error 连跳档窗——painter state 重置滞后一拍）
+                        onState = {
+                            if (it is AsyncImagePainter.State.Error &&
+                                frameIndex < frameUrls.lastIndex
+                            ) {
+                                frameIndex++
+                            }
+                        },
                         contentScale = ContentScale.Crop,
                         filterQuality = FilterQuality.None,
                     ) {

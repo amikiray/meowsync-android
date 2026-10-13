@@ -29,6 +29,7 @@ import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
 import app.meowsync.ui.pixel.PixelColors
@@ -165,7 +166,12 @@ private fun PlaylistHistoryRow(
         supporting = entry.trackCount?.let { "$it 首" } ?: "歌单",
         leading = {
             CoverImage(
-                url = coverThumbUrl(entry.coverImgUrl, 96),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    entry.coverImgUrl,
+                    96,
+                    LocalServerUrlStore.current?.currentHttpUrl(),
+                ),
                 modifier = Modifier.size(48.dp),
                 contentDescription = null,
             )

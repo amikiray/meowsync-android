@@ -50,6 +50,7 @@ import app.meowsync.ui.adaptive.WindowWidthClass
 import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackCover
@@ -395,7 +396,12 @@ private fun LibraryPlaylistRow(
         onClick = if (brief.fromIndexOnly) null else onClick,
         leading = {
             CoverImage(
-                url = coverThumbUrl(brief.coverImgUrl, 112),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    brief.coverImgUrl,
+                    112,
+                    LocalServerUrlStore.current?.currentHttpUrl(),
+                ),
                 modifier = Modifier.size(56.dp), // §6.4：leading 56dp 封面块
                 steps = 2,
                 contentDescription = null,
@@ -425,7 +431,12 @@ private fun LibraryPlaylistCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         CoverImage(
-            url = coverThumbUrl(brief.coverImgUrl, 320),
+            // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+            url = coverThumbUrl(
+                brief.coverImgUrl,
+                320,
+                LocalServerUrlStore.current?.currentHttpUrl(),
+            ),
             modifier = Modifier
                 .padding(8.dp)
                 .fillMaxWidth()

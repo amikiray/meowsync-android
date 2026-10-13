@@ -12,6 +12,7 @@ import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.playback.PlaybackUiState
 import app.meowsync.core.util.coverUrl
+import app.meowsync.core.util.coverUrls
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
@@ -64,6 +65,10 @@ class PlayerViewModel @Inject constructor(
     /** §8.7 封面 URL 归一（file_ 曲经 ServerUrlStore 拼服务端路径） */
     fun coverUrl(track: Track, sizePx: Int): String? =
         track.coverUrl(serverUrlStore.currentHttpUrl(), sizePx)
+
+    /** §8.7 封面候选链——ytimg 大图固定档缺档 404 时 UI 顺链降档重试 */
+    fun coverUrls(track: Track, sizePx: Int): List<String> =
+        track.coverUrls(serverUrlStore.currentHttpUrl(), sizePx)
 
     // ── 播放控制（§17.6：按钮链路与 QueueManager 语义一致）──
 
