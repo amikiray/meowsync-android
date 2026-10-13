@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
@@ -35,7 +36,8 @@ data class LyricsResult(
 
 /**
  * §10.3 取词链：
- * - `file_`：本地下载歌词工件（`.lrc`/`txt` 原文）
+ * - `file_`：本地下载歌词工件（`.lrc`/`txt` 原文）命中即返；缺失/退化 →
+ *   服务端 `kind=lyrics` 工件兜底一跳（对齐 web usePlayer 按需取词）
  * - `qq`：`GET /qq/lyric?mid=`（服务端已解 base64）→ lyric+trans 合并
  * - 网易云数字 id：`/lyric`（lrc+tlyric+romalrc，tlyric/romalrc 缺 offset 用主词兜底）→
  *   空/无时间戳行 → `/lyric/external`（404/异常归一）→ `Empty`
@@ -58,7 +60,7 @@ class LyricsRepository @Inject constructor(
 
     suspend fun fetch(track: Track): LyricsResult = bundleCached(track).result
 
-    /** §11.3 主 LRC 原文（`file_` 曲工件即源——无需另取，返回 null） */
+    /** §11.3 主 LRC 原文（`file_` 本地工件命中无需另取返 null；远端工件兜底命中时携回原文） */
     suspend fun rawLrc(track: Track): String? = bundleCached(track).raw
 
     // ── song-meta 偏移校准（§4.10，歌词屏可选挂载）──
@@ -191,8 +193,38 @@ class LyricsRepository @Inject constructor(
         else -> neteaseBundle(track)
     }
 
-    private suspend fun localBundle(trackId: String): Bundle =
-        Bundle(result = localResult(trackId), raw = null)
+    /**
+     * file_ 词链：本地工件命中（有词行）即返——离线正确性 + 已下载工件优先，不打网络；
+     * 本地缺失/退化（无词行）→ 服务端歌词工件兜底一跳（对齐 web usePlayer 按需取
+     * `{base}/downloads/songs/{id}/file?playlistId=local_uploads&kind=lyrics`）。
+     * 兜底 404/异常/空白原文归一回本地退化结果，不再级联外链。
+     */
+    private suspend fun localBundle(trackId: String): Bundle {
+        val local = localResult(trackId)
+        if (local.lines.isNotEmpty()) return Bundle(local, raw = null)
+        // 挂起调用的 runCatching 须放行 CE：吞掉会让 inflight deferred 携空 bundle
+        // 正常完成 → await 的 follower 吃瞬态空结果，而非摘牌自领重试（bundleCached 契约）
+        val text = runCatching {
+            api.fileSongArtifact(trackId, "local_uploads", "lyrics").string()
+        }.getOrElse { e -> if (e is CancellationException) throw e else null }
+            ?.takeIf { it.isNotBlank() } ?: return Bundle(local, raw = null)
+        // 远端原文与本地工件同口径解析：LRC → synced；纯文本 → -1 哨兵行
+        val parsed = LrcParser.parse(text)
+        val result = when {
+            parsed.isNotEmpty() -> LyricsResult(
+                lines = parsed.map { LyricLine(it.timeMs, it.text) },
+                synced = true,
+                source = SOURCE_LOCAL,
+            )
+            else -> {
+                val plain = plainTextLines(text)
+                if (plain.isEmpty()) return Bundle(local, raw = null)
+                LyricsResult(lines = plain, synced = false, source = SOURCE_LOCAL)
+            }
+        }
+        // raw 携回工件原文——file_ 词源即该工件本身（§11.3 rawLrc 不再恒 null）
+        return Bundle(result, raw = text)
+    }
 
     private suspend fun localResult(trackId: String): LyricsResult {
         val text = downloads.lyricsFile(trackId)?.let { runCatching { it.readText() }.getOrNull() }
@@ -218,7 +250,8 @@ class LyricsRepository @Inject constructor(
             apiCall(json) { api.neteaseApi("qq/lyric", mapOf("mid" to mid)) }
                 .unwrap200("qq/lyric")
                 .let { json.decodeFromJsonElement<QqLyricResponse>(it) }
-        }.getOrNull() ?: return Bundle(LyricsResult.Empty, null)
+        }.getOrElse { e -> if (e is CancellationException) throw e else null }
+            ?: return Bundle(LyricsResult.Empty, null)
 
         val primary = LrcParser.parse(resp.lyric)
         if (primary.isEmpty()) return Bundle(LyricsResult.Empty, null)
@@ -236,7 +269,8 @@ class LyricsRepository @Inject constructor(
     private suspend fun neteaseBundle(track: Track): Bundle {
         // A1：yt_/bv_ 等非网易云数字 id 服务端 /lyric 必 400——跳过必败一跳直走 external
         val resp = if (NETEASE_ID_RE.matches(track.id)) {
-            runCatching { music.lyric(track.id) }.getOrNull()
+            runCatching { music.lyric(track.id) }
+                .getOrElse { e -> if (e is CancellationException) throw e else null }
         } else {
             null
         }
@@ -268,7 +302,8 @@ class LyricsRepository @Inject constructor(
                     durationSec = track.durationMs / 1000,
                 )
             }.takeIf { it.code == 200 }
-        }.getOrNull() ?: return Bundle(LyricsResult.Empty, null)
+        }.getOrElse { e -> if (e is CancellationException) throw e else null }
+            ?: return Bundle(LyricsResult.Empty, null)
 
         val extParsed = LrcParser.parse(ext.lrc)
         return when {

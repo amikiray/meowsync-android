@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -87,7 +88,64 @@ class LyricsRepositoryTest {
     fun `file_ 曲无工件返回 Empty 且不落外链`() = runTest {
         val r = repo.fetch(Track(id = "file_none"))
         assertTrue(r.lines.isEmpty())
-        assertTrue(api.calls.isEmpty())    // file_ 不打网络
+        // 仅服务端歌词工件兜底一跳（默认 handler 抛错归一 Empty）——不级联外链
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })
+        assertTrue(api.calls.none { it.startsWith("externalLyric") })
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 无本地工件 - 服务端 lyrics 工件兜底`() = runTest {
+        api.fileArtifactHandler = { id, playlistId, kind ->
+            assertEquals("file_srv", id)
+            assertEquals("local_uploads", playlistId)
+            assertEquals("lyrics", kind)
+            "[00:01.00]远端词\n[00:02.00]第二行".toResponseBody()
+        }
+        val r = repo.fetch(Track(id = "file_srv"))
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(listOf(1000L, 2000L), r.lines.map { it.timeMs })
+        assertEquals("远端词", r.lines[0].text)
+        // 远端工件原文即 rawLrc（file_ 词源即工件本身）
+        assertEquals("[00:01.00]远端词\n[00:02.00]第二行", repo.rawLrc(Track(id = "file_srv")))
+        // 非空结果已落 bundleCache：rawLrc + 二次 fetch 零追加 fileSongArtifact 调用
+        val r2 = repo.fetch(Track(id = "file_srv"))
+        assertEquals(r, r2)
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 本地命中不打网络`() = runTest {
+        val f = tmp.newFile("file_hit.lrc").apply { writeText("[00:01.00]本地词") }
+        downloads.lyricFiles["file_hit"] = f
+        api.fileArtifactHandler = { _, _, _ -> error("unexpected") }
+        val r = repo.fetch(Track(id = "file_hit"))
+        assertTrue(r.synced)
+        assertEquals("本地词", r.lines[0].text)
+        assertTrue(api.calls.none { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 服务端 404-异常 - 空词`() = runTest {
+        api.fileArtifactHandler = { _, _, _ -> error("boom 404") }
+        val r = repo.fetch(Track(id = "file_404"))
+        assertTrue(r.lines.isEmpty())
+        assertFalse(r.synced)
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+        // 空行结果不落 bundleCache——重查重打服务端兜底跳
+        repo.fetch(Track(id = "file_404"))
+        assertEquals(2, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 服务端纯文本 - 非同步词`() = runTest {
+        api.fileArtifactHandler = { _, _, _ -> "纯文本一行\n纯文本二行".toResponseBody() }
+        val r = repo.fetch(Track(id = "file_txt"))
+        assertFalse(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(2, r.lines.size)
+        assertTrue(r.lines.all { it.timeMs == -1L })
     }
 
     @Test

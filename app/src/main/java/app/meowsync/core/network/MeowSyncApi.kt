@@ -74,6 +74,14 @@ interface MeowSyncApi {
     @DELETE("/downloads/local/mirror/{localId}")
     suspend fun removeLocalMirror(@Path("localId") localId: String): OkResponse
 
+    // ── file_ 上传曲歌词工件（kind=lyrics 原文；U3 词仓声明面——下载侧裸 OkHttp 同款 URL）──
+    @GET("/downloads/songs/{id}/file")
+    suspend fun fileSongArtifact(
+        @Path("id") id: String,
+        @Query("playlistId") playlistId: String,
+        @Query("kind") kind: String,
+    ): okhttp3.ResponseBody
+
     // ── 歌词偏移校准 ──
     @GET("/song-meta/{id}") suspend fun songMeta(@Path("id") songId: String): SongMetaResponse
     @PUT("/song-meta/{id}") suspend fun putSongMeta(@Path("id") songId: String, @Body body: SongMetaBody): SongMetaResponse

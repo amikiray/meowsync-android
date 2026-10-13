@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
+import okhttp3.ResponseBody
 
 /** `QueuePlayer` fake——记录调用序列 + 镜像 items/currentIndex 供断言 */
 class FakeQueuePlayer : QueuePlayer {
@@ -234,8 +235,8 @@ fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsR
     SettingsRepository(FakePrefsDataStore(initial), MapSharedPreferences())
 
 /**
- * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`songMeta`/`qqStatus` 可编程；
- * 其余方法 error("unused") 防误用。
+ * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/
+ * `qqStatus` 可编程；其余方法 error("unused") 防误用。
  */
 class FakeMeowSyncApi : MeowSyncApi {
     val calls = mutableListOf<String>()
@@ -245,6 +246,8 @@ class FakeMeowSyncApi : MeowSyncApi {
     }
     var externalLyricHandler: (String, String, String, Long) -> ExternalLyricResponse =
         { _, _, _, _ -> error("unexpected externalLyric call") }
+    var fileArtifactHandler: (String, String, String) -> ResponseBody =
+        { id, _, _ -> error("unexpected fileSongArtifact call: $id") }
     var songMetaHandler: (String) -> SongMetaResponse = { SongMetaResponse(200, it, 0) }
     var putSongMetaHandler: (String, SongMetaBody) -> SongMetaResponse =
         { id, body -> SongMetaResponse(200, id, body.offsetMs) }
@@ -266,6 +269,15 @@ class FakeMeowSyncApi : MeowSyncApi {
     ): ExternalLyricResponse {
         calls += "externalLyric($id)"
         return externalLyricHandler(id, title, artist, durationSec)
+    }
+
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): ResponseBody {
+        calls += "fileSongArtifact($id)"
+        return fileArtifactHandler(id, playlistId, kind)
     }
 
     override suspend fun songMeta(songId: String): SongMetaResponse = songMetaHandler(songId)

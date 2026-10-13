@@ -196,7 +196,8 @@ class LyricsViewModel @Inject constructor(
                 val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runCatching
                 // 服务端某路径漏发 [offset:] 时用主词 offset 兜底——否则译文整体失窗
                 // 静默不附着。rawLrc 走 bundleCached 零成本复用在途 bundle；
-                // file_ 曲 raw=null → fb=null 安全（主词无 offset 本就该 0）
+                // file_ 词源虽携 raw 原文，但 file_ 曲不可达此路径——
+                // translatableLyricId 对 file_ id 恒归 null
                 val fb = LrcParser.offsetMs(lyrics.rawLrc(track))
                 val trans = LrcParser.parse(tlyric, fallbackOffsetMs = fb)
                 if (trans.isEmpty()) return@runCatching

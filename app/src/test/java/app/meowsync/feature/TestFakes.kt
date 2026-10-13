@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import okhttp3.ResponseBody
 
 /** HashMap 版 SharedPreferences（CookieJar/ServerUrlStore/DownloadTokenStore 同步口测试用） */
 class MapSharedPreferences : SharedPreferences {
@@ -196,6 +197,12 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): ResponseBody = error("unused")
+
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         error("unused")

@@ -1418,7 +1418,9 @@ fun mergeTranslations(primary: List<Line>, trans: List<Line>): List<LyricLine> {
 ```kotlin
 suspend fun fetch(track: Track): LyricsResult = when {
     FILE_TRACK_ID_RE.matches(id) ->
-        downloads.lyricsFile(id)?.let { parseLocal(it) } ?: LyricsResult.Empty     // 本地 lrc/txt 工件
+        downloads.lyricsFile(id)?.let { parseLocal(it) } ?:                            // 本地 lrc/txt 工件命中即返
+            api: GET /downloads/songs/{id}/file?playlistId=local_uploads&kind=lyrics   // 未命中 → 服务端歌词工件兜底一跳
+            → 404/异常/空白原文归一本地退化（对齐 web on-demand 取词语义），不再级联外链
     track.qq != null || QQ_TRACK_ID_RE.matches(id) ->
         api: GET /qq/lyric?mid=<songmid> → {lyric, trans} → parse+merge（base64 服务端已解）
     else -> {
