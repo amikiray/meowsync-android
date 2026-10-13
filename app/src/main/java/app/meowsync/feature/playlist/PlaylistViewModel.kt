@@ -265,11 +265,13 @@ class PlaylistViewModel @Inject constructor(
                                 scope = r.scope,
                                 title = p.name,
                                 coverImgUrl = p.coverImgUrl,
-                                // 出处 token 统一走 provenance.tag（uploads 原「上传资产」同文案不重复）
+                                // 出处 token 走 provenance.shortTag 且置于首位：单行副标题放不下
+                                // 长名（真机「· 网…」截断），leading 时截断吃掉的是尾部
+                                // creator 而非出处；行内徽标仍用全名 tag
                                 subtitle = listOfNotNull(
+                                    provenance.shortTag,
                                     "${(p.tracks?.size ?: p.trackCount)} 首",
                                     p.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
-                                    provenance.tag,
                                 ).joinToString(" · "),
                                 description = if (isUploads) {
                                     "Web 端上传的音频资产；播放与下载均回源服务器"
@@ -330,10 +332,11 @@ class PlaylistViewModel @Inject constructor(
                     scope = r.scope,
                     title = detail.name,
                     coverImgUrl = detail.coverImgUrl,
+                    // 出处「网易云」置首位（srv_ 同口径）：单行截断吃掉尾部 creator 而非出处
                     subtitle = listOfNotNull(
+                        "网易云",
                         "${tracks.size} 首",
                         detail.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
-                        "网易云",
                     ).joinToString(" · "),
                     description = detail.description,
                     tracks = tracks,

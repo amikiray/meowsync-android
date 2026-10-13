@@ -6,6 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -202,6 +205,10 @@ fun AppScaffold(
                     // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
                     // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
                     // Expanded home 无 TabBar，空队列同透底。
+                    // 差量 chrome（TabBar/NavRail）的路由驱动挂载·卸载走
+                    // AnimatedVisibility 布局过渡（DELTA_CHROME_*）：route 一帧翻转
+                    // 时容器尺寸渐变收缩/展开而非 snap——单帧骤变会把进出场
+                    // NavHost 层顶出残差位移（sheet pop 闪变同类缺陷）。
                     val route = routeBase(currentRoute)
                     // sheet 存活窗口（含退场动画）内维持隐藏路由口径：透底 + 无 chrome
                     // 占位，NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
@@ -227,7 +234,23 @@ fun AppScaffold(
                                         navController.navigate(Routes.Player) { launchSingleTop = true }
                                     },
                                 )
-                                if (showsHomeTabBar(route, widthClass)) {
+                                // 路由翻转（home↔detail）驱动 TabBar 挂载/卸载——走
+                                // expand/shrink+fade 布局过渡，底槽高度渐变而非单帧
+                                // snap（外层 AnimatedVisibility 只管 sheet 抑制；本层
+                                // 挂载即 visible=true，不重复播入场动画）
+                                AnimatedVisibility(
+                                    visible = showsHomeTabBar(route, widthClass),
+                                    enter = fadeIn(tween(DELTA_CHROME_MS)) +
+                                        expandVertically(
+                                            tween(DELTA_CHROME_MS),
+                                            expandFrom = Alignment.Bottom,
+                                        ),
+                                    exit = fadeOut(tween(DELTA_CHROME_EXIT_MS)) +
+                                        shrinkVertically(
+                                            tween(DELTA_CHROME_EXIT_MS),
+                                            shrinkTowards = Alignment.Bottom,
+                                        ),
+                                ) {
                                     HomeTabBar(
                                         selected = homeTab,
                                         onSelect = { homeTabName = it.name },
@@ -239,23 +262,32 @@ fun AppScaffold(
                 },
             ) { padding ->
                 val route = routeBase(currentRoute)
+                val sheetActive = sheetChromeSuppressed.value != null
                 Row(
                     Modifier
                         .fillMaxSize()
                         .padding(padding),
                 ) {
-                    if (showsHomeNavRail(route, widthClass)) {
-                        AnimatedVisibility(
-                            visible = sheetChromeSuppressed.value == null,
-                            enter = fadeIn(tween(CHROME_RETURN_MS)) +
-                                expandHorizontally(tween(CHROME_RETURN_MS), expandFrom = Alignment.Start),
-                            exit = ExitTransition.None,
-                        ) {
-                            HomeNavRail(
-                                selected = homeTab,
-                                onSelect = { homeTabName = it.name },
-                            )
-                        }
+                    // 同差量 chrome 口径：Expanded 下 rail 挂载会把内容列整体右移
+                    // ~88dp——route 翻转走横向 expand/shrink+fade 布局过渡而非单帧
+                    // 骤跳；route 闸与 sheet 抑制闸并入同一可见性，任一关闭即退场
+                    AnimatedVisibility(
+                        visible = showsHomeNavRail(route, widthClass) && !sheetActive,
+                        enter = fadeIn(tween(DELTA_CHROME_MS)) +
+                            expandHorizontally(
+                                tween(DELTA_CHROME_MS),
+                                expandFrom = Alignment.Start,
+                            ),
+                        exit = fadeOut(tween(DELTA_CHROME_EXIT_MS)) +
+                            shrinkHorizontally(
+                                tween(DELTA_CHROME_EXIT_MS),
+                                shrinkTowards = Alignment.Start,
+                            ),
+                    ) {
+                        HomeNavRail(
+                            selected = homeTab,
+                            onSelect = { homeTabName = it.name },
+                        )
                     }
                     Column(
                         Modifier
@@ -316,6 +348,14 @@ internal fun SuppressSheetChrome() {
  */
 private const val CHROME_RETURN_MS = 180
 
+/**
+ * 路由翻转驱动的差量 chrome（TabBar 挂载·卸载 / NavRail 挂载·卸载）过渡时长：
+ * enter 与 CHROME_RETURN_MS 同档；exit 略快——离场 chrome 占位的收缩先收口，
+ * 转入屏入场位移尽早稳定。
+ */
+private const val DELTA_CHROME_MS = 180
+private const val DELTA_CHROME_EXIT_MS = 150
+
 /** home 路由且非 Expanded → 底部 HomeTabBar。 */
 internal fun showsHomeTabBar(route: String?, widthClass: WindowWidthClass): Boolean =
     route == "home" && widthClass != WindowWidthClass.Expanded
@@ -329,6 +369,9 @@ internal fun showsHomeNavRail(route: String?, widthClass: WindowWidthClass): Boo
  * MiniPlayer 又早退（隐藏路由或无当前曲）→ 透底。
  * Compact/Medium 下与原式 `route != "home" && (hidden || current == null)` 逐值等价；
  * Expanded home（无 TabBar）空队列时同样透底（裁决稿 §B1）。
+ * 注：TabBar/NavRail 的 route 驱动挂载·卸载已走 AnimatedVisibility 布局过渡
+ * （DELTA_CHROME_MS/DELTA_CHROME_EXIT_MS），容器尺寸渐变而非单帧 snap——本判定
+ * 仍按路由即时值给口径，不跟踪动画进度（转场窗口内底衬多透 ~150ms，无割裂）。
  */
 internal fun isBottomBarEmpty(
     route: String?,
