@@ -209,6 +209,7 @@ internal actual fun platformCoverFileUrl(base: String, trackId: String, coverV: 
     base.toHttpUrlOrNull()?.newBuilder()
         ?.addPathSegments("downloads/songs")
         ?.addPathSegment(trackId)
+        ?.addPathSegment("file")
         ?.addQueryParameter("playlistId", "local_uploads")
         ?.addQueryParameter("kind", "cover")
         ?.apply { coverV?.let { addQueryParameter("v", it.toString()) } }
