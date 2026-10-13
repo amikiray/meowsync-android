@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Phase-5 R2：Apple 隐私清单（2024-05-01 起上架/更新强制）。
+
+	     自托管客户端：无追踪 SDK、无分析、无广告——
+	     NSPrivacyTracking=false；采集数据类型为空数组
+	     （服务器地址/会话 cookie 仅存设备端，不回传开发者，
+	     不属于 Apple「收集」定义）。NSPrivacyTrackingDomains 按
+	     规范仅在 tracking=true 时需要，此处省略。
+
+	     声明类目↔iosMain 使用点对拍（亦见 docs/IOS-RELEASE-RUNBOOK.md）：
+
+	     UserDefaults(CA92.1) —— DataPlatform.ios.kt KeyValueStore
+	       包 NSUserDefaults.standardUserDefaults：server_url 双写
+	       （IosKvStores.kt KeyValueServerUrlProvider）+ session_cookies
+	       （KeyValueCookieStore）；仅本 app 可读写的偏好存储。
+
+	     FileTimestamp(C617.1) —— DownloadPlatform.ios.kt lastModified()
+	       经 okio FileSystem.SYSTEM.metadataOrNull 读 app 容器内
+	       .tmp/*.part 工件 mtime，commonMain DownloadLayout.reapOrphanParts
+	       做 >24h 孤儿清扫；IosUrlSessionDownloadTransport 同用
+	       metadataOrNull 查续传暂存件存在/大小。
+
+	     DiskSpace(E174.1) —— DownloadPlatform.ios.kt
+	       platformAvailableBytes 经 NSFileManager
+	       attributesOfFileSystemForPath + NSFileSystemFreeSize 查卷
+	       剩余空间；TrackDownloadManager 起下载前预检，不足则任务
+	       置 FAILED(INSUFFICIENT_STORAGE)——用户可见行为差异。
+
+	     SystemBootTime(35F9.1) —— PlatformClock.ios.kt /
+	       PlayerPlatform.ios.kt 读 NSProcessInfo.systemUptime 作
+	       单调时钟基线（app 内事件间隔度量：reap 判定、播放 seek
+	       节流、签发 URL 龄计算——IosQueuePlayer）。 -->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
