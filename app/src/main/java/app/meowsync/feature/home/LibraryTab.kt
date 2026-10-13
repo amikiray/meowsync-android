@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.data.LibraryPlaylistBrief
 import app.meowsync.core.model.Track
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.LocalWindowWidthClass
@@ -52,7 +53,6 @@ import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackCover
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -395,7 +395,7 @@ private fun LibraryPlaylistRow(
         onClick = if (brief.fromIndexOnly) null else onClick,
         leading = {
             CoverImage(
-                url = remoteCoverThumb(brief.coverImgUrl, 112),
+                url = coverThumbUrl(brief.coverImgUrl, 112),
                 modifier = Modifier.size(56.dp), // §6.4：leading 56dp 封面块
                 steps = 2,
                 contentDescription = null,
@@ -425,7 +425,7 @@ private fun LibraryPlaylistCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         CoverImage(
-            url = remoteCoverThumb(brief.coverImgUrl, 320),
+            url = coverThumbUrl(brief.coverImgUrl, 320),
             modifier = Modifier
                 .padding(8.dp)
                 .fillMaxWidth()

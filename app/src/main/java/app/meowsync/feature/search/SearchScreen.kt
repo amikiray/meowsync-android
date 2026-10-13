@@ -47,6 +47,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.NeteasePlaylistBrief
 import app.meowsync.core.model.SuggestItem
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredContentPadding
@@ -57,7 +58,6 @@ import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelBadge
 import app.meowsync.ui.pixel.PixelChip
 import app.meowsync.ui.pixel.PixelColors
@@ -409,7 +409,7 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
         ).joinToString(" · ").ifBlank { "歌单" },
         leading = {
             CoverImage(
-                url = remoteCoverThumb(playlist.coverImgUrl, 96),
+                url = coverThumbUrl(playlist.coverImgUrl, 96),
                 modifier = Modifier.size(48.dp),
                 contentDescription = null,
             )

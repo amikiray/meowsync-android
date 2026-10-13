@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
@@ -98,27 +99,15 @@ fun TrackCover(
 }
 
 /**
- * 歌单封面（coverImgUrl 字符串源）：http→https 升级 + CDN 缩略。
- * 【登记·待收口】与 `core/util/CoverUrls.kt` 的私有 `thumbUrl` 同口径复刻——
- * core 域暂无公开的歌单封面缩略 API；待 core 公开后删除本函数切换调用。
- * §8.7 四条改写规则：music.126.net / hdslb.com / ytimg.com / gtimg.cn。
+ * 显示边长（Dp）→ 封面请求边长（px）的归一策略（§8.7，ui 层持有显示
+ * px→请求策略）：
+ * - 下限 320——最小有意义封面源边长（ytimg mqdefault 档即 320 宽，再低无收益）；
+ * - 上限 1600——最大合理显示需求封顶；netease `param` 本就是缩略语义、不放大
+ *   超源图，继续增大只徒增 URL 维度（Coil 按 URL 分键缓存）。
  */
-fun remoteCoverThumb(url: String?, sizePx: Int): String? {
-    if (url.isNullOrBlank()) return null
-    val https = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
-    val host = https.substringAfter("://", "").substringBefore('/').substringBefore(':')
-    return when {
-        host == "music.126.net" || host.endsWith(".music.126.net") ->
-            https + (if ('?' in https) "&" else "?") + "param=${sizePx}y$sizePx"
-        host == "hdslb.com" || host.endsWith(".hdslb.com") ->
-            "$https@${sizePx}w_${sizePx}h_1c.jpg"
-        host == "i.ytimg.com" || host.endsWith(".ytimg.com") ->
-            https.replace(Regex("/[\\w-]*default[^/]*$"), "/mqdefault.jpg")
-        host == "y.gtimg.cn" || host.endsWith(".gtimg.cn") ->
-            https.replace(Regex("T002R\\d+x\\d+"), "T002R${sizePx}x$sizePx")
-        else -> https
-    }
-}
+@Composable
+internal fun coverRequestPx(size: Dp): Int =
+    with(LocalDensity.current) { size.roundToPx() }.coerceIn(320, 1600)
 
 /** §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。 */
 @Composable

@@ -24,13 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelDivider
 import app.meowsync.ui.pixel.PixelIcons
@@ -165,7 +165,7 @@ private fun PlaylistHistoryRow(
         supporting = entry.trackCount?.let { "$it 首" } ?: "歌单",
         leading = {
             CoverImage(
-                url = remoteCoverThumb(entry.coverImgUrl, 96),
+                url = coverThumbUrl(entry.coverImgUrl, 96),
                 modifier = Modifier.size(48.dp),
                 contentDescription = null,
             )

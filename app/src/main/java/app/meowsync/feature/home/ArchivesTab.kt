@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.ServerPlaylist
 import app.meowsync.core.util.ServerProvenance
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.core.util.provenance
 import app.meowsync.core.util.refreshableByUpstream
 import app.meowsync.feature.playlist.PlaylistIdCodec
@@ -38,7 +39,6 @@ import app.meowsync.ui.adaptive.centeredSideInset
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -207,7 +207,7 @@ private fun ArchivesRow(
         onClick = onClick,
         leading = {
             CoverImage(
-                url = remoteCoverThumb(playlist.coverImgUrl, 104),
+                url = coverThumbUrl(playlist.coverImgUrl, 104),
                 modifier = Modifier.size(56.dp), // §6.4：与本地歌单行同尺寸
                 steps = 2,
                 contentDescription = null,
