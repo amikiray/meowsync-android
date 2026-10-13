@@ -243,6 +243,11 @@ class LyricsViewModel @Inject constructor(
 
     fun togglePlayPause() = launch { controller.togglePlayPause() }
 
+    fun previous() = launch { controller.previous() }
+
+    /** = `QueueManager.skipToNext`（不走 player.seekToNext——loop ONE 下语义漂移，§9.4） */
+    fun next() = launch { controller.next() }
+
     /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
     fun cycleDisplayMode() {
         val next = nextLyricDisplayMode(_ui.value.displayMode)

@@ -130,35 +130,56 @@ fun LyricsScreen(
                         )
                     }
                     PixelDivider(thickness = 1.dp)
-                    // 迷你播放条：3dp 分段进度 + play/pause（看词时仍可控制）
+                    // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
                     PixelProgressBar(
                         progress = { progressFraction(playback.positionMs, playback.durationMs) },
                         height = 3.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    // 迷你运输行：播放钮居中 + 右侧 mono「位置 / 总长」
-                    //（LyricsViewModel 无 prev/next，裁决稿裁定只做播放钮 + 时间）
-                    Box(
+                    // 迷你运输行：prev/play/next 三钮居中 + 右侧 mono「位置 / 总长」。
+                    // 右格等权镜像槽兜住时间标签预算——标签超宽椭圆化截断而非叠压
+                    // SkipNext（360dp+≥1h 时长场景）
+                    Row(
                         modifier = Modifier
                             .centeredMaxWidth(AdaptiveWidths.List)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 8.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PixelIconButton(
-                            icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
-                            onClick = { vm.togglePlayPause() },
-                            contentDescription = if (playback.isPlaying) "暂停" else "播放",
-                            boxed = false,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                        PixelText(
-                            text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
-                            style = PixelTypography.mono,
-                            color = PixelColors.pxTextDim,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 8.dp),
-                        )
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PixelIconButton(
+                                icon = PixelIcons.SkipPrevious,
+                                onClick = { vm.previous() },
+                                contentDescription = "上一首",
+                                boxed = false,
+                            )
+                            PixelIconButton(
+                                icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                                onClick = { vm.togglePlayPause() },
+                                contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                                boxed = false,
+                            )
+                            PixelIconButton(
+                                icon = PixelIcons.SkipNext,
+                                onClick = { vm.next() },
+                                contentDescription = "下一首",
+                                boxed = false,
+                            )
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                            PixelText(
+                                text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
+                                style = PixelTypography.mono,
+                                color = PixelColors.pxTextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
                     }
                 }
             }
