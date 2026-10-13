@@ -1,6 +1,5 @@
 package app.meowsync.core.playback
 
-import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -9,7 +8,7 @@ import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.data.QueueSnapshotDao
 import app.meowsync.core.data.QueueSnapshotEntity
-import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.PlatformFile
 import app.meowsync.core.model.AiLyricTranslateBody
 import app.meowsync.core.model.AiLyricTranslateResponse
 import app.meowsync.core.model.AiStatusResponse
@@ -29,41 +28,36 @@ import app.meowsync.core.model.SyncPullResponse
 import app.meowsync.core.model.SyncPushRequest
 import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.network.MeowSyncApi
-import app.meowsync.core.network.ServerUrlStore
-import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.JsonObject
-import okhttp3.HttpUrl
 
 /** `QueuePlayer` fake——记录调用序列 + 镜像 items/currentIndex 供断言 */
 class FakeQueuePlayer : QueuePlayer {
     val ops = mutableListOf<String>()
     var items: List<QueueItem> = emptyList()
 
-    /** 调用线程记录（`<op>@<线程名>`）——QueuePlayer 应用-looper 违归回归断言用 */
-    val opThreads = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    /**
+     * 调用线程归属探针（common 无线程/闩表达，expect/actual 收口——
+     * androidUnitTest=JUC 原实现，iosTest=NSLock 等价面）。
+     */
+    private val threadProbe = ThreadProbe()
+
+    /** 调用线程记录（`<op>@<线程名>` 快照）——QueuePlayer 应用-looper 违归回归断言用 */
+    val opThreads: List<String> get() = threadProbe.opThreads
 
     /**
      * 与 [opThreads] 等长对齐的调用线程引用——线程名不可用于归属断言：协程调试
      * 探针（`kotlinx-coroutines-debug`，全量跑时由 runTest 链路装入）会把执行中
      * 线程名改写成 `fake-main @coroutine#N`，归属只能比 `Thread` 引用同一性。
      */
-    val opThreadRefs = java.util.concurrent.ConcurrentLinkedQueue<Thread>()
-    private val opLatches =
-        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
+    val opThreadRefs: List<Any> get() = threadProbe.opThreadRefs
 
     /** 断言辅助：等指定前缀的 player 调用出现（跨线程事件通道，await 须带超时防挂死） */
-    fun expect(opPrefix: String): java.util.concurrent.CountDownLatch =
-        java.util.concurrent.CountDownLatch(1).also { opLatches[opPrefix] = it }
+    fun expect(opPrefix: String): OpLatch = threadProbe.expect(opPrefix)
 
-    private fun rec(op: String) {
-        val thread = Thread.currentThread()
-        opThreads += "$op@${thread.name}"
-        opThreadRefs += thread
-        opLatches.forEach { (prefix, latch) -> if (op.startsWith(prefix)) latch.countDown() }
-    }
+    private fun rec(op: String) = threadProbe.record(op)
 
     override var listener: QueuePlayerListener? = null
     override var currentIndex: Int = -1
@@ -194,21 +188,17 @@ class FakeQueueSnapshotDao : QueueSnapshotDao {
     }
 }
 
-/** `LocalFileLocator` fake——audio/lyrics 工件表驱动 */
+/** `LocalFileLocator` fake——audio/lyrics 工件表驱动（`PlatformFile` 于 Android=java.io.File） */
 class FakeLocalFileLocator : LocalFileLocator {
-    val audioFiles = mutableMapOf<String, File>()
-    val lyricFiles = mutableMapOf<String, File>()
+    val audioFiles = mutableMapOf<String, PlatformFile>()
+    val lyricFiles = mutableMapOf<String, PlatformFile>()
 
-    override suspend fun audioFile(trackId: String): File? = audioFiles[trackId]
-    override suspend fun coverFile(trackId: String): File? = null
-    override suspend fun lyricsFile(trackId: String): File? = lyricFiles[trackId]
+    override suspend fun audioFile(trackId: String): PlatformFile? = audioFiles[trackId]
+    override suspend fun coverFile(trackId: String): PlatformFile? = null
+    override suspend fun lyricsFile(trackId: String): PlatformFile? = lyricFiles[trackId]
     override suspend fun entry(trackId: String): DownloadEntity? = null
     override fun observeDownloads(): Flow<List<DownloadEntity>> = flowOf(emptyList())
     override suspend fun markComplete(trackId: String) {}
-}
-
-class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
-    override fun currentHttpUrl(): HttpUrl? = url
 }
 
 /** `ConnectivityObserver` fake——`isOnlineNow` 为唯一被测面 */
@@ -228,10 +218,6 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
         return next
     }
 }
-
-/** 真 `SettingsRepository` + 内存载体（`MapSharedPreferences` 兜 SP 双写路径） */
-fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsRepository =
-    SettingsRepository(FakePrefsDataStore(initial), MapSharedPreferences())
 
 /**
  * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`songMeta`/`qqStatus` 可编程；
@@ -298,72 +284,4 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun syncPull(since: Long): SyncPullResponse = error("unused")
     override suspend fun syncPush(body: SyncPushRequest): SyncPushResponse = error("unused")
-}
-
-/** 极简 Map 版 SharedPreferences——SettingsRepository 双写路径使用 */
-class MapSharedPreferences : SharedPreferences {
-    val map = HashMap<String, Any?>()
-
-    override fun getString(key: String, defValue: String?): String? =
-        map[key] as? String ?: defValue
-
-    override fun getInt(key: String, defValue: Int): Int = map[key] as? Int ?: defValue
-    override fun getLong(key: String, defValue: Long): Long = map[key] as? Long ?: defValue
-    override fun getFloat(key: String, defValue: Float): Float = map[key] as? Float ?: defValue
-    override fun getBoolean(key: String, defValue: Boolean): Boolean =
-        map[key] as? Boolean ?: defValue
-
-    override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
-        @Suppress("UNCHECKED_CAST") (map[key] as? MutableSet<String>) ?: defValues
-
-    override fun contains(key: String): Boolean = map.containsKey(key)
-    override fun getAll(): MutableMap<String, *> = HashMap(map)
-    override fun edit(): SharedPreferences.Editor = Editor()
-    override fun registerOnSharedPreferenceChangeListener(
-        l: SharedPreferences.OnSharedPreferenceChangeListener,
-    ) {
-    }
-
-    override fun unregisterOnSharedPreferenceChangeListener(
-        l: SharedPreferences.OnSharedPreferenceChangeListener,
-    ) {
-    }
-
-    inner class Editor : SharedPreferences.Editor {
-        private val ops = mutableListOf<() -> Unit>()
-        override fun putString(key: String, value: String?): SharedPreferences.Editor =
-            apply { ops += { map[key] = value } }
-
-        override fun putStringSet(
-            key: String,
-            values: MutableSet<String>?,
-        ): SharedPreferences.Editor = apply { ops += { map[key] = values } }
-
-        override fun putInt(key: String, value: Int): SharedPreferences.Editor =
-            apply { ops += { map[key] = value } }
-
-        override fun putLong(key: String, value: Long): SharedPreferences.Editor =
-            apply { ops += { map[key] = value } }
-
-        override fun putFloat(key: String, value: Float): SharedPreferences.Editor =
-            apply { ops += { map[key] = value } }
-
-        override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor =
-            apply { ops += { map[key] = value } }
-
-        override fun remove(key: String): SharedPreferences.Editor =
-            apply { ops += { map.remove(key) } }
-
-        override fun clear(): SharedPreferences.Editor = apply { ops += { map.clear() } }
-        override fun commit(): Boolean {
-            ops.forEach { it() }
-            ops.clear()
-            return true
-        }
-
-        override fun apply() {
-            ops.forEach { it() }
-            ops.clear()
-        }
-    }
 }

@@ -2,11 +2,11 @@ package app.meowsync.core.playback
 
 import app.meowsync.core.model.Track
 import kotlin.random.Random
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** §9.4 队列语义纯逻辑（`QueueOps` 全部判定面） */
 class QueueOpsTest {
