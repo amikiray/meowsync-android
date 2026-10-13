@@ -8,6 +8,7 @@ import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.IosConnectivityObserver
 import app.meowsync.core.data.KeyValueStore
 import app.meowsync.core.data.LocalFileLocator
+import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.PlaylistCacheRepository
 import app.meowsync.core.data.PlaylistTombstoneDao
 import app.meowsync.core.data.QueueSnapshotDao
@@ -107,9 +108,9 @@ import platform.UIKit.UIDevice
  * 播放域，Phase-3 扩为全量图：镜像 androidMain `di/AppModule`/`DatabaseModule`/
  * `NetworkModule`/`PlaybackModule`/`DownloadModule`/`ViewModelModule` 六件。
  *
- * 已知缺口（记档，见各模块注释）：
- * - `PlayHistoryWriter` 滞留 androidMain（类本体非 expect——iOS 播放历史
- *   回推 collector 待其 commonMain 上移或 iOS 侧对等件，Phase-3 后续棒）。
+ * `PlayHistoryWriter`（§12.1）已接入本图——Phase-5 commonMain 化后
+ * `iosDataModule` `single { PlayHistoryWriter(...) }` 注册 + `startIosKoin`
+ * `.start()` 挂接，与 android `DatabaseModule`/`MeowSyncApp` 逐条对拍。
  *
  * Phase-4 D1 起下载宿主为真件：`IosUrlSessionDownloadTransport`
  * （NSURLSession `.part`+Range 续传，语义对齐 `OkHttpDownloader`）与
@@ -197,9 +198,23 @@ val iosDataModule: Module =
         }
 
         /**
+         * §12.1 本端播放历史写库回推 collector（android DatabaseModule 同条目，
+         * 类已 commonMain 化）——`start()` 由 startIosKoin 驱动，只读挂
+         * QueueManager StateFlow。
+         */
+        single {
+            PlayHistoryWriter(
+                queueManager = get(),
+                sync = get(),
+                store = get(),
+                json = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+
+        /**
          * S2-3 换服迁移收口（android DatabaseModule 同条目）——依赖横跨
          * playback/download 模块，Koin 懒解析跨模块无装配序约束。
-         * `PlayHistoryWriter` 无 iOS 对应物（androidMain 私有类）——见文件头记档。
          */
         single {
             ServerSwitchJanitor(
@@ -597,7 +612,8 @@ val iosViewModelModule: Module =
  *   `SingletonImageLoader.setSafe` 装 ktor3 fetcher（主 `HttpClient`
  *   回带 ms_session/UA/base 重写——§6.1 同口径）；
  * - `syncRepository.start()` 同调用；
- * - `PlayHistoryWriter` androidMain 私有——iOS 侧暂无（文件头记档）；
+ * - `playHistoryWriter.start()` 同调用（§12.1 collector 常驻——早于
+ *   player attach 也安全，queueState/playback 是 QueueManager 自持 StateFlow）；
  * - `registerActivityLifecycleCallbacks` 0→1 沿 → `onForeground` →
  *   iOS 对位 `UIApplicationDidBecomeActiveNotification`（`onForeground`
  *   内部 >60s 节流去重，激活沿多发无害）；
@@ -624,6 +640,8 @@ fun startIosKoin(): Koin {
     koin.get<ServerReachability>()
     /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
     val syncRepository = koin.get<SyncRepository>()
+    /** §12.1 本端播放历史写库回推 collector（内部幂等；只读 QueueManager StateFlow） */
+    val playHistoryWriter = koin.get<PlayHistoryWriter>()
 
     /** Coil 取图共享主 HttpClient（ms_session + UA + base 重写回带，§6.1） */
     SingletonImageLoader.setSafe { ctx ->
@@ -634,6 +652,10 @@ fun startIosKoin(): Koin {
             .build()
     }
     syncRepository.start()
+    // §12.1 播放历史上报 collector 常驻（android `MeowSyncApp.onCreate` 同位
+    // 对拍——queueState/playback 是 QueueManager 自持 StateFlow，早于 player
+    // attach 也安全）
+    playHistoryWriter.start()
     // §12.3 回前台补拉：激活沿 → onForeground（内部节流去重）；observer
     // 常驻 app 生命周期（与 Koin 同寿，无需 remove）
     NSNotificationCenter.defaultCenter.addObserverForName(

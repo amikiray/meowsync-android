@@ -7,7 +7,9 @@ import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.feature.history.HistoryDocCodec
 import app.meowsync.feature.playlist.PlaylistIdCodec
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -31,8 +33,10 @@ import kotlinx.serialization.json.Json
  * 钉闸在写成功后：对应闸只在对应写成功时钉（track 闸须两写俱成才钉）——
  * 单侧失败不钉，下一次发射自然重试。
  *
- * 挂接：`MeowSyncApp.onCreate` 调一次 `start()`（参照 `SyncRepository.start()` 模式）。
+ * 挂接：`MeowSyncApp.onCreate` / iOS `startIosKoin` 各调一次 `start()`
+ *（参照 `SyncRepository.start()` 模式）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class PlayHistoryWriter(
     private val queueManager: QueueManager,
     private val sync: SyncRepository,
@@ -40,16 +44,22 @@ class PlayHistoryWriter(
     private val json: Json,
     private val appScope: CoroutineScope,
 ) {
+    // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean/@Volatile
+    // 的公共对等型（CAS/load/store 同语义；JVM 即同源实现，SyncRepository 同款）
     private val started = AtomicBoolean(false)
 
-    /** 最近已记曲 id——play-history「id 变化」判据本体（Volatile：collector 单线程写、测试侧读） */
-    @Volatile private var lastRecordedTrackId: String? = null
+    /**
+     * 最近已记曲 id——play-history「id 变化」判据本体。
+     * `AtomicReference` 承载原 `@Volatile var` 同序可见性
+     *（collector 单线程读写；JVM 同源实现）。
+     */
+    private val lastRecordedTrackId = AtomicReference<String?>(null)
 
     /**
      * 最近已记歌单键（`playlistHistoryId` 映射后的历史 id；不可入库源=null）——
      * playlist-history 独立闸：同曲换歌单源时曲 id 闸不动，本闸仍能捕到源变化
      */
-    @Volatile private var lastRecordedPlaylistKey: String? = null
+    private val lastRecordedPlaylistKey = AtomicReference<String?>(null)
 
     /** 测试钩子：写失败留痕收集（生产空实现——Log 不进 core 层） */
     internal var log: (String) -> Unit = {}
@@ -63,16 +73,16 @@ class PlayHistoryWriter(
                 if (track == null) {
                     // current==null 沿（clearAll/换服清库）：重置两闸——
                     // 旧闸会把其后同曲/同源重播误当「已记」吞掉
-                    lastRecordedTrackId = null
-                    lastRecordedPlaylistKey = null
+                    lastRecordedTrackId.store(null)
+                    lastRecordedPlaylistKey.store(null)
                     return@collect
                 }
                 if (!isPlaying) return@collect
                 val playlistKey = source
                     ?.takeIf { it.type == QueueItemSourceType.PLAYLIST }
                     ?.let { playlistHistoryId(it.id) }
-                val trackDirty = track.id != lastRecordedTrackId
-                val playlistDirty = playlistKey != lastRecordedPlaylistKey
+                val trackDirty = track.id != lastRecordedTrackId.load()
+                val playlistDirty = playlistKey != lastRecordedPlaylistKey.load()
                 if (!trackDirty && !playlistDirty) return@collect
                 // 先写后钉闸：写失败不钉——下一次发射自然重试。
                 // track 闸须两写俱成才钉：play 成功而 playlist 失败时若钉了 track 闸，
@@ -83,8 +93,8 @@ class PlayHistoryWriter(
                 val playlistOk = !playlistDirty || runCatching { recordPlaylistHistory(source) }
                     .onFailure { log("[history] 歌单历史写入失败: ${it.message}") }
                     .isSuccess
-                if (playlistOk) lastRecordedPlaylistKey = playlistKey
-                if (playOk && playlistOk) lastRecordedTrackId = track.id
+                if (playlistOk) lastRecordedPlaylistKey.store(playlistKey)
+                if (playOk && playlistOk) lastRecordedTrackId.store(track.id)
             }
         }
     }
