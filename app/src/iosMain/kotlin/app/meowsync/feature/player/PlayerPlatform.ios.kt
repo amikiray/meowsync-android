@@ -1,14 +1,19 @@
 package app.meowsync.feature.player
 
+import app.meowsync.ui.components.AppNotices
 import coil3.PlatformContext
 import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
 
 /**
- * iOS actual（占位）：Toast 无 iOS 等价——notice 走 `NSLog` 留痕，对齐
- * `core/util/PlatformLog.ios.kt` 的占位口径（同信息面，不静默吞）。
+ * iOS actual：Toast 无 iOS 等价——升级接 common 全局 notice 通道
+ * `AppNotices`（`AppScaffold` 常驻订阅 → `PixelSnackbarHost` 呈现；与 android
+ * Toast 同为「跨屏一次性提示」——MiniPlayer 无屏级 snackbar 宿主，队列满
+ * 等边缘提示须穿透路由层级）。NSLog 留痕保留：无订阅窗口（AppScaffold
+ * 未挂/非壳宿主）`post` 自然丢弃，日志兜底可追，不静默吞。
  */
 internal actual fun showShortToast(context: PlatformContext, message: String) {
+    AppNotices.post(message)
     NSLog("MiniPlayer notice: %@", message)
 }
 
