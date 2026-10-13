@@ -8,6 +8,7 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -17,10 +18,14 @@ import kotlinx.coroutines.launch
  * （iosApp/Info.plist 声明，本单元不改）+ active `AVAudioSession` 即后台保活。
  *
  * 职责对照 service `onCreate`/`onDestroy`：
- * - `attachPlayer`：`QueueManager.attachPlayer` 挂接 → AVAudioSession 激活 →
- *   锁屏桥接管 → 异步 `restoreSnapshot`（**不自动播**，§9.6）+ 持久化倍速恢复（§8.2）。
- * - `detachPlayer`：桥释放 → 会话停用 → `QueueManager.detachPlayer`
- *   （其内部采样末位置并立即落盘，对齐 service onTaskRemoved/onDestroy 语义）。
+ * - `attachPlayer`：`QueueManager.attachPlayer` 挂接 → 锁屏桥接管 →
+ *   AVAudioSession **延迟激活**（首个播放意图边沿——等价 android ExoPlayer
+ *   `handleAudioFocus` 仅 `playWhenReady` 时才请求音频焦点：冷启 attach 即
+ *   `setActive(true)` 会打断其他 app 在播音频）→ 异步 `restoreSnapshot`
+ *   （**不自动播**，§9.6）+ 持久化倍速恢复（§8.2）。
+ * - `detachPlayer`：桥释放 → 意图观察停 → 会话停用 → `QueueManager.detachPlayer`
+ *   （其内部采样末位置并立即落盘，对齐 service onTaskRemoved/onDestroy 语义）
+ *   → `IosQueuePlayer.release`（摘 KVO/周期观测）。
  *
  * 宿主接入点（iosApp/ SwiftUI 或 framework 消费方，本单元不接）：
  * ```
@@ -57,6 +62,9 @@ class IosPlaybackHost(
     var player: QueuePlayer? = null
         private set
 
+    /** 播放意图→会话激活的观察任务（attach 期存活，detach 取消） */
+    private var sessionActivationJob: Job? = null
+
     /**
      * `service.onCreate` 等价。幂等面：重复 attach 时 `QueueManager.attachPlayer`
      * 按现有 state 续播/保持暂停，`restoreSnapshot` 活队列优先短路（QM.kt:461）
@@ -65,8 +73,19 @@ class IosPlaybackHost(
     fun attachPlayer(player: QueuePlayer) {
         this.player = player
         queueManager.attachPlayer(player)
-        audioSessionCenter.activate()
         lockScreenBridge.attach(player)
+        // AVAudioSession 不在 attach 即激活——冷启 setActive(true) 会抢占其他
+        // app 音频。等价 android ExoPlayer `handleAudioFocus` 口径（仅
+        // playWhenReady 时请求焦点）：观察 `playback.playWhenReady` 播放意图
+        // 流，首个 true 边沿激活（activate 幂等——active 早退；其失败路径不置
+        // active，后续 true 值自然重试）。锁屏命令注册与会话激活解耦无害
+        //（MPRemoteCommandCenter 本就可先注册）。
+        sessionActivationJob?.cancel()
+        sessionActivationJob = scope.launch(Dispatchers.Main) {
+            queueManager.playback.collect { p ->
+                if (p.playWhenReady) audioSessionCenter.activate()
+            }
+        }
         scope.launch(Dispatchers.Main) {
             // 快照恢复在 attachPlayer 之后；恢复后不自动播（§9.6，Finamp 语义）
             runCatching { queueManager.restoreSnapshot() }
@@ -80,8 +99,14 @@ class IosPlaybackHost(
     /** `service.onDestroy` 等价：桥/会话先撤，`detachPlayer` 内 QM 落末位置快照。 */
     fun detachPlayer() {
         lockScreenBridge.release()
+        sessionActivationJob?.cancel()
+        sessionActivationJob = null
         audioSessionCenter.deactivate()
         queueManager.detachPlayer()
+        // `QueuePlayer` 接口面无 release 口——`IosQueuePlayer.release` 摘
+        // AVPlayer timeControlStatus KVO + periodic observer + item 观测；
+        // 非 IosQueuePlayer 实现视为无资源面可摘，跳过（登记：接口无 release）。
+        (player as? IosQueuePlayer)?.release()
         player = null
     }
 

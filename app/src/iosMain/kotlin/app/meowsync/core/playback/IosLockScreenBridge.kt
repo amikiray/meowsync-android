@@ -34,8 +34,9 @@ import platform.UIKit.*
  *
  * 命令路由层选择：**直调 `QueueManager`**（唯一事实源）。Android
  * `PlaybackController` 的全部命令本就委派 `queueManager.*`（PlaybackController.kt
- * androidMain:102-119）；`PlaybackController` expect 的 iOS actual 是 no-op
- * 占位壳不可用；而直控 `QueuePlayer` 会绕过 `QueueOps.skipTarget` 边界语义
+ * androidMain:102-119）；iOS actual 已是真实现（PlaybackController.ios.kt），
+ * 其命令同样只委派 `queueManager.*`——桥直调即省一跳达同一事实源；而直控
+ * `QueuePlayer` 会绕过 `QueueOps.skipTarget` 边界语义
  * （NONE 越界→seekCurrentToEnd、loop wrap）、`shouldBePlaying` 意图位与
  * 快照防抖持久化——三者都锁在 QueueManager 内。
  *

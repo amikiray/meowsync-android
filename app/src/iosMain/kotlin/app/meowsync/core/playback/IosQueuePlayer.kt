@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemErrorLog
 import platform.AVFoundation.AVPlayerItemErrorLogEvent
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
@@ -106,9 +107,11 @@ import platform.darwin.dispatch_get_main_queue
  *
  * **状态映射**：`playbackState` 派生——ENDED（自然播完队尾/当前项失败）/
  * BUFFERING（解析在途/item 未 ready/timeControlStatus==waiting）/READY/IDLE。
- * 当前实现无错误事件通道（`QueuePlayer` 接口面无 onError）：解析失败/item Failed
- * 记 `lastPlaybackError` 并落 ENDED（防永久 BUFFERING 转圈），归因→
- * `QueueManager.noteFailureAndSkip` 的接线归 IosPlaybackHost 后续分片。
+ * `QueuePlayer` 接口面无 onError 通道：解析失败/item Failed 记
+ * `lastPlaybackError` 并落 ENDED（防永久 BUFFERING 转圈），同时经
+ * [failureReporter] 钩上报（W2a DI 接 `IosPlaybackErrorMapper.onItemFailedToPlay`
+ * ——归因→`QueueManager.noteFailureAndSkip`/`reportPlaybackError` 分发）；
+ * P6 终链重解析自愈归后续分片，不在本钩职责内。
  */
 class IosQueuePlayer(
     private val resolver: StreamUrlResolver,
@@ -165,11 +168,23 @@ class IosQueuePlayer(
         NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion >= 16 }
 
     /**
-     * 播放/解析失败面（无 onError 接口通道——`QueueManager.reportPlaybackError`
-     * 由 host 层读取本字段接线；Android 对照物是 `PlaybackErrorHandler`）。
+     * 播放/解析失败面（无 onError 接口通道——诊断串，结构化归因经
+     * [failureReporter] 上报；Android 对照物是 `PlaybackErrorHandler`）。
      */
     var lastPlaybackError: String? = null
         private set
+
+    /**
+     * 失败面上报钩——参数位 `(error, errorLog, resolveError)` 逐位对齐
+     * `IosPlaybackErrorMapper.onItemFailedToPlay` 前三参（responseHeaders/
+     * unplayableReason 由 mapper 侧从 NSError/Throwable 链自行提取）。
+     * DI 层接线（`iosPlaybackModule`），每次激活至多触发一次（同一 item 的
+     * status=Failed KVO 与 FailedToPlayToEndTime 通知可能双火）。
+     */
+    var failureReporter: ((NSError?, AVPlayerItemErrorLog?, Throwable?) -> Unit)? = null
+
+    /** 本激活世代内失败面已报——`activate`/`stop`/`clear` 重置 */
+    private var failureReported = false
 
     override var listener: QueuePlayerListener? = null
 
@@ -270,6 +285,7 @@ class IosQueuePlayer(
         slots.addAll(items.map(::Slot))
         ended = false
         lastPlaybackError = null
+        failureReported = false          // 新队列=新失败面（空队列分支不经 activate 重置）
         val index = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.size - 1)
         if (index < 0) {
             activationGen++
@@ -425,6 +441,7 @@ class IosQueuePlayer(
         pendingResolve = false
         pendingSeekMs = 0
         ended = false
+        failureReported = false
         cancelAllResolves()
         player.pause()
         unloadCurrentItem()
@@ -439,6 +456,8 @@ class IosQueuePlayer(
         pendingResolve = false
         pendingSeekMs = 0
         ended = false
+        failureReported = false
+        lastPlaybackError = null          // 与 setQueue 对称——清粘性错误面
         unloadCurrentItem()
         emitStateChanged()
     }
@@ -489,6 +508,7 @@ class IosQueuePlayer(
         }
         lastPlaybackError = null   // 新激活落地——清粘性错误面
         slot.healInFlight = false  // P6：新激活意图取代在途/挂起的自愈期，失败重入门复位
+        failureReported = false    // 新激活=新失败面（每次激活至多上报一次）
         val item = slot.playerItem
         if (item != null && !slot.failed) {
             pendingResolve = false
@@ -551,7 +571,8 @@ class IosQueuePlayer(
                 slot.healInFlight = false
                 result.fold(
                     onSuccess = { stream ->
-                        slot.playerItem = runCatching { buildPlayerItem(stream) }.getOrNull()
+                        val buildResult = runCatching { buildPlayerItem(stream) }
+                        slot.playerItem = buildResult.getOrNull()
                         if (slot.playerItem == null) {
                             slot.failed = true
                         } else {
@@ -569,6 +590,14 @@ class IosQueuePlayer(
                                 loadSlot(slot)
                             } else {
                                 lastPlaybackError = "malformed stream uri: ${stream.uri}"
+                                reportItemFailure(
+                                    error = null,
+                                    item = null,
+                                    resolveError = buildResult.exceptionOrNull()
+                                        ?: IllegalArgumentException(
+                                            "malformed stream uri: ${stream.uri}",
+                                        ),
+                                )
                             }
                         }
                     },
@@ -579,6 +608,7 @@ class IosQueuePlayer(
                             lastPlaybackError = (e as? UnplayableException)
                                 ?.let { "unplayable:${it.reason}" }
                                 ?: (e.message ?: "resolve failed")
+                            reportItemFailure(error = null, item = null, resolveError = e)
                         }
                     },
                 )
@@ -743,7 +773,7 @@ class IosQueuePlayer(
         }
     }
 
-    /** FailedToPlayToEndTime——终链死信先自愈，否则记错误面+状态对账 */
+    /** FailedToPlayToEndTime——终链死信先自愈，否则记错误面+归因上报+状态对账 */
     private fun onItemFailed(item: AVPlayerItem, notification: NSNotification?) {
         val err = notification?.userInfo
             ?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? NSError
@@ -755,8 +785,9 @@ class IosQueuePlayer(
      * 物化项失败统一入口（`FailedToPlayToEndTime` 通知 + `status` KVO→Failed
      * 边沿经 [reconcileAndEmit] 汇入）。P6①：携终链死信（errorLog 末条
      * 401/403/404 或 underlying 链 NSURLErrorDomain 映射码）且本链未自愈过 →
-     * [startTerminalLinkHeal] 自愈一次；否则记 `slot.failed` + `lastPlaybackError`
-     * 走既有失败面（ENDED——防永久 BUFFERING 转圈）。幂等：`failed`/
+     * [startTerminalLinkHeal] 自愈一次（归因序贯约定：自愈先跑，再失败才经
+     * [reportItemFailure] 进归因面）；否则记 `slot.failed` + `lastPlaybackError`
+     * 走既有失败面（ENDED——防永久 BUFFERING 转圈）+ 归因上报。幂等：`failed`/
      * `healInFlight` 门防「通知+KVO 双到」「周期观测轮询」重入。
      */
     private fun handleLoadedItemFailure(item: AVPlayerItem, error: NSError?) {
@@ -769,6 +800,7 @@ class IosQueuePlayer(
             slot.failed = true
             lastPlaybackError = error?.localizedDescription
                 ?: "playback failed"
+            reportItemFailure(error = error, item = item)
         }
         reconcileAndEmit()
     }
@@ -884,7 +916,8 @@ class IosQueuePlayer(
     private fun reconcileAndEmit() {
         // P6：item `status`→Failed 的 KVO 边沿与 FailedToPlayToEndTime 通知同判
         // ——status 先变而通知未到（或装载即失败无通知）时这里兜底切失败处理；
-        // 内部 failed/healInFlight 门幂等防「通知+KVO 双到」与周期轮询重入
+        // 内部 failed/healInFlight 门幂等防「通知+KVO 双到」与周期轮询重入；
+        // 落面分支经 handleLoadedItemFailure -> reportItemFailure 归因上报
         loadedItem?.takeIf { it.status == AVPlayerItemStatusFailed }
             ?.let { handleLoadedItemFailure(it, it.error) }
         val snap = Triple(playbackState, isPlaying, durationMs)
@@ -892,6 +925,22 @@ class IosQueuePlayer(
             lastEmitted = snap
             listener?.onStateChanged()
         }
+    }
+
+    /**
+     * 失败面统一出口——每次激活至多上报一次（`activate`/`stop`/`clear` 重置）。
+     * [item] 非空时携其 `errorLog()`（httpStatus 提取面）；调用点均在主线程
+     *（resolve 物化段/KVO 对账/通知 onMain），reporter 内部自行
+     * `Dispatchers.Main.immediate` 分发，线程语义双保险。
+     */
+    private fun reportItemFailure(
+        error: NSError?,
+        item: AVPlayerItem?,
+        resolveError: Throwable? = null,
+    ) {
+        if (failureReported) return
+        failureReported = true
+        failureReporter?.invoke(error, item?.errorLog(), resolveError)
     }
 
     // ── 工具 ──
