@@ -97,8 +97,12 @@ class StreamUrlResolver(
      * 1) 无网且未命中本地 → `NO_NETWORK_LOCAL_ONLY`
      * 2) `file_`→`/downloads/…/file`、`bv_`→`/bilibili/stream`、`yt_`→`/youtube/stream`、
      *    `qq_`→`/qq/stream`（302 由 HTTP 栈跟随，§4.6 契约核查②）、数字 id→`resolveNetease`
+     * @param forceRefresh P6 iOS 终链自愈口——`true` 时先逐出本键正缓存项再走
+     *   原解析链：刚失败的终链不得经 60s TTL 再喂回（vault 表服务端重启即清，
+     *   缓存项却仍「新鲜」）；成功结果照旧回写。默认 `false`——既有调用面与
+     *   缓存语义零变化。
      */
-    suspend fun resolve(trackId: String): ResolvedStream {
+    suspend fun resolve(trackId: String, forceRefresh: Boolean = false): ResolvedStream {
         // §3.1 补：本地完成件短路在缓存之前——file:// 结果不入缓存（走盘不走网，
         // 且下载中→完成的迁移不能被缓存钉死）
         downloads.audioFile(trackId)?.let { return ResolvedStream(platformFileUri(it)) }
@@ -113,12 +117,17 @@ class StreamUrlResolver(
         // 幂等无害（服务端另有 inflight 单飞）。
         val key = cacheKey(trackId, br, base?.host)
         cacheMutex.withLock {
-            resolveCache[key]?.let { entry ->
-                if (nowMs() - entry.atMs <= TTL_MS) {
-                    putCacheLocked(key, entry)                 // 命中重插尾部=accessOrder
-                    return entry.stream
+            if (forceRefresh) {
+                // P6：逐出正缓存项——自愈调用方已证本链死，即便重打失败也不留陈链
+                resolveCache.remove(key)
+            } else {
+                resolveCache[key]?.let { entry ->
+                    if (nowMs() - entry.atMs <= TTL_MS) {
+                        putCacheLocked(key, entry)                 // 命中重插尾部=accessOrder
+                        return entry.stream
+                    }
+                    resolveCache.remove(key)                       // 过期即删，防僵尸驻留
                 }
-                resolveCache.remove(key)                       // 过期即删，防僵尸驻留
             }
         }
         val track = registry.get(trackId)
@@ -153,6 +162,22 @@ class StreamUrlResolver(
         )
         cacheMutex.withLock {
             putCacheLocked(key, CacheEntry(nowMs(), ResolvedStream(absoluteUrl)))
+        }
+    }
+
+    /**
+     * P6 iOS 用：本键正缓存命中项的缓存龄（ms；无命中项→null）。只读探视——
+     * 特意不重插尾部，观测不污染 LRU 淘汰序。`IosQueuePlayer` 用以判「命中
+     * 条目近 TTL 后台预热」与换算终链签发时点（`nowMs() - age`）。
+     */
+    internal suspend fun cacheEntryAgeMs(trackId: String): Long? {
+        val key = cacheKey(
+            trackId,
+            qualityBitRate(trackId),
+            baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it)?.host },
+        )
+        return cacheMutex.withLock {
+            resolveCache[key]?.let { nowMs() - it.atMs }
         }
     }
 

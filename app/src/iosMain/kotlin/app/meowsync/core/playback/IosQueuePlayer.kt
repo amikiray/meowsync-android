@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemErrorLogEvent
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemPlaybackStalledNotification
@@ -33,6 +34,7 @@ import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.defaultRate
 import platform.AVFoundation.duration
+import platform.AVFoundation.errorLog
 import platform.AVFoundation.loadedTimeRanges
 import platform.AVFoundation.pause
 import platform.AVFoundation.playImmediatelyAtRate
@@ -81,6 +83,22 @@ import platform.darwin.dispatch_get_main_queue
  * 与 `DownloadTokenStore` 同键载体）。外部 provider 终链（CDN 直链/vault 归一链
  * 不匹配 host）不注入。`file://` 终链直通。
  *
+ * **P6 终链过期自愈**（spec §6 P6 / §8 R-15）：vault 终链滑动 2h/绝对 24h、
+ * 进程重启全表作废——`AVPlayerItem` 烤死 URL 无重解析点（「暂停隔夜→恢复
+ * 即跳曲」缺口）。本类实现三件套：①失败路径（`FailedToPlayToEnd` 通知 /
+ * `status` KVO→Failed / `DidPlayToEnd` 携死信）检出 HTTP 401·403·404（errorLog
+ * 末条 `errorStatusCode`；errorLog 缺失时沿 NSError underlying 链查
+ * `NSURLErrorDomain` 映射码——复用 `PlaybackErrorPolicy.ios.kt` helper）判
+ * 「终链过期」→ `resolve(trackId, forceRefresh=true)` 逐出正缓存重解析、经
+ * 同一 `buildPlayerItem`（含 `credentialHeaders` 链）重建 item，恢复失败时刻
+ * 位置续播——单链仅自愈一次（`Slot.linkHealed`），再失败落既有失败面
+ * （ENDED+`lastPlaybackError`）防环；②`play()` 恢复路径对签发龄超线
+ * （`STALE_LINK_REFRESH_MS`≈vault 滑动 TTL 75%）的槽后台重物化新链 stage
+ * 备用——不阻塞 play、在播 item 不动，旧链若死由①直接换装 staged item；
+ * ③解析命中正缓存近 TTL（≥80%·`TTL_MS`）时后台 forceRefresh 预热回写。
+ * 进程重启语义天然满足：正缓存 `LinkedHashMap` 与槽位均为内存级，冷启即无
+ * 陈旧终链——无需持久层参与。
+ *
  * **线程**：与接口注释同约定——公开方法在播放器应用线程（主线程）调用。AVFoundation
  * KVO/通知回调可能落在后台线程，统一 `dispatch_async` 落主线程再对账；
  * `resolve` 协程在注入 [scope]（约定主线程亲和），物化段再 `withContext(Dispatchers.Main)`
@@ -104,11 +122,18 @@ class IosQueuePlayer(
     /**
      * 槽位 = 队列项 + 物化产物。`playerItem` 首次激活时解析物化并留槽复用；
      * `failed` 标解析失败（物化 item 的 Failed 状态经 `status` KVO/通知另判）。
+     * P6 字段：`terminalUri`/`linkIssuedAtMs` 记当前终链串与签发时点（正缓存
+     * 命中按命中项 atMs 回填）；`linkHealed`=本链已是自愈产物（再失败不再自愈，
+     * 防重试环）；`healInFlight`=自愈解析/换装在途（旧项失败回声重入门）。
      */
     private class Slot(val queueItem: QueueItem) {
         var playerItem: AVPlayerItem? = null
         var resolveJob: Job? = null
         var failed: Boolean = false
+        var terminalUri: String? = null
+        var linkIssuedAtMs: Long = 0L
+        var linkHealed: Boolean = false
+        var healInFlight: Boolean = false
     }
 
     private val slots = mutableListOf<Slot>()
@@ -118,6 +143,12 @@ class IosQueuePlayer(
 
     /** 物化进 `player.currentItem` 的 AVPlayerItem（与 KVO/通知 token 同生命周期） */
     private var loadedItem: AVPlayerItem? = null
+
+    /**
+     * [loadedItem] 所属槽——P6② 预刷新会让 `slot.playerItem` 先于换装更新成
+     * staged 新链 item，通知/KVO 反查槽不能再按 `playerItem` 同一性匹配。
+     */
+    private var loadedSlot: Slot? = null
     private var itemObserverTokens: List<Any> = emptyList()
 
     /** 激活世代——每次 activate/clear/stop ++，作废在途解析的落地权 */
@@ -334,13 +365,15 @@ class IosQueuePlayer(
 
     override fun seekToPosition(positionMs: Long) {
         val ms = positionMs.coerceAtLeast(0)
-        if (player.currentItem != null) {
+        if (player.currentItem != null && !pendingResolve) {
             // ENDED 态真 seek 转 READY（ExoPlayer 同口径）——否则 play() 走 ended
             // 分支 activate(logicalIndex, 0) 把位置吞回 0
             ended = false
             player.seekToTime(msToCm(ms), zeroCm(), zeroCm())
         } else {
-            // 解析在途——物化落地时随 pendingSeekMs 应用
+            // 解析在途——物化落地时随 pendingSeekMs 应用。P6 自愈重解析期间旧
+            // item 仍在占位（currentItem 非空但已死）——用户 seek 意图优先于
+            // 自愈捕获的失败时刻位，落 pendingSeekMs 由落地统一应用
             pendingSeekMs = ms
         }
         emitStateChanged()
@@ -365,7 +398,13 @@ class IosQueuePlayer(
         when {
             // ENDED 恢复：重激活当前（ExoPlayer play() 于 ENDED = 当前曲从头续播）
             ended && logicalIndex in slots.indices -> activate(logicalIndex, 0)
-            player.currentItem != null -> applyPlayWhenReady()
+            player.currentItem != null -> {
+                applyPlayWhenReady()
+                // P6② play() 恢复路径超龄终链刷新：签发龄过线的槽后台重解析
+                // +重建 item stage 备用——不阻塞本次 play、不顶替在播项；旧链
+                // 若已死由失败自愈直接换装 staged item（恢复失败时刻位置）
+                loadedSlot?.let(::maybeRefreshStaleLink)
+            }
             // 解析在途——物化落地时 applyPlayWhenReady
             pendingResolve -> Unit
             // items 经 insertItems 进未备播放器（空队列首插）——补激活
@@ -449,6 +488,7 @@ class IosQueuePlayer(
             return
         }
         lastPlaybackError = null   // 新激活落地——清粘性错误面
+        slot.healInFlight = false  // P6：新激活意图取代在途/挂起的自愈期，失败重入门复位
         val item = slot.playerItem
         if (item != null && !slot.failed) {
             pendingResolve = false
@@ -473,22 +513,53 @@ class IosQueuePlayer(
      * 槽位激活边界解析（终链解析唯一入口）：`resolver.resolve(trackId)` ——
      * 与 Android `ResolvingDataSource.open` 同懒惰口径；60s 正缓存吸收重激活/
      * 预热回写。失败记槽+错误面（ENDED，防转圈）；`CancellationException` 自然落空。
+     *
+     * P6①：`forceRefresh=true` 为终链自愈口——先逐出正缓存项再重打（刚失败
+     * 的死链不得经 60s TTL 原样喂回），成功落地即把槽标 `linkHealed`（自愈
+     * 产物链再失败不再二次自愈）。
+     * P6③：非自愈解析命中正缓存且条目龄 ≥ `CACHE_PREWARM_AGE_MS` → 后台
+     * forceRefresh 静默回写新链预热——下次激活/自愈不再吃快到期条目
+     * （预热失败静默，失败面由①兜底）。
      */
-    private fun resolveSlot(slot: Slot, gen: Long) {
+    private fun resolveSlot(slot: Slot, gen: Long, forceRefresh: Boolean = false) {
         slot.resolveJob?.cancel()
         slot.resolveJob = scope.launch {
-            val result = runCatching { resolver.resolve(slot.queueItem.track.id) }
+            val result = runCatching {
+                resolver.resolve(slot.queueItem.track.id, forceRefresh = forceRefresh)
+            }
             if (result.exceptionOrNull() is kotlin.coroutines.cancellation.CancellationException) {
                 return@launch
+            }
+            // P6③：正缓存命中项缓存龄（只读探视，不动 LRU 序）——新写条目
+            // 龄≈0、file:// 不入缓存为 null；兼作终链「签发时点」换算基准
+            val hitAgeMs = if (result.isSuccess) {
+                resolver.cacheEntryAgeMs(slot.queueItem.track.id)
+            } else {
+                null
+            }
+            if (hitAgeMs != null && hitAgeMs >= CACHE_PREWARM_AGE_MS) {
+                // 命中条目近 TTL——后台刷新回写正缓存（不阻塞本次物化/播放）
+                scope.launch {
+                    runCatching {
+                        resolver.resolve(slot.queueItem.track.id, forceRefresh = true)
+                    }
+                }
             }
             // 物化段钉主线程——scope 装配面若给错 dispatcher 也不越约
             withContext(Dispatchers.Main) {
                 if (slots.none { it === slot }) return@withContext   // 槽已移除——丢弃
+                slot.healInFlight = false
                 result.fold(
                     onSuccess = { stream ->
                         slot.playerItem = runCatching { buildPlayerItem(stream) }.getOrNull()
                         if (slot.playerItem == null) {
                             slot.failed = true
+                        } else {
+                            // P6：记终链与签发时点（命中项按 atMs 回填真实签发
+                            // 时点）；自愈产物链标 linkHealed——再失败即失败面
+                            slot.terminalUri = stream.uri
+                            slot.linkIssuedAtMs = resolver.nowMs() - (hitAgeMs ?: 0)
+                            slot.linkHealed = forceRefresh
                         }
                         // 落地守卫：世代 + 槽同一性——insert/remove/move 簿记只
                         // 平移 logicalIndex 不 bump gen，按下标比对会误作废
@@ -516,6 +587,40 @@ class IosQueuePlayer(
         }
     }
 
+    /**
+     * P6②：`play()` 恢复路径对「超龄终链」后台刷新——vault 滑动 TTL 2h，
+     * 客户端只见观察签发时点（resolve/预热捕获时），取 ≈75%（90min）为
+     * 「接近滑动 TTL」触发线。只 stage 不换装：旧 item 在播不动它
+     * （`不阻塞 play`）；旧链若已死，失败自愈直接换装 staged item 免解析。
+     * file:// 直链无过期不刷；解析/刷新在途、自愈在途、槽已败均不叠加。
+     */
+    private fun maybeRefreshStaleLink(slot: Slot) {
+        if (slot.failed || slot.healInFlight) return
+        if (slot.resolveJob?.isActive == true) return
+        val uri = slot.terminalUri ?: return
+        if (!uri.startsWith("http://") && !uri.startsWith("https://")) return
+        if (resolver.nowMs() - slot.linkIssuedAtMs < STALE_LINK_REFRESH_MS) return
+        val oldItem = slot.playerItem ?: return
+        slot.resolveJob = scope.launch {
+            // resolveSlot/再激活会 cancel 本 job——挂起点传播取消即自然落空
+            val stream = runCatching {
+                resolver.resolve(slot.queueItem.track.id, forceRefresh = true)
+            }.getOrNull() ?: return@launch
+            val staged = runCatching { buildPlayerItem(stream) }.getOrNull()
+                ?: return@launch
+            withContext(Dispatchers.Main) {
+                // 槽移除/链接面已被更新（自愈落地/再激活）→ 弃 stage 防回盖
+                if (slots.none { it === slot } || slot.playerItem !== oldItem) {
+                    return@withContext
+                }
+                slot.playerItem = staged
+                slot.terminalUri = stream.uri
+                slot.linkIssuedAtMs = resolver.nowMs()
+                slot.linkHealed = false          // 新链新预算——非自愈产物
+            }
+        }
+    }
+
     /** 物化项装载：换项+观测挂载+起始位置+播放意图（幂等——同 item 不重复换） */
     private fun loadSlot(slot: Slot) {
         val item = slot.playerItem ?: return
@@ -525,6 +630,7 @@ class IosQueuePlayer(
             attachItemObservers(item)
             loadedItem = item
         }
+        loadedSlot = slot
         // AVPlayerItem.currentTime 跨 replaceCurrentItemWithPlayerItem 持久保留——
         // 无条件归位（0 位对新 item 无副作用），否则滞留位续播触发瞬时
         // DidPlayToEnd 连跳 / REPEAT_ALL 空转 / ENDED 恢复播空
@@ -546,6 +652,7 @@ class IosQueuePlayer(
     private fun unloadCurrentItem() {
         loadedItem?.let { detachItemObservers(it) }
         loadedItem = null
+        loadedSlot = null
         player.replaceCurrentItemWithPlayerItem(null)
     }
 
@@ -602,8 +709,22 @@ class IosQueuePlayer(
 
     /** DidPlayToEnd → 推进/循环/结束；只对仍居 current 的物化项响应（防陈旧通知） */
     private fun onItemDidEnd(item: AVPlayerItem) {
-        val idx = slots.indexOfFirst { it.playerItem === item }
-        if (idx < 0 || idx != logicalIndex || item !== loadedItem) return
+        val slot = loadedSlot
+        if (item !== loadedItem || slot == null) return
+        val idx = slots.indexOfFirst { it === slot }
+        if (idx < 0 || idx != logicalIndex) return
+        // P6① 补：播完路径携终链死信（errorLog 末条 401/403/404——服务端截断
+        // 或尾段请求撞过期）→ 同走一次自愈（续位=失败时刻位，落地后自然再触
+        // DidPlayToEnd 推进——有界不成环）。自愈门与 handleLoadedItemFailure
+        // 同口径（含 `!failed`——已败槽若放行自愈，resolve 成功续播后 failed
+        // 残留会把 playbackState 钉死 ENDED）；保持内联不走统一入口——非嫌疑
+        // 分支语义不同：此处落正常推进/循环/结束，统一入口落失败面
+        if (!slot.failed && !slot.linkHealed && !slot.healInFlight &&
+            isTerminalLinkSuspect(item, item.error)) {
+            startTerminalLinkHeal(slot, item)
+            reconcileAndEmit()
+            return
+        }
         when {
             repeatModeFlag == QueuePlayer.REPEAT_ONE -> {
                 // 单曲循环：seek 0 重播，不报 transition（ExoPlayer 同语义）
@@ -622,18 +743,78 @@ class IosQueuePlayer(
         }
     }
 
-    /** FailedToPlayToEndTime——错误面记账+状态对账（归因接线见类头注记） */
+    /** FailedToPlayToEndTime——终链死信先自愈，否则记错误面+状态对账 */
     private fun onItemFailed(item: AVPlayerItem, notification: NSNotification?) {
-        if (item !== loadedItem) return
         val err = notification?.userInfo
-            ?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey)
-        lastPlaybackError = (err as? NSError)?.localizedDescription
-            ?: item.error?.localizedDescription
-            ?: "playback failed"
-        slots.indexOfFirst { it.playerItem === item }
-            .takeIf { it >= 0 }
-            ?.let { slots[it].failed = true }
+            ?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? NSError
+            ?: item.error
+        handleLoadedItemFailure(item, err)
+    }
+
+    /**
+     * 物化项失败统一入口（`FailedToPlayToEndTime` 通知 + `status` KVO→Failed
+     * 边沿经 [reconcileAndEmit] 汇入）。P6①：携终链死信（errorLog 末条
+     * 401/403/404 或 underlying 链 NSURLErrorDomain 映射码）且本链未自愈过 →
+     * [startTerminalLinkHeal] 自愈一次；否则记 `slot.failed` + `lastPlaybackError`
+     * 走既有失败面（ENDED——防永久 BUFFERING 转圈）。幂等：`failed`/
+     * `healInFlight` 门防「通知+KVO 双到」「周期观测轮询」重入。
+     */
+    private fun handleLoadedItemFailure(item: AVPlayerItem, error: NSError?) {
+        if (item !== loadedItem) return
+        val slot = loadedSlot ?: return
+        if (slot.failed || slot.healInFlight) return
+        if (!slot.linkHealed && isTerminalLinkSuspect(item, error)) {
+            startTerminalLinkHeal(slot, item)
+        } else {
+            slot.failed = true
+            lastPlaybackError = error?.localizedDescription
+                ?: "playback failed"
+        }
         reconcileAndEmit()
+    }
+
+    /**
+     * P6 终链过期嫌疑判定：errorLog 末条有效 HTTP 事件（`errorStatusCode>0`；
+     * ≤0=非 HTTP 层错误）∈{401,403,404}——与 `IosPlaybackErrorMapper` 同源
+     * 口径；errorLog 缺失（自定义 ResourceLoader 路径可为 nil）→ 沿 NSError
+     * underlying 链查 `NSURLErrorDomain` 映射（s2 实测 -1100=404 vault 过期、
+     * -1012/-1013=401 鉴权拒）。401 计入：x-download-token 轮换后旧 item 注的
+     * 是旧凭据，重建即重读 `downloadToken()`——单次自愈有界，真会话失效仍
+     * 由失败面收口。
+     */
+    private fun isTerminalLinkSuspect(item: AVPlayerItem, error: NSError?): Boolean {
+        val logStatus = item.errorLog()?.events
+            ?.filterIsInstance<AVPlayerItemErrorLogEvent>()
+            ?.lastOrNull { it.errorStatusCode > 0 }
+            ?.errorStatusCode?.toInt()
+        if (logStatus == 401 || logStatus == 403 || logStatus == 404) return true
+        val mapped = error?.underlyingChain()
+            ?.mapNotNull { it.httpStatusFromUrlErrorCode() }
+            ?.firstOrNull()
+        return mapped == 401 || mapped == 403 || mapped == 404
+    }
+
+    /**
+     * P6 自愈：失败时刻位置落 `pendingSeekMs`（落地由 `loadSlot` 续位）；槽内
+     * 已有 stage 的新链 item（`maybeRefreshStaleLink` 备用件）→ 免解析直接换装，
+     * 消费即标 `linkHealed`；否则 `pendingResolve`（对账面 BUFFERING）+
+     * forceRefresh 重解析。世代不 bump——本激活内自愈，新激活自然作废在途落地。
+     */
+    private fun startTerminalLinkHeal(slot: Slot, item: AVPlayerItem) {
+        pendingSeekMs = cmToMs(item.currentTime()).coerceAtLeast(0)
+        // 自愈启动即取代槽位既有失败裁决——activate 解析支的同款复位口径
+        // （staged 换装/forceRefresh 落地两条成功链共用此复位；两道自愈门
+        // 已保 failed==false，本写为防御——自愈解析失败由 onFailure 重记）
+        slot.failed = false
+        val staged = slot.playerItem
+        if (staged != null && staged !== item) {
+            slot.linkHealed = true
+            loadSlot(slot)
+            return
+        }
+        slot.healInFlight = true
+        pendingResolve = true
+        resolveSlot(slot, activationGen, forceRefresh = true)
     }
 
     // ── 终链→AVPlayerItem（S2 定案③凭据注入）──
@@ -701,6 +882,11 @@ class IosQueuePlayer(
 
     /** 边沿节流对账——异步回调（KVO/通知/周期观测）只在派生态变化时上报 */
     private fun reconcileAndEmit() {
+        // P6：item `status`→Failed 的 KVO 边沿与 FailedToPlayToEndTime 通知同判
+        // ——status 先变而通知未到（或装载即失败无通知）时这里兜底切失败处理；
+        // 内部 failed/healInFlight 门幂等防「通知+KVO 双到」与周期轮询重入
+        loadedItem?.takeIf { it.status == AVPlayerItemStatusFailed }
+            ?.let { handleLoadedItemFailure(it, it.error) }
         val snap = Triple(playbackState, isPlaying, durationMs)
         if (snap != lastEmitted) {
             lastEmitted = snap
@@ -734,6 +920,23 @@ class IosQueuePlayer(
         private const val CM_TIMESCALE = 1000
         private const val PERIODIC_OBSERVER_SEC = 0.5
         private const val PERIODIC_TIMESCALE = 4
+
+        /**
+         * P6③ 正缓存近 TTL 预热线——`TTL_MS` 的 80%（48s）：resolve 命中条目
+         * 龄过线即后台 forceRefresh 回写，下次激活/自愈不再吃快到期条目。
+         */
+        private const val CACHE_PREWARM_AGE_MS = StreamUrlResolver.TTL_MS * 4 / 5
+
+        /**
+         * P6② `play()` 恢复路径「超龄终链」触发线——spec「age 接近滑动 TTL」：
+         * vault 滑动 TTL 2h 的 ~75%（90min）。客户端只见观察签发时点（resolve/
+         * 预热捕获时刻），服务端滑动余量不可知——过线即后台重物化备用，
+         * 漏判方向由失败自愈兜底（R-15）。
+         * 时钟域已知取舍：`nowMs`（`platformMonotonicMillis`）iOS 侧基
+         * `systemUptime`——深睡停走，「暂停隔夜→恢复」实测签发龄偏小、
+         * 预刷新漏触发——属保守方向，该漏判同样由①失败自愈兜底。
+         */
+        private const val STALE_LINK_REFRESH_MS = 90L * 60 * 1000
         /**
          * `AVURLAssetHTTPHeaderFieldsKey` 字面量——该 iOS13+ extern 常量未被
          * K/N platform lib 导出；options dict 的 key 本就是这个字符串值。
