@@ -45,6 +45,18 @@ class ServerProvenanceTest {
     }
 
     @Test
+    fun `shortTag - 详情副标题用短文案`() {
+        // 单行副标题「出处 · N 首 · by xx」领头位放不下长名 → 短文案口径锁
+        assertEquals("网易云", ServerProvenance.NeteaseImport.shortTag)
+        assertEquals("镜像", ServerProvenance.Mirror.shortTag)
+        assertEquals("上传", ServerProvenance.Uploads.shortTag)
+        assertEquals("默认", ServerProvenance.Default.shortTag)
+        // 行内徽标全名 tag 不变
+        assertEquals("网易云导入", ServerProvenance.NeteaseImport.tag)
+        assertEquals("上传资产", ServerProvenance.Uploads.tag)
+    }
+
+    @Test
     fun `refreshableByUpstream - 仅数字 nid 可上游刷新`() {
         assertTrue(pl(nid = "33894312").refreshableByUpstream())
         assertFalse(pl(nid = "local_pl_9").refreshableByUpstream())
