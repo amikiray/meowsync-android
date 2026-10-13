@@ -51,7 +51,6 @@ import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelProgressBar
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
-import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /**
@@ -118,29 +117,35 @@ private fun MiniPlayerBody(
 
     var menuTrack by remember { mutableStateOf<Track?>(null) }
 
-    // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek）──
+    // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
+    //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
     val trackId = item.track.id
     val positionMs = playback.positionMs
     val durationMs = playback.durationMs
     var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：进度线先钉在这里，等轮询追平或超时再交还实时值
     var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
+    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
     } else {
         pendingSeekMs ?: positionMs
     }
-    // pointerInput 内取用最新值，避免 durationMs 抖动重启手势协程
+    // pointerInput 内取用最新值，避免 durationMs/positionMs 抖动重启手势协程
     val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentPositionMs by rememberUpdatedState(positionMs)
     val currentOnSeek by rememberUpdatedState(vm::seekTo)
 
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
-        // 容差内命中；或播放中轮询越过目标（seek 向前、500ms 轮询可能跳过容差窗）
-        if (abs(positionMs - pending) <= PENDING_SEEK_TOLERANCE_MS || positionMs >= pending) {
+        // 容差内命中；或方向感知判落地（前向越过目标 / 后向低于发起侧水位——
+        // 陈旧轮询不误触发提前归还，落地后前漂出容差窗也不冻结）
+        if (pendingSeekSettled(positionMs, pending, pendingSeekFromMs ?: positionMs)) {
             pendingSeekMs = null
+            pendingSeekFromMs = null
         }
     }
     // 超时兜底：seek 未生效/轮询停滞时归还，防进度线钉死在目标位
@@ -148,6 +153,7 @@ private fun MiniPlayerBody(
         if (pendingSeekMs == null) return@LaunchedEffect
         delay(PENDING_SEEK_TIMEOUT_MS)
         pendingSeekMs = null
+        pendingSeekFromMs = null
     }
 
     // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot
@@ -233,6 +239,8 @@ private fun MiniPlayerBody(
                         setProgress("seek") { v ->
                             miniSeekTargetMs(v, durationMs)?.let { target ->
                                 pendingSeekMs = target
+                                // 发起侧水位：semantics lambda 随重组见最新 positionMs
+                                pendingSeekFromMs = positionMs
                                 vm.seekTo(target)
                                 true
                             } ?: false
@@ -263,6 +271,8 @@ private fun MiniPlayerBody(
                                     up.consume()
                                     // 无拖动阶段：pending 即即时反馈
                                     pendingSeekMs = target
+                                    // 发起侧水位（手势协程内经 rememberUpdatedState 取最新值）
+                                    pendingSeekFromMs = currentPositionMs
                                     currentOnSeek(target)
                                 }
                             }
@@ -276,6 +286,7 @@ private fun MiniPlayerBody(
                                 if (size.width > 0) {
                                     dragValue = (offset.x / size.width).coerceIn(0f, 1f)
                                     pendingSeekMs = null   // 覆盖残留 pending
+                                    pendingSeekFromMs = null
                                 }
                             },
                             onDragEnd = {
@@ -287,6 +298,7 @@ private fun MiniPlayerBody(
                                         ?.let { target ->
                                             // 钉住目标位，待轮询追平
                                             pendingSeekMs = target
+                                            pendingSeekFromMs = currentPositionMs   // 发起侧水位
                                             currentOnSeek(target)
                                         }
                                 }
@@ -322,9 +334,10 @@ private const val MINI_COVER_PX = 96
 /** 细进度线手势带高：透明覆盖 3dp 进度线 + 下行顶 ~13dp */
 private val SEEK_BAND_HEIGHT = 16.dp
 
-/** seek 后轮询追平判定窗口：|positionMs - target| ≤ 750ms 即视为到位（同 SeekBar） */
-private const val PENDING_SEEK_TOLERANCE_MS = 750L
-/** pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度（同 SeekBar） */
+/**
+ * pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度（同 SeekBar；
+ * 追平容差窗 750ms 收在共享 `pendingSeekSettled` 内——PlayerScreen.kt）
+ */
 private const val PENDING_SEEK_TIMEOUT_MS = 1500L
 
 /** 手势带 fraction → seek 目标 ms：fraction 夹取 [0,1]；duration 非正 → null（不 seek） */
