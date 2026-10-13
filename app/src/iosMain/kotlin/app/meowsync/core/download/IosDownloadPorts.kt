@@ -3,13 +3,11 @@
 package app.meowsync.core.download
 
 import app.meowsync.core.data.ConnectivityObserver
-import app.meowsync.core.model.Track
 import app.meowsync.core.util.iosNsLog
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
-import okio.IOException
 import platform.Network.nw_path_monitor_cancel
 import platform.Network.nw_path_monitor_create
 import platform.Network.nw_path_monitor_set_queue
@@ -18,19 +16,16 @@ import platform.Network.nw_path_monitor_start
 import platform.darwin.dispatch_queue_create
 
 /**
- * Phase-3 DI 就位件：iOS 下载域端口实现/占位。
+ * Phase-3 DI 就位件 + Phase-4 真件接线：iOS 下载域端口实现。
  *
  * 真件：`IosDownloadNetworkPort`（observer 薄包）/ `IosNetworkChangeSignal`
  * （NWPathMonitor）/ `IosDownloadServiceController`（FGS 缺位空转）/
  * `IosDownloadLogger`（NSLog）。
  *
- * Phase-4 占位：`IosDownloadTransportStub` / `IosDownloadPlanResolverStub`——
- * iOS 下载宿主（NSURLSession background `.part`+Range 传输、`ApiDownloadPlanResolver`
- * 的 ktor/ServerUrlProvider 平移）属 Phase 4 D1–D3。占位期语义：
- * `TrackDownloadManager` 引擎本体（Room 状态机/队列 UI/`LocalFileLocator`
- * 命中口径/purgeForServerSwitch）全功能可用；enqueue 行由 plan 占位
- * `DownloadUnplayableException` 落 `FAILED(UNPLAYABLE:IOS_PHASE4_PENDING)`——
- * 不 crash、不写残件，真机可用性属 Phase 4。
+ * Phase-4 D1 起 `DownloadTransport`/`DownloadPlanResolver` 由真件承接——
+ * `IosUrlSessionDownloadTransport`（NSURLSession `.part`+Range 续传）与
+ * `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移）各自独立成
+ * 文件；本文件只收端口/杂项实现。
  */
 
 /** `DownloadNetworkPort` 的 iOS 实现：`ConnectivityObserver` 薄包（与 android `ConnectivityDownloadNetworkPort` 逐方法同构） */
@@ -84,38 +79,4 @@ class IosDownloadLogger : DownloadLogger {
     private companion object {
         const val TAG = "TrackDownloadManager"
     }
-}
-
-/**
- * `DownloadTransport` Phase-4 占位：NSURLSession background 传输（`.part`+
- * Range 续传/206-Content-Range 校验/416 清档重试语义）未建——恒抛
- * [IOException]，引擎归因 `FAILED(IO:...)`；语义契约见 common
- * `DownloadTransport` KDoc（占位不实现一半语义）。
- */
-class IosDownloadTransportStub : DownloadTransport {
-    override suspend fun download(
-        url: String,
-        partFile: PlatformFile,
-        onStart: suspend (totalBytes: Long?) -> Unit,
-        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
-    ): DownloadResult = throw IOException(
-        "iOS download transport pending (Phase 4 D1)",
-    )
-}
-
-/**
- * `DownloadPlanResolver` Phase-4 占位：`ApiDownloadPlanResolver`（androidMain，
- * okhttp `HttpUrl.Builder` + `ServerUrlStore` + `OkHttpClient` 直调 qq/lyric）
- * 的 ktor `URLBuilder`/`ServerUrlProvider`/`HttpClient` 平移属 Phase-4 D2。
- * `audioUrl` 恒抛 [DownloadUnplayableException]——引擎落
- * `FAILED(UNPLAYABLE:IOS_PHASE4_PENDING)`；副工件查口返回 null（无害——
- * 音频不落地时副工件本不消费）。
- */
-class IosDownloadPlanResolverStub : DownloadPlanResolver {
-    override suspend fun audioUrl(trackId: String, track: Track?): String =
-        throw DownloadUnplayableException("IOS_PHASE4_PENDING", trackId)
-
-    override suspend fun coverArtifact(track: Track?): RemoteArtifact? = null
-
-    override suspend fun lyricsArtifact(trackId: String, track: Track?): RemoteArtifact? = null
 }
