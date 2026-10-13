@@ -21,8 +21,9 @@ actual class PlatformFile private constructor(internal val path: Path) {
     actual constructor(parent: PlatformFile, child: String) : this(parent.path / child)
 
     /**
-     * 绝对路径根入口（W2a：`IosLocalFileLocator`/`DownloadLayout` 的
-     * `filesDir` 根——expect 面只要求 (parent, child) 双参 ctor，本 ctor
+     * 绝对路径根入口（W2a：`LocalFileLocator`（Phase-3 起由
+     * `TrackDownloadManager` 实现）/`DownloadLayout` 的 `filesDir` 根——
+     * expect 面只要求 (parent, child) 双参 ctor，本 ctor
      * 为 iosMain 平台扩展面；Android 侧 `java.io.File(path)` 天然存在）。
      */
     constructor(absolutePath: String) : this(absolutePath.toPath())

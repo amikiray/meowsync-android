@@ -6,16 +6,40 @@ import app.meowsync.core.data.AppDatabase
 import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.IosConnectivityObserver
-import app.meowsync.core.data.IosLocalFileLocator
 import app.meowsync.core.data.KeyValueStore
 import app.meowsync.core.data.LocalFileLocator
+import app.meowsync.core.data.PlaylistCacheRepository
+import app.meowsync.core.data.PlaylistTombstoneDao
 import app.meowsync.core.data.QueueSnapshotDao
+import app.meowsync.core.data.RoomSyncStore
+import app.meowsync.core.data.ServerSwitchJanitor
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.data.SyncApplier
+import app.meowsync.core.data.SyncMetaDao
+import app.meowsync.core.data.SyncRepository
+import app.meowsync.core.data.SyncStore
+import app.meowsync.core.data.SyncedKvDao
+import app.meowsync.core.data.SyncedPlaylistDao
 import app.meowsync.core.data.buildAppDatabase
 import app.meowsync.core.data.createSettingsDataStore
 import app.meowsync.core.download.DownloadLayout
+import app.meowsync.core.download.DownloadLogger
+import app.meowsync.core.download.DownloadNetworkPort
+import app.meowsync.core.download.DownloadPlanResolver
+import app.meowsync.core.download.DownloadServiceController
+import app.meowsync.core.download.DownloadTransport
+import app.meowsync.core.download.DownloadWakeLock
+import app.meowsync.core.download.IosDownloadLogger
+import app.meowsync.core.download.IosDownloadNetworkPort
+import app.meowsync.core.download.IosDownloadPlanResolverStub
+import app.meowsync.core.download.IosDownloadServiceController
+import app.meowsync.core.download.IosDownloadTransportStub
+import app.meowsync.core.download.IosNetworkChangeSignal
+import app.meowsync.core.download.NetworkChangeSignal
 import app.meowsync.core.download.PlatformFile
+import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.data.documentDirectoryPath
+import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.network.CookieStore
 import app.meowsync.core.network.KeyValueCookieStore
 import app.meowsync.core.network.KeyValueServerUrlProvider
@@ -42,6 +66,21 @@ import app.meowsync.core.playback.StreamPrefetcher
 import app.meowsync.core.playback.StreamUrlResolver
 import app.meowsync.core.playback.TrackRegistry
 import app.meowsync.core.util.JsonUtil
+import app.meowsync.core.util.platformIoDispatcher
+import app.meowsync.feature.downloads.DownloadsViewModel
+import app.meowsync.feature.history.HistoryViewModel
+import app.meowsync.feature.home.HomeViewModel
+import app.meowsync.feature.login.LoginViewModel
+import app.meowsync.feature.onboarding.OnboardingViewModel
+import app.meowsync.feature.player.LyricsViewModel
+import app.meowsync.feature.player.PlayerViewModel
+import app.meowsync.feature.player.QueueViewModel
+import app.meowsync.feature.playlist.PlaylistViewModel
+import app.meowsync.feature.search.SearchViewModel
+import app.meowsync.feature.settings.SettingsViewModel
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.network.ktor3.KtorNetworkFetcherFactory
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.coroutines.CoroutineScope
@@ -51,18 +90,28 @@ import kotlinx.serialization.json.Json
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
 import org.koin.core.module.Module
+import org.koin.core.module.dsl.viewModel
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
+import org.koin.dsl.bind
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatformTools
 import platform.Foundation.NSBundle
 import platform.Foundation.NSLog
+import platform.Foundation.NSNotificationCenter
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIDevice
 
 /**
- * W2a iOS DI 图（koin-core，无 koin-android）——镜像 androidMain
- * `di/AppModule`/`DatabaseModule`/`NetworkModule`/`PlaybackModule` 的
- * 播放域及其直接依赖；ViewModel/Repository 全图属 Phase 3，本棒不装。
+ * iOS DI 图（koin-core + koin-core-viewmodel，无 koin-android）——W2a 建
+ * 播放域，Phase-3 扩为全量图：镜像 androidMain `di/AppModule`/`DatabaseModule`/
+ * `NetworkModule`/`PlaybackModule`/`DownloadModule`/`ViewModelModule` 六件。
+ *
+ * 已知缺口（记档，见各模块注释）：
+ * - `PlayHistoryWriter` 滞留 androidMain（类本体非 expect——iOS 播放历史
+ *   回推 collector 待其 commonMain 上移或 iOS 侧对等件，Phase-3 后续棒）；
+ * - 下载宿主 transport/planResolver 为 Phase-4 占位件（`IosDownloadPorts.kt`），
+ *   `TrackDownloadManager` 引擎/队列/LocalFileLocator 口径本棒即真。
  *
  * androidContext 等价物：
  * - `applicationScopeQualifier`（androidMain AppModule 私有）→ 本文件同名
@@ -98,14 +147,21 @@ val iosAppModule: Module =
         }
     }
 
-/** 持久层 + data 域直接依赖（镜像 android DatabaseModule 的播放域相关条目） */
+/** 持久层 + data 域单体（镜像 android DatabaseModule 全表） */
 val iosDataModule: Module =
     module {
         /** Room KMP builder（BundledSQLiteDriver，NSDocumentDirectory/meowsync.db） */
         single<AppDatabase> { buildAppDatabase() }
 
+        // DAO 与 android 同口径 factory（Room 内部缓存保同实例）
+        factory<SyncedPlaylistDao> { get<AppDatabase>().syncedPlaylistDao() }
+        factory<SyncedKvDao> { get<AppDatabase>().syncedKvDao() }
+        factory<PlaylistTombstoneDao> { get<AppDatabase>().playlistTombstoneDao() }
         factory<QueueSnapshotDao> { get<AppDatabase>().queueSnapshotDao() }
         factory<DownloadDao> { get<AppDatabase>().downloadDao() }
+        factory<SyncMetaDao> { get<AppDatabase>().syncMetaDao() }
+
+        single<SyncStore> { RoomSyncStore(get()) }
 
         /** settings DataStore——`createSettingsDataStore(context)` iOS 忽略 context */
         single<DataStore<Preferences>> { createSettingsDataStore(null) }
@@ -115,13 +171,48 @@ val iosDataModule: Module =
         /** NWPathMonitor——「有可用路径」信号（§7.5：可达性裁决恒归 ServerReachability） */
         single<ConnectivityObserver> { IosConnectivityObserver() }
 
-        /** 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位——D2 定址前的工作根） */
+        single { SyncApplier() }
+
         single {
-            DownloadLayout(PlatformFile(documentDirectoryPath()))
+            PlaylistCacheRepository(
+                playlistDao = get(),
+                kvDao = get(),
+                json = get<Json>(),
+            )
         }
 
-        /** LocalFileLocator：DownloadDao+Layout 命中口径（COMPLETED 行+文件存在） */
-        single<LocalFileLocator> { IosLocalFileLocator(dao = get(), layout = get()) }
+        /** §3.6/§12.3 同步引擎——`start()`/`onForeground()` 由 startIosKoin 驱动 */
+        single {
+            SyncRepository(
+                api = get(),
+                store = get(),
+                applier = get(),
+                json = get(),
+                connectivity = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+
+        /**
+         * S2-3 换服迁移收口（android DatabaseModule 同条目）——依赖横跨
+         * playback/download 模块，Koin 懒解析跨模块无装配序约束。
+         * `PlayHistoryWriter` 无 iOS 对应物（androidMain 私有类）——见文件头记档。
+         */
+        single {
+            ServerSwitchJanitor(
+                settings = get(),
+                syncRepository = get(),
+                syncedPlaylistDao = get(),
+                syncedKvDao = get(),
+                playlistTombstoneDao = get(),
+                syncMetaDao = get(),
+                queueSnapshotDao = get(),
+                queueManager = get(),
+                downloadManager = get(),
+                lyricsRepository = get(),
+                sessionManager = get(),
+            )
+        }
     }
 
 /**
@@ -144,8 +235,10 @@ val iosNetworkModule: Module =
         /**
          * 主 Ktor client（Darwin + common 传输插件——base 重写/UA/_t/token/
          * 超时矩阵/401 会话失效与 android okhttp 链逐环同语义）。
-         * `onServerContact/onServerFailure` 不挂：ios `ServerReachability`
-         * actual 尚无记账口（Phase 4 D3 看门狗就位后回填——恒 true 乐观壳）。
+         * `onServerContact/onServerFailure` 挂 `ServerReachability` 记账口
+         * （= android `ServerContactInterceptor` 等价——/ping 豁免与 IO/取消
+         * 判定由 common 插件收口）；惰性 `get`——client 创建期不触达
+         * reachability（reachability→ping→client 环由 ping 惰性槽兜底）。
          */
         single<HttpClient> { iosMeowSyncHttpClient(transportConfig()) }
 
@@ -164,7 +257,20 @@ val iosNetworkModule: Module =
         // network 域单体（scope 与 android 同口径：repo factory、Manager/Reachability single）
         factory { MusicRepository(get(), get()) }
         factory { PingRepository(get(), get()) }
-        single { ServerReachability() }
+
+        /**
+         * `pingRepository` 以 `() ->` 惰性槽破 DI 环（android dagger.Lazy 等价）：
+         * PingRepository → HttpClient → transport onServerContact → 本类
+         * （看门狗首探发生在图建完之后，无早取）。
+         */
+        single {
+            ServerReachability(
+                pingRepository = { get() },
+                serverUrlProvider = get(),
+                connectivity = get(),
+                scope = get(applicationScopeQualifier),
+            )
+        }
     }
 
 /** §8 播放域装配——镜像 android `playbackModule`（DataSource/ExoPlayer 件无 iOS 对应物） */
@@ -262,19 +368,238 @@ val iosPlaybackModule: Module =
                 host = get(),
             )
         }
+
+        // lyrics 域单体（消费侧挂播放链，归本模块——android playbackModule 同条目）
+        single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }
     }
 
 /**
- * iOS DI 图入口（W2a）——`MainViewController`/Swift 壳首调；幂等
+ * §17.4/U4 下载域装配（镜像 android `downloadModule`）。
+ *
+ * iOS 下载宿主（NSURLSession background 传输、plan 解析器平移）属 Phase 4
+ * D1–D3——`transport`/`planResolver` 为占位件（`IosDownloadPorts.kt`，
+ * enqueue → `FAILED(UNPLAYABLE:IOS_PHASE4_PENDING)`，不 crash/不写残件）；
+ * `serviceController`/`wakeLock` 空转（FGS/wakelock 概念缺位）。引擎本体
+ * （Room 状态机、并发 2、wifi_only 门、§7.3 `LocalFileLocator` 命中口径、
+ * `purgeForServerSwitch`）与队列 UI 数据源本棒即真。
+ *
+ * `LocalFileLocator` 由 `TrackDownloadManager` 实现 → bind（android 同式，
+ * 取代 W2a 过渡件 `IosLocalFileLocator`——命中口径逐字同构，文件已删）。
+ */
+val iosDownloadModule: Module =
+    module {
+        single {
+            TrackDownloadManager(
+                dao = get(),
+                transport = get(),
+                planResolver = get(),
+                layout = get(),
+                settings = get(),
+                connectivity = get(),
+                serviceController = get(),
+                networkSignal = get(),
+                scope = get(applicationScopeQualifier),
+                workerDispatcher = platformIoDispatcher,
+                clock = ::epochMillisNow,
+                wakeLock = get(),
+                logger = get(),
+            )
+        } bind LocalFileLocator::class
+
+        single<DownloadPlanResolver> { IosDownloadPlanResolverStub() }
+        single<DownloadServiceController> { IosDownloadServiceController() }
+        single<NetworkChangeSignal> { IosNetworkChangeSignal() }
+        single<DownloadWakeLock> { DownloadWakeLock.NOOP }
+        single<DownloadTransport> { IosDownloadTransportStub() }
+        single<DownloadNetworkPort> { IosDownloadNetworkPort(get()) }
+        single<DownloadLogger> { IosDownloadLogger() }
+
+        /** 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位——D2 定址前的工作根） */
+        single {
+            DownloadLayout(PlatformFile(documentDirectoryPath()))
+        }
+    }
+
+/**
+ * U5+ 各屏 ViewModel 装配——镜像 android `viewModelModule` 全 11 条。
+ * `org.koin.core.module.dsl.viewModel` 为 koin-core-viewmodel common DSL
+ * （iOS artifact 已在 classpath——koin-compose-viewmodel api 传递）；
+ * `SavedStateHandle` 由 ViewModel 创建期 extras 注入参数链（`get()` 即取——
+ * iOS 侧经 JetBrains navigation fork 的 NavBackStackEntry（SavedStateRegistryOwner
+ * 跨端实现）供给，与 android nav-compose 同径）。
+ */
+val iosViewModelModule: Module =
+    module {
+        viewModel {
+            DownloadsViewModel(
+                downloadsManager = get(),
+                settings = get(),
+                trackRegistry = get(),
+                playbackController = get(),
+            )
+        }
+        viewModel {
+            HistoryViewModel(
+                playlistCache = get(),
+                controller = get(),
+                queueManager = get(),
+                downloads = get(),
+                settings = get(),
+                json = get(),
+            )
+        }
+        viewModel {
+            HomeViewModel(
+                api = get(),
+                playlistCache = get(),
+                tombstones = get(),
+                sync = get(),
+                downloads = get(),
+                controller = get(),
+                settings = get(),
+                json = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+        viewModel {
+            LoginViewModel(
+                api = get(),
+                sessionManager = get(),
+                json = get(),
+                settings = get(),
+                savedStateHandle = get(),
+            )
+        }
+        viewModel {
+            OnboardingViewModel(
+                pingRepository = get(),
+                settings = get(),
+                api = get(),
+                sessionManager = get(),
+                cookieJar = get(),
+                janitor = get(),
+                json = get(),
+            )
+        }
+        viewModel {
+            PlayerViewModel(
+                controller = get(),
+                queueManager = get(),
+                settings = get(),
+                downloads = get(),
+                serverUrlStore = get(),
+            )
+        }
+        viewModel {
+            QueueViewModel(
+                queueManager = get(),
+                downloads = get(),
+                serverUrlStore = get(),
+            )
+        }
+        viewModel {
+            LyricsViewModel(
+                controller = get(),
+                lyrics = get(),
+                serverUrlStore = get(),
+                settings = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+        viewModel {
+            PlaylistViewModel(
+                savedStateHandle = get(),
+                api = get(),
+                music = get(),
+                playlistCache = get(),
+                sync = get(),
+                downloads = get(),
+                controller = get(),
+                queueManager = get(),
+                settings = get(),
+                json = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+        viewModel {
+            SearchViewModel(
+                music = get(),
+                controller = get(),
+                queueManager = get(),
+                downloads = get(),
+                settings = get(),
+            )
+        }
+        viewModel {
+            SettingsViewModel(
+                settings = get(),
+                api = get(),
+                sessionManager = get(),
+                pingRepository = get(),
+                json = get(),
+                appScope = get(applicationScopeQualifier),
+            )
+        }
+    }
+
+/**
+ * iOS DI 图入口——`MainViewController`/Swift 壳首调；幂等
  * （default context 已建即复用——koin 4.x `GlobalContext` 已移除，
- * 走 `KoinPlatformTools.defaultContext()`）。装配面 = 播放域 + 其
- * 直接依赖（app/data/network），不建全量 app DI（Phase 3 范围）。
+ * 走 `KoinPlatformTools.defaultContext()`）。Phase-3 装配面 = 全量
+ * app DI（六模块，与 android `MeowSyncApp.onCreate` 模块表对拍）。
+ *
+ * 启动期副作用逐条对位 android `MeowSyncApp.onCreate`：
+ * - `koin.get<SessionCookieJar>()` → 本函数 `get<SessionCookieJar>()` 预热
+ *   （SessionCookies init 从持久层回填 ms_session）；
+ * - `koin.get<OkHttpClient>()` + coil `SingletonImageLoader` → 本函数
+ *   `SingletonImageLoader.setSafe` 装 ktor3 fetcher（主 `HttpClient`
+ *   回带 ms_session/UA/base 重写——§6.1 同口径）；
+ * - `syncRepository.start()` 同调用；
+ * - `PlayHistoryWriter` androidMain 私有——iOS 侧暂无（文件头记档）；
+ * - `registerActivityLifecycleCallbacks` 0→1 沿 → `onForeground` →
+ *   iOS 对位 `UIApplicationDidBecomeActiveNotification`（`onForeground`
+ *   内部 >60s 节流去重，激活沿多发无害）；
+ * - `ServerReachability` 看门狗起转：android 经 coil 取 client 间接
+ *   触达（client 工厂内 `reachability = get()`）；iOS client 惰性记账
+ *   lambda 不早取——显式 `get` 预热。
  */
 fun startIosKoin(): Koin {
     KoinPlatformTools.defaultContext().getOrNull()?.let { return it }
-    return startKoin {
-        modules(iosAppModule, iosDataModule, iosNetworkModule, iosPlaybackModule)
+    val koin = startKoin {
+        modules(
+            iosAppModule,
+            iosDataModule,
+            iosNetworkModule,
+            iosPlaybackModule,
+            iosDownloadModule,
+            iosViewModelModule,
+        )
     }.koin
+
+    /** §6.2 预热加载（init 从持久层回填 ms_session） */
+    koin.get<SessionCookieJar>()
+    /** 可达性看门狗起转（android 侧经 coil 取 OkHttpClient 间接触达） */
+    koin.get<ServerReachability>()
+    /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
+    val syncRepository = koin.get<SyncRepository>()
+
+    /** Coil 取图共享主 HttpClient（ms_session + UA + base 重写回带，§6.1） */
+    SingletonImageLoader.setSafe { ctx ->
+        ImageLoader.Builder(ctx)
+            .components {
+                add(KtorNetworkFetcherFactory(httpClient = { koin.get<HttpClient>() }))
+            }
+            .build()
+    }
+    syncRepository.start()
+    // §12.3 回前台补拉：激活沿 → onForeground（内部节流去重）；observer
+    // 常驻 app 生命周期（与 Koin 同寿，无需 remove）
+    NSNotificationCenter.defaultCenter.addObserverForName(
+        UIApplicationDidBecomeActiveNotification,
+        null,
+        null,
+    ) { koin.get<SyncRepository>().onForeground() }
+    return koin
 }
 
 // ── 内部 ──
@@ -304,6 +629,9 @@ private fun Scope.transportConfig(): MeowSyncClientConfig =
         onHttpError = { status, error ->
             NSLog("%@", "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
         },
+        // 可达性记账（= android reachability 参数等价）——惰性 `get` 防装配期环
+        onServerContact = { host, port -> get<ServerReachability>().noteContact(host, port) },
+        onServerFailure = { get<ServerReachability>().noteFailure() },
     )
 
 private fun iosUserAgent(): String {

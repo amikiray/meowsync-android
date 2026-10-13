@@ -10,8 +10,8 @@ import coil3.PlatformContext
 /**
  * MiniPlayer notice 的 Toast 兜底（无 snackbar 宿主——队列满等边缘提示）。
  * - androidMain：`Toast.makeText(context, msg, LENGTH_SHORT).show()` 逐字委托；
- * - iosMain：`NSLog` 留痕占位（iOS 播放壳未建——`MiniPlayerContent` 空渲染，
- *   本口暂不可达；接入时换真 UI 提示）。
+ * - iosMain：`AppNotices` 投递（AppScaffold 全局 `PixelSnackbarHost` 消费），
+ *   `NSLog` 兜底留痕（对齐 `core/util/PlatformLog.ios.kt` 口径，不静默吞）。
  */
 internal expect fun showShortToast(context: PlatformContext, message: String)
 
