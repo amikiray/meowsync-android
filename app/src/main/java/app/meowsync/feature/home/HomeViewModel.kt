@@ -203,7 +203,7 @@ class HomeViewModel @Inject constructor(
                 index.coerceIn(0, recent.size - 1),
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
-        }.onFailure { notify(it.userMessage()) }
+        }.onFailure { AppNotices.post(it.userMessage()) }
     }
 
     // ── archives tab 动作 ──

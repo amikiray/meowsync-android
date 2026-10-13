@@ -67,6 +67,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -127,7 +128,7 @@ fun HomeScreen(
                     refreshing = syncing,
                     onRefresh = viewModel::syncNow,
                     onOpenPlaylist = onOpenPlaylist,
-                    onPlayRecent = viewModel::playRecent,
+                    onPlayRecent = { i -> viewModel.playRecent(i); onOpenPlayer() },
                     onShowAllRecent = onOpenHistory,
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
