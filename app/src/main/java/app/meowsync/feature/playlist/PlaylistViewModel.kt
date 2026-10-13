@@ -4,11 +4,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.PlaylistCacheRepository
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.data.SyncedPlaylistEntity
 import app.meowsync.core.download.TrackDownloadManager
+import app.meowsync.core.model.ImportPlaylistBody
 import app.meowsync.core.model.NeteasePlaylistDetail
 import app.meowsync.core.model.Track
 import app.meowsync.core.model.TrackAllResponse
@@ -22,6 +24,9 @@ import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.util.NETEASE_ID_RE
+import app.meowsync.core.util.ServerProvenance
+import app.meowsync.core.util.provenance
+import app.meowsync.core.util.refreshableByUpstream
 import app.meowsync.di.ApplicationScope
 import app.meowsync.feature.playlist.PlaylistIdCodec.Ref
 import app.meowsync.feature.playlist.PlaylistIdCodec.Scope
@@ -31,6 +36,7 @@ import app.meowsync.ui.components.ServerPlaylistEvents
 import app.meowsync.ui.components.userMessage
 import app.meowsync.ui.nav.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +71,10 @@ data class PlaylistDetail(
     val tracks: List<Track>,
     /** `local_uploads` 伪单：服务端硬拒刷新/删除——屏侧据此藏菜单项 */
     val isUploadsPlaylist: Boolean = false,
+    /** srv_ 行出处（仅 srv_ 有值）：镜像/网易云导入/上传资产/默认——删除确认文案分支用 */
+    val provenance: ServerProvenance? = null,
+    /** srv_ 上游可重拉（`refreshableByUpstream`：neteasePlaylistId 全数字）；镜像/uploads → false */
+    val refreshable: Boolean = false,
 )
 
 /**
@@ -104,6 +114,14 @@ class PlaylistViewModel @Inject constructor(
     /** 本地删除返回上级页（lib/srv 删除成功后消费一次） */
     private val _close = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val close: SharedFlow<Unit> = _close.asSharedFlow()
+
+    /**
+     * 保内容刷新（Ready 态 reload /「从网易云重新拉取」）在途指示——
+     * srv_/nc_ 不翻整屏 Loading，屏侧下拉指示器改挂此流；lib_ Room 重演
+     * 近即时收口不置位。
+     */
+    private val _pullRefreshing = MutableStateFlow(false)
+    val pullRefreshing: StateFlow<Boolean> = _pullRefreshing.asStateFlow()
 
     /** 当前播放指示接线：PlaylistScreen 行级 isCurrent = track.id == queue.current?.track?.id */
     val queue = controller.queueState
@@ -214,61 +232,96 @@ class PlaylistViewModel @Inject constructor(
         tracks = doc.tracks,
     )
 
-    /** srv_：`GET /playlists/:id`（detail 响应带 tracks） */
+    /**
+     * srv_：`GET /playlists/:id`（detail 响应带 tracks）。
+     * 保内容刷新：已在 Ready 态的再载入不翻整屏 Loading（滚动位置/内容保到
+     * 回包），在途置位 [pullRefreshing] 供下拉指示器；失败仅发「刷新失败：原因」
+     * notice 保留旧数据；非 Ready 态维持原 Loading → Error 全屏路径。
+     */
     private fun loadSrv(r: Ref): Job? {
         val dbId = r.raw.toLongOrNull() ?: run {
             _state.value = ScreenState.Error("歌单 id 非法", retryable = false)
             return null
         }
         return viewModelScope.launch {
-            _state.value = ScreenState.Loading
+            val keepContent = _state.value is ScreenState.Ready
+            if (keepContent) {
+                _pullRefreshing.value = true
+            } else {
+                _state.value = ScreenState.Loading
+            }
             try {
                 val resp = apiCall(json) { api.serverPlaylistDetail(dbId) }
                 val p = resp.playlist
-                val isUploads = p?.neteasePlaylistId == "local_uploads"
-                _state.value = when {
-                    resp.code != 200 ->
-                        ScreenState.Error("加载失败 (${resp.code})")
-                    p == null -> ScreenState.Error("歌单不存在", retryable = false)
-                    else -> ScreenState.Ready(
-                        PlaylistDetail(
-                            routeId = r.encoded,
-                            scope = r.scope,
-                            title = p.name,
-                            coverImgUrl = p.coverImgUrl,
-                            subtitle = listOfNotNull(
-                                "${(p.tracks?.size ?: p.trackCount)} 首",
-                                p.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
-                                if (isUploads) "上传资产" else null,
-                            ).joinToString(" · "),
-                            description = null,
-                            tracks = p.tracks ?: emptyList(),
-                            isUploadsPlaylist = isUploads,
-                        ),
-                    )
+                when {
+                    resp.code != 200 -> failLoad(keepContent, "加载失败 (${resp.code})")
+                    p == null -> failLoad(keepContent, "歌单不存在", retryable = false)
+                    else -> {
+                        val isUploads = p.neteasePlaylistId == "local_uploads"
+                        val provenance = p.provenance()
+                        _state.value = ScreenState.Ready(
+                            PlaylistDetail(
+                                routeId = r.encoded,
+                                scope = r.scope,
+                                title = p.name,
+                                coverImgUrl = p.coverImgUrl,
+                                // 出处 token 统一走 provenance.tag（uploads 原「上传资产」同文案不重复）
+                                subtitle = listOfNotNull(
+                                    "${(p.tracks?.size ?: p.trackCount)} 首",
+                                    p.creator?.nickname?.takeIf { it.isNotBlank() }?.let { "by $it" },
+                                    provenance.tag,
+                                ).joinToString(" · "),
+                                description = if (isUploads) {
+                                    "Web 端上传的音频资产；播放与下载均回源服务器"
+                                } else {
+                                    null
+                                },
+                                tracks = p.tracks ?: emptyList(),
+                                isUploadsPlaylist = isUploads,
+                                provenance = provenance,
+                                refreshable = p.refreshableByUpstream(),
+                            ),
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = ScreenState.Error(e.userMessage())
+                failLoad(keepContent, e.userMessage())
+            } finally {
+                _pullRefreshing.value = false
             }
         }
     }
 
-    /** nc_：`playlist_detail`（拿元数据+trackIds）→ 成员分片拉取（见 fetchNeteaseTracks） */
+    /** 载入失败收口：Ready 态保内容刷新发 notice 留旧数据（带真实原因，对齐 Error 态 userMessage 暴露面）；其余走全屏错误态 */
+    private fun failLoad(keepContent: Boolean, message: String, retryable: Boolean = true) {
+        if (keepContent) {
+            notify(if (message.isNotBlank()) "刷新失败：$message" else "刷新失败")
+        } else {
+            _state.value = ScreenState.Error(message, retryable = retryable)
+        }
+    }
+
+    /** nc_：`playlist_detail`（拿元数据+trackIds）→ 成员分片拉取（见 fetchNeteaseTracks）；Ready 态再载入同保内容刷新（置位 [pullRefreshing]） */
     private fun loadNc(r: Ref): Job = viewModelScope.launch {
-        _state.value = ScreenState.Loading
+        val keepContent = _state.value is ScreenState.Ready
+        if (keepContent) {
+            _pullRefreshing.value = true
+        } else {
+            _state.value = ScreenState.Loading
+        }
         try {
             val detail = music.playlistDetail(r.raw)
             if (detail == null) {
-                _state.value = ScreenState.Error("歌单不存在或不可见", retryable = false)
+                failLoad(keepContent, "歌单不存在或不可见", retryable = false)
                 return@launch
             }
             val tracks = fetchNeteaseTracks(r.raw, detail)
             if (tracks.isEmpty() &&
                 (detail.trackCount > 0 || !detail.trackIds.isNullOrEmpty())
             ) {
-                _state.value = ScreenState.Error("歌单曲目加载失败")
+                failLoad(keepContent, "歌单曲目加载失败")
                 return@launch
             }
             _state.value = ScreenState.Ready(
@@ -289,7 +342,9 @@ class PlaylistViewModel @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.value = ScreenState.Error(e.userMessage())
+            failLoad(keepContent, e.userMessage())
+        } finally {
+            _pullRefreshing.value = false
         }
     }
 
@@ -388,29 +443,50 @@ class PlaylistViewModel @Inject constructor(
             .onFailure { notify(it.userMessage()) }
     }
 
+    /** trackId → 下载态（下载反馈状态感知；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel） */
+    private val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
+        .map { rows -> rows.associate { it.trackId to it.state } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     fun downloadTrack(track: Track) {
-        downloads.enqueue(track, ref?.encoded)
-        notify("已加入下载队列")
+        when (val notice = downloadStateNotice(downloadStates.value, listOf(track.id))) {
+            null -> {
+                downloads.enqueue(track, ref?.encoded)
+                notify("已加入下载队列")
+            }
+            else -> notify(notice)
+        }
     }
 
-    /** 「下载整单」：track 上下文体带本页路由 id（library/archives 行「已下载 x」徽标 join 键） */
+    /**
+     * 「下载到本机」：track 上下文体带本页路由 id（library/archives 行「已下载 x」
+     * 徽标 join 键）。全已下载/全在队时不再入队，报对应态文案（混合态仍入队）。
+     */
     fun downloadAll() {
         val tracks = currentTracks()
         if (tracks.isEmpty()) {
             notify("没有可下载的曲目")
             return
         }
-        downloads.enqueueAll(tracks, ref?.encoded)
-        notify("已加入下载队列（${tracks.size} 首）")
+        when (val notice = downloadStateNotice(downloadStates.value, tracks.map { it.id })) {
+            null -> {
+                downloads.enqueueAll(tracks, ref?.encoded)
+                notify("已加入下载队列")
+            }
+            else -> notify(notice)
+        }
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──
 
-    /** srv_ 服务端歌单刷新（上游重拉；local_uploads/非数字 id 服务端回 400） */
+    /**
+     * srv_ 服务端歌单刷新（上游重拉）。守卫收紧为 [PlaylistDetail.refreshable]
+     * ——镜像/uploads（非数字 neteasePlaylistId）触发即必败 400，菜单侧同条件藏项。
+     */
     fun refreshServer() {
         val r = ref ?: return
         if (r.scope != Scope.SRV) return
-        if (currentIsUploads()) return
+        if ((_state.value as? ScreenState.Ready)?.data?.refreshable != true) return
         val dbId = r.raw.toLongOrNull() ?: return
         viewModelScope.launch {
             runCatching { apiCall(json) { api.refreshPlaylist(dbId) } }
@@ -467,10 +543,54 @@ class PlaylistViewModel @Inject constructor(
             }
             Scope.LIB -> viewModelScope.launch {
                 runCatching { sync.deleteSyncedPlaylist(r.raw) }
-                    .onSuccess { AppNotices.post("已从曲库移除"); _close.tryEmit(Unit) }
-                    .onFailure { notify(it.userMessage()) }
+                    .onSuccess {
+                        // 对齐 web usePlaylistLibrary：删本地歌单顺带清服务端镜像+文件。
+                        // fire-and-forget 挂 appScope——_close 后屏 pop/VM 销毁，在途调用不丢
+                        appScope.launch { runCatching { api.removeLocalMirror(r.raw) } }
+                        AppNotices.post("已从曲库移除")
+                        _close.tryEmit(Unit)
+                    }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e    // 协程取消不可吞
+                        notify(e.userMessage())
+                    }
             }
             Scope.NC -> Unit
+        }
+    }
+
+    /** 「导入到云端歌单」在途防重——连点菜单项不重复 POST */
+    private val importInFlight = AtomicBoolean(false)
+
+    /**
+     * nc_ 未导入网易云歌单 → `POST /playlists/import` 一键入云端。
+     * raw 非数字 id 早退（菜单侧同条件仅数字 nid 挂载，这里再守一层）；
+     * 在途重入直接丢弃（[importInFlight]）。
+     */
+    fun importToServer() {
+        val r = ref ?: return
+        if (r.scope != Scope.NC) return
+        val nid = r.raw.takeIf { NETEASE_ID_RE.matches(it) } ?: return
+        if (!importInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                runCatching { apiCall(json) { api.importPlaylist(ImportPlaylistBody(nid)) } }
+                    .onSuccess { resp ->
+                        if (resp.code == 200) {
+                            notify("已导入到云端歌单")
+                            // 回播列表变化——HomeViewModel 收集 refreshArchives 带出新增行
+                            ServerPlaylistEvents.postChanged()
+                        } else {
+                            notify("导入失败 (${resp.code})")
+                        }
+                    }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        notify(e.userMessage())
+                    }
+            } finally {
+                importInFlight.set(false)
+            }
         }
     }
 
@@ -493,4 +613,25 @@ class PlaylistViewModel @Inject constructor(
         /** 兜底分页总量保险（防 trackCount 滞后导致的无限翻页） */
         const val TRACK_ALL_CAP = 20_000
     }
+}
+
+// ── 纯逻辑 helpers（JVM 可测）──
+
+/**
+ * 入队前状态感知文案（对齐 PlayerViewModel.download 的判定与文案口径）：
+ * 全曲已下载 →「已下载」；全曲在队/下载中/已暂停 →「已在下载队列中」；
+ * 其余（含混合态/未下载）→ null，调用方入队并报「已加入下载队列」。
+ */
+internal fun downloadStateNotice(
+    states: Map<String, String>,
+    trackIds: List<String>,
+): String? = when {
+    trackIds.isNotEmpty() && trackIds.all { states[it] == DownloadStates.COMPLETED } ->
+        "已下载"
+    trackIds.isNotEmpty() && trackIds.all {
+        states[it] == DownloadStates.QUEUED ||
+            states[it] == DownloadStates.RUNNING ||
+            states[it] == DownloadStates.PAUSED
+    } -> "已在下载队列中"
+    else -> null
 }

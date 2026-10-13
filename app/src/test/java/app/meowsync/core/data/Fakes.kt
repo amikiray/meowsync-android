@@ -162,6 +162,7 @@ class FakeSyncApi : MeowSyncApi {
 
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         error("unused")
