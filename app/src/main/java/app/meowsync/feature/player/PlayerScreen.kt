@@ -995,7 +995,7 @@ private fun PlayerSecondaryActions(
             )
             else -> PlayerAction(
                 icon = PixelIcons.Download,
-                label = "下载",
+                label = "下载到本机",
                 onClick = onDownloadClick,
             )
         }
@@ -1093,7 +1093,7 @@ private fun FeatureChipsRow(
         SourceKind.BILIBILI -> "B站"
         SourceKind.YOUTUBE -> "YouTube"
         SourceKind.QQ -> "QQ"
-        SourceKind.FILE -> "本地"
+        SourceKind.FILE -> "上传"
         SourceKind.NETEASE -> null
     }
     FlowRow(
@@ -1134,7 +1134,7 @@ private fun FeatureChipsRow(
 
 /**
  * 行内像素小牌（TrackRow SourceTag 同款）：`caption` 档保 CJK 10sp 下限
- *（§3.2——`chip` 8sp Silkscreen 只配拉丁短词，「B站/本地/已下载」会跌回系统小字）。
+ *（§3.2——`chip` 8sp Silkscreen 只配拉丁短词，「B站/上传/已下载」会跌回系统小字）。
  */
 @Composable
 private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifier) {

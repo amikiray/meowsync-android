@@ -115,7 +115,7 @@ fun DownloadsScreen(
                     PixelEmptyState(
                         icon = PixelIcons.Download,
                         title = "暂无下载任务",
-                        supporting = "在歌单或曲目菜单中发起下载",
+                        supporting = "在歌单或曲目菜单中点「下载到本机」",
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -160,7 +160,7 @@ fun DownloadsScreen(
     if (showClearAllDialog) {
         PixelDialog(
             title = "全部取消",
-            text = "将删除全部下载任务与本地下载文件，确定继续？",
+            text = "将删除全部下载任务与本机下载文件，确定继续？",
             icon = PixelIcons.WarningDiamond,
             confirmLabel = "全部取消",
             onConfirm = { viewModel.cancelAll(); showClearAllDialog = false },
