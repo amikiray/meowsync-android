@@ -72,7 +72,7 @@ import app.meowsync.ui.pixel.PixelTypography
 private enum class LibraryViewMode { List, Grid }
 
 /**
- * §13.4/§6.4 library tab：「最近播放」横排（`PixelCard` 卡）→ 区块头「本地歌单」
+ * §13.4/§6.4 library tab：「最近播放」横排（`PixelCard` 卡）→ 区块头「我的歌单」
  * （右侧 grid/list 切换 `PixelIconButton`，rememberSaveable 本地态不落 VM）→
  * 歌单条目。下拉触发 SyncRepository pull，指示器换 `PixelLoader` 步进菊花。
  */
@@ -168,7 +168,7 @@ fun LibraryTab(
                             item(key = "empty") {
                                 EmptyState(
                                     icon = PixelIcons.ListBox,
-                                    title = "还没有本地歌单",
+                                    title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
                                 )
@@ -249,7 +249,7 @@ fun LibraryTab(
                             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                                 EmptyState(
                                     icon = PixelIcons.ListBox,
-                                    title = "还没有本地歌单",
+                                    title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                                 )
@@ -278,7 +278,7 @@ fun LibraryTab(
     }
 }
 
-/** 「本地歌单」区块头：标题 + 右侧 grid/list 切换（`PixelIcons.Grid2x2`/`BulletList`） */
+/** 「我的歌单」区块头：标题 + 右侧 grid/list 切换（`PixelIcons.Grid2x2`/`BulletList`） */
 @Composable
 private fun LibrarySectionHeader(
     viewMode: LibraryViewMode,
@@ -286,7 +286,7 @@ private fun LibrarySectionHeader(
     modifier: Modifier = Modifier,
 ) {
     HomeSectionHeader(
-        title = "本地歌单",
+        title = "我的歌单",
         caption = "Web 端歌单库 · 下拉同步",
         modifier = modifier,
     ) {

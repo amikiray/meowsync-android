@@ -163,7 +163,7 @@ class HomeViewModel(
                 }
             }
         }
-        // 详情屏新增回播（nc_「导入到云端歌单」成功）：重拉 archives——
+        // 详情屏新增回播（nc_「导入到我的歌单」成功）：重拉 archives——
         // keep-content 路径 Ready 态不翻 Loading
         viewModelScope.launch {
             ServerPlaylistEvents.changed.collect { refreshArchives() }

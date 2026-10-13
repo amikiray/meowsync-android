@@ -285,17 +285,17 @@ internal fun DownloadedTag(count: Int) {
     }
 }
 
-/** 两种导航形态共用的 items（顺序 = HomeTab 序：0 本地歌单 / 1 云端歌单） */
+/** 两种导航形态共用的 items（顺序 = HomeTab 序：0 我的歌单 / 1 已下载） */
 private val HomeNavItems = listOf(
     PixelNavItem(
         icon = PixelIcons.ListBox,
-        label = "本地歌单",
-        contentDescription = "本地歌单，与 Web 端同步",
+        label = "我的歌单",
+        contentDescription = "我的歌单，与 Web 端同步",
     ),
     PixelNavItem(
         icon = PixelIcons.Cloud,
-        label = "云端歌单",
-        contentDescription = "云端歌单，服务端歌单与下载镜像",
+        label = "已下载",
+        contentDescription = "已下载，服务端歌单与下载镜像",
     ),
 )
 
@@ -343,7 +343,7 @@ private fun ImportPlaylistDialog(
     PixelDialog(
         title = "导入网易云歌单",
         onDismiss = onDismiss,
-        text = "输入网易云歌单 ID 或分享链接；导入后歌单保存在服务器，出现在「云端歌单」",
+        text = "输入网易云歌单 ID 或分享链接；导入后歌单保存在服务器，出现在「已下载」",
         confirmLabel = "导入",
         onConfirm = { if (!busy && input.isNotBlank()) onConfirm(input) },
         dismissLabel = "取消",
