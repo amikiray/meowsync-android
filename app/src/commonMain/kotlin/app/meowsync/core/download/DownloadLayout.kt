@@ -77,6 +77,11 @@ class DownloadLayout(
     fun relative(file: PlatformFile): String = platformRelativePath(file, filesDir)
 
     fun ensureDirs() {
+        // rootDir 先建：iOS 侧 mkdirs 附带 iCloud 备份排除标记
+        //（PlatformFile.mkdirs actual）——仅调 tmpDir.mkdirs() 时
+        // downloads/ 由 createDirectories 隐建、本体漏标排除；
+        // 先标 rootDir 消该窗口。Android 双调幂等无害
+        rootDir.mkdirs()
         tmpDir.mkdirs()
     }
 

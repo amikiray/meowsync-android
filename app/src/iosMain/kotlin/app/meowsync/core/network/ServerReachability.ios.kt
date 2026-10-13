@@ -106,7 +106,9 @@ actual class ServerReachability(
             }
         }
         // OS 连通性边沿戳探测：值翻转（不管方向）即 poke。drop(1) 跳存量首帧：
-        // 看门狗起步已探一轮，首帧再 poke 只多一次冗余探测
+        // 看门狗起步已探一轮，首帧再 poke 只多一次冗余探测。iOS 侧
+        // `isOnline` 占位初值恒 false（IosConnectivityObserver——NWPathMonitor
+        // 首张真实 path 到达即构成翻转沿），首沿恒 poke、冷启多一发探测属预期
         scope.launch {
             connectivity.isOnline
                 .distinctUntilChanged()
