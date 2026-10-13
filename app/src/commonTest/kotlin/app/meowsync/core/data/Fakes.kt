@@ -100,7 +100,9 @@ class FakeSyncStore : SyncStore {
     /** 与 RoomSyncStore 同口径：墓碑整表与 localDirty 行跨 reset 留存 */
     override suspend fun clearSyncTables() {
         playlists.clear()
-        kvs.entries.removeIf { !it.value.localDirty }
+        // MutableCollection.removeAll(predicate)：java.util.Collection.removeIf
+        // 的公共对等形（K/N 无 JUC 面）——语义逐字等价
+        kvs.entries.removeAll { !it.value.localDirty }
         metas.remove(SyncMetaDao.KEY_SINCE)
     }
 }

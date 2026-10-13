@@ -12,13 +12,13 @@ import app.meowsync.feature.history.HistoryDocCodec
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Test
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * `PlayHistoryWriter` 集成面测试（真实 QueueManager+SyncRepository + 内存 fake 持久层）：
@@ -47,7 +47,7 @@ class PlayHistoryWriterTest {
     private fun plSource(id: String?, name: String = "测试歌单") =
         QueueSource(QueueItemSourceType.PLAYLIST, id, name)
 
-    @Before
+    @BeforeTest
     fun setUp() {
         store = FakeSyncStore()
         api = FakeSyncApi()
@@ -207,7 +207,8 @@ class PlayHistoryWriterTest {
     }
 
     @Test
-    fun `未入库歌单记 stub {id,name}；不可入库 id 跳过`() = runTest {
+    // K/N 测试名禁 `",{}` 字符——stub 条目形态以全角括号转写（原 {id,name}）
+    fun `未入库歌单记 stub（id，name）；不可入库 id 跳过`() = runTest {
         // nc_ 远端未入库单 → stub（Web「播即收藏」对应面）
         qm.playQueue(listOf(track("1")), 0, plSource("nc_999", "搜索单"))
         scope.testScheduler.advanceUntilIdle()
