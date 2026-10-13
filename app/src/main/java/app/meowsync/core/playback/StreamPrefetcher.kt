@@ -33,7 +33,7 @@ import okhttp3.Request
  * - `start()` 幂等——`PlaybackController.init` 在 service 链拉起后调用一次即可，
  *   重复调用直接返回。
  */
-class StreamPrefetcher(
+actual class StreamPrefetcher(
     private val queueManager: QueueManager,
     private val resolver: StreamUrlResolver,
     private val client: OkHttpClient,
@@ -65,7 +65,7 @@ class StreamPrefetcher(
         { trackId, url -> defaultWarmFirstByte(trackId, url) }
 
     /** 幂等启动：开始 collect 队列态；重复调用判重直接返回 */
-    fun start() {
+    actual fun start() {
         if (!started.compareAndSet(false, true)) return
         collectJob = scope.launch {
             queueManager.queueState
