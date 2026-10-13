@@ -28,6 +28,7 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.ui.components.AppScaffold
 import app.meowsync.ui.components.LoadingBox
+import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
@@ -153,7 +154,12 @@ class MainActivity : ComponentActivity() {
                 scanlinesEnabled = pixelScanlines,
                 ditherEnabled = pixelDither,
             ) {
-                CompositionLocalProvider(LocalServerUrlStore provides serverUrlStore) {
+                CompositionLocalProvider(
+                    // common 读口（ServerUrlStore IS-A ServerUrlProvider 透传，
+                    // 与 MainViewController 注入同位）+ android HttpUrl 读口并存
+                    LocalServerUrlProvider provides serverUrlStore,
+                    LocalServerUrlStore provides serverUrlStore,
+                ) {
                     when (val d = dest) {
                         null -> {
                             // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
