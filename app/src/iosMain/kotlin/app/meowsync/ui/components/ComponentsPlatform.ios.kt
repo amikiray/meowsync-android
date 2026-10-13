@@ -1,21 +1,13 @@
 package app.meowsync.ui.components
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.compositionLocalOf
 import app.meowsync.core.model.Track
-import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.util.coverUrl
 import app.meowsync.feature.player.MiniPlayer
 
-/**
- * iOS 侧服务端 base URL 的 CompositionLocal 载体——镜像 androidMain
- * `LocalServerUrlStore`（android `ServerUrlStore` 收窄为 common
- * `ServerUrlProvider` 窄口）。`MainViewController` 注入 DI 图同一单例；
- * `trackCoverUrl` 重组期直读（不 remember——与 android
- * `LocalServerUrlStore.current?.currentHttpUrl()` 同频：换服/首配后重组
- * 即见新 base）。
- */
-val LocalServerUrlProvider = compositionLocalOf<ServerUrlProvider?> { null }
+// `LocalServerUrlProvider` 已上提 commonMain `CoverImage.kt`（common 各屏
+// coverThumbUrl 调用面共用）——本文件经同包直接引用；`MainViewController`
+// 注入 DI 图同一单例，`trackCoverUrl` 重组期直读。
 
 /**
  * iOS actual：委托 common `coverUrl`（§8.7 归一）——`file_` 曲走

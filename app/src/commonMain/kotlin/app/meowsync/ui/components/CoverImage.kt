@@ -7,14 +7,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
 import app.meowsync.ui.pixel.PixelIcons
@@ -23,6 +30,16 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+
+/**
+ * 封面取图用的服务端 base URL 载体（§8.7：`file_` 曲封面必须拼服务端路径，
+ * 白名单图床包 /img-proxy 亦须 base）。android `LocalServerUrlStore` 的
+ * common 同位缝——`ServerUrlStore`/`HttpUrl` 是 JVM-only 型不进 common，
+ * 故 local 收窄为 `ServerUrlProvider` 读口（`ServerUrlStore` IS-A 透传）。
+ * MainActivity 注入 NetworkModule 的 ServerUrlStore 单例、
+ * MainViewController 注入 DI 图同一 ServerUrlProvider 单例。
+ */
+val LocalServerUrlProvider = compositionLocalOf<ServerUrlProvider?> { null }
 
 /**
  * §8.7/§6.19 封面图（Coil3 KMP：Android 侧共享 OkHttpClient——Cookie/UA
@@ -43,11 +60,36 @@ fun CoverImage(
     contentDescription: String? = null,
     steps: Int = 0,
 ) {
+    CoverImage(
+        urls = listOfNotNull(url),
+        modifier = modifier,
+        corner = corner,
+        contentDescription = contentDescription,
+        steps = steps,
+    )
+}
+
+/**
+ * 候选链版 [CoverImage]（§8.7 `coverThumbUrlCandidates`/`Track.coverUrls`）：
+ * ytimg 大图是固定档位名而非尺寸参数——maxres/sd 在非高清源上 404，`onError`
+ * 顺链降档重试，末档失败保持 Error 透出占位；单元素链与单 URL 版行为等价。
+ */
+@Composable
+fun CoverImage(
+    urls: List<String>?,
+    modifier: Modifier = Modifier,
+    corner: Dp = 6.dp,
+    contentDescription: String? = null,
+    steps: Int = 0,
+) {
     val shape = PixelCornerShape(
         steps = if (steps > 0) steps else if (corner >= 8.dp) 3 else 2,
         step = 2.dp,
     )
     val borderColor = PixelColors.pxBorder
+    // 候选链游标——remember 键按等值判，换链归零从头取档，同值新实例不重置
+    var urlIndex by remember(urls) { mutableIntStateOf(0) }
+    val url = urls?.getOrNull(urlIndex)
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
     Box(modifier.clip(shape)) {
@@ -60,6 +102,11 @@ fun CoverImage(
                     .build(),
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
+                // 错误换档：ytimg 固定档位缺档 404 → 顺链降档
+                //（onError 为请求事件回调，在组合外直写游标安全）
+                onError = {
+                    if (urlIndex < urls.orEmpty().lastIndex) urlIndex++
+                },
                 contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.None,
             )
@@ -92,34 +139,23 @@ fun TrackCover(
  * 曲目封面 URL 解析钩子：统一口径为 common `coverUrl(track, base, sizePx)`
  *（core/util/CoverThumbs.kt）——`file_` 曲拼服务端 base 经
  * `platformCoverFileUrl`（双端 actual 就位：android=okhttp `HttpUrl`
- * builder 链、iOS=ktor `URLBuilder` 同构），远程 picUrl 分支 CDN 缩略
- * 同口径；Android actual 读 `LocalServerUrlStore` 供 base。
+ * builder 链、iOS=ktor `URLBuilder` 同构），远程 picUrl 分支 CDN 缩略 +
+ * 白名单图床 /img-proxy 包装同口径；actual 读 [LocalServerUrlProvider]
+ * 供 base（android 兜底 `LocalServerUrlStore`）。
  */
 @Composable
 internal expect fun trackCoverUrl(track: Track, sizePx: Int): String?
 
 /**
- * 歌单封面（coverImgUrl 字符串源）：http→https 升级 + CDN 缩略。
- * 【登记·待收口】与 `core/util/CoverUrls.kt` 的私有 `thumbUrl` 同口径复刻——
- * core 域暂无公开的歌单封面缩略 API；待 core 公开后删除本函数切换调用。
- * §8.7 四条改写规则：music.126.net / hdslb.com / ytimg.com / gtimg.cn。
+ * 显示边长（Dp）→ 封面请求边长（px）的归一策略（§8.7，ui 层持有显示
+ * px→请求策略）：
+ * - 下限 320——最小有意义封面源边长（ytimg mqdefault 档即 320 宽，再低无收益）；
+ * - 上限 1600——最大合理显示需求封顶；netease `param` 本就是缩略语义、不放大
+ *   超源图，继续增大只徒增 URL 维度（Coil 按 URL 分键缓存）。
  */
-fun remoteCoverThumb(url: String?, sizePx: Int): String? {
-    if (url.isNullOrBlank()) return null
-    val https = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
-    val host = https.substringAfter("://", "").substringBefore('/').substringBefore(':')
-    return when {
-        host == "music.126.net" || host.endsWith(".music.126.net") ->
-            https + (if ('?' in https) "&" else "?") + "param=${sizePx}y$sizePx"
-        host == "hdslb.com" || host.endsWith(".hdslb.com") ->
-            "$https@${sizePx}w_${sizePx}h_1c.jpg"
-        host == "i.ytimg.com" || host.endsWith(".ytimg.com") ->
-            https.replace(Regex("/[\\w-]*default[^/]*$"), "/mqdefault.jpg")
-        host == "y.gtimg.cn" || host.endsWith(".gtimg.cn") ->
-            https.replace(Regex("T002R\\d+x\\d+"), "T002R${sizePx}x$sizePx")
-        else -> https
-    }
-}
+@Composable
+internal fun coverRequestPx(size: Dp): Int =
+    with(LocalDensity.current) { size.roundToPx() }.coerceIn(320, 1600)
 
 /** §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。 */
 @Composable

@@ -16,8 +16,9 @@ class UserAgentInterceptor(private val userAgent: String) : Interceptor {
 
 /**
  * §6.3 `_t=<epochMillis>` 反缓存：注入每个发往当前服务端的 GET API 请求；
- * 媒体/文件流路径豁免——audio-proxy vault、downloads/songs 文件流、
- * bilibili/youtube/qq 的 stream 端点。encodedPath 含 base-path 前缀，
+ * 媒体/文件流路径豁免——audio-proxy vault、img-proxy 封面代取、
+ * downloads/songs 文件流、bilibili/youtube/qq 的 stream 端点。
+ * encodedPath 含 base-path 前缀，
  * 故按路径片段包含判定。本拦截器在 BaseUrlInterceptor 之后运行，
  * request.url.host 已是重写后的真实 host；直链（CDN 封面等）host 不匹配即放行。
  */
@@ -94,7 +95,7 @@ class SessionExpiryInterceptor(
 
 /**
  * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时注入 `x-download-token`：
- * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta 受护段；
+ * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta/match/ai 受护段；
  * - GET 且路径末段为 `qq/stream`、`bilibili/stream`（`prefer=best` 档位要求 GET 也带 token）。
  * token 只发给与当前 serverUrl 同 host 的请求（本拦截器在 BaseUrlInterceptor
  * 重写之后运行，request.url.host 已是真实 host；直链 host 不匹配即放行）。

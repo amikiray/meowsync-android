@@ -1,15 +1,18 @@
 package app.meowsync.ui.nav
 
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -46,6 +49,22 @@ fun MeowSyncNavHost(
         navController = navController,
         startDestination = startDestination,
         modifier = modifier,
+        // 顶缘对齐显式钉位：库默认本就是 TopStart（2.9.4 源码核实），此参数行为
+        // 上为 no-op，仅防未来库默认变更、不依赖隐式行为——上弹根因实为容器
+        // 尺寸动画默认行为（补间+裁剪），修复见下方 sizeTransform。
+        contentAlignment = Alignment.TopStart,
+        // 容器尺寸 snap + 不裁剪：容器高瞬时落定为终值（slideOutVertically 的 it
+        // 恒定、滑距确定），且离场弹层保持全身下滑、越界部分照常绘制——
+        // sheet 语义正确地盖在重现的 MiniPlayer/TabBar 上滑出。
+        // 该 lambda 作用于全部转场，但仅两侧实测尺寸不等时才生效——当前所有
+        // destination 等尺寸，对其他路由为 no-op；未来新增 wrap-content/对话框式
+        // destination 可用 destination 级 sizeTransform 覆盖。
+        // 注：容器骤缩残影的主修复在 AppScaffold 的 LocalSheetChromeSuppressed
+        // （sheet 在场期间 chrome 延迟回归 → 容器不再收缩）；本 snap+clip=false
+        // 改作 belt-and-suspenders，兜住其余容器尺寸骤变源。
+        sizeTransform = {
+            SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })
+        },
         // §13.4 弹层语义：player sheet popExit 下滑消失（280ms）期间，下层目的地
         // 须原位全亮显露——被 pop 侧为 player 时给 EnterTransition.None 静止，避免
         // sheet 走后内容仍半透明拖尾；其余 pop 维持 NavHost 默认 700ms 淡入。
@@ -71,6 +90,7 @@ fun MeowSyncNavHost(
                 onOpenHistory = { navController.navigate(Routes.History) },
                 onOpenDownloads = { navController.navigate(Routes.Downloads) },
                 onOpenSettings = { navController.navigate(Routes.Settings) },
+                onOpenPlayer = { navController.navigate(Routes.Player) { launchSingleTop = true } },
             )
         }
         composable<Routes.Playlist> {

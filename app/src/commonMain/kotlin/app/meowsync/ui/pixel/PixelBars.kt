@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredMaxWidth
 
 /**
  * DESIGN.md §5.9/5.11/5.16 条栏族：TopBar / TabRow / NavBar / SnackbarHost。
@@ -169,7 +171,7 @@ fun PixelNavBar(
             .background(PixelColors.pxSurface),
     ) {
         PixelDivider(thickness = 2.dp, color = borderColor)
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.centeredMaxWidth(AdaptiveWidths.NavBarItems)) {
             items.forEachIndexed { index, item ->
                 val isSel = index == selectedIndex
                 Column(
@@ -211,6 +213,72 @@ fun PixelNavBar(
     }
 }
 
+/** 侧导航栏宽（裁决稿 §B2）。 */
+private val NavRailWidth = 88.dp
+
+/**
+ * §5.11 侧导航（Expanded 宽屏 home 用，PixelNavBar 同像素语言）：88dp 宽 `pxSurface` 底 +
+ * 右侧 `2dp pxBorder` 竖描边；item 顶部对齐竖排 = 选中 `8dp×3dp` 小色块 + 20dp 图标 + caption，
+ * 选中 `pxPrimary`。语义与 PixelNavBar 一致（Role.Tab + contentDescription），item ≥48dp 触控。
+ */
+@Composable
+fun PixelNavRail(
+    items: List<PixelNavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val borderColor = PixelColors.pxBorder
+    val marker = PixelColors.pxPrimary
+    Column(
+        modifier
+            .width(NavRailWidth)
+            .fillMaxHeight()
+            .background(PixelColors.pxSurface)
+            .drawBehind {
+                val w = 2.dp.toPx()
+                drawRect(borderColor, topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
+            }
+            .padding(top = 8.dp, end = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items.forEachIndexed { index, item ->
+            val isSel = index == selectedIndex
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    )
+                    .semantics { this.contentDescription = item.contentDescription ?: item.label }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Spacer(Modifier.size(8.dp, 3.dp).drawBehind { if (isSel) drawRect(marker, size = size) })
+                Spacer(Modifier.height(2.dp))
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = null,
+                    tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                    modifier = Modifier.size(20.dp),
+                )
+                PixelText(
+                    text = item.label,
+                    style = PixelTypography.caption,
+                    color = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 /**
  * §4.3/5.16 Snackbar 宿主：`pxSurfaceHi` 底 `2dp pxBorder` + 左侧 `4dp`
  * `pxPrimary` 竖条 + 硬投影；动作文字 `pxPrimary`。
@@ -230,7 +298,7 @@ private fun PixelSnackbar(data: SnackbarData) {
     val accent = PixelColors.pxPrimary
     Row(
         Modifier
-            .fillMaxWidth()
+            .centeredMaxWidth(AdaptiveWidths.Snackbar)
             .pixelFrame(
                 shape = PixelCornerShape(steps = 2, step = 2.dp),
                 backgroundColor = PixelColors.pxSurfaceHi,

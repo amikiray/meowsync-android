@@ -1,10 +1,20 @@
 package app.meowsync.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -13,7 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,15 +37,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.playback.PlaybackController
+import app.meowsync.feature.home.HomeNavRail
 import app.meowsync.feature.home.HomeTab
 import app.meowsync.feature.home.HomeTabBar
 import app.meowsync.feature.player.MINI_PLAYER_HIDDEN_ROUTES
+import app.meowsync.ui.adaptive.LocalWindowWidthClass
+import app.meowsync.ui.adaptive.WindowWidthClass
+import app.meowsync.ui.adaptive.currentWindowWidthClass
 import app.meowsync.ui.nav.MeowSyncNavHost
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
@@ -48,6 +68,8 @@ import kotlinx.coroutines.flow.onSubscription
 /**
  * §13.2/§6.17 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）
  * `HomeTabBar`；`NavHost` 吃 content padding。
+ * Expanded + home：左侧 `HomeNavRail` 替代底部 `HomeTabBar`，MiniPlayer 仍在
+ * 底部通栏；`LocalWindowWidthClass` 在此注入。
  *
  * 像素换皮：`pxBg` 底 + CRT 扫描线垫底（仅底衬层——内容含小字画在线层
  * 之上不糊，§5.15）；snackbar 宿主换 `PixelSnackbarHost`。insets 仍由
@@ -83,6 +105,10 @@ fun AppScaffold(
     // MiniPlayer 早退判据含 queueState.current==null（MiniPlayer.kt）——
     // 底槽空壳判定需同源 queue 流，否则空队列下 pxSurface 画空壳白带
     val queue by playbackController.queueState.collectAsStateWithLifecycle()
+    val widthClass = currentWindowWidthClass()
+    // sheet（player/login/onboarding 等隐藏路由屏）在场信号 → bottomBar/NavRail
+    // 隐藏口径，见 LocalSheetChromeSuppressed（令牌所有权——值非 null 即抑制）
+    val sheetChromeSuppressed = remember { mutableStateOf<Any?>(null) }
 
     // §6.8 会话失效全局跳转（SessionGate 接线点在 NavHost 层）——state 派生：
     // 订阅即判存量态；StateFlow 自身 conflate+去重（等价 distinctUntilChanged——
@@ -158,68 +184,237 @@ fun AppScaffold(
             }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
-        // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）
-        Spacer(
-            Modifier
-                .matchParentSize()
-                .background(PixelColors.pxBg)
-                .pixelScanline(),
-        )
-        Scaffold(
-            containerColor = Color.Transparent,
-            snackbarHost = { PixelSnackbarHost(snackbarHostState) },
-            bottomBar = {
-                // 底槽空壳 → 透底（与顶状态栏区同帧语言），否则画 pxSurface。空壳
-                // 两种来源：隐藏路由（player/queue/lyrics/onboarding/login）下
-                // MiniPlayer 早退；或非 home 路由 + 空队列（queue.current==null）时
-                // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
-                // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
-                val route = routeBase(currentRoute)
-                val bottomBarEmpty =
-                    route != "home" && (route in MINI_PLAYER_HIDDEN_ROUTES || queue.current == null)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (bottomBarEmpty) Color.Transparent else PixelColors.pxSurface)
-                        .navigationBarsPadding(),
+    CompositionLocalProvider(
+        LocalWindowWidthClass provides widthClass,
+        LocalSheetChromeSuppressed provides sheetChromeSuppressed,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
+            // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）
+            Spacer(
+                Modifier
+                    .matchParentSize()
+                    .background(PixelColors.pxBg)
+                    .pixelScanline(),
+            )
+            // 差量 chrome（TabBar/NavRail）显隐仅在导航落定后应用：路由在
+            // pop/push 开始帧即翻转，而转场尚在跑——此时挂载/卸载会骤变
+            // bottomBar 高度，把 MiniPlayer 顶起/沉下与转场同刻重叠（实测 pop
+            // 首段 MiniPlayer 单帧 -71px 弹起）。栈顶 entry 转场期间
+            // lifecycle 封顶 STARTED、落定（markTransitionComplete）后升
+            // RESUMED——currentStateAsState 观察该翻转，闸住
+            // appliedDeltaChrome 只在 RESUMED 时跟随 wantDelta，chrome 动效
+            // 与导航转场解耦。
+            val navIdle = backStackEntry
+                ?.lifecycle?.currentStateAsState()?.value == Lifecycle.State.RESUMED
+            val routeBaseNow = routeBase(currentRoute)
+            val wantDeltaChrome = showsHomeTabBar(routeBaseNow, widthClass) to
+                showsHomeNavRail(routeBaseNow, widthClass)
+            var appliedDeltaChrome by remember { mutableStateOf(wantDeltaChrome) }
+            LaunchedEffect(wantDeltaChrome, navIdle) {
+                // 防御复检：navIdle 为组合期快照，协程内再读 currentState——
+                // 免疫未来库内 effect 发射序变更（快照→执行间状态可再翻转）
+                if (navIdle &&
+                    backStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
                 ) {
-                    MiniPlayerSlot(
-                        currentRoute = currentRoute,
-                        onExpand = { navController.navigate(Routes.Player) },
-                    )
-                    if (routeBase(currentRoute) == "home") {
-                        HomeTabBar(
+                    appliedDeltaChrome = wantDeltaChrome
+                }
+            }
+            Scaffold(
+                containerColor = Color.Transparent,
+                snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    // 底槽空壳 → 透底（与顶状态栏区同帧语言），否则画 pxSurface。空壳
+                    // 两种来源：隐藏路由（player/queue/lyrics/onboarding/login）下
+                    // MiniPlayer 早退；或非 home 路由 + 空队列（queue.current==null）时
+                    // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
+                    // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
+                    // Expanded home 无 TabBar，空队列同透底。
+                    // 差量 chrome（TabBar/NavRail）显隐走 AnimatedVisibility 布局过渡
+                    // （DELTA_CHROME_*），且仅在栈顶 RESUMED 后应用（navIdle 闸，
+                    // 见上）——chrome 动效与导航转场解耦，不再互相顶出残差位移；
+                    // 空壳判定的 TabBar 项同取闸后挂载态，底衬随挂载同帧翻转。
+                    // sheet 存活窗口（含退场动画）内维持隐藏路由口径：透底 + 无 chrome
+                    // 占位，NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
+                    val sheetActive = sheetChromeSuppressed.value != null
+                    val bottomBarEmpty =
+                        isBottomBarEmpty(
+                            routeBaseNow,
+                            widthClass,
+                            queue.current != null,
+                            sheetActive,
+                            appliedDeltaChrome.first,
+                        )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (bottomBarEmpty) Color.Transparent else PixelColors.pxSurface)
+                            .navigationBarsPadding(),
+                    ) {
+                        AnimatedVisibility(
+                            visible = !sheetActive,
+                            enter = fadeIn(tween(CHROME_RETURN_MS)) +
+                                expandVertically(tween(CHROME_RETURN_MS), expandFrom = Alignment.Bottom),
+                            exit = ExitTransition.None,
+                        ) {
+                            Column {
+                                MiniPlayerSlot(
+                                    currentRoute = currentRoute,
+                                    onExpand = {
+                                        navController.navigate(Routes.Player) { launchSingleTop = true }
+                                    },
+                                )
+                                // TabBar 挂载/卸载跟随 appliedDeltaChrome——栈顶
+                                // RESUMED 后才翻转，enter/exit 与转场解耦（外层
+                                // AnimatedVisibility 只管 sheet 抑制；本层挂载即
+                                // visible=true，不重复播入场动画）
+                                AnimatedVisibility(
+                                    visible = appliedDeltaChrome.first,
+                                    enter = fadeIn(tween(DELTA_CHROME_MS)) +
+                                        expandVertically(
+                                            tween(DELTA_CHROME_MS),
+                                            expandFrom = Alignment.Bottom,
+                                        ),
+                                    exit = fadeOut(tween(DELTA_CHROME_EXIT_MS)) +
+                                        shrinkVertically(
+                                            tween(DELTA_CHROME_EXIT_MS),
+                                            shrinkTowards = Alignment.Bottom,
+                                        ),
+                                ) {
+                                    HomeTabBar(
+                                        selected = homeTab,
+                                        onSelect = { homeTabName = it.name },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { padding ->
+                val sheetActive = sheetChromeSuppressed.value != null
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                ) {
+                    // 同差量 chrome 口径：Expanded 下 rail 挂载会把内容列整体右移
+                    // ~88dp——appliedDeltaChrome 在栈顶 RESUMED 后翻转，横向
+                    // expand/shrink+fade 与转场解耦；落定闸与 sheet 抑制闸并入
+                    // 同一可见性，任一关闭即退场
+                    AnimatedVisibility(
+                        visible = appliedDeltaChrome.second && !sheetActive,
+                        enter = fadeIn(tween(DELTA_CHROME_MS)) +
+                            expandHorizontally(
+                                tween(DELTA_CHROME_MS),
+                                expandFrom = Alignment.Start,
+                            ),
+                        exit = fadeOut(tween(DELTA_CHROME_EXIT_MS)) +
+                            shrinkHorizontally(
+                                tween(DELTA_CHROME_EXIT_MS),
+                                shrinkTowards = Alignment.Start,
+                            ),
+                    ) {
+                        HomeNavRail(
                             selected = homeTab,
                             onSelect = { homeTabName = it.name },
                         )
                     }
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）时
+                        // content 顶部（Scaffold 已消费状态栏 inset）显示，恢复即隐
+                        if (!reachable) {
+                            OfflineBanner()
+                        }
+                        MeowSyncNavHost(
+                            navController = navController,
+                            startDestination = startDestination,
+                            homeTab = homeTab,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
                 }
-            },
-        ) { padding ->
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）时
-                // content 顶部（Scaffold 已消费状态栏 inset）显示，恢复即隐
-                if (!reachable) {
-                    OfflineBanner()
-                }
-                MeowSyncNavHost(
-                    navController = navController,
-                    startDestination = startDestination,
-                    homeTab = homeTab,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
             }
         }
     }
 }
+
+/**
+ * 全屏 sheet（player/login/onboarding 等隐藏路由屏）仍组合在场（含 pop 退场动画
+ * 窗口——AnimatedContent 让离场内容组合至转场结束才销毁）→ AppScaffold 底部
+ * chrome/NavRail 维持隐藏口径：NavHost 容器高不骤缩，退场层不被转场机制的居中
+ * 残差位移、马赛克底衬不重采样闪变；转场结束后 chrome 以
+ * expandVertically/expandHorizontally+fadeIn 优雅回归。
+ * 令牌所有权：各屏写入私有 token，dispose 仅在自己仍是持有者时清空——退场旧层
+ * 与推入新层交叠（PendingNavigation 窗口内压栈）时迟到清理不误伤新持有者。
+ * 残余竞态（已接受）：最年轻持有者先于旧持有者 dispose（需 ~3 次导航事件挤进同一转场窗口，UI 不可达）时 flag 短暂回 null、旧层尾部复现原始闪变——自愈，不构成缺陷。
+ */
+internal val LocalSheetChromeSuppressed =
+    compositionLocalOf<MutableState<Any?>?> { null }
+
+/** sheet 屏在自身组合根部调用一次即可；null local（预览/测试）自动 no-op。 */
+@Composable
+internal fun SuppressSheetChrome() {
+    val chromeSuppressed = LocalSheetChromeSuppressed.current
+    val token = remember { Any() }
+    DisposableEffect(chromeSuppressed, token) {
+        chromeSuppressed?.value = token
+        onDispose {
+            // 条件为真即蕴含 chromeSuppressed != null（token 非 null），智能转换
+            if (chromeSuppressed?.value === token) chromeSuppressed.value = null
+        }
+    }
+}
+
+/**
+ * sheet 退场层 dispose 后 chrome 回归过渡时长（expand + fadeIn）。
+ * 已知取舍：回归窗口内发起的导航转场会看到渐变收缩的容器（残差从 0 起坡
+ * 而非 snap −176）——接受为轻微过渡不完美，优于恢复骤缩。
+ */
+private const val CHROME_RETURN_MS = 180
+
+/**
+ * 路由翻转驱动的差量 chrome（TabBar 挂载·卸载 / NavRail 挂载·卸载）过渡时长：
+ * enter 与 CHROME_RETURN_MS 同档；exit 略快——离场 chrome 占位的收缩先收口，
+ * 转入屏入场位移尽早稳定。
+ */
+private const val DELTA_CHROME_MS = 180
+private const val DELTA_CHROME_EXIT_MS = 150
+
+/** home 路由且非 Expanded → 底部 HomeTabBar。 */
+internal fun showsHomeTabBar(route: String?, widthClass: WindowWidthClass): Boolean =
+    route == "home" && widthClass != WindowWidthClass.Expanded
+
+/** home 路由且 Expanded → 左侧 HomeNavRail。 */
+internal fun showsHomeNavRail(route: String?, widthClass: WindowWidthClass): Boolean =
+    route == "home" && widthClass == WindowWidthClass.Expanded
+
+/**
+ * 底槽空壳判定：chromeSuppressed（sheet 在场抑制）恒透底；否则槽内既无 TabBar、
+ * MiniPlayer 又早退（隐藏路由或无当前曲）→ 透底。
+ * `tabBarMounted` 取槽内 TabBar 闸后实际挂载态（appliedDeltaChrome.first），而非
+ * 路由意愿 [showsHomeTabBar]——pop→home + 空队列时路由在转场首帧即翻转、TabBar
+ * 待栈顶 RESUMED 才挂载，按即时路由判会提前 ~400ms 给空槽裸画 pxSurface；取闸后
+ * 口径则底衬与 chrome 挂载同闸、随挂载态同帧翻转（NavRail 不占底槽，无需入参）。
+ * 落定态（`tabBarMounted == showsHomeTabBar(route, widthClass)`）下 Compact/Medium
+ * 与原式 `route != "home" && (hidden || current == null)` 逐值等价；
+ * Expanded home（无 TabBar）空队列时同样透底（裁决稿 §B1）。
+ */
+internal fun isBottomBarEmpty(
+    route: String?,
+    widthClass: WindowWidthClass,
+    hasCurrent: Boolean,
+    chromeSuppressed: Boolean = false,
+    tabBarMounted: Boolean,
+): Boolean =
+    chromeSuppressed ||
+        (!tabBarMounted &&
+            (route in MINI_PLAYER_HIDDEN_ROUTES || !hasCurrent))
 
 /** 离线细条：同款 OnboardingScreen HTTP 明文警告行样式（PixelBadge + bodySm/pxWarn） */
 @Composable

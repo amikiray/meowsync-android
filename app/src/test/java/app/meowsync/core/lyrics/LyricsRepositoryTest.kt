@@ -3,11 +3,20 @@ package app.meowsync.core.lyrics
 import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.model.AiLyricTranslateResponse
 import app.meowsync.core.model.AiStatusResponse
+import app.meowsync.core.model.Artist
+import app.meowsync.core.model.BilibiliMeta
 import app.meowsync.core.model.ExternalLyricResponse
+import app.meowsync.core.model.MatchedSong
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.QqMeta
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchData
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.SongMetaBody
 import app.meowsync.core.model.SongMetaResponse
 import app.meowsync.core.model.Track
+import app.meowsync.core.model.YoutubeMeta
+import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.playback.FakeLocalFileLocator
 import app.meowsync.core.playback.FakeMeowSyncApi
@@ -15,6 +24,7 @@ import app.meowsync.core.util.JsonUtil
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -87,7 +97,64 @@ class LyricsRepositoryTest {
     fun `file_ 曲无工件返回 Empty 且不落外链`() = runTest {
         val r = repo.fetch(Track(id = "file_none"))
         assertTrue(r.lines.isEmpty())
-        assertTrue(api.calls.isEmpty())    // file_ 不打网络
+        // 仅服务端歌词工件兜底一跳（默认 handler 抛错归一 Empty）——不级联外链
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })
+        assertTrue(api.calls.none { it.startsWith("externalLyric") })
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 无本地工件 - 服务端 lyrics 工件兜底`() = runTest {
+        api.fileArtifactHandler = { id, playlistId, kind ->
+            assertEquals("file_srv", id)
+            assertEquals("local_uploads", playlistId)
+            assertEquals("lyrics", kind)
+            "[00:01.00]远端词\n[00:02.00]第二行"
+        }
+        val r = repo.fetch(Track(id = "file_srv"))
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(listOf(1000L, 2000L), r.lines.map { it.timeMs })
+        assertEquals("远端词", r.lines[0].text)
+        // 远端工件原文即 rawLrc（file_ 词源即工件本身）
+        assertEquals("[00:01.00]远端词\n[00:02.00]第二行", repo.rawLrc(Track(id = "file_srv")))
+        // 非空结果已落 bundleCache：rawLrc + 二次 fetch 零追加 fileSongArtifact 调用
+        val r2 = repo.fetch(Track(id = "file_srv"))
+        assertEquals(r, r2)
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 本地命中不打网络`() = runTest {
+        val f = tmp.newFile("file_hit.lrc").apply { writeText("[00:01.00]本地词") }
+        downloads.lyricFiles["file_hit"] = f
+        api.fileArtifactHandler = { _, _, _ -> error("unexpected") }
+        val r = repo.fetch(Track(id = "file_hit"))
+        assertTrue(r.synced)
+        assertEquals("本地词", r.lines[0].text)
+        assertTrue(api.calls.none { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 服务端 404-异常 - 空词`() = runTest {
+        api.fileArtifactHandler = { _, _, _ -> error("boom 404") }
+        val r = repo.fetch(Track(id = "file_404"))
+        assertTrue(r.lines.isEmpty())
+        assertFalse(r.synced)
+        assertEquals(1, api.calls.count { it.startsWith("fileSongArtifact") })
+        // 空行结果不落 bundleCache——重查重打服务端兜底跳
+        repo.fetch(Track(id = "file_404"))
+        assertEquals(2, api.calls.count { it.startsWith("fileSongArtifact") })
+    }
+
+    @Test
+    fun `file_ 服务端纯文本 - 非同步词`() = runTest {
+        api.fileArtifactHandler = { _, _, _ -> "纯文本一行\n纯文本二行" }
+        val r = repo.fetch(Track(id = "file_txt"))
+        assertFalse(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(2, r.lines.size)
+        assertTrue(r.lines.all { it.timeMs == -1L })
     }
 
     @Test
@@ -172,6 +239,25 @@ class LyricsRepositoryTest {
         assertFalse(r.synced)
         assertEquals(2, r.lines.size)
         assertTrue(r.lines.all { it.timeMs == -1L })
+    }
+
+    @Test
+    fun `external lrc 无轴有字 - plain 缺席拿 lrc 兜底非空词稿`() = runTest {
+        api.neteaseHandler = { _, _ -> lrcJson() }
+        api.externalLyricHandler = { _, _, _, _ ->
+            // synced 未声明 + lrc 文无有效时间戳（extParsed 空）、plain 缺席——
+            // web `plainLyricLines(plain || lrc)` 同口径拿 lrc 取字兜底：有字无轴仍可读
+            ExternalLyricResponse(
+                code = 200,
+                lrc = "无时间戳第一行\n无时间戳第二行",
+                source = "lrclib", extId = "lrclib_9",
+            )
+        }
+        val r = repo.fetch(Track(id = "557"))
+        assertFalse(r.synced)
+        assertEquals(listOf("无时间戳第一行", "无时间戳第二行"), r.lines.map { it.text })
+        assertTrue(r.lines.all { it.timeMs == -1L })
+        assertEquals("lrclib_9", r.extId)
     }
 
     @Test
@@ -418,6 +504,406 @@ class LyricsRepositoryTest {
         assertFalse(repo.aiEnabled())
         assertFalse(repo.aiEnabled())
         assertEquals(1, n)                                 // 200 响应的 false 也落记忆
+    }
+
+    // ── UGC 检索喂料：provider 原标题/频道名（ar 空时绝不用 "未知艺术家" 哨兵）──
+
+    @Test
+    fun `yt_ 曲 external 喂料走 provider 原标题与频道名`() = runTest {
+        api.externalLyricHandler = { id, title, artist, dur ->
+            assertEquals("yt_abcdefg", id)
+            assertEquals("原标题", title)      // youtube.title 优先于 track.name（匹配名）
+            assertEquals("频道A", artist)      // youtube.author——绝非 "未知艺术家" 哨兵
+            assertEquals(200L, dur)
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词", source = "ytm", extId = "ytm_1")
+        }
+        val r = repo.fetch(
+            Track(
+                id = "yt_abcdefg", name = "匹配名X", dt = 200_000,
+                youtube = YoutubeMeta(videoId = "abcdefg", title = "原标题", author = "频道A"),
+            ),
+        )
+        assertEquals("外部词", r.lines[0].text)
+        assertEquals(1, api.calls.count { it.startsWith("externalLyric") })
+    }
+
+    @Test
+    fun `裸 yt_ id ar 空 - external artist 为空串`() = runTest {
+        api.externalLyricHandler = { _, title, artist, dur ->
+            assertEquals("歌名", title)        // provider 缺席 → 回退 track.name
+            assertEquals("", artist)           // ar.mapNotNull joinToString → 空串，非哨兵
+            assertEquals(185L, dur)
+            ExternalLyricResponse(200, lrc = "[00:01.00]词")
+        }
+        repo.fetch(Track(id = "yt_abcdefg", name = "歌名", dt = 185_000))
+        assertEquals(1, api.calls.count { it.startsWith("externalLyric") })
+    }
+
+    @Test
+    fun `yt_ 曲无 provider author - artist 回退 ar 斜杠拼接`() = runTest {
+        var seenArtist: String? = null
+        api.externalLyricHandler = { _, _, artist, _ ->
+            seenArtist = artist
+            ExternalLyricResponse(200, lrc = "[00:01.00]词")
+        }
+        repo.fetch(
+            Track(
+                id = "yt_abcdefg",
+                ar = listOf(Artist(name = "甲"), Artist(name = "乙")),
+                youtube = YoutubeMeta(videoId = "abcdefg", title = "T"),   // author 缺席
+            ),
+        )
+        assertEquals("甲/乙", seenArtist)
+    }
+
+    @Test
+    fun `bv_ 曲过水合 - external 喂料走 bilibili provider 字段`() = runTest {
+        var matchQueries = 0
+        api.matchStateHandler = { trackId ->
+            matchQueries++
+            assertEquals("bv_BV1abc", trackId)
+            MatchStateResponse(200)                                    // match=null
+        }
+        api.externalLyricHandler = { _, title, artist, _ ->
+            assertEquals("B站标题", title)
+            assertEquals("UP主名", artist)
+            ExternalLyricResponse(200, lrc = "[00:01.00]词", source = "lrclib")
+        }
+        val r = repo.fetch(
+            Track(
+                id = "bv_BV1abc", name = "匹配名",
+                bilibili = BilibiliMeta(bvid = "BV1abc", title = "B站标题", author = "UP主名"),
+            ),
+        )
+        assertTrue(r.synced)
+        assertEquals(1, matchQueries)                                 // UGC 形闸 → 先水合
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") })    // 未绑不打 /lyric
+    }
+
+    // ── UGC 词源绑定：持久 neteaseId + /match/state 水合 ──
+
+    @Test
+    fun `yt_ 曲持久 neteaseId - lyric 收绑定 id 且不查 matchState`() = runTest {
+        api.neteaseHandler = { name, params ->
+            assertEquals("lyric", name)
+            assertEquals("777", params["id"])
+            lrcJson(lyric = "[00:01.00]官方词")
+        }
+        val r = repo.fetch(Track(id = "yt_abcdefg", neteaseId = "777"))
+        assertEquals("官方词", r.lines[0].text)
+        assertEquals(LyricsRepository.SOURCE_NETEASE, r.source)
+        assertEquals("777", r.ownerId)
+        assertTrue(api.calls.none { it.startsWith("matchState") })   // 已绑 → 水合早退
+    }
+
+    @Test
+    fun `yt_ 曲 neteaseId 空词 - 级联 external`() = runTest {
+        api.neteaseHandler = { _, params ->
+            assertEquals("777", params["id"])
+            lrcJson()                                               // lrc 空 → 级联
+        }
+        api.externalLyricHandler = { _, _, _, _ ->
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词", source = "ytm", extId = "ytm_1")
+        }
+        val r = repo.fetch(Track(id = "yt_abcdefg", neteaseId = "777"))
+        assertEquals("外部词", r.lines[0].text)
+        assertEquals("ytm_1", r.ownerId)
+    }
+
+    @Test
+    fun `未绑 yt_ - matchState 查一次命中走 lyric 绑定 id`() = runTest {
+        api.matchStateHandler = { trackId ->
+            assertEquals("yt_abcdefg", trackId)
+            MatchStateResponse(200, match = MatchedSong(id = "777", name = "绑定曲"))
+        }
+        api.neteaseHandler = { name, params ->
+            assertEquals("lyric", name)
+            assertEquals("777", params["id"])
+            lrcJson(lyric = "[00:01.00]官方词")
+        }
+        val track = Track(id = "yt_abcdefg", youtube = YoutubeMeta(videoId = "abcdefg"))
+        val r = repo.fetch(track)
+        assertEquals("官方词", r.lines[0].text)
+        assertEquals(LyricsRepository.SOURCE_NETEASE, r.source)
+        assertEquals("777", r.ownerId)                              // /lyric 命中 → ownerId=词源 id
+        assertEquals(1, api.calls.count { it.startsWith("matchState") })
+        assertTrue(api.calls.none { it.startsWith("externalLyric") })
+        // 绑定词源译文键 = 绑定 id（web lyricId 同口径）
+        assertEquals("777", repo.translatableLyricId(track, LyricsResult(emptyList(), synced = false)))
+    }
+
+    @Test
+    fun `matchState match=null 记账保留 - 重查不重打读口`() = runTest {
+        var n = 0
+        api.matchStateHandler = { MatchStateResponse(200).also { n++ } }
+        api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        repo.fetch(Track(id = "yt_abcdefg"))
+        repo.fetch(Track(id = "yt_abcdefg"))                        // Empty 不缓存 → bundle 重跑
+        assertEquals(1, n)                                          // 但读口记账保留只查一次
+        assertEquals(2, api.calls.count { it.startsWith("externalLyric") })
+    }
+
+    @Test
+    fun `matchState 业务码 429 释槽 - 下次 fetch 重查水合`() = runTest {
+        var n = 0
+        api.matchStateHandler = {
+            n++
+            if (n == 1) MatchStateResponse(429)
+            else MatchStateResponse(200, match = MatchedSong(id = "777"))
+        }
+        api.neteaseHandler = { _, params ->
+            assertEquals("777", params["id"])
+            lrcJson(lyric = "[00:01.00]官方词")
+        }
+        api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        val r1 = repo.fetch(Track(id = "yt_abcdefg"))
+        assertTrue(r1.lines.isEmpty())                              // 429 → 未绑 → external 404 → Empty
+        val r2 = repo.fetch(Track(id = "yt_abcdefg"))
+        assertEquals(2, n)                                          // 释槽 → 重查 → 命中
+        assertEquals("官方词", r2.lines[0].text)
+        assertEquals("777", r2.ownerId)
+    }
+
+    @Test
+    fun `matchState 抛 ApiException 429 同样释槽 非 429 错误保留记账`() = runTest {
+        var n = 0
+        api.matchStateHandler = {
+            n++
+            if (n == 1) throw ApiException(429, "rate limited", httpStatus = 429)
+            MatchStateResponse(200)
+        }
+        api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        repo.fetch(Track(id = "yt_abcdefg"))
+        repo.fetch(Track(id = "yt_abcdefg"))
+        assertEquals(2, n)                                          // 429 释槽 → 第二次重查
+
+        api.matchStateHandler = { n++; throw ApiException(500, "boom", httpStatus = 500) }
+        repo.fetch(Track(id = "yt_error9"))                          // 新曲（yt_ 形 ≥6 位）
+        repo.fetch(Track(id = "yt_error9"))
+        assertEquals(3, n)                                          // 500 保留记账 → 不重打
+    }
+
+    @Test
+    fun `matchState 在途被 CE 取消释槽 - 下次 fetch 重查水合`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var n = 0
+        api.matchStateHandler = {
+            n++
+            gate.await()                                    // 模拟在途请求挂起
+            MatchStateResponse(200)
+        }
+        val track = Track(id = "yt_abcdefg")
+        val d = async { repo.fetch(track) }
+        runCurrent()                                        // matchState 挂 gate（在途）
+        assertEquals(1, n)
+        d.cancel()                                          // 切歌打断：CE 外抛且须释槽
+        runCurrent()                                        // 取消链落定（finally 摘牌）
+
+        api.matchStateHandler = {
+            n++
+            MatchStateResponse(200, match = MatchedSong(id = "777"))
+        }
+        api.neteaseHandler = { _, params ->
+            assertEquals("777", params["id"])
+            lrcJson(lyric = "[00:01.00]官方词")
+        }
+        val r = repo.fetch(track)
+        assertEquals(2, n)                                  // 释槽 → 重查 → 命中绑定词源
+        assertEquals("官方词", r.lines[0].text)
+        assertEquals("777", r.ownerId)
+    }
+
+    // ── rematchUnbound：外源全灭后的自动首配（每曲每会话一次）──
+
+    @Test
+    fun `rematchUnbound 命中 - 绑定落账 bundle 作废 bindingEvents 发`() = runTest {
+        val track = Track(
+            id = "yt_abcdefg", dt = 200_000,
+            youtube = YoutubeMeta(
+                videoId = "abcdefg", title = "原T", author = "频道A", authorClean = "频道AC",
+            ),
+        )
+        // 先取词：未绑 → external 命中（非空结果落 bundleCache）
+        api.matchStateHandler = { MatchStateResponse(200) }
+        api.externalLyricHandler = { _, _, _, _ ->
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词", source = "ytm", extId = "ytm_1")
+        }
+        assertEquals("ytm_1", repo.fetch(track).ownerId)
+
+        val events = mutableListOf<String>()
+        val job = launch { repo.bindingEvents.collect { events += it } }
+        runCurrent()
+
+        var seen: RetryMatchBody? = null
+        api.retryMatchHandler = { body ->
+            seen = body
+            RetryMatchResponse(200, data = RetryMatchData(matched = MatchedSong(id = "888")))
+        }
+        api.neteaseHandler = { _, params ->
+            assertEquals("888", params["id"])
+            lrcJson(lyric = "[00:01.00]官方词")
+        }
+        repo.rematchUnbound(track)
+        runCurrent()
+        assertEquals(listOf("yt_abcdefg"), events)
+        val b = seen!!
+        assertEquals("yt_abcdefg", b.trackId)
+        assertEquals("原T", b.title)                                // provider 原标题
+        assertEquals("频道A", b.author)
+        assertEquals(listOf("频道A", "频道AC"), b.artists)          // author + authorClean
+        assertEquals(200L, b.durationSec)
+
+        // bundle 作废 → 重取走绑定词源；hydrateTried 记账保留 → 读口不重查
+        val r2 = repo.fetch(track)
+        assertEquals("官方词", r2.lines[0].text)
+        assertEquals("888", r2.ownerId)
+        assertEquals(1, api.calls.count { it.startsWith("matchState") })
+        job.cancel()
+    }
+
+    @Test
+    fun `rematchUnbound 429 释槽 - 下轮重试可命中`() = runTest {
+        val track = Track(id = "yt_abcdefg", youtube = YoutubeMeta(videoId = "abcdefg"))
+        var n = 0
+        api.retryMatchHandler = {
+            n++
+            if (n == 1) {
+                RetryMatchResponse(429)                             // code=429 → 内部 ApiException → 释槽
+            } else {
+                RetryMatchResponse(200, matched = MatchedSong(id = "888"))  // 顶层 matched 兜底
+            }
+        }
+        repo.rematchUnbound(track)
+        assertNull(repo.translatableLyricId(track, LyricsResult(emptyList(), synced = false)))
+        repo.rematchUnbound(track)                                  // 释槽 → 允许重试
+        assertEquals(2, n)
+        assertEquals("888", repo.translatableLyricId(track, LyricsResult(emptyList(), synced = false)))
+    }
+
+    @Test
+    fun `rematchUnbound 在途被 CE 取消释槽 - 下轮重试可命中`() = runTest {
+        val track = Track(id = "yt_abcdefg", youtube = YoutubeMeta(videoId = "abcdefg"))
+        val gate = CompletableDeferred<Unit>()
+        var n = 0
+        api.retryMatchHandler = {
+            n++
+            gate.await()                                    // 模拟在途首配请求挂起
+            RetryMatchResponse(200)
+        }
+        val job = launch { repo.rematchUnbound(track) }
+        runCurrent()                                        // retryMatch 挂 gate（在途）
+        assertEquals(1, n)
+        job.cancel()                                        // 切歌打断：CE 外抛且须释槽
+        runCurrent()
+
+        api.retryMatchHandler = {
+            n++
+            RetryMatchResponse(200, matched = MatchedSong(id = "888"))
+        }
+        repo.rematchUnbound(track)                          // 释槽 → 允许重试
+        assertEquals(2, n)
+        assertEquals("888", repo.translatableLyricId(track, LyricsResult(emptyList(), synced = false)))
+    }
+
+    @Test
+    fun `rematchUnbound matched=null 记账保留 - 不再重试`() = runTest {
+        val track = Track(id = "yt_abcdefg", youtube = YoutubeMeta(videoId = "abcdefg"))
+        var n = 0
+        api.retryMatchHandler = { RetryMatchResponse(200).also { n++ } }   // matched=null
+        repo.rematchUnbound(track)
+        repo.rematchUnbound(track)
+        assertEquals(1, n)
+        assertNull(repo.translatableLyricId(track, LyricsResult(emptyList(), synced = false)))
+    }
+
+    @Test
+    fun `rematchUnbound 非 UGC 与已绑曲早退 - 不打写口`() = runTest {
+        repo.rematchUnbound(Track(id = "123"))                              // 非 UGC
+        repo.rematchUnbound(Track(id = "yt_abcdefg", neteaseId = "777"))    // 已绑
+        assertTrue(api.calls.none { it.startsWith("retryMatch") })
+    }
+
+    // ── §15 纯逻辑：preOwnerKey / isUgcTrack / lyricSearchFeedOf ──
+
+    @Test
+    fun `preOwnerKey 各支 - file_ qq 数字 UGC else`() {
+        assertEquals("file_x", repo.preOwnerKey(Track(id = "file_x")))
+        assertEquals("qq_mid9", repo.preOwnerKey(Track(id = "qq_mid9")))
+        // 数字 id 携 qq 凭据：词源实际走 /qq/lyric → 键挂 qq_<mid>（与 qqBundle 一致）
+        assertEquals("qq_m9", repo.preOwnerKey(Track(id = "555", qq = QqMeta(mid = "m9"))))
+        // qq 凭据在但 mid 缺席 → 组不出 qq_ 键回退裸 id
+        assertEquals("555", repo.preOwnerKey(Track(id = "555", qq = QqMeta())))
+        assertEquals("555", repo.preOwnerKey(Track(id = "555")))
+        // UGC 词源须经绑定水合/首配才知 → null 令调用方延到取词后按 ownerId 定稿
+        assertNull(repo.preOwnerKey(Track(id = "yt_abcdefg")))
+        assertNull(repo.preOwnerKey(Track(id = "bv_BV1abc")))
+        assertNull(repo.preOwnerKey(Track(id = "misc_1", youtube = YoutubeMeta(videoId = "v"))))
+        // else 支（非 file_/qq/数字/UGC 形态）：数字 neteaseId 优先，其次裸 id
+        assertEquals("777", repo.preOwnerKey(Track(id = "misc_1", neteaseId = "777")))
+        assertEquals("misc_1", repo.preOwnerKey(Track(id = "misc_1", neteaseId = "yt_x")))
+        assertEquals("misc_1", repo.preOwnerKey(Track(id = "misc_1")))
+    }
+
+    @Test
+    fun `isUgcTrack - provider 对象或裸前缀 id 命中 数字-qq-file 否定`() {
+        assertTrue(isUgcTrack(Track(id = "misc_1", youtube = YoutubeMeta(videoId = "v"))))
+        assertTrue(isUgcTrack(Track(id = "misc_1", bilibili = BilibiliMeta(bvid = "BV1"))))
+        assertTrue(isUgcTrack(Track(id = "yt_abcdefg")))
+        assertTrue(isUgcTrack(Track(id = "bv_BV1abc")))
+        assertFalse(isUgcTrack(Track(id = "123")))
+        assertFalse(isUgcTrack(Track(id = "qq_mid9")))
+        assertFalse(isUgcTrack(Track(id = "file_x")))
+        assertFalse(isUgcTrack(Track(id = "misc_1")))
+    }
+
+    @Test
+    fun `lyricSearchFeedOf - title-author 空白回退链与 durationSec 取整`() {
+        // youtube.title 空白/空串 → takeIf isNotBlank 回退 bilibili.title → track.name
+        assertEquals(
+            "B标题",
+            lyricSearchFeedOf(
+                Track(
+                    id = "yt_abcdefg", name = "匹配名",
+                    youtube = YoutubeMeta(videoId = "v", title = "  "),
+                    bilibili = BilibiliMeta(bvid = "b", title = "B标题"),
+                ),
+            ).title,
+        )
+        assertEquals(
+            "匹配名",
+            lyricSearchFeedOf(
+                Track(
+                    id = "yt_abcdefg", name = "匹配名",
+                    youtube = YoutubeMeta(videoId = "v", title = ""),
+                ),
+            ).title,
+        )
+        // youtube.title 非空 → 压 bilibili.title 与 track.name
+        assertEquals(
+            "Y标题",
+            lyricSearchFeedOf(
+                Track(
+                    id = "misc_1", name = "N",
+                    youtube = YoutubeMeta(title = "Y标题"),
+                    bilibili = BilibiliMeta(title = "B标题"),
+                ),
+            ).title,
+        )
+        // artist 链同构：author 空白 → ar 斜杠拼（绝不用 "未知艺术家" 哨兵）
+        assertEquals(
+            "甲/乙",
+            lyricSearchFeedOf(
+                Track(
+                    id = "yt_abcdefg",
+                    ar = listOf(Artist(name = "甲"), Artist(name = "乙")),
+                    youtube = YoutubeMeta(videoId = "v", author = " "),
+                ),
+            ).artist,
+        )
+        // durationSec：web `Math.round(durationMs/1000)` 同口径——亚秒四舍五入非截断
+        assertEquals(186L, lyricSearchFeedOf(Track(id = "misc_1", dt = 185_500)).durationSec)
+        assertEquals(185L, lyricSearchFeedOf(Track(id = "misc_1", dt = 185_499)).durationSec)
+        assertEquals(0L, lyricSearchFeedOf(Track(id = "misc_1")).durationSec)
     }
 
     // ── song-meta 偏移校准（§4.10）──

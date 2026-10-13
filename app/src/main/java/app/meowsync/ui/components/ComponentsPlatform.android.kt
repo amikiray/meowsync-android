@@ -18,8 +18,10 @@ val LocalServerUrlStore = compositionLocalOf<ServerUrlStore?> { null }
 
 @Composable
 internal actual fun trackCoverUrl(track: Track, sizePx: Int): String? {
-    val base = LocalServerUrlStore.current?.currentHttpUrl()
-    return track.coverUrl(base, sizePx)
+    // common LocalServerUrlProvider 优先（img-proxy 化后的统一缝）；
+    // LocalServerUrlStore 兜底——旧注入点未迁期间 trackCoverUrl 不丢 base
+    val provider = LocalServerUrlProvider.current ?: LocalServerUrlStore.current
+    return coverUrl(track, provider, sizePx)
 }
 
 @Composable

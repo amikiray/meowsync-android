@@ -18,6 +18,7 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.core.util.refreshableByUpstream
 import app.meowsync.feature.history.HistoryDocCodec
 import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.components.AppNotices
@@ -49,8 +50,10 @@ enum class HomeTab { LIBRARY, ARCHIVES }
  * §13.4 home 屏 ViewModel：
  * - library tab = `synced_playlist` + `lib:index` 序（Room Flow 直通）+
  *   `doc:meowsync-play-history` 最近播放横排 + downloads 完成数 join（「已下载 x」徽标）；
- * - archives tab = `GET /playlists`（手动/下拉刷新）+ 导入/刷新/删除/下载整单；
- * - 下拉触发 `SyncRepository.syncNow()`（先拉后推）。
+ * - archives tab = `GET /playlists`（init/导入/行重拉后重拉 + 下拉刷新，
+ *   删除为乐观摘行不重拉）+ 导入/从网易云重新拉取/删除/下载到本机；
+ * - library 下拉触发 `SyncRepository.syncNow()`（先拉后推）；archives 下拉
+ *   触发 `pullRefreshArchives()`（重拉 /playlists，Ready 内容保留不换 Loading）。
  */
 class HomeViewModel(
     private val api: MeowSyncApi,
@@ -125,9 +128,13 @@ class HomeViewModel(
      */
     private val pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
 
-    /** 下拉刷新指示（library/archives 共用一个转轮） */
+    /** library tab 下拉刷新指示（syncNow 驱动） */
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
+    /** archives tab 下拉刷新指示（pullRefreshArchives 驱动，与 syncing 各自独立） */
+    private val _archivesRefreshing = MutableStateFlow(false)
+    val archivesRefreshing: StateFlow<Boolean> = _archivesRefreshing.asStateFlow()
 
     /** 导入/删除等长任务的 busy 标（禁用重复提交） */
     private val _busy = MutableStateFlow(false)
@@ -155,6 +162,11 @@ class HomeViewModel(
                         ?: state
                 }
             }
+        }
+        // 详情屏新增回播（nc_「导入到云端歌单」成功）：重拉 archives——
+        // keep-content 路径 Ready 态不翻 Loading
+        viewModelScope.launch {
+            ServerPlaylistEvents.changed.collect { refreshArchives() }
         }
     }
 
@@ -187,7 +199,7 @@ class HomeViewModel(
                 index.coerceIn(0, recent.size - 1),
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
-        }.onFailure { notify(it.userMessage()) }
+        }.onFailure { AppNotices.post(it.userMessage()) }
     }
 
     // ── archives tab 动作 ──
@@ -197,20 +209,47 @@ class HomeViewModel(
     fun refreshArchives() {
         if (archivesJob?.isActive == true) return
         archivesJob = viewModelScope.launch {
-            _archives.value = ScreenState.Loading
+            // 已有 Ready 内容时保留不翻 Loading——否则下拉重拉会 LazyColumn→
+            // LoadingBox 双菊花 + 内容闪空；失败也不翻 Error，改走 notice 报一声
+            val keepContent = _archives.value is ScreenState.Ready
+            if (!keepContent) _archives.value = ScreenState.Loading
             try {
                 val resp = apiCall(json) { api.serverPlaylists() }
-                _archives.value = if (resp.code == 200) {
+                if (resp.code == 200) {
                     // 滤除在途删除行：本次 GET 可能先于服务端 commit 发出，不回魂已删行
                     val pending = pendingDeleteIds.value
-                    ScreenState.Ready(resp.playlists.filterNot { it.id in pending })
+                    _archives.value =
+                        ScreenState.Ready(resp.playlists.filterNot { it.id in pending })
+                } else if (keepContent) {
+                    notify("刷新失败 (${resp.code})")
                 } else {
-                    ScreenState.Error("加载失败 (${resp.code})")
+                    _archives.value = ScreenState.Error("加载失败 (${resp.code})")
                 }
             } catch (e: CancellationException) {
                 throw e    // 协程取消不可吞
             } catch (e: Exception) {
-                _archives.value = ScreenState.Error(e.userMessage())
+                if (keepContent) {
+                    notify(e.userMessage())
+                } else {
+                    _archives.value = ScreenState.Error(e.userMessage())
+                }
+            }
+        }
+    }
+
+    /**
+     * archives tab 下拉刷新：复用 refreshArchives 单飞语义（在途 job 直接 join 等落地，
+     * 不并发第二发 GET），转轮置位到本批写完再收。
+     */
+    fun pullRefreshArchives() {
+        if (_archivesRefreshing.value) return
+        viewModelScope.launch {
+            _archivesRefreshing.value = true
+            try {
+                refreshArchives()
+                archivesJob?.join()
+            } finally {
+                _archivesRefreshing.value = false
             }
         }
     }
@@ -250,9 +289,9 @@ class HomeViewModel(
         }
     }
 
-    /** 行菜单「刷新」（local_uploads/非数字源服务端回 400——屏侧已隐藏入口，此处再兜） */
+    /** 行菜单「从网易云重新拉取」（非数字 nid 行服务端回 400——屏侧已隐藏入口，此处再兜） */
     fun refreshServerPlaylist(p: ServerPlaylist) {
-        if (p.neteasePlaylistId == "local_uploads" || _busy.value) return
+        if (!p.refreshableByUpstream() || _busy.value) return
         viewModelScope.launch {
             _busy.value = true
             try {
@@ -284,7 +323,9 @@ class HomeViewModel(
      * 可能已 pop，VM 级 `_notice` 随组合销毁丢消息。
      */
     fun deleteServerPlaylist(p: ServerPlaylist) {
-        if (p.neteasePlaylistId == "local_uploads" || !_busy.compareAndSet(false, true)) {
+        if (p.neteasePlaylistId == "local_uploads") return
+        if (!_busy.compareAndSet(false, true)) {
+            notify("正在处理中")
             return
         }
         // 快照原下标仅供失败回滚定位；移除走 update 按 id 滤（lambda 可重放，removeAt 会错行）
@@ -332,7 +373,7 @@ class HomeViewModel(
         }
     }
 
-    /** 「下载整单」：先拉 detail 拿 tracks，再 enqueueAll（上下文 = srv_<dbId>） */
+    /** 「下载到本机」：先拉 detail 拿 tracks，再 enqueueAll（上下文 = srv_<dbId>） */
     fun downloadServerPlaylist(p: ServerPlaylist) {
         if (_busy.value) return
         viewModelScope.launch {

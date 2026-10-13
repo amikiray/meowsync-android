@@ -1,7 +1,7 @@
 package app.meowsync.feature.home
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
@@ -39,22 +38,27 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.data.LibraryPlaylistBrief
 import app.meowsync.core.model.Track
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.feature.playlist.PlaylistIdCodec
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.LocalWindowWidthClass
+import app.meowsync.ui.adaptive.WindowWidthClass
+import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackCover
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
-import app.meowsync.ui.pixel.PixelCornerShape
 import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelListItem
@@ -63,16 +67,14 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
-import app.meowsync.ui.pixel.pixelFrame
 
 /** §6.4 歌单条目视图模式：列表 `PixelListItem` 行 / 网格 `PixelCard` 卡（Finamp view 切换） */
 private enum class LibraryViewMode { List, Grid }
 
 /**
- * §13.4/§6.4 library tab：「最近播放」横排（`PixelCard` 卡）→ 区块头「歌单库」
+ * §13.4/§6.4 library tab：「最近播放」横排（`PixelCard` 卡）→ 区块头「本地歌单」
  * （右侧 grid/list 切换 `PixelIconButton`，rememberSaveable 本地态不落 VM）→
- * 歌单条目 → 「本地下载」伪单行。下拉触发 SyncRepository pull，指示器换
- * `PixelLoader` 步进菊花。
+ * 歌单条目。下拉触发 SyncRepository pull，指示器换 `PixelLoader` 步进菊花。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,12 +82,10 @@ fun LibraryTab(
     playlists: ScreenState<List<LibraryPlaylistBrief>>,
     recent: List<Track>,
     downloadedCounts: Map<String, Int>,
-    downloadedTotal: Int,
     tombstonedIds: Set<String> = emptySet(),
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
-    onOpenDownloads: () -> Unit,
     onPlayRecent: (Int) -> Unit,
     onShowAllRecent: () -> Unit,
 ) {
@@ -94,6 +94,7 @@ fun LibraryTab(
     val gridState = rememberLazyGridState()
     var viewMode by rememberSaveable { mutableStateOf(LibraryViewMode.List) }
     val refreshState = rememberPullToRefreshState()
+    val recentCardWidth = if (LocalWindowWidthClass.current == WindowWidthClass.Compact) 112.dp else 128.dp
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = onRefresh,
@@ -111,166 +112,165 @@ fun LibraryTab(
     ) {
         playlists.Render(onRetry = onRefresh) { list ->
             when (viewMode) {
-                LibraryViewMode.List -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (recent.isNotEmpty()) {
-                        item(key = "recent_header") {
-                            HomeSectionHeader(
-                                title = "最近播放",
+                LibraryViewMode.List -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+                    ) {
+                        if (recent.isNotEmpty()) {
+                            item(key = "recent_header") {
+                                HomeSectionHeader(
+                                    title = "最近播放",
+                                    modifier = Modifier.padding(
+                                        start = 16.dp,
+                                        end = 8.dp,
+                                        top = 8.dp,
+                                        bottom = 4.dp,
+                                    ),
+                                ) {
+                                    PixelButton(
+                                        label = "全部",
+                                        onClick = onShowAllRecent,
+                                        size = PixelButtonSize.Small,
+                                        variant = PixelButtonVariant.Ghost,
+                                    )
+                                }
+                            }
+                            item(key = "recent_row") {
+                                RecentTracksRow(
+                                    recent = recent,
+                                    onPlay = onPlayRecent,
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    cardWidth = recentCardWidth,
+                                )
+                            }
+                        }
+                        item(key = "library_header") {
+                            LibrarySectionHeader(
+                                viewMode = viewMode,
+                                onToggle = {
+                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
+                                        LibraryViewMode.List
+                                    } else {
+                                        LibraryViewMode.Grid
+                                    }
+                                },
                                 modifier = Modifier.padding(
                                     start = 16.dp,
                                     end = 8.dp,
                                     top = 8.dp,
                                     bottom = 4.dp,
                                 ),
-                            ) {
-                                PixelButton(
-                                    label = "全部",
-                                    onClick = onShowAllRecent,
-                                    size = PixelButtonSize.Small,
-                                    variant = PixelButtonVariant.Ghost,
+                            )
+                        }
+                        if (list.isEmpty()) {
+                            item(key = "empty") {
+                                EmptyState(
+                                    icon = PixelIcons.ListBox,
+                                    title = "还没有本地歌单",
+                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
+                                )
+                            }
+                        } else {
+                            items(
+                                items = list,
+                                key = { it.playlistId },
+                            ) { brief ->
+                                LibraryPlaylistRow(
+                                    brief = brief,
+                                    downloaded = downloadedCounts[
+                                        PlaylistIdCodec.encodeLib(brief.playlistId),
+                                    ] ?: 0,
+                                    tombstoned = brief.playlistId in tombstonedIds,
+                                    onClick = {
+                                        onOpenPlaylist(PlaylistIdCodec.encodeLib(brief.playlistId))
+                                    },
                                 )
                             }
                         }
-                        item(key = "recent_row") {
-                            RecentTracksRow(
-                                recent = recent,
-                                onPlay = onPlayRecent,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                            )
-                        }
+                        item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                     }
-                    item(key = "library_header") {
-                        LibrarySectionHeader(
-                            viewMode = viewMode,
-                            onToggle = {
-                                viewMode = if (viewMode == LibraryViewMode.Grid) {
-                                    LibraryViewMode.List
-                                } else {
-                                    LibraryViewMode.Grid
-                                }
-                            },
-                            modifier = Modifier.padding(
-                                start = 16.dp,
-                                end = 8.dp,
-                                top = 8.dp,
-                                bottom = 4.dp,
-                            ),
-                        )
-                    }
-                    if (list.isEmpty()) {
-                        item(key = "empty") {
-                            EmptyState(
-                                icon = PixelIcons.ListBox,
-                                title = "还没有同步的歌单",
-                                subtitle = "在 Web 端收藏/创建歌单后下拉同步",
-                                modifier = Modifier.fillMaxWidth().height(280.dp),
-                            )
-                        }
-                    } else {
-                        items(
-                            items = list,
-                            key = { it.playlistId },
-                        ) { brief ->
-                            LibraryPlaylistRow(
-                                brief = brief,
-                                downloaded = downloadedCounts[
-                                    PlaylistIdCodec.encodeLib(brief.playlistId),
-                                ] ?: 0,
-                                tombstoned = brief.playlistId in tombstonedIds,
-                                onClick = {
-                                    onOpenPlaylist(PlaylistIdCodec.encodeLib(brief.playlistId))
-                                },
-                            )
-                        }
-                    }
-                    item(key = "downloads_stub") {
-                        DownloadsStubRow(
-                            downloadedTotal = downloadedTotal,
-                            onClick = onOpenDownloads,
-                        )
-                    }
-                    item(key = "bottom_space") { Spacer(Modifier.height(24.dp)) }
                 }
 
-                LibraryViewMode.Grid -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 150.dp),
-                    state = gridState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (recent.isNotEmpty()) {
-                        item(key = "recent_header", span = { GridItemSpan(maxLineSpan) }) {
-                            // 横向 inset 已由网格 contentPadding 提供
-                            HomeSectionHeader(
-                                title = "最近播放",
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                            ) {
-                                PixelButton(
-                                    label = "全部",
-                                    onClick = onShowAllRecent,
-                                    size = PixelButtonSize.Small,
-                                    variant = PixelButtonVariant.Ghost,
+                LibraryViewMode.Grid -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 150.dp),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = centeredContentPadding(
+                            maxWidth,
+                            AdaptiveWidths.List,
+                            horizontal = 16.dp,
+                            bottom = 8.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (recent.isNotEmpty()) {
+                            item(key = "recent_header", span = { GridItemSpan(maxLineSpan) }) {
+                                // 横向 inset 已由网格 contentPadding 提供
+                                HomeSectionHeader(
+                                    title = "最近播放",
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                ) {
+                                    PixelButton(
+                                        label = "全部",
+                                        onClick = onShowAllRecent,
+                                        size = PixelButtonSize.Small,
+                                        variant = PixelButtonVariant.Ghost,
+                                    )
+                                }
+                            }
+                            item(key = "recent_row", span = { GridItemSpan(maxLineSpan) }) {
+                                RecentTracksRow(
+                                    recent = recent,
+                                    onPlay = onPlayRecent,
+                                    contentPadding = PaddingValues(0.dp),
+                                    cardWidth = recentCardWidth,
                                 )
                             }
                         }
-                        item(key = "recent_row", span = { GridItemSpan(maxLineSpan) }) {
-                            RecentTracksRow(
-                                recent = recent,
-                                onPlay = onPlayRecent,
-                                contentPadding = PaddingValues(0.dp),
-                            )
-                        }
-                    }
-                    item(key = "library_header", span = { GridItemSpan(maxLineSpan) }) {
-                        LibrarySectionHeader(
-                            viewMode = viewMode,
-                            onToggle = {
-                                viewMode = if (viewMode == LibraryViewMode.Grid) {
-                                    LibraryViewMode.List
-                                } else {
-                                    LibraryViewMode.Grid
-                                }
-                            },
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                        )
-                    }
-                    if (list.isEmpty()) {
-                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                            EmptyState(
-                                icon = PixelIcons.ListBox,
-                                title = "还没有同步的歌单",
-                                subtitle = "在 Web 端收藏/创建歌单后下拉同步",
-                                modifier = Modifier.fillMaxWidth().height(280.dp),
-                            )
-                        }
-                    } else {
-                        items(
-                            items = list,
-                            key = { it.playlistId },
-                        ) { brief ->
-                            LibraryPlaylistCard(
-                                brief = brief,
-                                downloaded = downloadedCounts[
-                                    PlaylistIdCodec.encodeLib(brief.playlistId),
-                                ] ?: 0,
-                                tombstoned = brief.playlistId in tombstonedIds,
-                                onClick = {
-                                    onOpenPlaylist(PlaylistIdCodec.encodeLib(brief.playlistId))
+                        item(key = "library_header", span = { GridItemSpan(maxLineSpan) }) {
+                            LibrarySectionHeader(
+                                viewMode = viewMode,
+                                onToggle = {
+                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
+                                        LibraryViewMode.List
+                                    } else {
+                                        LibraryViewMode.Grid
+                                    }
                                 },
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                             )
                         }
-                    }
-                    // 「本地下载」伪单恒为 PixelListItem 行（§6.4），网格下跨满一行
-                    item(key = "downloads_stub", span = { GridItemSpan(maxLineSpan) }) {
-                        DownloadsStubRow(
-                            downloadedTotal = downloadedTotal,
-                            onClick = onOpenDownloads,
-                        )
+                        if (list.isEmpty()) {
+                            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                                EmptyState(
+                                    icon = PixelIcons.ListBox,
+                                    title = "还没有本地歌单",
+                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                                )
+                            }
+                        } else {
+                            items(
+                                items = list,
+                                key = { it.playlistId },
+                            ) { brief ->
+                                LibraryPlaylistCard(
+                                    brief = brief,
+                                    downloaded = downloadedCounts[
+                                        PlaylistIdCodec.encodeLib(brief.playlistId),
+                                    ] ?: 0,
+                                    tombstoned = brief.playlistId in tombstonedIds,
+                                    onClick = {
+                                        onOpenPlaylist(PlaylistIdCodec.encodeLib(brief.playlistId))
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -278,14 +278,18 @@ fun LibraryTab(
     }
 }
 
-/** 「歌单库」区块头：标题 + 右侧 grid/list 切换（`PixelIcons.Grid2x2`/`BulletList`） */
+/** 「本地歌单」区块头：标题 + 右侧 grid/list 切换（`PixelIcons.Grid2x2`/`BulletList`） */
 @Composable
 private fun LibrarySectionHeader(
     viewMode: LibraryViewMode,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    HomeSectionHeader(title = "歌单库", modifier = modifier) {
+    HomeSectionHeader(
+        title = "本地歌单",
+        caption = "Web 端歌单库 · 下拉同步",
+        modifier = modifier,
+    ) {
         val toGrid = viewMode == LibraryViewMode.List
         PixelIconButton(
             icon = if (toGrid) PixelIcons.Grid2x2 else PixelIcons.BulletList,
@@ -294,37 +298,6 @@ private fun LibrarySectionHeader(
             boxed = false,
         )
     }
-}
-
-/** 「本地下载」伪单行（§6.4 `PixelListItem` + `PixelIcons.Download` 色块）→ downloads 路由 */
-@Composable
-private fun DownloadsStubRow(downloadedTotal: Int, onClick: () -> Unit) {
-    PixelListItem(
-        headline = "本地下载",
-        supporting = if (downloadedTotal > 0) "已下载 $downloadedTotal 首" else "离线内容",
-        marqueeHeadline = false,
-        onClick = onClick,
-        leading = {
-            Box(
-                Modifier
-                    .size(56.dp) // §6.4：与歌单行 leading 封面块同尺寸
-                    .pixelFrame(
-                        shape = PixelCornerShape(steps = 2, step = 2.dp),
-                        backgroundColor = PixelColors.pxPrimary.copy(alpha = 0.16f),
-                        borderColor = PixelColors.pxPrimary,
-                        borderWidth = 1.dp,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = PixelIcons.Download,
-                    contentDescription = null,
-                    tint = PixelColors.pxPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        },
-    )
 }
 
 // 卡片文本行高钉死：`ー` 等缺字落系统 CJK 回退字体（不在 fusion_pixel cmap），
@@ -352,6 +325,7 @@ private fun RecentTracksRow(
     recent: List<Track>,
     onPlay: (Int) -> Unit,
     contentPadding: PaddingValues,
+    cardWidth: Dp,
 ) {
     LazyRow(
         contentPadding = contentPadding,
@@ -361,7 +335,7 @@ private fun RecentTracksRow(
             PixelCard(
                 onClick = { onPlay(i) },
                 elevated = true,
-                modifier = Modifier.width(112.dp),
+                modifier = Modifier.width(cardWidth),
             ) {
                 TrackCover(
                     track = track,
@@ -402,7 +376,7 @@ private fun RecentTracksRow(
 /**
  * 歌单列表行：`PixelListItem`（leading 48dp 像素封面，主行 marquee 歌单名，
  * 次行曲数/占位状态，trailing 「已下载 x」徽标）。
- * `fromIndexOnly` 占位行整行降透明度（与可用行视觉区分）。
+ * `fromIndexOnly` 占位行整行降透明度且不可点（已删除/同步中幽灵行无详情可跳）。
  */
 @Composable
 private fun LibraryPlaylistRow(
@@ -419,10 +393,15 @@ private fun LibraryPlaylistRow(
             "${brief.trackCount} 首"
         },
         modifier = Modifier.alpha(if (brief.fromIndexOnly) 0.55f else 1f),
-        onClick = onClick,
+        onClick = if (brief.fromIndexOnly) null else onClick,
         leading = {
             CoverImage(
-                url = remoteCoverThumb(brief.coverImgUrl, 112),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    brief.coverImgUrl,
+                    112,
+                    LocalServerUrlProvider.current,
+                ),
                 modifier = Modifier.size(56.dp), // §6.4：leading 56dp 封面块
                 steps = 2,
                 contentDescription = null,
@@ -446,12 +425,18 @@ private fun LibraryPlaylistCard(
     onClick: () -> Unit,
 ) {
     PixelCard(
-        onClick = onClick,
+        // fromIndexOnly 幽灵行不可点（同列表行口径）
+        onClick = if (brief.fromIndexOnly) null else onClick,
         elevated = true,
         modifier = Modifier.fillMaxWidth(),
     ) {
         CoverImage(
-            url = remoteCoverThumb(brief.coverImgUrl, 320),
+            // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+            url = coverThumbUrl(
+                brief.coverImgUrl,
+                320,
+                LocalServerUrlProvider.current,
+            ),
             modifier = Modifier
                 .padding(8.dp)
                 .fillMaxWidth()

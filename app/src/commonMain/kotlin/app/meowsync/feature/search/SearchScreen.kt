@@ -3,11 +3,13 @@ package app.meowsync.feature.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,8 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -43,14 +47,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.model.NeteasePlaylistBrief
 import app.meowsync.core.model.SuggestItem
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.feature.playlist.PlaylistIdCodec
+import app.meowsync.ui.adaptive.AdaptiveWidths
+import app.meowsync.ui.adaptive.centeredContentPadding
+import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
-import app.meowsync.ui.components.remoteCoverThumb
 import app.meowsync.ui.pixel.PixelBadge
 import app.meowsync.ui.pixel.PixelChip
 import app.meowsync.ui.pixel.PixelColors
@@ -126,6 +134,7 @@ fun SearchScreen(
                 onSubmit = submitAndCollapse,
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(
             Modifier
@@ -180,7 +189,7 @@ private fun SearchBarRow(
     Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
         Row(
             Modifier
-                .fillMaxWidth()
+                .centeredMaxWidth(AdaptiveWidths.List)
                 .heightIn(min = 56.dp)
                 .padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -229,24 +238,30 @@ private fun SuggestList(
     suggestions: List<SuggestItem>,
     onPick: (String) -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (suggestions.isEmpty() && query.isNotBlank()) {
-            item(key = "suggest_submit") {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+        ) {
+            if (suggestions.isEmpty() && query.isNotBlank()) {
+                item(key = "suggest_submit") {
+                    SuggestRow(
+                        label = "搜索「$query」",
+                        onClick = { onPick(query) },
+                    )
+                }
+            }
+            itemsIndexed(
+                suggestions,
+                // suggest 回包可撞同 keyword+type——index 入 key 防重复 key 崩溃
+                key = { i, it -> "$i:${it.keyword}:${it.type ?: 0}" },
+            ) { _, item ->
                 SuggestRow(
-                    label = "搜索「$query」",
-                    onClick = { onPick(query) },
+                    label = item.keyword,
+                    onClick = { onPick(item.keyword) },
                 )
             }
-        }
-        itemsIndexed(
-            suggestions,
-            // suggest 回包可撞同 keyword+type——index 入 key 防重复 key 崩溃
-            key = { i, it -> "$i:${it.keyword}:${it.type ?: 0}" },
-        ) { _, item ->
-            SuggestRow(
-                label = item.keyword,
-                onClick = { onPick(item.keyword) },
-            )
+            item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
         }
     }
 }
@@ -274,7 +289,13 @@ private fun HotSection(
     hot: List<app.meowsync.core.model.SearchHotItem>,
     onPick: (String) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .centeredMaxWidth(AdaptiveWidths.List)
+            .padding(16.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PixelText(
                 text = "热门搜索",
@@ -329,16 +350,19 @@ private fun SearchResults(
             options = listOf("单曲", "歌单"),
             selected = tabIndex,
             onSelect = onTabChange,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .centeredMaxWidth(360.dp),
         )
         // 分段条之下的列表区须 weight——fillMaxSize 会量满整列高度裁底
-        Box(Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val listPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List)
             when (tabIndex) {
                 0 -> songs.Render(onRetry = onRetry) { list ->
                     if (list.isEmpty()) {
                         EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌曲")
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
                             itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
                                 TrackRow(
                                     track = track,
@@ -352,6 +376,7 @@ private fun SearchResults(
                                     },
                                 )
                             }
+                            item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                         }
                     }
                 }
@@ -359,7 +384,7 @@ private fun SearchResults(
                     if (list.isEmpty()) {
                         EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌单")
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
                             items(list, key = { it.id }) { pl ->
                                 PlaylistResultRow(
                                     playlist = pl,
@@ -368,6 +393,7 @@ private fun SearchResults(
                                     },
                                 )
                             }
+                            item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                         }
                     }
                 }
@@ -387,7 +413,12 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
         ).joinToString(" · ").ifBlank { "歌单" },
         leading = {
             CoverImage(
-                url = remoteCoverThumb(playlist.coverImgUrl, 96),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    playlist.coverImgUrl,
+                    96,
+                    LocalServerUrlProvider.current,
+                ),
                 modifier = Modifier.size(48.dp),
                 contentDescription = null,
             )

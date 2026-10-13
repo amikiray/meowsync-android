@@ -20,6 +20,7 @@ import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
 import app.meowsync.core.util.YT_TRACK_ID_RE
+import app.meowsync.core.util.proxiedCoverUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -258,11 +259,14 @@ class ApiDownloadPlanResolver(
                     .build().toString(),
             )
         }
-        // 下载取原图（非 §8.7 缩略档）；http→https 混合内容规避同口径
+        // 下载取原图（非 §8.7 缩略档）；http→https 混合内容规避同口径。
+        // 远程封面经 img-proxy 代取——ytimg 等图床直连会裂图，与 coverUrl 默认
+        // proxied 同口径/同白名单；白名单外 host 归 null=跳过封面侧车（有 base
+        // 时不放设备直连源站），无 base 原样透传维持旧直连行为
         val raw = track.picUrl ?: track.albumOrNull?.picUrl ?: return null
-        return RemoteArtifact.Url(
-            if (raw.startsWith("http://")) "https://" + raw.removePrefix("http://") else raw,
-        )
+        val direct = if (raw.startsWith("http://")) "https://" + raw.removePrefix("http://") else raw
+        return proxiedCoverUrl(direct, serverUrlStore.currentHttpUrl())
+            ?.let { RemoteArtifact.Url(it) }
     }
 
     override suspend fun lyricsArtifact(trackId: String, track: Track?): RemoteArtifact? =
