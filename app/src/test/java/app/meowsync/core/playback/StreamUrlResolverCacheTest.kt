@@ -238,4 +238,48 @@ class StreamUrlResolverCacheTest {
         assertEquals("https://cdn.prefetch/final.mp3", resolver.resolve("42").uri)
         assertEquals(1, songUrlCalls().size)
     }
+
+    // ── P6 forceRefresh / cacheEntryAgeMs（iOS 终链自愈口）──
+
+    @Test
+    fun `forceRefresh 绕过正缓存 - TTL 内重打上游并覆写`() = runTest {
+        assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+        api.neteaseHandler = { _, params ->
+            songUrlBody(songItem(params["id"] ?: "0", url = "https://cdn.x/fresh.mp3"))
+        }
+        // TTL 内 forceRefresh——不读正缓存直打上游（自愈不得再喂死链）
+        assertEquals(
+            "https://cdn.x/fresh.mp3",
+            resolver.resolve("42", forceRefresh = true).uri,
+        )
+        assertEquals(2, songUrlCalls().size)
+        // 覆写后普通 resolve 命中新链——无第三次上游
+        assertEquals("https://cdn.x/fresh.mp3", resolver.resolve("42").uri)
+        assertEquals(2, songUrlCalls().size)
+    }
+
+    @Test
+    fun `forceRefresh 失败 - 旧缓存项已逐出不留死链`() = runTest {
+        resolver.resolve("42")
+        api.neteaseHandler = { _, _ -> songUrlBody() }   // 回包无该 id → NOT_FOUND
+        assertTrue(runCatching { resolver.resolve("42", forceRefresh = true) }.isFailure)
+        // 若旧项仍留，这里会命中旧链零网络；逐出后须重打上游
+        api.neteaseHandler = { _, params ->
+            songUrlBody(songItem(params["id"] ?: "0", url = "https://cdn.x/back.mp3"))
+        }
+        assertEquals("https://cdn.x/back.mp3", resolver.resolve("42").uri)
+        assertEquals(3, songUrlCalls().size)
+    }
+
+    @Test
+    fun `cacheEntryAgeMs - 命中项缓存龄与缺项 null`() = runTest {
+        assertTrue(resolver.cacheEntryAgeMs("42") == null)
+        resolver.resolve("42")
+        assertEquals(0L, resolver.cacheEntryAgeMs("42"))
+        fakeNow.addAndGet(30_000)
+        assertEquals(30_000L, resolver.cacheEntryAgeMs("42"))
+        // 探视不动 LRU/不删过期项——超 TTL 仍报真实龄（调用方判预热）
+        fakeNow.addAndGet(StreamUrlResolver.TTL_MS)
+        assertEquals(30_000L + StreamUrlResolver.TTL_MS, resolver.cacheEntryAgeMs("42"))
+    }
 }
