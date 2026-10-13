@@ -49,6 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.ServerProvenance
+import app.meowsync.core.util.coverThumbUrl
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.LocalWindowWidthClass
 import app.meowsync.ui.adaptive.WindowWidthClass
@@ -60,7 +61,7 @@ import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
 import app.meowsync.ui.components.TrackRow
-import app.meowsync.ui.components.remoteCoverThumb
+import app.meowsync.ui.components.coverRequestPx
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -446,11 +447,15 @@ private fun PlaylistHeader(
     }
 }
 
-/** 封面块：`FilterQuality.None` 马赛克放大 + `steps=3` 大切角 + 4dp 硬投影（cd = 歌单名） */
+/**
+ * 封面块：`FilterQuality.None` 马赛克放大 + `steps=3` 大切角 + 4dp 硬投影
+ *（cd = 歌单名）。请求边长 = 显示 px 经 `coverRequestPx` 收敛（原固定 300
+ * 在平板双栏侧栏 ~600px 显示下欠采样）。
+ */
 @Composable
 private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
     CoverImage(
-        url = remoteCoverThumb(detail.coverImgUrl, 300),
+        url = coverThumbUrl(detail.coverImgUrl, coverRequestPx(size)),
         modifier = Modifier
             .size(size)
             .pixelShadow(

@@ -89,6 +89,7 @@ import app.meowsync.core.util.sourceKind
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.components.SuppressSheetChrome
+import app.meowsync.ui.components.coverRequestPx
 import app.meowsync.ui.nav.routeBase
 import app.meowsync.ui.pixel.PixelChip
 import app.meowsync.ui.pixel.PixelColors
@@ -311,7 +312,7 @@ fun PlayerScreen(
                         queue = queue,
                         quality = quality,
                         downloadState = downloadStates[item.track.id],
-                        coverUrl = vm.coverUrl(item.track, PLAYER_COVER_PX),
+                        coverUrlForSize = { px -> vm.coverUrl(item.track, px) },
                         onTogglePlayPause = vm::togglePlayPause,
                         onPrev = vm::previous,
                         onNext = vm::next,
@@ -363,7 +364,6 @@ fun PlayerScreen(
 private const val DISMISS_THRESHOLD_DP = 160
 /** 甩动解散速度下限（px/s）：低幅度快甩也能关层，Spotify 同款 fling 语义 */
 private const val FLING_DISMISS_VELOCITY = 1200f
-private const val PLAYER_COVER_PX = 720
 /** 底衬马赛克源图尺寸（48px 小图放大即硬边色块，§6.8/§8） */
 private const val BACKDROP_COVER_PX = 48
 /** 封面视口占比上限（§6.8：外屏 ~180dp） */
@@ -498,7 +498,7 @@ private fun PlayerContent(
     queue: QueueState,
     quality: Int,
     downloadState: String?,
-    coverUrl: String?,
+    coverUrlForSize: (Int) -> String?,
     onTogglePlayPause: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -557,6 +557,11 @@ private fun PlayerContent(
                     .coerceAtMost(cap)
             }
         }
+        // §8.7 封面按显示 px 请求（原固定 720：1080px 手机满铺 ~910px、平板双栏
+        // ~1500px+ 均欠采样，FilterQuality.None 下读成糊块）——coverSize 转 px
+        // 后经 coverRequestPx 收敛进 320..1600 请求带宽，URL 键控同 coverSize 语义
+        val coverPx = coverRequestPx(coverSize)
+        val coverUrl = remember(track.id, coverPx) { coverUrlForSize(coverPx) }
         // 内容列高度同闩：fillMaxSize 会跟收缩后视口走，pop 窗内 weight Box 变矮/
         // 钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 记首测视口高，
         // 转场内几何整体冻结、底缘超出部分随页滑出裁切（不可见）。配置键同 coverSize：
