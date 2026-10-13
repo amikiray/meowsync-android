@@ -90,6 +90,7 @@ fun MeowSyncNavHost(
                 onOpenHistory = { navController.navigate(Routes.History) },
                 onOpenDownloads = { navController.navigate(Routes.Downloads) },
                 onOpenSettings = { navController.navigate(Routes.Settings) },
+                onOpenPlayer = { navController.navigate(Routes.Player) { launchSingleTop = true } },
             )
         }
         composable<Routes.Playlist> {
