@@ -102,9 +102,15 @@ class TrackDownloadManager internal constructor(
         // 各步独立兜底：单步异常只记日志，不拖垮整个调度器启动
         runCatching { layout.ensureDirs() }
             .onFailure { logWarn("ensureDirs 失败", it) }
-        runCatching { dao.recoverStaleRunning(clock()) }        // §11.4 冷启动 RUNNING→QUEUED
-            .onFailure { logWarn("recoverStaleRunning 失败", it) }
+        runCatching {
+            // 遗留量先读后清（UPDATE 不返行数）——续传取证/排障的关键信号：
+            // 杀进程残留 RUNNING 全部回 QUEUED 由 pump 摘头续跑
+            val stale = dao.byState(listOf(DownloadStates.RUNNING)).size
+            dao.recoverStaleRunning(clock())        // §11.4 冷启动 RUNNING→QUEUED
+            if (stale > 0) logInfo("冷启动恢复：$stale 行 RUNNING→QUEUED")
+        }.onFailure { logWarn("recoverStaleRunning 失败", it) }
         runCatching { reapOrphanPartsGuarded() }
+            .onSuccess { if (it > 0) logInfo("孤儿 .part 清理 $it 件") }
             .onFailure { logWarn("reapOrphanParts 失败", it) }
         watchContinuously("isOnline") { connectivity.isOnline.collect { onOnline(it) } }
         // 网络能力变化（unmetered↔metered 等）→ 唤醒 pump 重估 wifi 门；
@@ -120,8 +126,8 @@ class TrackDownloadManager internal constructor(
         pump()
     }
 
-    /** §11.4 孤儿 .part 清理：仍被非终态行（QUEUED/RUNNING/PAUSED）引用的残件跳过 */
-    private suspend fun reapOrphanPartsGuarded() {
+    /** §11.4 孤儿 .part 清理：仍被非终态行（QUEUED/RUNNING/PAUSED）引用的残件跳过；返回清理数 */
+    private suspend fun reapOrphanPartsGuarded(): Int {
         val protected = dao.byState(
             listOf(DownloadStates.QUEUED, DownloadStates.RUNNING, DownloadStates.PAUSED),
         ).flatMap {
@@ -131,7 +137,7 @@ class TrackDownloadManager internal constructor(
                 layout.lyricsPartFile(it.trackId).getName(),
             )
         }.toSet()
-        layout.reapOrphanParts(clock(), protected)
+        return layout.reapOrphanParts(clock(), protected)
     }
 
     /** 常驻 watcher：Flow 异常记日志退避重订阅（单次 IO 抖动不永久失聪） */
@@ -526,6 +532,7 @@ class TrackDownloadManager internal constructor(
         try {
             val track = trackRefs[trackId]
             val url = planResolver.audioUrl(trackId, track)
+            logInfo("下载开始 id=$trackId url=${redactUrlForLog(url)}")
             val part = layout.partFile(trackId)
             val result = transport.download(
                 url = url,
@@ -585,6 +592,7 @@ class TrackDownloadManager internal constructor(
                 }
                 return
             }
+            logInfo("下载完成 id=$trackId bytes=${result.bytes} file=${layout.relative(target)}")
             // 副工件失败备注：completeIfRunning 不写 error 列——COMPLETED
             // 稳定态上补登（REPLACE 仅触稳定行，与 worker 写无竞）
             if (notes.isNotEmpty()) {
@@ -605,9 +613,14 @@ class TrackDownloadManager internal constructor(
                 offline -> DownloadStates.PAUSED       // §11.4 网络断开 → PAUSED
                 else -> DownloadStates.FAILED
             }
-            if (dao.failIfActive(trackId, newState, errorReason(e, offline), clock()) > 0 &&
-                newState == DownloadStates.FAILED
-            ) {
+            val reason = errorReason(e, offline)
+            val transitioned =
+                dao.failIfActive(trackId, newState, reason, clock()) > 0
+            if (transitioned) {
+                // PAUSED(NETWORK) 与 FAILED 同记——断网暂停与真失败都该留痕
+                logWarn("下载中断 id=$trackId → $newState error=$reason", e)
+            }
+            if (transitioned && newState == DownloadStates.FAILED) {
                 trackRefs.remove(trackId)   // FAILED 终态清凭据
             }
         }

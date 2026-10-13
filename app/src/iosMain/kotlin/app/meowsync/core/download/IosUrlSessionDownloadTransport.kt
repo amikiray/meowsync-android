@@ -6,6 +6,7 @@ import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.SessionCookies
 import app.meowsync.core.network.serverCredentialHeaders
+import app.meowsync.core.util.iosNsLog
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import kotlinx.cinterop.ByteVar
@@ -197,6 +198,11 @@ class IosUrlSessionDownloadTransport(
         var resumeFrom = partFile.size()
         var rangeRetried = false
         while (true) {
+            // 续传语义对拍留痕（G4）：Range 发不发出/从哪续一目了然
+            iosNsLog(
+                "DLTransport: GET resumeFrom=$resumeFrom file=${partFile.getName()} " +
+                    "url=${redactUrlForLog(url)}",
+            )
             try {
                 return executeOnce(url, partFile, resumeFrom, onStart, onProgress)
             } catch (e: DownloadHttpException) {
@@ -488,13 +494,17 @@ class IosUrlSessionDownloadTransport(
         t.sawHttpResponse = true
         val code = resp.statusCode
         when {
-            code == HTTP_RANGE_NOT_SATISFIABLE.toLong() ->
+            code == HTTP_RANGE_NOT_SATISFIABLE.toLong() -> {
+                iosNsLog("DLTransport: 416 resumeFrom=${t.resumeFrom}（清档整下）")
                 return DownloadHttpException(HTTP_RANGE_NOT_SATISFIABLE, "range not satisfiable")
-            code < 200 || code > 299 ->
+            }
+            code < 200 || code > 299 -> {
+                iosNsLog("DLTransport: HTTP $code resumeFrom=${t.resumeFrom}")
                 return DownloadHttpException(
                     code.toInt(),
                     NSHTTPURLResponse.localizedStringForStatusCode(code),
                 )
+            }
         }
         val append = code == HTTP_PARTIAL.toLong() && t.resumeFrom > 0
         if (append) {
@@ -505,8 +515,15 @@ class IosUrlSessionDownloadTransport(
                 ?.groupValues?.get(1)
                 ?.toLongOrNull()
             if (start != t.resumeFrom) {
+                iosNsLog(
+                    "DLTransport: 206 Content-Range 错位 start=${start ?: -1} " +
+                        "!= resumeFrom=${t.resumeFrom}（清档整下）",
+                )
                 return RangeMismatchException(start ?: -1L, t.resumeFrom)
             }
+            iosNsLog("DLTransport: 206 续传命中 start=$start")
+        } else if (t.resumeFrom > 0) {
+            iosNsLog("DLTransport: HTTP $code 全量重写（服务端未按 Range 回 206）")
         }
         t.prefix = if (append) t.resumeFrom else 0L
         val contentLength = resp.expectedContentLength.takeIf { it >= 0 }
@@ -731,6 +748,10 @@ class IosUrlSessionDownloadTransport(
             }
             // 锁外读字段安全：finish 仅经 maybeFinish 的 finishClaimed 单认领
             // 进入——锁获取建立 happens-before，此前所有锁内写对本方可见
+            iosNsLog(
+                "DLTransport: 完成 file=${partFile.getName()} " +
+                    "bytes=${prefix + written} total=${expectedTotal ?: -1}",
+            )
             complete(
                 DownloadResult(
                     bytes = prefix + written,
