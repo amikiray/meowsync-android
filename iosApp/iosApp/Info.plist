@@ -20,6 +20,17 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- Phase-4 D2（可选件，对齐 Finamp）：Files.app/iTunes 文件共享暴露
+	     Documents——下载工件（Documents/downloads/）随目录可见可拷出。
+	     两键缺一不可：UIFileSharingEnabled 开共享，
+	     LSSupportsOpeningDocumentsInPlace 允许第三方原地打开。
+	     注意：非下载件（meowsync.db / settings.preferences_pb）已迁
+	     Application Support 不在暴露面（Phase 4 记档）——Documents
+	     仅余下载工件可见可删。 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

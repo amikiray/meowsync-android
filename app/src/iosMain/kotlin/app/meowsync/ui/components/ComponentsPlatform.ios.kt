@@ -27,9 +27,9 @@ val LocalServerUrlProvider = compositionLocalOf<ServerUrlProvider?> { null }
  * common `coverUrl` 原生语义。
  *
  * 「本地已下载封面」分支记档：`coverUrl` 在 android 侧亦无本地工件短路
- * （封面恒走服务端 `/downloads/...` 口径；`LocalFileLocator.coverFile` 是
- * Phase 4 备口，`IosLocalFileLocator` 下载表当前恒空自然落空）——iOS
- * 不另开本地分支，两端零漂移。
+ * （封面恒走服务端 `/downloads/...` 口径；`LocalFileLocator.coverFile`
+ * Phase-3 起已由 `TrackDownloadManager` 真实现）——iOS 不另开本地
+ * 分支，两端零漂移。
  */
 @Composable
 internal actual fun trackCoverUrl(track: Track, sizePx: Int): String? =

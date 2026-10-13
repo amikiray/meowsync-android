@@ -150,7 +150,7 @@ val iosAppModule: Module =
 /** 持久层 + data 域单体（镜像 android DatabaseModule 全表） */
 val iosDataModule: Module =
     module {
-        /** Room KMP builder（BundledSQLiteDriver，NSDocumentDirectory/meowsync.db） */
+        /** Room KMP builder（BundledSQLiteDriver，NSApplicationSupportDirectory/meowsync.db——D2 迁出 Files.app 暴露面） */
         single<AppDatabase> { buildAppDatabase() }
 
         // DAO 与 android 同口径 factory（Room 内部缓存保同实例）
@@ -414,7 +414,12 @@ val iosDownloadModule: Module =
         single<DownloadNetworkPort> { IosDownloadNetworkPort(get()) }
         single<DownloadLogger> { IosDownloadLogger() }
 
-        /** 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位——D2 定址前的工作根） */
+        /**
+         * 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位）——D2
+         * 定案即「仅 Documents/downloads 暴露 Files.app 供拷出」；db/prefs
+         * 已迁 Application Support（`applicationSupportDirectoryPath`），
+         * 本根故意留 Documents 不随迁。
+         */
         single {
             DownloadLayout(PlatformFile(documentDirectoryPath()))
         }

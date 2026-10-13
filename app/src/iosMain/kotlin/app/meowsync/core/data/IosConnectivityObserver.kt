@@ -31,18 +31,23 @@ import platform.darwin.dispatch_queue_create
  * Low Data Mode 即 constrained）。wifi_only 下载调度属 Phase 4 消费面，
  * 本判定先行就位。
  *
- * 初值乐观（online/unmetered 均 true）：monitor 注册后立即回投当前路径——
- * 与 `ServerReachability.reachable` 乐观初值同口径，防冷启动闪断判定；
- * 首张 path 若 unsatisfied 会立即纠正。
+ * 初值保守（online/unmetered 均 false，D3 对拍定案）：monitor 首张 path
+ * 前读到的不是「真实值」只是占位——Android `isOnlineNow()` 同步读系统态
+ * 无此窗口，iOS 只能挑无害方向。各消费侧「误离线」均可自愈而「误在线/
+ * 误非计量」有实害：引擎失败归因 false→PAUSED(NETWORK)（联网自愈）优于
+ * 误判在线→FAILED（须手动 retry）；wifi_only 门 false→等首帧（networkSignal
+ * 唤醒，毫秒级）优于蜂窝烧量；resolver 短路 NO_NETWORK_LOCAL_ONLY 与
+ * sync 首拉延迟同为可逆向。`ServerReachability` 的乐观初值独立持有
+ * （防闪横幅属 UI 口径），不经本类。
  */
 @OptIn(ExperimentalAtomicApi::class)
 class IosConnectivityObserver : ConnectivityObserver {
 
-    private val _isOnline = MutableStateFlow(true)
+    private val _isOnline = MutableStateFlow(false)
     override val isOnline: Flow<Boolean> = _isOnline.asStateFlow()
 
     /** NWPathMonitor 回调线程（专用串行队列）写、主线程读——须原子量 */
-    private val unmetered = AtomicBoolean(true)
+    private val unmetered = AtomicBoolean(false)
 
     private val monitor = nw_path_monitor_create()
 

@@ -7,6 +7,7 @@ import okio.Path.Companion.toPath
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSURL
 import platform.Foundation.NSFileSystemFreeSize
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
 
@@ -40,9 +41,21 @@ actual class PlatformFile private constructor(internal val path: Path) {
             ?.map { PlatformFile(it) }
             ?.toTypedArray()
 
-    actual fun mkdirs(): Boolean =
-        if (FileSystem.SYSTEM.exists(path)) false
-        else runCatching { FileSystem.SYSTEM.createDirectories(path) }.isSuccess
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun mkdirs(): Boolean {
+        val created =
+            if (FileSystem.SYSTEM.exists(path)) false
+            else runCatching { FileSystem.SYSTEM.createDirectories(path) }.isSuccess
+        // D2 备份排除：本侧 mkdirs 目标即下载布局目录（downloads/ 与 .tmp/，
+        // 见 DownloadLayout 全部调用点）——内容均可再下载，按 Apple iCloud
+        // 数据存储口径不该进备份。目录级标记对子树（含 rename 落位的工件）
+        // 递归生效；幂等、已存在路径同样补标，失败静默不挡目录语义。
+        runCatching {
+            NSURL.fileURLWithPath(getAbsolutePath())
+                .setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+        }
+        return created
+    }
 
     actual fun delete(): Boolean =
         runCatching { FileSystem.SYSTEM.delete(path) }.isSuccess
@@ -57,7 +70,16 @@ actual class PlatformFile private constructor(internal val path: Path) {
 internal actual fun platformRelativePath(file: PlatformFile, base: PlatformFile): String {
     val f = file.path.normalized()
     val b = base.path.normalized()
-    if (f.root != b.root) return file.path.toString()
+    // 根不匹配（相对/绝对混用）对齐 android `File.relativeTo` 的
+    // IllegalArgumentException——静默回退绝对路径会把含 container UUID 的
+    // 路径写进 DB，重装后工件全失联；fail-fast 暴露调用方缺陷。
+    // require 为不变量防御：生产唯一调用面 `layout.relative`（TDM 收尾/
+    // placePart）的 file/base 同根由 DownloadLayout 构造保证；实际触发面
+    // 落在 runTask 的 catch(Throwable) 归因（FAILED 落行，非崩溃）。
+    // rename 落位后才触发的理论孤儿工件无清扫路径——不可达登记（D3 记档）
+    require(f.root == b.root) {
+        "file 与 base 根不匹配：$f vs $b"
+    }
     val fSegs = f.segments
     val bSegs = b.segments
     var i = 0

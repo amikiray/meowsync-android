@@ -6,6 +6,7 @@ import io.ktor.http.Url
 import io.ktor.http.URLProtocol
 import okio.Path
 import okio.Path.Companion.toPath
+import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDefaults
@@ -31,7 +32,12 @@ actual class KeyValueStore(
     }
 }
 
-/** `NSDocumentDirectory` 路径串——DB 文件与 settings DataStore 文件的共同落点。 */
+/**
+ * `NSDocumentDirectory` 路径串——下载工件根（`DownloadLayout` filesDir）
+ * 的唯一消费点。`UIFileSharingEnabled` 开共享后本目录整棵在
+ * Files.app/iTunes 可见可拷——Phase-4 D2 定案：暴露面只收
+ * `Documents/downloads` 工件，db/prefs 迁 [applicationSupportDirectoryPath]。
+ */
 internal fun documentDirectoryPath(): String {
     val documentDirectory = NSFileManager.defaultManager.URLForDirectory(
         directory = NSDocumentDirectory,
@@ -43,8 +49,40 @@ internal fun documentDirectoryPath(): String {
     return requireNotNull(documentDirectory?.path) { "NSDocumentDirectory 不可解析" }
 }
 
+/**
+ * `NSApplicationSupportDirectory` 路径串——DB 文件与 settings DataStore
+ * 文件的共同落点。存储根选择 = Files.app 可见性隔离（Phase-4 D2）：
+ * `UIFileSharingEnabled` 开共享后 NSDocumentDirectory 整棵暴露，db 若留
+ * Documents 会被用户删/拷（Room 静默重建空库 = 歌单/队列/下载行全丢 +
+ * 工件孤儿泄漏），prefs 丢 `serverUrl` 会打回 onboarding——均收进
+ * 不可见的 Application Support。存量数据不迁移（dev 期无线上用户，重置即可）。
+ *
+ * 与 Documents 不同，Application Support 在 app container 内**不预建**——
+ * 先 `createDirectory`（含中间层，已存在幂等）再返回，保 Room fopen /
+ * DataStore 写前根已就位。
+ */
+internal fun applicationSupportDirectoryPath(): String {
+    val supportDirectory = NSFileManager.defaultManager.URLForDirectory(
+        directory = NSApplicationSupportDirectory,
+        inDomain = NSUserDomainMask,
+        appropriateForURL = null,
+        create = false,
+        error = null,
+    )
+    val path = requireNotNull(supportDirectory?.path) {
+        "NSApplicationSupportDirectory 不可解析"
+    }
+    NSFileManager.defaultManager.createDirectoryAtPath(
+        path = path,
+        withIntermediateDirectories = true,
+        attributes = null,
+        error = null,
+    )
+    return path
+}
+
 internal actual fun settingsDataStorePath(context: Any?): Path =
-    ("${documentDirectoryPath()}/settings.preferences_pb").toPath()
+    ("${applicationSupportDirectoryPath()}/settings.preferences_pb").toPath()
 
 internal actual fun isHttpUrl(raw: String): Boolean {
     // okhttp `toHttpUrlOrNull` 判据的最小镜像：可解析 + http/https scheme + 非空 host。
