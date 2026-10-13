@@ -21,6 +21,9 @@ import platform.Foundation.NSURLErrorTimedOut
  * `OkHttpPingRepository` 同口径：剥离用户路径前缀直打根级 `/ping`，HTTP 2xx
  * 且 body `{"ok":true}` 判 Ok；NSError `NSURLErrorDomain` 归因 Timeout/Tls/
  * Unreachable（`classifyPingFailure` 的 iOS 映射，SocketTimeout/SSL 族等价）。
+ * 注入 client 含 MeowSyncTransport 插件——非 2xx 在传输层抛 `ApiException`，
+ * 故 catch 链显式映射 `Fail.Http`（拿到 HTTP 响应即服务器活着，与 android
+ * `resp.code → Fail.Http` 同语义）；其后 `!in 200..299` 支为残余兜底。
  */
 actual class PingRepository(
     private val client: HttpClient,
@@ -43,6 +46,10 @@ actual class PingRepository(
             client.get(target)
         } catch (e: CancellationException) {
             throw e    // 取消正常向上传播（与 android 同约定）
+        } catch (e: ApiException) {
+            // 传输插件对非 2xx 抛 ApiException——拿到 HTTP 响应即服务器活着
+            //（toReachable 同 android 语义：Http → true），httpStatus 即响应码
+            return PingResult.Fail.Http(e.httpStatus)
         } catch (e: Throwable) {
             return classifyIosPingFailure(e)
         }

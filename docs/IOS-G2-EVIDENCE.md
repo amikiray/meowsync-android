@@ -54,4 +54,5 @@
 - `systemUptime` 深睡停走→隔夜暂停的链龄预判漏触发→失败自愈兜底（保守方向，代码注释登记）
 - 媒体 401+x-ms-auth→SESSION_EXPIRED 在原生 AVPlayer 路径不可达（无 ResourceLoader 拦截面，responseHeaders 恒 null）——重登录引导靠 transport 层 401 单保险，与 android 结构一致
 - `AVURLAssetHTTPHeaderFieldsKey` 字面量（K/N 常量未导出）；Darwin 引擎 connectTimeoutMillis 落空（socket/request 有效）
-- `IosLocalFileLocator` 下载表 iOS 恒空（Phase 4 D1-D3）；`ServerReachability` ios actual 恒真 stub（D3 回填）
+- `IosLocalFileLocator` 下载表 iOS 恒空（Phase 4 D1-D3）；`ServerReachability` ios actual 已落地真实现（NWPathMonitor 连通边沿 + 看门狗 /ping，机制镜像 android）
+- `AVPlayer` 流媒体走 AVFoundation 原生网络栈、不经 ktor `HttpClient` → 播放流量不产生 `ServerReachability` 接触证据（android ExoPlayer 经 `OkHttpDataSource` 共享 client、`ServerContactInterceptor` 记账）——可达性裁决靠看门狗 /ping cadence 兜底，架构差分记档

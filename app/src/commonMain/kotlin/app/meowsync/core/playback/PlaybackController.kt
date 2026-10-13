@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * expect class 只声明 commonMain（feature 各 ViewModel / AppScaffold）用到的
  * 成员；androidMain `actual class` 即全量实现（含其余平台成员——play/
- * seekToPosition/playAtQueueId/skipByOffset 等）；iosMain actual 为占位壳
- *（iOS 播放引擎未建，随 iOS 播放壳接入真实现）。
+ * seekToPosition/playAtQueueId/skipByOffset 等）；iosMain actual 同为真实现
+ *（W2a：`IosQueuePlayer` 500ms 轮询喂 `playback` + 命令经 `Dispatchers.Main`
+ * 委派 QueueManager——与 android 逐字同构，`host.attachPlayer` 幂等拉起代
+ * MediaController 连接 service 的语义，见 iosMain actual KDoc）。
  */
 expect class PlaybackController {
     /** 播放态 500ms 轮询流（进度条/歌词行高亮共用，§8.3） */

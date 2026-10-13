@@ -89,10 +89,11 @@ fun TrackCover(
 }
 
 /**
- * 曲目封面 URL 解析钩子：`file_` 曲须拼服务端 base，而 `ServerUrlStore`/
- * `coverUrl`（okhttp `HttpUrl` 链）仍滞留 androidMain——Android actual 读
- * `LocalServerUrlStore` + `core/util/CoverUrls.kt`；iOS actual 暂仅远程
- * 缩略（`remoteCoverThumb` 同口径），file_ 封面随服务端接入后续补。
+ * 曲目封面 URL 解析钩子：统一口径为 common `coverUrl(track, base, sizePx)`
+ *（core/util/CoverThumbs.kt）——`file_` 曲拼服务端 base 经
+ * `platformCoverFileUrl`（双端 actual 就位：android=okhttp `HttpUrl`
+ * builder 链、iOS=ktor `URLBuilder` 同构），远程 picUrl 分支 CDN 缩略
+ * 同口径；Android actual 读 `LocalServerUrlStore` 供 base。
  */
 @Composable
 internal expect fun trackCoverUrl(track: Track, sizePx: Int): String?
