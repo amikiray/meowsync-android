@@ -37,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.meowsync.core.network.ServerReachability
@@ -195,6 +197,29 @@ fun AppScaffold(
                     .background(PixelColors.pxBg)
                     .pixelScanline(),
             )
+            // 差量 chrome（TabBar/NavRail）显隐仅在导航落定后应用：路由在
+            // pop/push 开始帧即翻转，而转场尚在跑——此时挂载/卸载会骤变
+            // bottomBar 高度，把 MiniPlayer 顶起/沉下与转场同刻重叠（实测 pop
+            // 首段 MiniPlayer 单帧 -71px 弹起）。栈顶 entry 转场期间
+            // lifecycle 封顶 STARTED、落定（markTransitionComplete）后升
+            // RESUMED——currentStateAsState 观察该翻转，闸住
+            // appliedDeltaChrome 只在 RESUMED 时跟随 wantDelta，chrome 动效
+            // 与导航转场解耦。
+            val navIdle = backStackEntry
+                ?.lifecycle?.currentStateAsState()?.value == Lifecycle.State.RESUMED
+            val routeBaseNow = routeBase(currentRoute)
+            val wantDeltaChrome = showsHomeTabBar(routeBaseNow, widthClass) to
+                showsHomeNavRail(routeBaseNow, widthClass)
+            var appliedDeltaChrome by remember { mutableStateOf(wantDeltaChrome) }
+            LaunchedEffect(wantDeltaChrome, navIdle) {
+                // 防御复检：navIdle 为组合期快照，协程内再读 currentState——
+                // 免疫未来库内 effect 发射序变更（快照→执行间状态可再翻转）
+                if (navIdle &&
+                    backStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
+                ) {
+                    appliedDeltaChrome = wantDeltaChrome
+                }
+            }
             Scaffold(
                 containerColor = Color.Transparent,
                 snackbarHost = { PixelSnackbarHost(snackbarHostState) },
@@ -205,16 +230,21 @@ fun AppScaffold(
                     // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
                     // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
                     // Expanded home 无 TabBar，空队列同透底。
-                    // 差量 chrome（TabBar/NavRail）的路由驱动挂载·卸载走
-                    // AnimatedVisibility 布局过渡（DELTA_CHROME_*）：route 一帧翻转
-                    // 时容器尺寸渐变收缩/展开而非 snap——单帧骤变会把进出场
-                    // NavHost 层顶出残差位移（sheet pop 闪变同类缺陷）。
-                    val route = routeBase(currentRoute)
+                    // 差量 chrome（TabBar/NavRail）显隐走 AnimatedVisibility 布局过渡
+                    // （DELTA_CHROME_*），且仅在栈顶 RESUMED 后应用（navIdle 闸，
+                    // 见上）——chrome 动效与导航转场解耦，不再互相顶出残差位移；
+                    // 空壳判定的 TabBar 项同取闸后挂载态，底衬随挂载同帧翻转。
                     // sheet 存活窗口（含退场动画）内维持隐藏路由口径：透底 + 无 chrome
                     // 占位，NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
                     val sheetActive = sheetChromeSuppressed.value != null
                     val bottomBarEmpty =
-                        isBottomBarEmpty(route, widthClass, queue.current != null, sheetActive)
+                        isBottomBarEmpty(
+                            routeBaseNow,
+                            widthClass,
+                            queue.current != null,
+                            sheetActive,
+                            appliedDeltaChrome.first,
+                        )
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -234,12 +264,12 @@ fun AppScaffold(
                                         navController.navigate(Routes.Player) { launchSingleTop = true }
                                     },
                                 )
-                                // 路由翻转（home↔detail）驱动 TabBar 挂载/卸载——走
-                                // expand/shrink+fade 布局过渡，底槽高度渐变而非单帧
-                                // snap（外层 AnimatedVisibility 只管 sheet 抑制；本层
-                                // 挂载即 visible=true，不重复播入场动画）
+                                // TabBar 挂载/卸载跟随 appliedDeltaChrome——栈顶
+                                // RESUMED 后才翻转，enter/exit 与转场解耦（外层
+                                // AnimatedVisibility 只管 sheet 抑制；本层挂载即
+                                // visible=true，不重复播入场动画）
                                 AnimatedVisibility(
-                                    visible = showsHomeTabBar(route, widthClass),
+                                    visible = appliedDeltaChrome.first,
                                     enter = fadeIn(tween(DELTA_CHROME_MS)) +
                                         expandVertically(
                                             tween(DELTA_CHROME_MS),
@@ -261,7 +291,6 @@ fun AppScaffold(
                     }
                 },
             ) { padding ->
-                val route = routeBase(currentRoute)
                 val sheetActive = sheetChromeSuppressed.value != null
                 Row(
                     Modifier
@@ -269,10 +298,11 @@ fun AppScaffold(
                         .padding(padding),
                 ) {
                     // 同差量 chrome 口径：Expanded 下 rail 挂载会把内容列整体右移
-                    // ~88dp——route 翻转走横向 expand/shrink+fade 布局过渡而非单帧
-                    // 骤跳；route 闸与 sheet 抑制闸并入同一可见性，任一关闭即退场
+                    // ~88dp——appliedDeltaChrome 在栈顶 RESUMED 后翻转，横向
+                    // expand/shrink+fade 与转场解耦；落定闸与 sheet 抑制闸并入
+                    // 同一可见性，任一关闭即退场
                     AnimatedVisibility(
-                        visible = showsHomeNavRail(route, widthClass) && !sheetActive,
+                        visible = appliedDeltaChrome.second && !sheetActive,
                         enter = fadeIn(tween(DELTA_CHROME_MS)) +
                             expandHorizontally(
                                 tween(DELTA_CHROME_MS),
@@ -367,20 +397,23 @@ internal fun showsHomeNavRail(route: String?, widthClass: WindowWidthClass): Boo
 /**
  * 底槽空壳判定：chromeSuppressed（sheet 在场抑制）恒透底；否则槽内既无 TabBar、
  * MiniPlayer 又早退（隐藏路由或无当前曲）→ 透底。
- * Compact/Medium 下与原式 `route != "home" && (hidden || current == null)` 逐值等价；
+ * `tabBarMounted` 取槽内 TabBar 闸后实际挂载态（appliedDeltaChrome.first），而非
+ * 路由意愿 [showsHomeTabBar]——pop→home + 空队列时路由在转场首帧即翻转、TabBar
+ * 待栈顶 RESUMED 才挂载，按即时路由判会提前 ~400ms 给空槽裸画 pxSurface；取闸后
+ * 口径则底衬与 chrome 挂载同闸、随挂载态同帧翻转（NavRail 不占底槽，无需入参）。
+ * 落定态（`tabBarMounted == showsHomeTabBar(route, widthClass)`）下 Compact/Medium
+ * 与原式 `route != "home" && (hidden || current == null)` 逐值等价；
  * Expanded home（无 TabBar）空队列时同样透底（裁决稿 §B1）。
- * 注：TabBar/NavRail 的 route 驱动挂载·卸载已走 AnimatedVisibility 布局过渡
- * （DELTA_CHROME_MS/DELTA_CHROME_EXIT_MS），容器尺寸渐变而非单帧 snap——本判定
- * 仍按路由即时值给口径，不跟踪动画进度（转场窗口内底衬多透 ~150ms，无割裂）。
  */
 internal fun isBottomBarEmpty(
     route: String?,
     widthClass: WindowWidthClass,
     hasCurrent: Boolean,
     chromeSuppressed: Boolean = false,
+    tabBarMounted: Boolean,
 ): Boolean =
     chromeSuppressed ||
-        (!showsHomeTabBar(route, widthClass) &&
+        (!tabBarMounted &&
             (route in MINI_PLAYER_HIDDEN_ROUTES || !hasCurrent))
 
 /** 离线细条：同款 OnboardingScreen HTTP 明文警告行样式（PixelBadge + bodySm/pxWarn） */
