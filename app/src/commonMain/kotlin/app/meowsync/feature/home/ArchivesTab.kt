@@ -131,7 +131,7 @@ fun ArchivesTab(
                             item(key = "empty") {
                                 PixelEmptyState(
                                     icon = PixelIcons.Cloud,
-                                    title = "还没有已下载",
+                                    title = "还没有已下载歌单",
                                     supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
                                     actionLabel = "导入",
                                     onAction = onImport,

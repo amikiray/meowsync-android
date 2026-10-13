@@ -93,7 +93,7 @@ import org.koin.compose.viewmodel.koinViewModel
  *
  * ⋮ 菜单按 scope 分档（local_uploads 伪单整组不挂）：
  * srv_ →「从网易云重新拉取」（仅 `refreshable` 数字 nid 行——镜像/uploads
- * 服务端必败 400）+「删除歌单」；lib_ →「从曲库移除」；nc_ →「导入到云端
+ * 服务端必败 400）+「删除歌单」；lib_ →「从曲库移除」；nc_ →「导入到我的
  * 歌单」+「在网易云打开」（两项均仅数字 nid 挂载）。删除/移除均先经
  * `PixelDialog` 轻确认（srv_ 删除级联清服务器文件，lib_ 移除同步删 Web
  * 端歌单+镜像；确认钮 fire-once 防重组前连点重发）。

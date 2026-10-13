@@ -167,12 +167,12 @@ final class iosAppUITests: XCTestCase {
             btn(app, "返回").tap(); sleep(1)
         }
 
-        // 底 tab 切换：服务端歌单
-        let archives = btn(app, "服务端歌单")
+        // 底 tab 切换：已下载
+        let archives = btn(app, "已下载")
         if archives.exists {
             archives.tap(); sleep(2)
             shot("g3-25-archives-tab")
-            btn(app, "歌单库").tap(); sleep(1)
+            btn(app, "我的歌单").tap(); sleep(1)
         }
         shot("g3-26-home-final")
     }
@@ -698,12 +698,12 @@ final class iosAppS5Tests: XCTestCase {
         }
     }
 
-    /// home 底 tab（新名「本地歌单」/「云端歌单」）探测与切换
+    /// home 底 tab（新名「我的歌单」/「已下载」）探测与切换
     @MainActor
     @discardableResult
     private func gotoArchivesTab(_ app: XCUIApplication) -> Bool {
-        let t = btn(app, "云端歌单")
-        guard t.exists else { NSLog("S5TREE tab 云端歌单 missing"); return false }
+        let t = btn(app, "已下载")
+        guard t.exists else { NSLog("S5TREE tab 已下载 missing"); return false }
         t.tap()
         sleep(2)
         return true
@@ -765,7 +765,7 @@ final class iosAppS5Tests: XCTestCase {
 
     // ── S5-01：B1 冷启链 + A1 自适应 chrome ──────────────
     /// 装后首启（宿主前置 uninstall）：onboarding → login → home；
-    /// Compact 底 tab「本地歌单/云端歌单」双钮取证；quick action「下载·N/历史」。
+    /// Compact 底 tab「我的歌单/已下载」双钮取证；quick action「下载·N/历史」。
     @MainActor
     func testS5_01BootChain() throws {
         let app = XCUIApplication()
@@ -800,19 +800,19 @@ final class iosAppS5Tests: XCTestCase {
         dump(app, tag: "s5home")
 
         // A1：Compact 底栏双 tab 断言（a11y label = contentDescription 前缀）
-        let libTab = btn(app, "本地歌单")
-        let arcTab = btn(app, "云端歌单")
+        let libTab = btn(app, "我的歌单")
+        let arcTab = btn(app, "已下载")
         NSLog("S5TREE tab lib=%d y=%.0f | arc=%d y=%.0f",
               libTab.exists ? 1 : 0, libTab.exists ? Double(libTab.frame.minY) : -1,
               arcTab.exists ? 1 : 0, arcTab.exists ? Double(arcTab.frame.minY) : -1)
-        XCTAssertTrue(libTab.exists, "A1: 底 tab「本地歌单」缺失")
-        XCTAssertTrue(arcTab.exists, "A1: 底 tab「云端歌单」缺失")
+        XCTAssertTrue(libTab.exists, "A1: 底 tab「我的歌单」缺失")
+        XCTAssertTrue(arcTab.exists, "A1: 底 tab「已下载」缺失")
         // Compact 形态：tab 贴屏底（iPhone17 高 874pt，tab 条 y≈800+）
         if libTab.exists { XCTAssertTrue(libTab.frame.minY > 700, "A1: tab 未贴屏底") }
     }
 
     // ── S5-02：A2 出处徽标 + A6 下拉刷新/删除确认 ─────────
-    /// 云端歌单 tab：行徽标（上传资产/网易云导入）入 a11y label → 截图；
+    /// 已下载 tab：行徽标（上传资产/网易云导入）入 a11y label → 截图；
     /// 下拉手势触发 PullToRefreshBox；行尾 ⋮ → 删除歌单 → PixelDialog
     /// 文案断言（非镜像行=「云端歌单及服务器上对应的已下载文件」）→ 取消。
     @MainActor
@@ -821,7 +821,7 @@ final class iosAppS5Tests: XCTestCase {
         app.launch()
         sleep(7)
         ensureLoggedIn(app)
-        XCTAssertTrue(gotoArchivesTab(app), "云端歌单 tab 缺失")
+        XCTAssertTrue(gotoArchivesTab(app), "已下载 tab 缺失")
         sleep(2)
         shot("s5-10-archives")
         dump(app, tag: "archives")
@@ -884,8 +884,8 @@ final class iosAppS5Tests: XCTestCase {
     }
 
     // ── S5-03：A3 nc_ 导入流 ────────────────────────────
-    /// 搜索 → 歌单段 → 首条歌单行 → nc_ 详情 → ⋮「导入到云端歌单」→
-    /// snackbar「已导入到云端歌单」→ 回 archives 行数+1（服务端落单）。
+    /// 搜索 → 歌单段 → 首条歌单行 → nc_ 详情 → ⋮「导入到我的歌单」→
+    /// snackbar「已导入到我的歌单」→ 回 archives 行数+1（服务端落单）。
     @MainActor
     func testS5_03NcImport() throws {
         let app = XCUIApplication()
@@ -937,7 +937,7 @@ final class iosAppS5Tests: XCTestCase {
         shot("s5-23-nc-detail")
         dump(app, tag: "ncDetail")
 
-        // ⋮ →「导入到云端歌单」
+        // ⋮ →「导入到我的歌单」
         let more = app.buttons
             .matching(NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
         if more.exists && more.isHittable {
@@ -945,14 +945,14 @@ final class iosAppS5Tests: XCTestCase {
             usleep(600_000)
             shot("s5-24-nc-menu")
             let imp = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH '导入到云端歌单'")).firstMatch
+                .matching(NSPredicate(format: "label BEGINSWITH '导入到我的歌单'")).firstMatch
             NSLog("S5TREE import-item=%d", imp.exists ? 1 : 0)
             if imp.exists {
                 imp.tap()
                 sleep(8)  // 服务端 netease 重拉 + 落库
                 shot("s5-25-after-import")
                 let ok = app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label CONTAINS '已导入到云端歌单'"))
+                    .matching(NSPredicate(format: "label CONTAINS '已导入到我的歌单'"))
                 NSLog("S5TREE import-snackbar=%d", ok.count)
             }
         } else {
@@ -1011,7 +1011,7 @@ final class iosAppS5Tests: XCTestCase {
             // 转场中轮询 tab 栏存在性（闪现探测）
             var tabSeenMid = false
             for _ in 0..<12 {
-                if btn(app, "本地歌单").exists { tabSeenMid = true }
+                if btn(app, "我的歌单").exists { tabSeenMid = true }
                 usleep(60_000)
             }
             NSLog("S5TREE tabbar-during-expand=%d", tabSeenMid ? 1 : 0)
@@ -1274,8 +1274,8 @@ final class iosAppS5Tests: XCTestCase {
         if gotoArchivesTab(app) {
             sleep(2)
             // 点行（排掉「导入」「更多」尾件）：行 label=歌单名·N首·creator
-            let skip = ["导入", "更多", "返回", "设置", "搜索", "本地歌单",
-                        "云端歌单", "下载", "历史", "播放", "暂停", "上一首", "下一首"]
+            let skip = ["导入", "更多", "返回", "设置", "搜索", "我的歌单",
+                        "已下载", "下载", "历史", "播放", "暂停", "上一首", "下一首"]
             for i in 0..<min(app.buttons.count, 30) {
                 let b = app.buttons.element(boundBy: i)
                 if !b.exists || !b.isHittable { continue }
