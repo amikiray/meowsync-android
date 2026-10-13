@@ -31,6 +31,7 @@ import app.meowsync.core.download.DownloadTransport
 import app.meowsync.core.download.DownloadWakeLock
 import app.meowsync.core.download.IosDownloadLogger
 import app.meowsync.core.download.IosDownloadNetworkPort
+import app.meowsync.core.download.IosDownloadNotifier
 import app.meowsync.core.download.IosDownloadPlanResolver
 import app.meowsync.core.download.IosDownloadServiceController
 import app.meowsync.core.download.IosNetworkChangeSignal
@@ -380,9 +381,9 @@ val iosPlaybackModule: Module =
  * §17.4/U4 下载域装配（镜像 android `downloadModule`）。
  *
  * Phase-4 D1 起 `transport`/`planResolver` 已换真件：
- * `IosUrlSessionDownloadTransport`（NSURLSession 前台会话 `.part`+Range
- * 续传，语义逐条对齐 `OkHttpDownloader`；后台会话基础件内建待 iosApp
- * 接线）与 `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移，
+ * `IosUrlSessionDownloadTransport`（NSURLSession `.part`+Range 续传，语义
+ * 逐条对齐 `OkHttpDownloader`；P5a 起后台会话标识开启 + AppDelegate
+ * 回放接线落地）与 `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移，
  * 五路 id URL 构建+可播性回退链同源）；
  * `serviceController`/`wakeLock` 空转（FGS/wakelock 概念缺位）。引擎本体
  * （Room 状态机、并发 2、wifi_only 门、§7.3 `LocalFileLocator` 命中口径、
@@ -424,12 +425,20 @@ val iosDownloadModule: Module =
         single<NetworkChangeSignal> { IosNetworkChangeSignal() }
         single<DownloadWakeLock> { DownloadWakeLock.NOOP }
         /**
-         * D1 真传输：NSURLSession 前台默认会话 `.part`+Range 续传（语义逐条
-         * 对齐 OkHttpDownloader；凭据经共享 `serverCredentialHeaders`，UA
-         * 对齐 iosUserAgent——外部 provider 直链同口径仅带 UA）。后台会话
-         * 基础件已内建（构造开关+taskIdentifier→Transfer 映射+事件收口），
-         * `backgroundSessionIdentifier` 待 iosApp `handleEventsForBackgroundURLSession`
-         * 接线后再开——杀进程续传当前由引擎 DB 状态机+.part Range 兜底。
+         * D1 真传输：NSURLSession `.part`+Range 续传（语义逐条对齐
+         * OkHttpDownloader；凭据经共享 `serverCredentialHeaders`，UA 对齐
+         * iosUserAgent——外部 provider 直链同口径仅带 UA）。P5a 起启用
+         * `backgroundSessionIdentifier`——`backgroundSessionConfigurationWithIdentifier`
+         * + `downloadTask` + staged/tmp 并入路径（app 挂起期间系统代管续传，
+         * 进程被杀事件回放经 `handleBackgroundUrlSessionEvents` 接线收口）。
+         * downloadTask 路径 `.part` 只在成功收口时产出——中断续传由
+         * resumeData（`.tmp/<safe>.resume`）承载：捕获=引擎停走
+         * `cancelByProducingResumeData`、失败走 `didCompleteWithError`
+         * 的 `NSURLSessionDownloadTaskResumeData` userInfo 键，消费=
+         * `downloadTaskWithResumeData`（daemon 已下字节不丢，= android
+         * `.part`+Range 等效件）；杀进程后 daemon 事件回放入 `transfers`
+         * 空表早返（daemon tmp 被弃）——未捕获窗口由引擎 DB 行恢复兜底
+         * 全量重下（`.resume` 已捕获则 byte 级续传）。
          */
         single<DownloadTransport> {
             IosUrlSessionDownloadTransport(
@@ -437,6 +446,7 @@ val iosDownloadModule: Module =
                 sessionCookies = get(),
                 downloadToken = { get<KeyValueStore>().getString(KV_KEY_DOWNLOAD_TOKEN) },
                 userAgent = iosUserAgent(),
+                backgroundSessionIdentifier = IOS_BACKGROUND_DOWNLOAD_SESSION_ID,
                 // §7.5 下载流量可达性记账（裸 NSURLSession 不经 ktor 插件链，
                 // 自行回灌 noteContact/noteFailure——`ServerContactInterceptor`
                 // 等价）；`() ->` 惰性槽防装配期环（reachability→ping→client 链）
@@ -445,6 +455,20 @@ val iosDownloadModule: Module =
         }
         single<DownloadNetworkPort> { IosDownloadNetworkPort(get()) }
         single<DownloadLogger> { IosDownloadLogger() }
+
+        /**
+         * P5a 下载完成本地通知（UNUserNotificationCenter——android
+         * `DownloadNotifier`/FGS 聚合通知的 iOS 收敛形态：只发批次完成沿一条，
+         * tap→`PendingNavigation.ROUTE_DOWNLOADS`）。`start()` 由
+         * `startIosKoin` 预热段拉起（delegate 须在启动窗口内挂接）。
+         */
+        single {
+            IosDownloadNotifier(
+                dao = get(),
+                scope = get(applicationScopeQualifier),
+                clock = ::epochMillisNow,
+            )
+        }
 
         /**
          * 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位）——D2
@@ -618,29 +642,45 @@ fun startIosKoin(): Koin {
         )
     }.koin
 
+    // n1：预热各步独立 runCatching（bootstrap 同款风格——单步装配/起跑
+    // 异常只丢该步留痕，后续步骤照走，不拖垮整块预热面终身缺席）
     /** §6.2 预热加载（init 从持久层回填 ms_session） */
-    koin.get<SessionCookieJar>()
+    runCatching { koin.get<SessionCookieJar>() }
+        .onFailure { iosNsLog("SessionCookieJar 预热失败：${it.message}") }
     /** 可达性看门狗起转（android 侧经 coil 取 OkHttpClient 间接触达） */
-    koin.get<ServerReachability>()
+    runCatching { koin.get<ServerReachability>() }
+        .onFailure { iosNsLog("ServerReachability 预热失败：${it.message}") }
+    /**
+     * P5a：下载完成通知 delegate 挂接 + dao 行流观察起转——须在启动窗口
+     * （didFinishLaunching 期）完成挂接，否则冷启通知 tap 的
+     * `didReceiveNotificationResponse` 会被系统丢弃。
+     */
+    runCatching { koin.get<IosDownloadNotifier>().start() }
+        .onFailure { iosNsLog("IosDownloadNotifier 预热失败：${it.message}") }
     /** §3.6/§12.3 启动即首拉 + 网络恢复补拉（内部幂等） */
-    val syncRepository = koin.get<SyncRepository>()
+    val syncRepository = runCatching { koin.get<SyncRepository>() }
+        .onFailure { iosNsLog("SyncRepository 预热失败：${it.message}") }
+        .getOrNull()
 
     /** Coil 取图共享主 HttpClient（ms_session + UA + base 重写回带，§6.1） */
-    SingletonImageLoader.setSafe { ctx ->
-        ImageLoader.Builder(ctx)
-            .components {
-                add(KtorNetworkFetcherFactory(httpClient = { koin.get<HttpClient>() }))
-            }
-            .build()
-    }
-    syncRepository.start()
+    runCatching {
+        SingletonImageLoader.setSafe { ctx ->
+            ImageLoader.Builder(ctx)
+                .components {
+                    add(KtorNetworkFetcherFactory(httpClient = { koin.get<HttpClient>() }))
+                }
+                .build()
+        }
+    }.onFailure { iosNsLog("Coil ImageLoader 装配失败：${it.message}") }
+    runCatching { syncRepository?.start() }
+        .onFailure { iosNsLog("SyncRepository.start 失败：${it.message}") }
     // §12.3 回前台补拉：激活沿 → onForeground（内部节流去重）；observer
     // 常驻 app 生命周期（与 Koin 同寿，无需 remove）
     NSNotificationCenter.defaultCenter.addObserverForName(
         UIApplicationDidBecomeActiveNotification,
         null,
         null,
-    ) { koin.get<SyncRepository>().onForeground() }
+    ) { runCatching { koin.get<SyncRepository>().onForeground() } }
     return koin
 }
 

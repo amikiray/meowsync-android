@@ -212,6 +212,30 @@ class DownloadLayoutTest {
     }
 
     @Test
+    fun `reapOrphanParts 清扫超龄 resume 件（iOS resumeData 孤儿件超龄清，protected 豁免）`() {
+        layout.ensureDirs()
+        val now = 1_000_000_000_000L
+        val stale = now - DownloadLayout.ORPHAN_MAX_AGE_MS - 1
+        val orphan = File(layout.tmpDir, "a.resume").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val live = File(layout.tmpDir, "b.resume").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val fresh = File(layout.tmpDir, "c.resume").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(now - 1000)
+        }
+        val removed = layout.reapOrphanParts(now, setOf("b.resume"))
+        assertEquals(1, removed)
+        assertFalse(orphan.exists())
+        assertTrue(live.exists())
+        assertTrue(fresh.exists())
+    }
+
+    @Test
     fun `artifactFiles 按 safeName 前缀扫到已落位三件`() {
         layout.ensureDirs()
         layout.rootDir.mkdirs()
