@@ -1,0 +1,362 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+package app.meowsync.core.playback
+
+import app.meowsync.core.data.KeyValueStore
+import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.PlatformFile
+import app.meowsync.core.model.Track
+import app.meowsync.core.network.CookieStore
+import app.meowsync.core.network.MusicRepository
+import app.meowsync.core.network.ServerUrlProvider
+import app.meowsync.core.network.SessionCookies
+import app.meowsync.core.util.JsonUtil
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import platform.AVFAudio.AVAudioPlayer
+import platform.AVFoundation.AVPlayer
+import platform.AVFoundation.AVPlayerItem
+import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
+import platform.AVFoundation.AVURLAsset
+import platform.AVFoundation.asset
+import platform.AVFoundation.currentItem
+import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.CoreFoundation.CFRunLoopRunInMode
+import platform.CoreFoundation.kCFRunLoopDefaultMode
+import platform.Foundation.NSDate
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSURL
+import platform.Foundation.NSUserDefaults
+import platform.Foundation.timeIntervalSince1970
+
+/**
+ * `IosQueuePlayer`（AVPlayer 实现）行为测试——K/N `iosSimulatorArm64Test`
+ * 独立二进制内跑真 AVPlayer；`file://` 终链经 `FakeLocalFileLocator` +
+ * NSTemporaryDirectory 临时 WAV 落盘，不走网络。
+ *
+ * 线程模型：`resolveSlot`/`withContext(Dispatchers.Main)` 把物化段投递到主
+ * dispatch 队列——K/N test 二进制无主 RunLoop 常驻泵，故用 [await] 手动驱
+ * `CFRunLoop`（顺带排空主 dispatch 队列——resolve 物化/通知回调执行点）。
+ * 注入 scope 用 `Dispatchers.Main`（生产 DI 同约定「主线程亲和」）。
+ *
+ * **环境实测边界（simctl spawn 裸进程，非 .app 宿主）**：
+ * - `AVPlayerItem.status` 恒落定 `Failed`：`AVFoundationErrorDomain -11800`
+ *   / underlying `NSOSStatusErrorDomain -12746`
+ *   （`kCMClockError_InvalidParameter`——AVPlayer 音频时钟/播放管线在无宿主
+ *   app 上下文进程内起不来）。同文件同进程 `AVAudioPlayer` 可解
+ *   （duration=0.2s）→ 文件/格式无罪，`file://` 装载链（resolve→AVURLAsset
+ *   →AVPlayerItem→replaceCurrentItem）全程真实走通，`currentItem` 正常物化。
+ * - `ReadyToPlay`/真播/DidPlayToEnd 自然推进在本环境**不可达**——真机
+ *   follow-up；失败面（status→Failed 经 100ms 轮询对账→`handleLoadedItemFailure`
+ *   →ENDED+`lastPlaybackError`）在本环境确定性触发，正好覆盖 status 轮询对账链。
+ * - K/N ObjC 包装同例判定：每次 `player.currentItem` 产新 Kotlin 实例
+ *   （实测 `selfIdentity=false`）——item「同例」断言一律 `==`/`!=`
+ *   （isEqual→指针相等），`===`/`!==` 对 ObjC 对象不可靠（IosQueuePlayer
+ *   内同例判定已同源修正）。
+ */
+class IosQueuePlayerTest {
+
+    private val src = QueueSource(QueueItemSourceType.PLAYLIST, "pl-1", "测试歌单")
+
+    private fun item(trackId: String, queueId: Long) = QueueItem(
+        queueId = queueId,
+        seq = queueId,
+        track = Track(id = trackId, name = "song-$trackId"),
+        source = src,
+    )
+
+    private fun items(vararg trackIds: String) =
+        trackIds.mapIndexed { i, id -> item(id, (i + 1).toLong()) }
+
+    // ── 装配（全部走真实类型 + commonTest 复用 fake）──
+
+    private class Harness(
+        val player: IosQueuePlayer,
+        val av: AVPlayer,
+        val locator: FakeLocalFileLocator,
+        val transitions: MutableList<Int>,
+        var stateChanges: Int,
+    ) {
+        fun listener() = object : QueuePlayerListener {
+            override fun onItemTransition(newIndex: Int) {
+                transitions += newIndex
+            }
+            override fun onStateChanged() {
+                stateChanges++
+            }
+        }
+    }
+
+    private fun newHarness(): Harness {
+        val api = FakeMeowSyncApi()
+        val locator = FakeLocalFileLocator()
+        val defaults = checkNotNull(NSUserDefaults(suiteName = "IosQueuePlayerTest")) {
+            "NSUserDefaults suite 不可用"
+        }
+        val resolver = StreamUrlResolver(
+            music = MusicRepository(api, JsonUtil.json),
+            downloads = locator,
+            settings = SettingsRepository(FakePrefsDataStore(), KeyValueStore(defaults)),
+            connectivity = FakeConnectivityObserver(online = true),
+            registry = TrackRegistry(),
+            baseUrlStore = object : ServerUrlProvider {
+                override fun currentHttpUrlString(): String = "http://localhost/"
+            },
+        )
+        val cookies = SessionCookies(
+            store = object : CookieStore {
+                override fun load(): String? = null
+                override fun save(serialized: String?) {}
+            },
+            nowMs = { 0L },
+        )
+        val av = AVPlayer()
+        val player = IosQueuePlayer(
+            resolver = resolver,
+            serverUrlProvider = object : ServerUrlProvider {
+                override fun currentHttpUrlString(): String = "http://localhost/"
+            },
+            sessionCookies = cookies,
+            downloadToken = { null },
+            scope = CoroutineScope(Dispatchers.Main),
+            player = av,
+        )
+        val h = Harness(player, av, locator, mutableListOf(), 0)
+        player.listener = h.listener()
+        return h
+    }
+
+    // ── RunLoop 泵（主 dispatch 队列排空——`withContext(Dispatchers.Main)` 续段执行点）──
+
+    private fun pump(seconds: Double) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false)
+    }
+
+    private fun await(timeoutSec: Double = 10.0, condition: () -> Boolean): Boolean {
+        val deadline = NSDate().timeIntervalSince1970 + timeoutSec
+        while (NSDate().timeIntervalSince1970 < deadline) {
+            pump(0.05)
+            if (condition()) return true
+        }
+        return condition()
+    }
+
+    // ── file:// 终链落盘（最小 RIFF/WAVE PCM16 mono 静音——afinfo/afplay 验证可解）──
+
+    private fun writeSilentWav(name: String, seconds: Double = 0.2, sampleRate: Int = 8000): String {
+        val numSamples = (seconds * sampleRate).toInt()
+        val dataSize = numSamples * 2
+        val path = "${NSTemporaryDirectory()}$name.wav"
+        FileSystem.SYSTEM.write(path.toPath()) {
+            writeUtf8("RIFF"); writeIntLe(36 + dataSize); writeUtf8("WAVE")
+            writeUtf8("fmt "); writeIntLe(16); writeShortLe(1); writeShortLe(1)
+            writeIntLe(sampleRate); writeIntLe(sampleRate * 2)
+            writeShortLe(2); writeShortLe(16)
+            writeUtf8("data"); writeIntLe(dataSize)
+            write(ByteArray(dataSize))
+        }
+        return path
+    }
+
+    private fun Harness.localWav(trackId: String, name: String): String {
+        val path = writeSilentWav(name)
+        locator.audioFiles[trackId] = PlatformFile(path)
+        return path
+    }
+
+    /** 物化 item 的终链 URL（`AVURLAsset.URL`）——验证 resolve 产出正确 file:// 链 */
+    private fun AVPlayerItem?.assetUrl(): String? =
+        ((this?.asset) as? AVURLAsset)?.URL?.absoluteString
+
+    // ── 环境探针（非断言门槛——打印本环境 AVPlayer 实况，留档工具链边界）──
+
+    @Test
+    fun `env probe - 裸进程 AVPlayer 管线边界实测`() {
+        val path = writeSilentWav("probe")
+        // 进程内判别器：不经 mediaserverd——能建则文件可读+格式有效
+        val ap = runCatching {
+            AVAudioPlayer(NSURL.fileURLWithPath(path), null, null)
+        }.getOrNull()
+        println("ENV AVAudioPlayer=${ap != null} duration=${ap?.duration}")
+        assertTrue(ap != null, "AVAudioPlayer 无法解析 WAV（测试资产本身问题）")
+
+        val p = AVPlayer()
+        val item = AVPlayerItem.playerItemWithAsset(
+            AVURLAsset(uRL = NSURL.fileURLWithPath(path), options = null),
+        )
+        p.replaceCurrentItemWithPlayerItem(item)
+        // 状态必落定（Failed 或 ReadyToPlay）——裸进程实测恒 Failed(-12746)
+        assertTrue(
+            await { item.status == AVPlayerItemStatusReadyToPlay || item.status == AVPlayerItemStatusFailed },
+            "raw item 状态未落定",
+        )
+        println("ENV raw status=${item.status} err=${item.error?.localizedDescription}")
+        // 本探针不硬判 ReadyToPlay——环境边界如实记录（-12746 即已知受限态）
+    }
+
+    // ── 行为用例（簿记+物化+终链+意图位——本环境确定性可达）──
+
+    @Test
+    fun `setQueue - 建立槽位表并落定逻辑索引与 transition 上报`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b"); h.localWav("file_c", "c")
+        h.player.setQueue(items("file_a", "file_b", "file_c"), startIndex = 1, startPositionMs = 0)
+
+        assertEquals(1, h.player.currentIndex)          // 逻辑索引同步落定（物化可滞后）
+        assertEquals(listOf(1), h.transitions)           // activateAndReport 边沿上报
+        assertTrue(h.stateChanges > 0)
+        // file:// 终链经 resolver 物化（Main 泵投递）→ AVPlayerItem 装载
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        // 物化项终链=file_b 的 file:// URL——resolve→buildPlayerItem 全链实证
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/b.wav") == true,
+            "物化终链非 file_b.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    @Test
+    fun `setQueue - 空队列清槽且索引 -1`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        await { h.av.currentItem != null }
+        h.player.setQueue(emptyList(), 0, 0)
+        assertEquals(-1, h.player.currentIndex)
+        assertTrue(h.av.currentItem == null)
+        assertEquals(QueuePlayer.STATE_IDLE, h.player.playbackState)
+        h.player.release()
+    }
+
+    @Test
+    fun `seekToIndex - 切换逻辑索引并重物化目标槽`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 0, 0)
+        await { h.av.currentItem != null }
+        val first = h.av.currentItem
+
+        h.player.seekToIndex(1, 0)
+        assertEquals(1, h.player.currentIndex)
+        assertEquals(listOf(0, 1), h.transitions)
+        // 新物化项换装：同例判定用 `!=`（isEqual）——`!==` 对 ObjC 包装不可靠
+        assertTrue(
+            await { h.av.currentItem != null && h.av.currentItem != first },
+            "槽 1 未物化",
+        )
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/b.wav") == true,
+            "槽 1 终链非 b.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    @Test
+    fun `insertItems - 前插平移逻辑索引不重物化当前项`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b"); h.localWav("file_x", "x")
+        h.player.setQueue(items("file_a", "file_b"), 1, 0)
+        await { h.av.currentItem != null }
+        val current = h.av.currentItem
+
+        h.player.insertItems(0, items("file_x").let { listOf(it[0].copy(queueId = 99, seq = 99)) })
+        assertEquals(2, h.player.currentIndex)            // 簿记平移
+        assertTrue(h.av.currentItem == current)           // 当前项物化保持（同 ObjC 例）
+        // 前插使 logicalIndex 位移→Impl 上报 transition(2)（ExoPlayer
+        // PLAYLIST_CHANGED 同口径——索引位移即媒体项转移）
+        assertTrue(h.transitions.contains(2), "索引平移未上报: ${h.transitions}")
+        h.player.release()
+    }
+
+    @Test
+    fun `removeItems - 移除当前项同格新项顶替`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b"); h.localWav("file_c", "c")
+        h.player.setQueue(items("file_a", "file_b", "file_c"), 1, 0)
+        await { h.av.currentItem != null }
+
+        h.player.removeItems(1, 1)                        // 移除 current(file_b) → file_c 顶替同格
+        assertEquals(1, h.player.currentIndex)
+        assertTrue(h.transitions.contains(1))
+        assertTrue(await { h.av.currentItem != null }, "顶槽未物化")
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/c.wav") == true,
+            "顶槽终链非 c.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    @Test
+    fun `moveItem - 拖后项到前位逻辑索引跟随平移`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b"); h.localWav("file_c", "c")
+        h.player.setQueue(items("file_a", "file_b", "file_c"), 0, 0)
+        await { h.av.currentItem != null }
+        val current = h.av.currentItem
+
+        h.player.moveItem(2, 1)                           // file_c 提到 file_b 前——current 仍 file_a
+        assertEquals(0, h.player.currentIndex)
+        assertTrue(h.av.currentItem == current)           // 当前项保护：不重载
+        h.player.release()
+    }
+
+    @Test
+    fun `playPauseStop - 意图位与停止面簿记`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+
+        h.player.play()
+        assertTrue(h.player.playWhenReady)                // 意图位（纯簿记）
+        h.player.pause()
+        assertFalse(h.player.playWhenReady)
+        assertFalse(h.player.isPlaying)                   // 裸进程 AVPlayer 恒非播
+        h.player.stop()
+        assertEquals(QueuePlayer.STATE_IDLE, h.player.playbackState)
+        assertTrue(h.av.currentItem == null)              // stop 卸载物化项
+        h.player.release()
+    }
+
+    /**
+     * 失败面对账（本环境确定性路径）：item `status`→Failed 经 100ms
+     * `scheduleStatusPoll`→`reconcileAndEmit`→`handleLoadedItemFailure`
+     * →`slot.failed`→ENDED+`lastPlaybackError`——status 轮询链的端到端验证。
+     * （真机 item 可播时不走本支——ReadyToPlay/DidPlayToEnd 属真机 follow-up。）
+     */
+    @Test
+    fun `failure - 物化失败面经轮询对账落 ENDED 记 lastErr`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        assertTrue(
+            await { h.av.currentItem?.status == AVPlayerItemStatusFailed },
+            "item 未进 Failed（本环境预期确定性失败）",
+        )
+        // 失败面：status Failed 边沿→对账→槽 failed→ENDED+错误面
+        assertTrue(await { h.player.lastPlaybackError != null }, "失败面未记录")
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+        h.player.release()
+    }
+
+    @Test
+    fun `repeatMode - 簿记直存`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        h.player.repeatMode = QueuePlayer.REPEAT_ONE
+        assertEquals(QueuePlayer.REPEAT_ONE, h.player.repeatMode)
+        h.player.repeatMode = QueuePlayer.REPEAT_OFF
+        assertEquals(QueuePlayer.REPEAT_OFF, h.player.repeatMode)
+        h.player.release()
+    }
+}

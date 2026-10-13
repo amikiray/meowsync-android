@@ -6,13 +6,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Test
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** §9.3/§9.4/§9.6 QueueManager 行为测试（`FakeQueuePlayer` 记录调用序列） */
 class QueueManagerTest {
@@ -27,7 +27,7 @@ class QueueManagerTest {
     private fun track(id: String) = Track(id = id, name = "song-$id")
     private fun tracks(prefix: String, n: Int) = (1..n).map { track("$prefix$it") }
 
-    @Before
+    @BeforeTest
     fun setUp() {
         dao = FakeQueueSnapshotDao()
         player = FakeQueuePlayer()

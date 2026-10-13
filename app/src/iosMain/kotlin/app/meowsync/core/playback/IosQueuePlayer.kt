@@ -7,7 +7,6 @@ import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.SessionCookies
 import io.ktor.http.Url
 import io.ktor.http.isSecure
-import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
@@ -49,18 +48,17 @@ import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.CoreMedia.CMTimeRangeGetEnd
 import platform.Foundation.NSError
-import platform.Foundation.NSKeyValueObservingOptionNew
 import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSValue
-import platform.Foundation.addObserver
-import platform.Foundation.removeObserver
-import platform.darwin.NSObject
+import platform.darwin.DISPATCH_TIME_NOW
+import platform.darwin.dispatch_after
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_time
 
 /**
  * `QueuePlayer`（commonMain 纯接口）的 iOS/AVPlayer 实现——单 `AVPlayer` +
@@ -87,7 +85,7 @@ import platform.darwin.dispatch_get_main_queue
  * **P6 终链过期自愈**（spec §6 P6 / §8 R-15）：vault 终链滑动 2h/绝对 24h、
  * 进程重启全表作废——`AVPlayerItem` 烤死 URL 无重解析点（「暂停隔夜→恢复
  * 即跳曲」缺口）。本类实现三件套：①失败路径（`FailedToPlayToEnd` 通知 /
- * `status` KVO→Failed / `DidPlayToEnd` 携死信）检出 HTTP 401·403·404（errorLog
+ * `status` 轮询→Failed / `DidPlayToEnd` 携死信）检出 HTTP 401·403·404（errorLog
  * 末条 `errorStatusCode`；errorLog 缺失时沿 NSError underlying 链查
  * `NSURLErrorDomain` 映射码——复用 `PlaybackErrorPolicy.ios.kt` helper）判
  * 「终链过期」→ `resolve(trackId, forceRefresh=true)` 逐出正缓存重解析、经
@@ -101,7 +99,8 @@ import platform.darwin.dispatch_get_main_queue
  * 陈旧终链——无需持久层参与。
  *
  * **线程**：与接口注释同约定——公开方法在播放器应用线程（主线程）调用。AVFoundation
- * KVO/通知回调可能落在后台线程，统一 `dispatch_async` 落主线程再对账；
+ * 通知回调（`queue=null` 随投递线程）可能落在后台线程，统一 `dispatch_async`
+ * 落主线程再对账；
  * `resolve` 协程在注入 [scope]（约定主线程亲和），物化段再 `withContext(Dispatchers.Main)`
  * 钉主线程——双保险防装配期给错 scope。
  *
@@ -124,7 +123,7 @@ class IosQueuePlayer(
 
     /**
      * 槽位 = 队列项 + 物化产物。`playerItem` 首次激活时解析物化并留槽复用；
-     * `failed` 标解析失败（物化 item 的 Failed 状态经 `status` KVO/通知另判）。
+     * `failed` 标解析失败（物化 item 的 Failed 状态经 `status` 轮询/通知另判）。
      * P6 字段：`terminalUri`/`linkIssuedAtMs` 记当前终链串与签发时点（正缓存
      * 命中按命中项 atMs 回填）；`linkHealed`=本链已是自愈产物（再失败不再自愈，
      * 防重试环）；`healInFlight`=自愈解析/换装在途（旧项失败回声重入门）。
@@ -144,12 +143,12 @@ class IosQueuePlayer(
     /** 逻辑当前下标——与 QueueManager 单一索引空间对齐；物化项可滞后（解析在途） */
     private var logicalIndex = -1
 
-    /** 物化进 `player.currentItem` 的 AVPlayerItem（与 KVO/通知 token 同生命周期） */
+    /** 物化进 `player.currentItem` 的 AVPlayerItem（与通知观测 token 同生命周期） */
     private var loadedItem: AVPlayerItem? = null
 
     /**
      * [loadedItem] 所属槽——P6② 预刷新会让 `slot.playerItem` 先于换装更新成
-     * staged 新链 item，通知/KVO 反查槽不能再按 `playerItem` 同一性匹配。
+     * staged 新链 item，通知/轮询反查槽不能再按 `playerItem` 同一性匹配。
      */
     private var loadedSlot: Slot? = null
     private var itemObserverTokens: List<Any> = emptyList()
@@ -179,7 +178,7 @@ class IosQueuePlayer(
      * `IosPlaybackErrorMapper.onItemFailedToPlay` 前三参（responseHeaders/
      * unplayableReason 由 mapper 侧从 NSError/Throwable 链自行提取）。
      * DI 层接线（`iosPlaybackModule`），每次激活至多触发一次（同一 item 的
-     * status=Failed KVO 与 FailedToPlayToEndTime 通知可能双火）。
+     * status=Failed 轮询检出与 FailedToPlayToEndTime 通知可能双火）。
      */
     var failureReporter: ((NSError?, AVPlayerItemErrorLog?, Throwable?) -> Unit)? = null
 
@@ -192,37 +191,39 @@ class IosQueuePlayer(
     private var lastEmitted: Triple<Int, Boolean, Long> =
         Triple(QueuePlayer.STATE_IDLE, false, 0L)
 
-    // ── KVO/通知汇聚：统一落主线程对账（边沿节流，不冲 QueueManager 快照防抖）──
+    // ── 通知/轮询汇聚：统一落主线程对账（边沿节流，不冲 QueueManager 快照防抖）──
 
     /**
-     * KVO 回调对象。Kotlin 2.3 起 ObjC category 方法在 K/N 暴露为扩展函数——
-     * `platform.Foundation.observeValueForKeyPath` 为 final 不可 override。
-     * 改在匿名子类中声明同名同签名成员：K/N 按「方法名 + 第 2..n 形参名」导出
-     * ObjC selector `observeValueForKeyPath:ofObject:change:context:`，与
-     * KVO 运行时派发目标一致，回调照常抵达（成员遮蔽同包扩展，无冲突）。
+     * 状态轮询链（KVO 替代）。K/N 侧 ObjC category 方法暴露为扩展函数——
+     * `observeValueForKeyPath` 不可 override，匿名 `NSObject` 同名成员也不
+     * 绑定 selector（W3 iosTest 实证：addObserver 链路消息抵达即抛
+     * `NSInternalInconsistencyException ... not handled`）；block-KVO 的
+     * `NSKeyValueObservation`/`observe:options:changeHandler:` 未进本 K/N
+     * Foundation platform lib。正解：100ms 自续 `dispatch_after` 主队列轮询
+     * 调 [reconcileAndEmit]——同一对账入口，timeControlStatus/item.status
+     * Failed 边沿检测粒度 ≤100ms（500ms 周期观测继续作兜底）。
      */
-    private val kvoObserver = object : NSObject() {
-        fun observeValueForKeyPath(
-            keyPath: String?,
-            ofObject: Any?,
-            change: Map<Any?, *>?,
-            context: COpaquePointer?,
-        ) {
-            onMain { reconcileAndEmit() }
-        }
-    }
+    private var statusPollActive = false
 
     private var timeObserverToken: Any? = null
 
+    private fun scheduleStatusPoll() {
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, STATUS_POLL_NS),
+            dispatch_get_main_queue(),
+        ) {
+            if (statusPollActive) {
+                reconcileAndEmit()
+                scheduleStatusPoll()
+            }
+        }
+    }
+
     init {
-        // timeControlStatus 覆盖 isPlaying/BUFFERING（waiting）边沿；
-        // 500ms 周期观测兜底——只对账不直发（edge 节流护住快照防抖语义）
-        player.addObserver(
-            kvoObserver,
-            forKeyPath = "timeControlStatus",
-            options = NSKeyValueObservingOptionNew,
-            context = null,
-        )
+        // 100ms 状态轮询链 ＋ 500ms 周期观测兜底——都对账不直发
+        //（edge 节流护住快照防抖语义）
+        statusPollActive = true
+        scheduleStatusPoll()
         timeObserverToken = player.addPeriodicTimeObserverForInterval(
             interval = CMTimeMakeWithSeconds(PERIODIC_OBSERVER_SEC, PERIODIC_TIMESCALE),
             queue = dispatch_get_main_queue(),
@@ -486,7 +487,7 @@ class IosQueuePlayer(
         cancelAllResolves()
         timeObserverToken?.let { player.removeTimeObserver(it) }
         timeObserverToken = null
-        player.removeObserver(kvoObserver, forKeyPath = "timeControlStatus")
+        statusPollActive = false
         unloadCurrentItem()
         listener = null
     }
@@ -640,7 +641,7 @@ class IosQueuePlayer(
                 ?: return@launch
             withContext(Dispatchers.Main) {
                 // 槽移除/链接面已被更新（自愈落地/再激活）→ 弃 stage 防回盖
-                if (slots.none { it === slot } || slot.playerItem !== oldItem) {
+                if (slots.none { it === slot } || slot.playerItem != oldItem) {
                     return@withContext
                 }
                 slot.playerItem = staged
@@ -654,7 +655,10 @@ class IosQueuePlayer(
     /** 物化项装载：换项+观测挂载+起始位置+播放意图（幂等——同 item 不重复换） */
     private fun loadSlot(slot: Slot) {
         val item = slot.playerItem ?: return
-        if (player.currentItem !== item) {
+        // ObjC 同例判定用 `!=`（isEqual→指针相等）而非 `!==`——K/N 每次取
+        // `player.currentItem` 均产新 Kotlin 包装（W3 iosTest 实证
+        // `selfIdentity=false`），`!==` 恒真使同项短路形同虚设
+        if (player.currentItem != item) {
             unloadCurrentItem()
             player.replaceCurrentItemWithPlayerItem(item)
             attachItemObservers(item)
@@ -680,7 +684,7 @@ class IosQueuePlayer(
     }
 
     private fun unloadCurrentItem() {
-        loadedItem?.let { detachItemObservers(it) }
+        detachItemObservers()
         loadedItem = null
         loadedSlot = null
         player.replaceCurrentItemWithPlayerItem(null)
@@ -722,25 +726,22 @@ class IosQueuePlayer(
                 queue = null,
             ) { onMain { reconcileAndEmit() } },
         )
-        item.addObserver(
-            kvoObserver,
-            forKeyPath = "status",
-            options = NSKeyValueObservingOptionNew,
-            context = null,
-        )
+        // item `status` 变化无通知等价物——由 [scheduleStatusPoll] 100ms 轮询
+        // `item.status == AVPlayerItemStatusFailed` 经 [reconcileAndEmit] 捕获。
     }
 
-    private fun detachItemObservers(item: AVPlayerItem) {
+    private fun detachItemObservers() {
         val center = NSNotificationCenter.defaultCenter
         itemObserverTokens.forEach { center.removeObserver(it) }
         itemObserverTokens = emptyList()
-        item.removeObserver(kvoObserver, forKeyPath = "status")
     }
 
     /** DidPlayToEnd → 推进/循环/结束；只对仍居 current 的物化项响应（防陈旧通知） */
     private fun onItemDidEnd(item: AVPlayerItem) {
         val slot = loadedSlot
-        if (item !== loadedItem || slot == null) return
+        // 通知 `object` 经 K/N 包装亦为新实例——同例判定须 `!=`（isEqual），
+        // `!==` 会误拒仍在 current 的真物化项致 DidPlayToEnd 静默吞没
+        if (item != loadedItem || slot == null) return
         val idx = slots.indexOfFirst { it === slot }
         if (idx < 0 || idx != logicalIndex) return
         // P6① 补：播完路径携终链死信（errorLog 末条 401/403/404——服务端截断
@@ -782,16 +783,16 @@ class IosQueuePlayer(
     }
 
     /**
-     * 物化项失败统一入口（`FailedToPlayToEndTime` 通知 + `status` KVO→Failed
+     * 物化项失败统一入口（`FailedToPlayToEndTime` 通知 + `status` 轮询→Failed
      * 边沿经 [reconcileAndEmit] 汇入）。P6①：携终链死信（errorLog 末条
      * 401/403/404 或 underlying 链 NSURLErrorDomain 映射码）且本链未自愈过 →
      * [startTerminalLinkHeal] 自愈一次（归因序贯约定：自愈先跑，再失败才经
      * [reportItemFailure] 进归因面）；否则记 `slot.failed` + `lastPlaybackError`
      * 走既有失败面（ENDED——防永久 BUFFERING 转圈）+ 归因上报。幂等：`failed`/
-     * `healInFlight` 门防「通知+KVO 双到」「周期观测轮询」重入。
+     * `healInFlight` 门防「通知+status 轮询双到」「周期观测」重入。
      */
     private fun handleLoadedItemFailure(item: AVPlayerItem, error: NSError?) {
-        if (item !== loadedItem) return
+        if (item != loadedItem) return   // ObjC 同例用 isEqual——见 loadSlot 注
         val slot = loadedSlot ?: return
         if (slot.failed || slot.healInFlight) return
         if (!slot.linkHealed && isTerminalLinkSuspect(item, error)) {
@@ -839,7 +840,7 @@ class IosQueuePlayer(
         // 已保 failed==false，本写为防御——自愈解析失败由 onFailure 重记）
         slot.failed = false
         val staged = slot.playerItem
-        if (staged != null && staged !== item) {
+        if (staged != null && staged != item) {   // staged==失败 item 同例则不可换装
             slot.linkHealed = true
             loadSlot(slot)
             return
@@ -912,11 +913,12 @@ class IosQueuePlayer(
         listener?.onStateChanged()
     }
 
-    /** 边沿节流对账——异步回调（KVO/通知/周期观测）只在派生态变化时上报 */
+    /** 边沿节流对账——异步源（status 轮询/通知/周期观测）只在派生态变化时上报 */
     private fun reconcileAndEmit() {
-        // P6：item `status`→Failed 的 KVO 边沿与 FailedToPlayToEndTime 通知同判
-        // ——status 先变而通知未到（或装载即失败无通知）时这里兜底切失败处理；
-        // 内部 failed/healInFlight 门幂等防「通知+KVO 双到」与周期轮询重入；
+        // P6：item `status`→Failed 边沿（scheduleStatusPoll 轮询检出）与
+        // FailedToPlayToEndTime 通知同判——status 先变而通知未到（或装载即失败
+        // 无通知）时这里兜底切失败处理；
+        // 内部 failed/healInFlight 门幂等防「通知+轮询双到」与周期轮询重入；
         // 落面分支经 handleLoadedItemFailure -> reportItemFailure 归因上报
         loadedItem?.takeIf { it.status == AVPlayerItemStatusFailed }
             ?.let { handleLoadedItemFailure(it, it.error) }
@@ -930,7 +932,7 @@ class IosQueuePlayer(
     /**
      * 失败面统一出口——每次激活至多上报一次（`activate`/`stop`/`clear` 重置）。
      * [item] 非空时携其 `errorLog()`（httpStatus 提取面）；调用点均在主线程
-     *（resolve 物化段/KVO 对账/通知 onMain），reporter 内部自行
+     *（resolve 物化段/轮询对账/通知 onMain），reporter 内部自行
      * `Dispatchers.Main.immediate` 分发，线程语义双保险。
      */
     private fun reportItemFailure(
@@ -969,6 +971,8 @@ class IosQueuePlayer(
         private const val CM_TIMESCALE = 1000
         private const val PERIODIC_OBSERVER_SEC = 0.5
         private const val PERIODIC_TIMESCALE = 4
+        /** 状态轮询间隔——100ms，reconcile 只在边沿上报故廉价 */
+        private const val STATUS_POLL_NS = 100L * 1000 * 1000
 
         /**
          * P6③ 正缓存近 TTL 预热线——`TTL_MS` 的 80%（48s）：resolve 命中条目
