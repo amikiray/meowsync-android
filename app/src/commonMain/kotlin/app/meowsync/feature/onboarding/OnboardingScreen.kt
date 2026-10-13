@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import app.meowsync.core.util.platformLogWarn
 import app.meowsync.ui.pixel.PixelBadge
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
@@ -42,6 +43,7 @@ import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
+import kotlin.coroutines.cancellation.CancellationException
 import org.koin.compose.viewmodel.koinViewModel
 
 // `navigateTo`/`popOrHome` 已随 T6d-S3 迁 commonMain
@@ -68,7 +70,18 @@ fun OnboardingScreen(
     val uiState by viewModel.uiState.collectAsState()
 
     LaunchedEffect(navController) {
-        viewModel.navEvents.collect { navController.navigateTo(it) }
+        viewModel.navEvents.collect { target ->
+            // G3-诊断：navigateTo 抛错在 K/N LaunchedEffect 内即 terminate，
+            // 先落 NSLog 留证再重抛（android 同径已有 UncaughtHandler 日志）。
+            try {
+                navController.navigateTo(target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                platformLogWarn("G3", "onboarding navigateTo(${target.route}) failed", e)
+                throw e
+            }
+        }
     }
 
     // §14 非首装再入（login/settings 跳入）给显式取消逃生口——除系统返回键外

@@ -8,16 +8,36 @@
 
 /* Begin PBXBuildFile section */
 		A1B2C3D4E5F60718293A4B06 /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B04 /* iOSApp.swift */; };
+		CAFE00000000000000000001 /* iosAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFE00000000000000000002 /* iosAppUITests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CAFE00000000000000000009 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1B2C3D4E5F60718293A4B01 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1B2C3D4E5F60718293A4B02;
+			remoteInfo = iosApp;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		A1B2C3D4E5F60718293A4B03 /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1B2C3D4E5F60718293A4B04 /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSApp.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B05 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CAFE00000000000000000002 /* iosAppUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iosAppUITests.swift; sourceTree = "<group>"; };
+		CAFE00000000000000000003 /* iosAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iosAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A1B2C3D4E5F60718293A4B0C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAFE00000000000000000004 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -31,9 +51,18 @@
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F60718293A4B08 /* iosApp */,
+				CAFE00000000000000000005 /* iosAppUITests */,
 				A1B2C3D4E5F60718293A4B0A /* Frameworks */,
 				A1B2C3D4E5F60718293A4B09 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		CAFE00000000000000000005 /* iosAppUITests */ = {
+			isa = PBXGroup;
+			children = (
+				CAFE00000000000000000002 /* iosAppUITests.swift */,
+			);
+			path = iosAppUITests;
 			sourceTree = "<group>";
 		};
 		A1B2C3D4E5F60718293A4B08 /* iosApp */ = {
@@ -49,6 +78,7 @@
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F60718293A4B03 /* iosApp.app */,
+				CAFE00000000000000000003 /* iosAppUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -81,6 +111,24 @@
 			productReference = A1B2C3D4E5F60718293A4B03 /* iosApp.app */;
 			productType = "com.apple.product-type.application";
 		};
+		CAFE00000000000000000006 /* iosAppUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CAFE00000000000000000010 /* Build configuration list for PBXNativeTarget "iosAppUITests" */;
+			buildPhases = (
+				CAFE00000000000000000007 /* Sources */,
+				CAFE00000000000000000004 /* Frameworks */,
+				CAFE00000000000000000008 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CAFE0000000000000000000A /* PBXTargetDependency */,
+			);
+			name = iosAppUITests;
+			productName = iosAppUITests;
+			productReference = CAFE00000000000000000003 /* iosAppUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -93,6 +141,10 @@
 				TargetAttributes = {
 					A1B2C3D4E5F60718293A4B02 = {
 						CreatedOnToolsVersion = 15.0;
+					};
+					CAFE00000000000000000006 = {
+						CreatedOnToolsVersion = 26.3;
+						TestTargetID = A1B2C3D4E5F60718293A4B02;
 					};
 				};
 			};
@@ -110,9 +162,39 @@
 			projectRoot = "";
 			targets = (
 				A1B2C3D4E5F60718293A4B02 /* iosApp */,
+				CAFE00000000000000000006 /* iosAppUITests */,
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section (uitests) */
+		CAFE00000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section (uitests) */
+
+/* Begin PBXSourcesBuildPhase section (uitests) */
+		CAFE00000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CAFE00000000000000000001 /* iosAppUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section (uitests) */
+
+/* Begin PBXTargetDependency section */
+		CAFE0000000000000000000A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1B2C3D4E5F60718293A4B02 /* iosApp */;
+			targetProxy = CAFE00000000000000000009 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A1B2C3D4E5F60718293A4B0D /* Resources */ = {
@@ -327,9 +409,52 @@
 			};
 			name = Release;
 		};
+		CAFE0000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = iosApp;
+			};
+			name = Debug;
+		};
+		CAFE0000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = iosApp;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		CAFE00000000000000000010 /* Build configuration list for PBXNativeTarget "iosAppUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CAFE0000000000000000000B /* Debug */,
+				CAFE0000000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A1B2C3D4E5F60718293A4B0F /* Build configuration list for PBXNativeTarget "iosApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

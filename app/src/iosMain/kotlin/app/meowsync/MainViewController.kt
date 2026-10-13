@@ -29,6 +29,7 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.IosPlaybackHost
 import app.meowsync.core.playback.IosQueuePlayer
 import app.meowsync.core.playback.PlaybackController
+import app.meowsync.core.util.iosNsLog
 import app.meowsync.di.startIosKoin
 import app.meowsync.ui.components.AppScaffold
 import app.meowsync.ui.components.LoadingBox
@@ -45,7 +46,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
-import platform.Foundation.NSLog
 import platform.UIKit.UIViewController
 
 /**
@@ -101,7 +101,7 @@ fun MainViewController(): UIViewController {
         IosShellDeps(koin)
     }.onFailure {
         bootError = it.message ?: it.toString()
-        NSLog("%@", "iOS 壳装配失败：$bootError")
+        iosNsLog("iOS 壳装配失败：$bootError")
     }.getOrNull()
     return ComposeUIViewController {
         val d = deps

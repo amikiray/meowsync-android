@@ -2,6 +2,7 @@
 
 package app.meowsync.core.playback
 
+import app.meowsync.core.util.iosNsLog
 import kotlinx.cinterop.*
 import platform.AVFAudio.*
 import platform.Foundation.*
@@ -117,12 +118,7 @@ class IosAudioSessionCenter(
         val err = alloc<ObjCObjectVar<NSError?>>()
         val ok = block(err.ptr)
         if (!ok) {
-            NSLog(
-                "%@: AVAudioSession %@ 失败：%@",
-                TAG,
-                action,
-                err.value?.localizedDescription ?: "未知错误",
-            )
+            iosNsLog("$TAG: AVAudioSession $action 失败：${err.value?.localizedDescription ?: "未知错误"}")
         }
         ok
     }
