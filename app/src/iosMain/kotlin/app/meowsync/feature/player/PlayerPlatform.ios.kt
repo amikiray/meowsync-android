@@ -1,8 +1,8 @@
 package app.meowsync.feature.player
 
+import app.meowsync.core.util.iosNsLog
 import app.meowsync.ui.components.AppNotices
 import coil3.PlatformContext
-import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
 
 /**
@@ -14,7 +14,7 @@ import platform.Foundation.NSProcessInfo
  */
 internal actual fun showShortToast(context: PlatformContext, message: String) {
     AppNotices.post(message)
-    NSLog("MiniPlayer notice: %@", message)
+    iosNsLog("MiniPlayer notice: $message")
 }
 
 /**

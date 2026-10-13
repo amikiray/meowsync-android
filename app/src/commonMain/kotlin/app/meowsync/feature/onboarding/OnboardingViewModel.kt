@@ -11,6 +11,8 @@ import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.network.SessionManager
 import app.meowsync.core.network.apiCall
 import app.meowsync.core.network.PingResult
+import app.meowsync.core.util.platformLogWarn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,19 +35,24 @@ data class NavTarget(val route: String, val clearBackStack: Boolean = false)
  * §4.3 `PingResult.Fail` → 用户可读错误文案（onboarding/settings 共用归一口径）：
  * TLS（自签/hostname 不匹配）、超时、不可达、HTTP 非 2xx、响应体断言失败、非法 URL。
  */
-internal fun pingErrorMessage(fail: PingResult.Fail): String = when (fail) {
-    PingResult.Fail.InvalidUrl ->
+// 分支一律 `is` 类型判而非 object 等值判——G3 实跑取证：本 when 在 K/N 下
+// 对 Fail.Http 之外的 object 单例返回点落空抛 NoWhenBranchMatchedException
+//（ips 143103 帧 pingErrorMessage+771），同判据的 is 写法逐字等价且
+// 对新增 Fail 子类以 else 兜底文案代替 crash。
+internal fun pingErrorMessage(fail: PingResult.Fail): String = when {
+    fail is PingResult.Fail.InvalidUrl ->
         "地址格式不正确，示例：http://192.168.1.5:3101 或 https://nas.lan/meowsync"
-    PingResult.Fail.Timeout ->
+    fail is PingResult.Fail.Timeout ->
         "连接超时——请检查服务器负载与网络后重试"
-    PingResult.Fail.Tls ->
+    fail is PingResult.Fail.Tls ->
         "证书校验失败：服务器证书不受信任（自签名？），请改用 http:// 或部署受信证书"
-    PingResult.Fail.Unreachable ->
+    fail is PingResult.Fail.Unreachable ->
         "无法连接，检查地址、端口与网络；若经反代部署请确认 /ping 可达"
-    is PingResult.Fail.Http ->
+    fail is PingResult.Fail.Http ->
         "服务器返回错误（HTTP ${fail.code}）——请确认该地址是 MeowSync 服务"
-    PingResult.Fail.BadResponse ->
+    fail is PingResult.Fail.BadResponse ->
         "服务器响应异常——/ping 未返回 ok，请确认该地址是 MeowSync 服务"
+    else -> "连接失败——请确认该地址是 MeowSync 服务"
 }
 
 /** server URL 归一化结果（纯数据，JVM 可测） */
@@ -152,13 +159,24 @@ class OnboardingViewModel(
         val url = normalized.url
         _uiState.update { it.copy(checking = true, error = null) }
         viewModelScope.launch {
+          // G3-诊断：本协程体内任一漏网异常在 K/N 即 terminate（无 JVM
+          // 默认 handler）——日志留证后原样重抛，iOS 侧 NSLog 可捞。
+          try {
             // §4.3 /ping 根级豁免：剥离用户 base-path 探测可达性
             val ping = runCatching { pingRepository.ping(url) }
                 .getOrElse { PingResult.Fail.Unreachable }
-            if (ping is PingResult.Fail) {
-                _uiState.update {
-                    it.copy(checking = false, error = pingErrorMessage(ping))
+            // 判成功用 `=== Ok` 恒等判而非 `is Fail` 反向判——G3 实跑取证：
+            // K/N 下 `PingResult.Ok is PingResult.Fail` 误判 true（嵌套 sealed
+            // interface 的 is 塌缩到根接口表，`log show` 实证 fail class=Ok），
+            // 原写法 Ok 落进 Fail 分支经 pingErrorMessage 抛
+            // NoWhenBranchMatchedException 杀进程（ips 142554）。
+            if (ping !== PingResult.Ok) {
+                val msg = if (ping is PingResult.Fail) {
+                    pingErrorMessage(ping)
+                } else {
+                    "连接失败——请确认该地址是 MeowSync 服务"
                 }
+                _uiState.update { it.copy(checking = false, error = msg) }
                 return@launch
             }
             val previous = settings.serverUrl.first()
@@ -193,7 +211,11 @@ class OnboardingViewModel(
             }
             // §13.1 启动路由决策复用（与 SessionManager.applyStatus 三态同序：
             // 服务端 `setupRequired = !authEnabled` 互反，setupRequired 必须先判）
-            val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+            val statusResp = runCatching { apiCall(json) { api.authStatus() } }
+            statusResp.exceptionOrNull()?.let {
+                platformLogWarn("G3", "authStatus probe failed", it)
+            }
+            val status = statusResp.getOrNull()?.data
             if (status != null) {
                 sessionManager.applyStatus(status)
             } else {
@@ -223,6 +245,13 @@ class OnboardingViewModel(
                 route
             }
             _navEvents.send(NavTarget(finalRoute, clearBackStack = finalRoute == "home"))
+          } catch (e: CancellationException) {
+            throw e    // 协程取消不可吞
+          } catch (e: Throwable) {
+            platformLogWarn("G3", "onboarding submit coroutine failed", e)
+            platformLogWarn("G3", "stack: ${e.stackTraceToString().take(4000)}", e)
+            throw e
+          }
         }
     }
 }

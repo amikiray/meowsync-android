@@ -66,6 +66,7 @@ import app.meowsync.core.playback.StreamPrefetcher
 import app.meowsync.core.playback.StreamUrlResolver
 import app.meowsync.core.playback.TrackRegistry
 import app.meowsync.core.util.JsonUtil
+import app.meowsync.core.util.iosNsLog
 import app.meowsync.core.util.platformIoDispatcher
 import app.meowsync.feature.downloads.DownloadsViewModel
 import app.meowsync.feature.history.HistoryViewModel
@@ -97,7 +98,6 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatformTools
 import platform.Foundation.NSBundle
-import platform.Foundation.NSLog
 import platform.Foundation.NSNotificationCenter
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIDevice
@@ -627,7 +627,7 @@ private fun Scope.transportConfig(): MeowSyncClientConfig =
         nowMs = ::epochMillisNow,
         onSessionExpired = { get<SessionManager>().notifySessionExpired() },
         onHttpError = { status, error ->
-            NSLog("%@", "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
+            iosNsLog("HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
         },
         // 可达性记账（= android reachability 参数等价）——惰性 `get` 防装配期环
         onServerContact = { host, port -> get<ServerReachability>().noteContact(host, port) },
