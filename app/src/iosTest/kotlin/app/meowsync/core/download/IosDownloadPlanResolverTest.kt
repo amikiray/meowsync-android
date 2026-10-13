@@ -312,17 +312,21 @@ class IosDownloadPlanResolverTest {
     }
 
     @Test
-    fun `coverArtifact - 外部原图 http 升级 https`() = runBlocking {
+    fun `coverArtifact - 外部原图 http 升级 https 后过 img-proxy 白名单门`() = runBlocking {
         val h = newHarness()
+        // 白名单图床（ytimg）：http→https 升级后走 <base>/img-proxy?url=<编码后原图>
+        // （proxiedCoverUrl 代取口径——直连白名单图床在客户端环境会裂图）
         val a = h.resolver.coverArtifact(
-            Track(id = "12345", picUrl = "http://img.cdn/x.jpg"),
+            Track(id = "12345", picUrl = "http://i.ytimg.com/vi/x/hqdefault.jpg"),
         ) as RemoteArtifact.Url
-        assertEquals("https://img.cdn/x.jpg", a.url)
-        // https 原样
-        val b = h.resolver.coverArtifact(
-            Track(id = "12345", picUrl = "https://img.cdn/y.jpg"),
-        ) as RemoteArtifact.Url
-        assertEquals("https://img.cdn/y.jpg", b.url)
+        assertEquals(
+            "http://srv.local/img-proxy?url=https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx%2Fhqdefault.jpg",
+            a.url,
+        )
+        // 白名单外 host → fail-closed 归 null（封面侧车跳过，不放设备直连源站）
+        assertNull(
+            h.resolver.coverArtifact(Track(id = "12345", picUrl = "https://img.cdn/y.jpg")),
+        )
         assertNull(h.resolver.coverArtifact(Track(id = "12345")))
     }
 }

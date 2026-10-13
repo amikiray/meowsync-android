@@ -9,8 +9,11 @@ import io.ktor.http.isSecure
  *
  * 终链 host == 本仓服务端（`ServerUrlProvider.currentHttpUrlString()` 的
  * host，host-only 口径与 `DownloadTokenInterceptor` 一致）且路径命中媒体/
- * 受护段（`/downloads/`、`/audio-proxy/`、`*​/stream` 覆盖 `file_` 下载流
- * +provider 门控 GET+vault 终链、`RequestPolicies.needsToken` GET 段）→
+ * 受护段（`/downloads/`、`/audio-proxy/`、`*​/img-proxy`（S5 烟测逮缺：下载
+ * 封面侧车经 img-proxy 代取须带 ms_session，服务端裸访 401——路径即
+ * `/img-proxy` 尾段、无下级子段，故按 `endsWith` 判）、`*​/stream`
+ * 覆盖 `file_` 下载流+provider 门控 GET+vault 终链、`RequestPolicies.needsToken`
+ * GET 段）→
  * `Cookie: ms_session=…`（`SessionCookies` 同步读，secure/path 匹配口径
  * 不变）+ `x-download-token`（`downloadToken` 读口——iOS 即
  * `KeyValueStore.getString("download_token")`，与 `DownloadTokenStore`
@@ -33,6 +36,7 @@ internal fun serverCredentialHeaders(
     val segments = path.split('/').filter { it.isNotEmpty() }
     val gated = path.contains("/downloads/") ||
         path.contains("/audio-proxy/") ||
+        path.endsWith("/img-proxy") ||
         path.endsWith("/stream") ||
         RequestPolicies.needsToken("GET", segments)
     if (!gated) return emptyMap()

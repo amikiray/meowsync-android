@@ -607,3 +607,715 @@ final class iosAppUITests: XCTestCase {
         app.terminate()
     }
 }
+
+/// S5 远端合并（14 提交）烟测驱动：新功能面实跑取证。
+/// 截图命名 s5-NN-*，NSLog 前缀 S5TREE。
+/// 矩阵映射见 docs/IOS-SMOKE-EVIDENCE.md。
+final class iosAppS5Tests: XCTestCase {
+
+    private let serverURL = "192.168.31.95:32105"
+    private let user = "spike"
+    private let pass = "spikes1pass"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                NSLog("S5TREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: e.frame), e.isHittable ? 1 : 0)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.sliders, "slider")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    /// onboarding/login 两态兜底（与 G3/G4 同口径）
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+        }
+    }
+
+    /// home 底 tab（新名「本地歌单」/「云端歌单」）探测与切换
+    @MainActor
+    @discardableResult
+    private func gotoArchivesTab(_ app: XCUIApplication) -> Bool {
+        let t = btn(app, "云端歌单")
+        guard t.exists else { NSLog("S5TREE tab 云端歌单 missing"); return false }
+        t.tap()
+        sleep(2)
+        return true
+    }
+
+    /// home → 快捷入口「下载」
+    @MainActor
+    private func openDownloads(_ app: XCUIApplication) {
+        let dl = btn(app, "下载")
+        if dl.exists { dl.tap(); sleep(2) } else { NSLog("S5TREE 下载 quick missing") }
+    }
+
+    /// 搜索结果首条单曲行（排除屏底 MiniPlayer 行 y>700）
+    @MainActor
+    private func firstSongRow(_ app: XCUIApplication) -> XCUIElement? {
+        let skip = ["返回", "更多", "单曲", "歌单", "清空", "搜索"]
+        for i in 0..<min(app.buttons.count, 30) {
+            let b = app.buttons.element(boundBy: i)
+            let l = b.label
+            if b.isHittable && b.frame.minY < 700
+                && !skip.contains(where: { l.hasPrefix($0) }) {
+                NSLog("S5TREE song row[%d]=%@", i, l)
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// MiniPlayer 是否在场（运输键任一命中）；并返回曲名行供展开
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.isHittable { continue }
+            let f = b.frame
+            if f.minY > 640 && f.minY < 780 && b.label.contains(", ")
+                && !b.label.hasPrefix("下一首") && !b.label.hasPrefix("暂停")
+                && !b.label.hasPrefix("播放") {
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// 进入全屏 player（MiniPlayer 曲名行点击展开）；返回是否已在 player
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.90)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    // ── S5-01：B1 冷启链 + A1 自适应 chrome ──────────────
+    /// 装后首启（宿主前置 uninstall）：onboarding → login → home；
+    /// Compact 底 tab「本地歌单/云端歌单」双钮取证；quick action「下载·N/历史」。
+    @MainActor
+    func testS5_01BootChain() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        shot("s5-01-boot")
+        dump(app, tag: "s5boot")
+
+        let onboarding = btn(app, "连接并保存").exists
+        NSLog("S5TREE onboarding=%d", onboarding ? 1 : 0)
+        if onboarding {
+            shot("s5-02-onboarding")
+            typeInto(app, inputAt(app, 0), serverURL)
+            shot("s5-03-server-typed")
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+            shot("s5-04-after-connect")
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            shot("s5-05-login")
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+        }
+        shot("s5-06-home")
+        dump(app, tag: "s5home")
+
+        // A1：Compact 底栏双 tab 断言（a11y label = contentDescription 前缀）
+        let libTab = btn(app, "本地歌单")
+        let arcTab = btn(app, "云端歌单")
+        NSLog("S5TREE tab lib=%d y=%.0f | arc=%d y=%.0f",
+              libTab.exists ? 1 : 0, libTab.exists ? Double(libTab.frame.minY) : -1,
+              arcTab.exists ? 1 : 0, arcTab.exists ? Double(arcTab.frame.minY) : -1)
+        XCTAssertTrue(libTab.exists, "A1: 底 tab「本地歌单」缺失")
+        XCTAssertTrue(arcTab.exists, "A1: 底 tab「云端歌单」缺失")
+        // Compact 形态：tab 贴屏底（iPhone17 高 874pt，tab 条 y≈800+）
+        if libTab.exists { XCTAssertTrue(libTab.frame.minY > 700, "A1: tab 未贴屏底") }
+    }
+
+    // ── S5-02：A2 出处徽标 + A6 下拉刷新/删除确认 ─────────
+    /// 云端歌单 tab：行徽标（上传资产/网易云导入）入 a11y label → 截图；
+    /// 下拉手势触发 PullToRefreshBox；行尾 ⋮ → 删除歌单 → PixelDialog
+    /// 文案断言（非镜像行=「云端歌单及服务器上对应的已下载文件」）→ 取消。
+    @MainActor
+    func testS5_02ArchivesProvenance() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        XCTAssertTrue(gotoArchivesTab(app), "云端歌单 tab 缺失")
+        sleep(2)
+        shot("s5-10-archives")
+        dump(app, tag: "archives")
+
+        // A2：徽标文本已合并进行 label（StateTag 同款）——staticTexts 宽查
+        let tags = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS '上传资产' OR label CONTAINS '网易云导入'"
+                + " OR label CONTAINS '镜像' OR label CONTAINS '默认'"))
+        NSLog("S5TREE provenance-tags=%d", tags.count)
+        for i in 0..<min(tags.count, 10) {
+            NSLog("S5TREE   tag[%d]=%@", i, tags.element(boundBy: i).label)
+        }
+        shot("s5-11-provenance-tags")
+
+        // A6：PullToRefreshBox——列表顶缘下拉
+        let listTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let listBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        listTop.press(forDuration: 0.05, thenDragTo: listBottom)
+        usleep(600_000)
+        shot("s5-12-pull-refresh-mid")
+        sleep(2)
+        shot("s5-13-after-refresh")
+
+        // A6：行尾 ⋮（label「更多」）→ 菜单「删除歌单」→ PixelDialog 文案
+        // 非镜像行（网易云导入 id=2 或默认行）正文 = 「云端歌单及服务器上对应的已下载文件」
+        let mores = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '更多'"))
+        NSLog("S5TREE archives-row-mores=%d", mores.count)
+        var dialogSeen = false
+        for i in 0..<min(mores.count, 6) {
+            let m = mores.element(boundBy: i)
+            if !m.exists || !m.isHittable { continue }
+            m.tap()
+            usleep(500_000)
+            let del = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH '删除歌单'")).firstMatch
+            if !(del.exists && del.isHittable) {
+                // uploads 伪单无删除项——menu 收起换下一行
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+                usleep(400_000)
+                continue
+            }
+            shot("s5-14-row-menu")
+            del.tap()
+            sleep(1)
+            shot("s5-15-delete-dialog")
+            let txtMirror = app.staticTexts
+                .matching(NSPredicate(format: "label CONTAINS '镜像及其已下载文件'"))
+            let txtCloud = app.staticTexts
+                .matching(NSPredicate(format: "label CONTAINS '云端歌单及服务器上对应的已下载文件'"))
+            NSLog("S5TREE delete-dialog mirror=%d cloud=%d",
+                  txtMirror.count, txtCloud.count)
+            dialogSeen = txtMirror.count > 0 || txtCloud.count > 0
+            let cancel = btn(app, "取消")
+            if cancel.exists { cancel.tap() } else { app.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+            sleep(1)
+            break
+        }
+        if !dialogSeen { NSLog("S5TREE delete dialog never seen") }
+    }
+
+    // ── S5-03：A3 nc_ 导入流 ────────────────────────────
+    /// 搜索 → 歌单段 → 首条歌单行 → nc_ 详情 → ⋮「导入到云端歌单」→
+    /// snackbar「已导入到云端歌单」→ 回 archives 行数+1（服务端落单）。
+    @MainActor
+    func testS5_03NcImport() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("s5-20-home")
+
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), "周杰伦")
+        sleep(2)
+        let go = btn(app, "搜索「周杰伦」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        shot("s5-21-search-results")
+
+        // 双段切「歌单」
+        let seg = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == '歌单' OR label BEGINSWITH '歌单'"))
+        NSLog("S5TREE seg-candidates=%d", seg.count)
+        var segTapped = false
+        for i in 0..<min(seg.count, 8) {
+            let e = seg.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.minY < 400 {
+                e.tap(); segTapped = true; break
+            }
+        }
+        if !segTapped { NSLog("S5TREE 歌单 seg missing"); dump(app, tag: "searchSeg") }
+        sleep(4)
+        shot("s5-22-playlist-results")
+        dump(app, tag: "playlistResults")
+
+        // 首条歌单行（label 含「首」或「by 」；排掉 seg/返回/更多）
+        let skip = ["返回", "更多", "单曲", "歌单", "清空", "搜索"]
+        var opened = false
+        for i in 0..<min(app.buttons.count, 30) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.isHittable { continue }
+            let l = b.label
+            if l.hasPrefix("歌单") || skip.contains(where: { l.hasPrefix($0) }) { continue }
+            if b.frame.minY > 120 && b.frame.minY < 700 {
+                NSLog("S5TREE nc row tap[%d]=%@", i, l)
+                b.tap(); opened = true; break
+            }
+        }
+        if !opened { NSLog("S5TREE no nc playlist row"); dump(app, tag: "ncMiss") }
+        sleep(5)
+        shot("s5-23-nc-detail")
+        dump(app, tag: "ncDetail")
+
+        // ⋮ →「导入到云端歌单」
+        let more = app.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
+        if more.exists && more.isHittable {
+            more.tap()
+            usleep(600_000)
+            shot("s5-24-nc-menu")
+            let imp = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH '导入到云端歌单'")).firstMatch
+            NSLog("S5TREE import-item=%d", imp.exists ? 1 : 0)
+            if imp.exists {
+                imp.tap()
+                sleep(8)  // 服务端 netease 重拉 + 落库
+                shot("s5-25-after-import")
+                let ok = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS '已导入到云端歌单'"))
+                NSLog("S5TREE import-snackbar=%d", ok.count)
+            }
+        } else {
+            NSLog("S5TREE nc-detail 更多钮 missing")
+        }
+
+        // 回 home → archives 查新增行
+        let back = btn(app, "返回")
+        if back.exists { back.tap(); sleep(1) }
+        let back2 = btn(app, "返回")
+        if back2.exists { back2.tap(); sleep(1) }
+        if gotoArchivesTab(app) {
+            sleep(2)
+            shot("s5-26-archives-after-import")
+            dump(app, tag: "archivesAfterImport")
+        }
+    }
+
+    // ── S5-04：B2 点播 + A5 seek + A9 转场门 + A10 歌词运输 ──
+    /// 搜索点播 → MiniPlayer → 展开 player（连拍 3 帧验 A9 门）→
+    /// SeekBar 拖动（sliders adjustable 探针 + 前后位截屏对拍 A5）→
+    /// 「歌词」→ 底栏 prev/play/next（A10）→ 回退收束。
+    @MainActor
+    func testS5_04PlaybackSeekLyrics() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), "陶喆")
+        sleep(2)
+        let go = btn(app, "搜索「陶喆」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        shot("s5-30-results")
+
+        firstSongRow(app)?.tap()
+        sleep(5)
+        dismissKeyboard(app)
+        shot("s5-31-after-play")
+
+        btn(app, "返回").tap()
+        sleep(2)
+        shot("s5-32-miniplayer")
+        dump(app, tag: "miniplayer")
+
+        // A9：MiniPlayer → player 展开连拍——转场期 tab 栏不应闪现
+        if let row = miniplayerRow(app) {
+            NSLog("S5TREE miniplayer-row=%@ y=%.0f", row.label, row.frame.minY)
+            row.tap()
+            usleep(120_000); shot("s5-33-expand-f1")
+            usleep(120_000); shot("s5-34-expand-f2")
+            usleep(120_000); shot("s5-35-expand-f3")
+            // 转场中轮询 tab 栏存在性（闪现探测）
+            var tabSeenMid = false
+            for _ in 0..<12 {
+                if btn(app, "本地歌单").exists { tabSeenMid = true }
+                usleep(60_000)
+            }
+            NSLog("S5TREE tabbar-during-expand=%d", tabSeenMid ? 1 : 0)
+        }
+        sleep(1)
+        shot("s5-36-player")
+        dump(app, tag: "player")
+
+        // A5：SeekBar —— CMP Slider 在 iOS a11y 树落 otherElements（无 label、
+        // 不可调型）→ 改用坐标拖拽走真实手势链。定位：左时间标签「N:NN」上方
+        // ~35pt 的横条（满宽 ~366pt）。证据 = 松手前后位置文本对拍：
+        // 旧 bug 为松手后被旧位置回冲；修复后钉在落点。
+        let timeRe = app.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", "^[0-9]+:[0-9]{2}$"))
+        var posLabel: XCUIElement? = nil
+        for i in 0..<min(timeRe.count, 6) {
+            let e = timeRe.element(boundBy: i)
+            if e.exists && e.frame.minX < 60 { posLabel = e; break }
+        }
+        func curPos() -> String {
+            for i in 0..<min(timeRe.count, 6) {
+                let e = timeRe.element(boundBy: i)
+                if e.exists && e.frame.minX < 60 { return e.label }
+            }
+            return "?"
+        }
+        if let pl = posLabel {
+            let barY = pl.frame.midY - 28   // seek bar 中线（标签在轨下）
+            let barL: CGFloat = 18, barR: CGFloat = 384
+            NSLog("S5TREE seek pos0=%@ barY=%.0f", curPos(), barY)
+            shot("s5-37-seek-before")
+
+            // 前向拖到 ~70%（0:12 → ~2:58）
+            func absPt(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(dx: x, dy: y))
+            }
+            absPt(barL + (barR - barL) * 0.05, barY)
+                .press(forDuration: 0.4,
+                       thenDragTo: absPt(barL + (barR - barL) * 0.70, barY))
+            usleep(500_000)
+            shot("s5-38-seek-after-fwd")
+            NSLog("S5TREE seek fwd pos=%@", curPos())   // 松手后 ~0.5s——回跳期捕获窗
+            sleep(2)
+            NSLog("S5TREE seek fwd pos+2s=%@", curPos())
+
+            // 后向拖回 ~15%（旧实现此步回跳到 fwd 位）
+            absPt(barL + (barR - barL) * 0.70, barY)
+                .press(forDuration: 0.4,
+                       thenDragTo: absPt(barL + (barR - barL) * 0.15, barY))
+            usleep(500_000)
+            shot("s5-39-seek-mid-back")
+            NSLog("S5TREE seek back pos=%@", curPos())
+            sleep(2)
+            NSLog("S5TREE seek back pos+2s=%@", curPos())
+            shot("s5-40-seek-after-back")
+        } else {
+            NSLog("S5TREE seek pos label missing")
+        }
+
+        // A10：歌词屏运输行。次级行「歌词」ghost 钮
+        let ly = btn(app, "歌词")
+        NSLog("S5TREE lyrics-btn=%d", ly.exists ? 1 : 0)
+        if ly.exists {
+            ly.tap()
+            sleep(4)
+            shot("s5-41-lyrics")
+            dump(app, tag: "lyrics")
+            let prev = btn(app, "上一首")
+            let play = btn(app, "暂停").exists ? btn(app, "暂停") : btn(app, "播放")
+            let next = btn(app, "下一首")
+            NSLog("S5TREE lyrics-transport prev=%d play=%d next=%d",
+                  prev.exists ? 1 : 0, play.exists ? 1 : 0, next.exists ? 1 : 0)
+            shot("s5-42-lyrics-transport")
+            if next.exists { next.tap(); sleep(3); shot("s5-43-lyrics-next-fired") }
+            let lb = btn(app, "返回")
+            if lb.exists { lb.tap(); sleep(1) }
+        }
+        shot("s5-44-player-final")
+    }
+
+    // ── S5-05：A7 最近播放 → 播放页 ──────────────────────
+    /// LibraryTab「最近播放」卡点击 → onPlayRecent + onOpenPlayer 应直落 player。
+    @MainActor
+    func testS5_05RecentToPlayer() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("s5-50-home")
+        dump(app, tag: "recentHome")
+
+        // 「最近播放」区横排卡：卡合并 label = 曲名/艺人；区块头静态文本「最近播放」
+        let header = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH '最近播放'")).firstMatch
+        NSLog("S5TREE recent-header=%d", header.exists ? 1 : 0)
+        // 卡行 = header 下方 y∈(header.maxY, header.maxY+220) 的可点按钮，
+        // label 必含「曲名, 艺人」逗号（排「切换为网格视图」等行内钮——S5 首轮
+        // 误中其钮教训）；MiniPlayer 曲名行按 y<440 排除（卡区 252-416）
+        var card: XCUIElement? = nil
+        if header.exists {
+            let hy = header.frame.maxY
+            for i in 0..<min(app.buttons.count, 40) {
+                let b = app.buttons.element(boundBy: i)
+                if !b.exists || !b.isHittable { continue }
+                let f = b.frame
+                if f.minY >= hy - 8 && f.minY < hy + 240 && f.width < 240
+                    && b.label.contains(", ") {
+                    NSLog("S5TREE recent-card[%d]=%@ y=%.0f", i, b.label, f.minY)
+                    card = b
+                    break
+                }
+            }
+        }
+        if let c = card {
+            c.tap()
+            sleep(3)
+            shot("s5-51-recent-player")
+            // A7 断言：直落 player 屏——只认 player 专有钮「播放队列」/「歌词」
+            //（「播放/暂停」在 MiniPlayer 槽也现，会假阳——首轮踩过）
+            let inPlayer = btn(app, "播放队列").exists || btn(app, "歌词").exists
+            NSLog("S5TREE recent-to-player=%d", inPlayer ? 1 : 0)
+            dump(app, tag: "afterRecent")
+            XCTAssertTrue(inPlayer, "A7: 最近播放点击未进播放页")
+        } else {
+            NSLog("S5TREE no recent card — 前置播放未留痕")
+            shot("s5-51-no-recent")
+        }
+    }
+
+    // ── S5-06：B3 下载轻回归 + A8 取证辅助 ───────────────
+    /// 搜索 → 行菜单下载入队 → 下载屏进度 → COMPLETED 落行；
+    /// （img-proxy 证据走宿主侧 log grep——Coil 请求 URL 在 CFNetwork 连接日志）
+    @MainActor
+    func testS5_06DownloadRegression() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), "王菲")
+        sleep(2)
+        let go = btn(app, "搜索「王菲」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        shot("s5-60-results")
+
+        // 首行行尾「更多」→「下载到本机」
+        let more = app.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
+        var enq = false
+        if more.exists && more.isHittable {
+            more.tap()
+            usleep(500_000)
+            shot("s5-61-row-menu")
+            let item = app.descendants(matching: .any)
+                .matching(NSPredicate(format:
+                    "label BEGINSWITH '下载' OR label CONTAINS '下载到本机'"))
+                .firstMatch
+            if item.exists && item.isHittable {
+                item.tap()
+                enq = true
+                usleep(400_000)
+            } else {
+                NSLog("S5TREE row menu 下载项 missing"); dump(app, tag: "rowMenu")
+            }
+        }
+        NSLog("S5TREE enqueued=%d", enq ? 1 : 0)
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        shot("s5-62-downloads")
+        dump(app, tag: "downloads")
+        sleep(15)   // 等传输收口（单曲 ~MB 级）
+        shot("s5-63-downloads-settled")
+        let done = app.descendants(matching: .any)
+            .matching(NSPredicate(format:
+                "label CONTAINS ' MB' OR label CONTAINS ' KB'"))
+        NSLog("S5TREE download-rows=%d", done.count)
+        for i in 0..<min(done.count, 6) {
+            NSLog("S5TREE   dl[%d]=%@", i, done.element(boundBy: i).label)
+        }
+    }
+
+    // ── S5-07：B4 离线回归（宿主前置 kill 服务端）─────────
+    /// banner → 已下载曲 file:// 播 → 未下载曲点报失败。与 G4-F 同链。
+    @MainActor
+    func testS5_07Offline() throws {
+        let app = XCUIApplication()
+        app.launch()
+        var bannerUp = false
+        for i in 0..<24 {
+            if app.staticTexts["网络已断开——展示本地缓存内容"].exists
+                || app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == '离线'")).count > 0 {
+                bannerUp = true
+                break
+            }
+            sleep(1)
+        }
+        NSLog("S5TREE offline-banner=%d", bannerUp ? 1 : 0)
+        shot("s5-70-offline-banner")
+
+        openDownloads(app)
+        shot("s5-71-offline-downloads")
+        // 完成行播放（复用 G4 行圈法）
+        let rows = app.buttons.matching(NSPredicate(format:
+            "label CONTAINS ' MB' OR label CONTAINS ' KB' OR label CONTAINS ' B'"))
+        let bad = ["排队中", "下载中", "已暂停", "失败", "返回", "删除",
+                   "取消", "播放", "下载", "全部", "设置", "搜索", "历史"]
+        var played = false
+        for i in 0..<min(rows.count, 12) {
+            let e = rows.element(boundBy: i)
+            if !e.exists || !e.isHittable { continue }
+            if bad.contains(where: { e.label.contains($0) }) { continue }
+            e.tap()
+            sleep(1)
+            var play = app.buttons
+                .matching(NSPredicate(format: "label BEGINSWITH '播放,'")).firstMatch
+            if !play.exists {
+                play = app.buttons
+                    .matching(NSPredicate(format: "label BEGINSWITH '播放'")).firstMatch
+            }
+            if play.exists { play.tap(); played = true }
+            break
+        }
+        NSLog("S5TREE offline-play-tapped=%d", played ? 1 : 0)
+        sleep(4)
+        shot("s5-72-offline-playing")
+        dump(app, tag: "offlinePlay")
+        // MiniPlayer 槽出 = 真播
+        let mini = btn(app, "下一首").exists || btn(app, "暂停").exists
+            || btn(app, "播放").exists
+        NSLog("S5TREE offline-miniplayer=%d", mini ? 1 : 0)
+    }
+
+    // ── S5-08：B5 屏遍历 ─────────────────────────────────
+    /// settings/history/downloads/search/歌单详情 全可达；archives 行→srv_详情。
+    @MainActor
+    func testS5_08ScreensSweep() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("s5-80-home")
+
+        let settings = btn(app, "设置")
+        if settings.exists { settings.tap(); sleep(2); shot("s5-81-settings")
+            btn(app, "返回").tap(); sleep(1) }
+        let his = btn(app, "历史")
+        if his.exists { his.tap(); sleep(2); shot("s5-82-history")
+            btn(app, "返回").tap(); sleep(1) }
+        let dl = btn(app, "下载")
+        if dl.exists { dl.tap(); sleep(2); shot("s5-83-downloads")
+            btn(app, "返回").tap(); sleep(1) }
+
+        // archives 行 → srv_ 详情（副题出处领头取证 + 详情 ⋮ 删除确认）
+        if gotoArchivesTab(app) {
+            sleep(2)
+            // 点行（排掉「导入」「更多」尾件）：行 label=歌单名·N首·creator
+            let skip = ["导入", "更多", "返回", "设置", "搜索", "本地歌单",
+                        "云端歌单", "下载", "历史", "播放", "暂停", "上一首", "下一首"]
+            for i in 0..<min(app.buttons.count, 30) {
+                let b = app.buttons.element(boundBy: i)
+                if !b.exists || !b.isHittable { continue }
+                let l = b.label
+                if skip.contains(where: { l.hasPrefix($0) }) { continue }
+                if b.frame.minY > 140 && b.frame.minY < 700 {
+                    NSLog("S5TREE srv row[%d]=%@", i, l)
+                    b.tap()
+                    sleep(4)
+                    break
+                }
+            }
+            shot("s5-84-srv-detail")
+            dump(app, tag: "srvDetail")
+            // ⋮ → 删除歌单 → dialog（srv_ detail 路径同文案分流）
+            let more = app.buttons
+                .matching(NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
+            if more.exists && more.isHittable {
+                more.tap(); usleep(500_000)
+                let del = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label BEGINSWITH '删除歌单'")).firstMatch
+                if del.exists {
+                    del.tap(); sleep(1)
+                    shot("s5-85-srv-delete-dialog")
+                    let m1 = app.staticTexts.matching(NSPredicate(
+                        format: "label CONTAINS '镜像及其已下载文件'"))
+                    let m2 = app.staticTexts.matching(NSPredicate(
+                        format: "label CONTAINS '云端歌单及服务器上对应的已下载文件'"))
+                    NSLog("S5TREE srv-delete mirror=%d cloud=%d", m1.count, m2.count)
+                    let cancel = btn(app, "取消")
+                    if cancel.exists { cancel.tap() }
+                    sleep(1)
+                } else {
+                    app.coordinate(withNormalizedOffset:
+                        CGVector(dx: 0.5, dy: 0.3)).tap()
+                }
+            }
+            let back = btn(app, "返回")
+            if back.exists { back.tap(); sleep(1) }
+        }
+        shot("s5-86-final")
+    }
+}

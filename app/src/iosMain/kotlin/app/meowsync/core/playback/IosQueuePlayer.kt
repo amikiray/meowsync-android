@@ -73,8 +73,10 @@ import platform.darwin.dispatch_time
  *
  * **凭据注入（S2 定案③，`docs/spikes/S2-report.md` §3.4）**：终链 host==本仓服务端
  * （`ServerUrlProvider.currentHttpUrlString()` 的 host，与 `DownloadTokenInterceptor`
- * 同 host-only 口径）且路径门控（`/downloads/`、`/audio-proxy/`、`*​/stream`、
- * `RequestPolicies.needsToken` GET 段）→ `AVURLAssetHTTPHeaderFieldsKey` 注
+ * 同 host-only 口径）且路径门控（`/downloads/`、`/audio-proxy/`、`*​/img-proxy`
+ * （S5 烟测逮缺——路径即 `/img-proxy` 尾段、无下级子段，按 `endsWith` 判）、
+ * `*​/stream`、`RequestPolicies.needsToken` GET 段——门表与共享件
+ * `serverCredentialHeaders` KDoc 同源）→ `AVURLAssetHTTPHeaderFieldsKey` 注
  * `Cookie: ms_session=...`（`SessionCookies` 同步读）+ `x-download-token`
  * （`downloadToken` 读口——iOS 即 `KeyValueStore.getString("download_token")`，
  * 与 `DownloadTokenStore` 同键载体）。外部 provider 终链（CDN 直链/vault 归一链
