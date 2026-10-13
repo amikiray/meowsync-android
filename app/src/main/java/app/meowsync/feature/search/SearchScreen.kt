@@ -54,6 +54,7 @@ import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
@@ -409,7 +410,12 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
         ).joinToString(" · ").ifBlank { "歌单" },
         leading = {
             CoverImage(
-                url = coverThumbUrl(playlist.coverImgUrl, 96),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    playlist.coverImgUrl,
+                    96,
+                    LocalServerUrlStore.current?.currentHttpUrl(),
+                ),
                 modifier = Modifier.size(48.dp),
                 contentDescription = null,
             )

@@ -24,7 +24,12 @@ class MediaItemMapper @Inject constructor(
                 .setTitle(track.name)
                 .setArtist(track.artistsText)
                 .setAlbumTitle(track.albumOrNull?.name)
-                .setArtworkUri(track.coverUrl(baseUrlStore.currentHttpUrl(), COVER_SIZE_PX)?.let(Uri::parse))
+                // proxied=false：Media3 默认 BitmapLoader 不带会话 cookie，/img-proxy
+                // 在 authGate 内会 401——通知图保持直连（包代理前的现状语义）
+                .setArtworkUri(
+                    track.coverUrl(baseUrlStore.currentHttpUrl(), COVER_SIZE_PX, proxied = false)
+                        ?.let(Uri::parse),
+                )
                 .build(),
         )
         .build()

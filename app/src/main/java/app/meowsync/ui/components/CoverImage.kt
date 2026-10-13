@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,11 +56,36 @@ fun CoverImage(
     contentDescription: String? = null,
     steps: Int = 0,
 ) {
+    CoverImage(
+        urls = listOfNotNull(url),
+        modifier = modifier,
+        corner = corner,
+        contentDescription = contentDescription,
+        steps = steps,
+    )
+}
+
+/**
+ * 候选链版 [CoverImage]（§8.7 `coverThumbUrlCandidates`/`Track.coverUrls`）：
+ * ytimg 大图是固定档位名而非尺寸参数——maxres/sd 在非高清源上 404，`onError`
+ * 顺链降档重试，末档失败保持 Error 透出占位；单元素链与单 URL 版行为等价。
+ */
+@Composable
+fun CoverImage(
+    urls: List<String>?,
+    modifier: Modifier = Modifier,
+    corner: Dp = 6.dp,
+    contentDescription: String? = null,
+    steps: Int = 0,
+) {
     val shape = PixelCornerShape(
         steps = if (steps > 0) steps else if (corner >= 8.dp) 3 else 2,
         step = 2.dp,
     )
     val borderColor = PixelColors.pxBorder
+    // 候选链游标——remember 键按等值判，换链归零从头取档，同值新实例不重置
+    var urlIndex by remember(urls) { mutableIntStateOf(0) }
+    val url = urls?.getOrNull(urlIndex)
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
     Box(modifier.clip(shape)) {
@@ -69,6 +98,11 @@ fun CoverImage(
                     .build(),
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
+                // 错误换档：ytimg 固定档位缺档 404 → 顺链降档
+                //（onError 为请求事件回调，在组合外直写游标安全）
+                onError = {
+                    if (urlIndex < urls.orEmpty().lastIndex) urlIndex++
+                },
                 contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.None,
             )

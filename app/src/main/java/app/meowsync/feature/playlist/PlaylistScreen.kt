@@ -49,7 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.ServerProvenance
-import app.meowsync.core.util.coverThumbUrl
+import app.meowsync.core.util.coverThumbUrlCandidates
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.LocalWindowWidthClass
 import app.meowsync.ui.adaptive.WindowWidthClass
@@ -57,6 +57,7 @@ import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackMenuButton
@@ -450,12 +451,17 @@ private fun PlaylistHeader(
 /**
  * 封面块：`FilterQuality.None` 马赛克放大 + `steps=3` 大切角 + 4dp 硬投影
  *（cd = 歌单名）。请求边长 = 显示 px 经 `coverRequestPx` 收敛（原固定 300
- * 在平板双栏侧栏 ~600px 显示下欠采样）。
+ * 在平板双栏侧栏 ~600px 显示下欠采样）；取候选链——ytimg 大图固定档缺档
+ * 404 时由 CoverImage 顺链降档，base 喂白名单图床 /img-proxy 包装。
  */
 @Composable
 private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
     CoverImage(
-        url = coverThumbUrl(detail.coverImgUrl, coverRequestPx(size)),
+        urls = coverThumbUrlCandidates(
+            detail.coverImgUrl,
+            coverRequestPx(size),
+            LocalServerUrlStore.current?.currentHttpUrl(),
+        ),
         modifier = Modifier
             .size(size)
             .pixelShadow(

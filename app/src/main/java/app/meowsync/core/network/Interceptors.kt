@@ -16,8 +16,9 @@ class UserAgentInterceptor(private val userAgent: String) : Interceptor {
 
 /**
  * §6.3 `_t=<epochMillis>` 反缓存：注入每个发往当前服务端的 GET API 请求；
- * 媒体/文件流路径豁免——audio-proxy vault、downloads/songs 文件流、
- * bilibili/youtube/qq 的 stream 端点。encodedPath 含 base-path 前缀，
+ * 媒体/文件流路径豁免——audio-proxy vault、img-proxy 封面代取、
+ * downloads/songs 文件流、bilibili/youtube/qq 的 stream 端点。
+ * encodedPath 含 base-path 前缀，
  * 故按路径片段包含判定。本拦截器在 BaseUrlInterceptor 之后运行，
  * request.url.host 已是重写后的真实 host；直链（CDN 封面等）host 不匹配即放行。
  */
@@ -39,6 +40,8 @@ class AntiCacheInterceptor(private val serverUrlStore: ServerUrlStore) : Interce
     companion object {
         fun isMediaPath(encodedPath: String): Boolean =
             encodedPath.contains("/audio-proxy/") ||
+                encodedPath.endsWith("/img-proxy") ||
+                encodedPath.contains("/img-proxy/") ||
                 encodedPath.contains("/downloads/songs/") ||
                 encodedPath.endsWith("/stream")
     }

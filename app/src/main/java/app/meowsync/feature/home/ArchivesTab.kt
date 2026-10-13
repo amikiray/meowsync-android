@@ -37,6 +37,7 @@ import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredSideInset
 import app.meowsync.ui.components.CoverImage
+import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.pixel.PixelButton
@@ -207,7 +208,12 @@ private fun ArchivesRow(
         onClick = onClick,
         leading = {
             CoverImage(
-                url = coverThumbUrl(playlist.coverImgUrl, 104),
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    playlist.coverImgUrl,
+                    104,
+                    LocalServerUrlStore.current?.currentHttpUrl(),
+                ),
                 modifier = Modifier.size(56.dp), // §6.4：与本地歌单行同尺寸
                 steps = 2,
                 contentDescription = null,
