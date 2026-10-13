@@ -31,10 +31,10 @@ import app.meowsync.core.download.DownloadTransport
 import app.meowsync.core.download.DownloadWakeLock
 import app.meowsync.core.download.IosDownloadLogger
 import app.meowsync.core.download.IosDownloadNetworkPort
-import app.meowsync.core.download.IosDownloadPlanResolverStub
+import app.meowsync.core.download.IosDownloadPlanResolver
 import app.meowsync.core.download.IosDownloadServiceController
-import app.meowsync.core.download.IosDownloadTransportStub
 import app.meowsync.core.download.IosNetworkChangeSignal
+import app.meowsync.core.download.IosUrlSessionDownloadTransport
 import app.meowsync.core.download.NetworkChangeSignal
 import app.meowsync.core.download.PlatformFile
 import app.meowsync.core.download.TrackDownloadManager
@@ -109,9 +109,12 @@ import platform.UIKit.UIDevice
  *
  * 已知缺口（记档，见各模块注释）：
  * - `PlayHistoryWriter` 滞留 androidMain（类本体非 expect——iOS 播放历史
- *   回推 collector 待其 commonMain 上移或 iOS 侧对等件，Phase-3 后续棒）；
- * - 下载宿主 transport/planResolver 为 Phase-4 占位件（`IosDownloadPorts.kt`），
- *   `TrackDownloadManager` 引擎/队列/LocalFileLocator 口径本棒即真。
+ *   回推 collector 待其 commonMain 上移或 iOS 侧对等件，Phase-3 后续棒）。
+ *
+ * Phase-4 D1 起下载宿主为真件：`IosUrlSessionDownloadTransport`
+ * （NSURLSession `.part`+Range 续传，语义对齐 `OkHttpDownloader`）与
+ * `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移）——
+ * `TrackDownloadManager` 引擎/队列/LocalFileLocator 全链真转。
  *
  * androidContext 等价物：
  * - `applicationScopeQualifier`（androidMain AppModule 私有）→ 本文件同名
@@ -376,12 +379,14 @@ val iosPlaybackModule: Module =
 /**
  * §17.4/U4 下载域装配（镜像 android `downloadModule`）。
  *
- * iOS 下载宿主（NSURLSession background 传输、plan 解析器平移）属 Phase 4
- * D1–D3——`transport`/`planResolver` 为占位件（`IosDownloadPorts.kt`，
- * enqueue → `FAILED(UNPLAYABLE:IOS_PHASE4_PENDING)`，不 crash/不写残件）；
+ * Phase-4 D1 起 `transport`/`planResolver` 已换真件：
+ * `IosUrlSessionDownloadTransport`（NSURLSession 前台会话 `.part`+Range
+ * 续传，语义逐条对齐 `OkHttpDownloader`；后台会话基础件内建待 iosApp
+ * 接线）与 `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移，
+ * 五路 id URL 构建+可播性回退链同源）；
  * `serviceController`/`wakeLock` 空转（FGS/wakelock 概念缺位）。引擎本体
  * （Room 状态机、并发 2、wifi_only 门、§7.3 `LocalFileLocator` 命中口径、
- * `purgeForServerSwitch`）与队列 UI 数据源本棒即真。
+ * `purgeForServerSwitch`）与队列 UI 数据源全链真转。
  *
  * `LocalFileLocator` 由 `TrackDownloadManager` 实现 → bind（android 同式，
  * 取代 W2a 过渡件 `IosLocalFileLocator`——命中口径逐字同构，文件已删）。
@@ -406,11 +411,38 @@ val iosDownloadModule: Module =
             )
         } bind LocalFileLocator::class
 
-        single<DownloadPlanResolver> { IosDownloadPlanResolverStub() }
+        single<DownloadPlanResolver> {
+            IosDownloadPlanResolver(
+                api = get(),
+                music = get(),
+                serverUrlProvider = get(),
+                settings = get(),
+                json = get(),
+            )
+        }
         single<DownloadServiceController> { IosDownloadServiceController() }
         single<NetworkChangeSignal> { IosNetworkChangeSignal() }
         single<DownloadWakeLock> { DownloadWakeLock.NOOP }
-        single<DownloadTransport> { IosDownloadTransportStub() }
+        /**
+         * D1 真传输：NSURLSession 前台默认会话 `.part`+Range 续传（语义逐条
+         * 对齐 OkHttpDownloader；凭据经共享 `serverCredentialHeaders`，UA
+         * 对齐 iosUserAgent——外部 provider 直链同口径仅带 UA）。后台会话
+         * 基础件已内建（构造开关+taskIdentifier→Transfer 映射+事件收口），
+         * `backgroundSessionIdentifier` 待 iosApp `handleEventsForBackgroundURLSession`
+         * 接线后再开——杀进程续传当前由引擎 DB 状态机+.part Range 兜底。
+         */
+        single<DownloadTransport> {
+            IosUrlSessionDownloadTransport(
+                serverUrlProvider = get(),
+                sessionCookies = get(),
+                downloadToken = { get<KeyValueStore>().getString(KV_KEY_DOWNLOAD_TOKEN) },
+                userAgent = iosUserAgent(),
+                // §7.5 下载流量可达性记账（裸 NSURLSession 不经 ktor 插件链，
+                // 自行回灌 noteContact/noteFailure——`ServerContactInterceptor`
+                // 等价）；`() ->` 惰性槽防装配期环（reachability→ping→client 链）
+                serverReachability = { get<ServerReachability>() },
+            )
+        }
         single<DownloadNetworkPort> { IosDownloadNetworkPort(get()) }
         single<DownloadLogger> { IosDownloadLogger() }
 
@@ -418,10 +450,15 @@ val iosDownloadModule: Module =
          * 下载工件根：NSDocumentDirectory（iOS「filesDir」等价位）——D2
          * 定案即「仅 Documents/downloads 暴露 Files.app 供拷出」；db/prefs
          * 已迁 Application Support（`applicationSupportDirectoryPath`），
-         * 本根故意留 Documents 不随迁。
+         * 本根故意留 Documents 不随迁。`NSURLIsExcludedFromBackupKey`
+         * 打标收敛在 `PlatformFile.mkdirs()` 单侧（`downloads/` 与 `.tmp/`
+         * 全覆盖，目录级标记对子树递归生效，幂等）：大体积媒体工件不进
+         * iCloud/iTunes 备份。
          */
         single {
-            DownloadLayout(PlatformFile(documentDirectoryPath()))
+            DownloadLayout(PlatformFile(documentDirectoryPath())).apply {
+                ensureDirs()
+            }
         }
     }
 

@@ -2,11 +2,9 @@
 
 package app.meowsync.core.playback
 
-import app.meowsync.core.network.RequestPolicies
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.SessionCookies
-import io.ktor.http.Url
-import io.ktor.http.isSecure
+import app.meowsync.core.network.serverCredentialHeaders
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
@@ -89,7 +87,7 @@ import platform.darwin.dispatch_time
  * 末条 `errorStatusCode`；errorLog 缺失时沿 NSError underlying 链查
  * `NSURLErrorDomain` 映射码——复用 `PlaybackErrorPolicy.ios.kt` helper）判
  * 「终链过期」→ `resolve(trackId, forceRefresh=true)` 逐出正缓存重解析、经
- * 同一 `buildPlayerItem`（含 `credentialHeaders` 链）重建 item，恢复失败时刻
+ * 同一 `buildPlayerItem`（含 `serverCredentialHeaders` 链）重建 item，恢复失败时刻
  * 位置续播——单链仅自愈一次（`Slot.linkHealed`），再失败落既有失败面
  * （ENDED+`lastPlaybackError`）防环；②`play()` 恢复路径对签发龄超线
  * （`STALE_LINK_REFRESH_MS`≈vault 滑动 TTL 75%）的槽后台重物化新链 stage
@@ -860,7 +858,10 @@ class IosQueuePlayer(
     private fun buildPlayerItem(stream: ResolvedStream): AVPlayerItem {
         val url = NSURL.URLWithString(stream.uri)
             ?: throw IllegalArgumentException("malformed stream uri: ${stream.uri}")
-        val headers = stream.headers + credentialHeaders(stream.uri)
+        // S2③ 注入门控：`serverCredentialHeaders` 共享件（`core/network/`——
+        // 终链 host==本仓服务端且路径命中媒体/受护段才注 Cookie/x-download-token）
+        val headers = stream.headers +
+            serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, stream.uri)
         val asset = AVURLAsset(
             uRL = url,
             options = if (headers.isEmpty()) {
@@ -870,40 +871,6 @@ class IosQueuePlayer(
             },
         )
         return AVPlayerItem.playerItemWithAsset(asset)
-    }
-
-    /**
-     * S2③ 注入门控：终链 host==本仓服务端（host-only，同 `DownloadTokenInterceptor`）
-     * 且路径命中媒体/受护段（`/downloads/`、`/audio-proxy/`、`*​/stream` 覆盖
-     * `file_` 下载流+provider 门控 GET+vault 终链）→ `Cookie: ms_session=…`
-     * （SessionCookies 同步读，secure/path 匹配口径不变）+ `x-download-token`。
-     * host 不匹配（外部 provider 直链）或未命中门控 → 空表不注入。
-     */
-    private fun credentialHeaders(uri: String): Map<String, String> {
-        if (!uri.startsWith("http://") && !uri.startsWith("https://")) return emptyMap()
-        val base = serverUrlProvider.currentHttpUrlString()
-            ?.let { runCatching { Url(it) }.getOrNull() }
-            ?: return emptyMap()
-        val url = runCatching { Url(uri) }.getOrNull() ?: return emptyMap()
-        if (!url.host.equals(base.host, ignoreCase = true)) return emptyMap()
-        val path = url.encodedPath
-        val segments = path.split('/').filter { it.isNotEmpty() }
-        val gated = path.contains("/downloads/") ||
-            path.contains("/audio-proxy/") ||
-            path.endsWith("/stream") ||
-            RequestPolicies.needsToken("GET", segments)
-        if (!gated) return emptyMap()
-        val headers = LinkedHashMap<String, String>(2)
-        val cookies = sessionCookies.cookiesForRequest(
-            host = url.host,
-            requestPath = path,
-            secureScheme = url.protocol.isSecure(),
-        )
-        if (cookies.isNotEmpty()) {
-            headers["Cookie"] = cookies.joinToString("; ") { "${it.name}=${it.value}" }
-        }
-        downloadToken()?.takeIf { it.isNotBlank() }?.let { headers["x-download-token"] = it }
-        return headers
     }
 
     // ── 上报/对账 ──
