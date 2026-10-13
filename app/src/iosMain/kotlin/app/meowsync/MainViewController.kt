@@ -68,21 +68,21 @@ import platform.UIKit.UIViewController
  *
  * iOS 侧无 PendingIntent/深链 trampoline：通知/URL 直达导航入口统一为
  * `PendingNavigation.dispatchTarget(target)`（`ROUTE_DOWNLOADS`/
- * `ROUTE_PLAYER` 常量两端同源）——Swift 侧接线点：
- * `UNUserNotificationCenterDelegate.didReceive response`（通知 tap）与
- * `UIApplication`/Scene `open url`（深链）。【记档·未接线】iosApp/ 现无
- * AppDelegate/通知代理，两处均待 Swift 壳补挂；无 collector 时
- * `dispatchTarget` 自动落 held 槽，`AppScaffold` 订阅激活时过会话门槛
- * drain 叠栈——与 android「鉴权后叠栈」同语义，起步路由自身不掺
- * pending 消费（无双导航）。
+ * `ROUTE_PLAYER` 常量两端同源）。P5a 起接线已落地：通知 tap 经
+ * `IosDownloadNotifier`（`UNUserNotificationCenterDelegateProtocol`，
+ * `startIosKoin` 预热段挂 delegate + dao 批次完成沿观察）直投
+ * `dispatchTarget`；深链 `open url` 仍待 Swift 壳补挂（记档）。无
+ * collector 时 `dispatchTarget` 自动落 held 槽，`AppScaffold` 订阅激活时
+ * 过会话门槛 drain 叠栈——与 android「鉴权后叠栈」同语义，起步路由自身
+ * 不掺 pending 消费（无双导航）。
  *
  * `StartDestinationCodec` icicle 编解码 iOS 不消费——`ComposeUIViewController`
  * 无 savedInstanceState 等价物：VC 重建 = 全量重探针（等价 android 无
  * icicle 的 fresh `onCreate`），无「恢复栈遮蔽起步路由」问题，故
  * `holdForRestore` 在 iOS 仅服务「通知先于订阅到达」窗口。
- * 通知权限申请（`UNUserNotificationCenter.requestAuthorization`）归宿主
- * Swift 层——未接线记档（android 侧 ≈home 首达申请，iOS 由 delegate
- * 接线时自定时机）。
+ * 通知权限申请（`UNUserNotificationCenter.requestAuthorization`）归
+ * `IosDownloadNotifier`——时机=首个活跃批到达（非冷启硬弹，对齐 spec
+ * 「appropriate time」口径；拒绝静默降级）。
  */
 fun MainViewController(): UIViewController {
     var bootError: String? = null
