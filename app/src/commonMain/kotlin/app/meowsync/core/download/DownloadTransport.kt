@@ -39,3 +39,25 @@ data class DownloadResult(
 /** 非 2xx（且非可恢复 416）终败；`code` 供引擎归因（401→AUTH 等） */
 open class DownloadHttpException(val code: Int, message: String) :
     IOException("HTTP $code: $message")
+
+/** 日志 URL 截尾长度（防超长链接刷爆日志） */
+internal const val LOG_URL_TAIL = 72
+
+private const val AUDIO_PROXY_PATH = "/audio-proxy/"
+
+/** `/audio-proxy/` 之后保留的定位前缀长度（`t/` + token 前 6） */
+private const val AUDIO_PROXY_TAIL_KEEP = 8
+
+/**
+ * 下载日志 URL 脱敏（G4 收口）：vault 凭证在 `/audio-proxy/t/<32 字符
+ * token>` 尾段——全量落日志=凭证留痕。命中 `/audio-proxy/` 只记到 token
+ * 前 6 字符 + `…`（`file=`/`resumeFrom` 已够定位）；未命中按
+ * [LOG_URL_TAIL] 截尾（外部 provider 直链防刷爆同口径）。
+ */
+internal fun redactUrlForLog(url: String): String {
+    val idx = url.indexOf(AUDIO_PROXY_PATH)
+    if (idx < 0) return url.takeLast(LOG_URL_TAIL)
+    val headEnd = idx + AUDIO_PROXY_PATH.length
+    val keep = minOf(AUDIO_PROXY_TAIL_KEEP, url.length - headEnd)
+    return url.take(headEnd + keep) + "…"
+}
