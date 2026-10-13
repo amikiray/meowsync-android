@@ -125,6 +125,16 @@ kotlin {
         androidUnitTest.dependencies {
             implementation(libs.ktor.client.mock)
         }
+        // W3 测试基建：commonTest 承载 QueueOpsTest/QueueManagerTest 等纯 Kotlin
+        // 用例（kotlin.test 在 android target 自动映射 JUnit runner；native 侧
+        // 走 K/N test framework——iosTest 仅需 kotlin("test")）。
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.coroutines.test)
+        }
+        iosTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
 }
 
