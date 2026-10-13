@@ -1,0 +1,78 @@
+# Phase-5 R1 缩范围定案：CI 只做「iOS 编译冒烟」——K/N framework 编译 +
+# xcodebuild 模拟器无签名构建。签名/archive/TestFlight 上传留手动
+# （本地 Xcode 或 runbook 命令行径），见 docs/IOS-RELEASE-RUNBOOK.md。
+# 扩展点：secrets（证书/App Store Connect API key）就绪后可在本文件
+# 追加 archive+upload job；macos 分钟计费 $0.062/min，注意月耗。
+
+name: iOS
+
+on:
+  push:
+    paths:
+      - 'app/src/iosMain/**'
+      - 'app/src/iosTest/**'
+      - 'app/src/commonMain/**'
+      - 'app/src/commonTest/**'
+      - 'iosApp/**'
+      - 'gradle/**'
+      - 'app/build.gradle.kts'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'app/src/iosMain/**'
+      - 'app/src/iosTest/**'
+      - 'app/src/commonMain/**'
+      - 'app/src/commonTest/**'
+      - 'iosApp/**'
+      - 'gradle/**'
+      - 'app/build.gradle.kts'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+jobs:
+  compile-check:
+    runs-on: macos-latest   # arm64 M 系 runner
+    steps:
+      - uses: actions/checkout@v4
+
+      # JAVA_HOME 由 setup-java 注入；pbxproj 的 Compile Kotlin Framework
+      # 脚本相已做 ${JAVA_HOME:-brew openjdk@17} 回落，两径兼容。
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      # K/N 编译检查：双 target（真机 + 模拟器）+ 模拟器 debug framework
+      # 链接。commonMain/iosMain 代码缺陷在此暴露，先于 xcodebuild。
+      - name: Gradle compile (Kotlin/Native iOS)
+        run: |
+          ./gradlew :app:compileKotlinIosSimulatorArm64 \
+                    :app:compileKotlinIosArm64 \
+                    :app:linkDebugFrameworkIosSimulatorArm64
+
+      # Xcode 工程冒烟：脚本相自跑 embedAndSignAppleFrameworkForXcode
+      # 产 MeowSync.framework；无签名构建（CI 无证书链）。
+      # 注意：必须钉具体模拟器 UDID——'generic/platform=iOS Simulator'
+      # 下 Xcode 不向脚本相导出 CMP syncComposeResourcesForIos 依赖的
+      # 平台 env，gradle 报 "provider has no value"（本机实测复现）。
+      - name: xcodebuild (simulator, unsigned)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "\
+            import json, sys; \
+            devices = json.load(sys.stdin)['devices']; \
+            print(next(d['udid'] for runtime, ds in devices.items() \
+              if 'iOS' in runtime for d in ds if 'iPhone' in d['name']))")
+          xcodebuild -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -configuration Debug \
+            build CODE_SIGNING_ALLOWED=NO

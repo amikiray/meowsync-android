@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Phase-5 R3/R4：`xcodebuild -exportArchive -exportOptionsPlist`
+	     的导出配置。占位：teamID 填 Apple Developer 账户 Team ID
+	     （developer.apple.com → Membership 页可查，10 位字母数字）。
+	     用法见 docs/IOS-RELEASE-RUNBOOK.md。 -->
+	<key>method</key>
+	<string>app-store</string>
+	<!-- export=产 .ipa 供 altool/Transporter 上传；若要一步直传
+	     App Store Connect 改 upload（仍需 teamID）。 -->
+	<key>destination</key>
+	<string>export</string>
+	<!-- TODO(release)：替换为真实 Team ID；否则 export 阶段报
+	     "No applicable signing certificates/profiles"。 -->
+	<key>teamID</key>
+	<string>TEAM_ID</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>uploadSymbols</key>
+	<true/>
+	<!-- 版本号手工管（Info.plist CFBundle* + pbxproj MARKETING/
+	     CURRENT_PROJECT_VERSION），不交 Xcode 自动改写。 -->
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+</dict>
+</plist>

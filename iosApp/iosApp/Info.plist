@@ -44,6 +44,10 @@
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- Phase-5 R2：加密合规申报——仅用系统 TLS（HTTPS）与平台 Keychain
+	     类能力，无自研/豁免外加密算法 → false，免每次上传逐项答问。 -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
