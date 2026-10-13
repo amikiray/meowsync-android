@@ -5,13 +5,16 @@ package app.meowsync.core.download
 import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.SessionCookies
+import app.meowsync.core.network.epochMillisNow
 import app.meowsync.core.network.serverCredentialHeaders
 import app.meowsync.core.util.iosNsLog
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,13 +46,17 @@ import platform.Foundation.NSURLSessionDataDelegateProtocol
 import platform.Foundation.NSURLSessionDataTask
 import platform.Foundation.NSURLSessionDownloadDelegateProtocol
 import platform.Foundation.NSURLSessionDownloadTask
+import platform.Foundation.NSURLSessionDownloadTaskResumeData
 import platform.Foundation.NSURLSessionResponseAllow
 import platform.Foundation.NSURLSessionResponseCancel
 import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSURLErrorCancelled
+import platform.Foundation.dataWithBytes
 import platform.Foundation.fileHandleForWritingToURL
 import platform.Foundation.setValue
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -78,6 +85,8 @@ import kotlin.coroutines.resumeWithException
  * 传输差异记档（非契约面）：android 链 `readTimeout=0`（流式不限读超时）
  * vs `NSURLSession` `timeoutIntervalForRequest` 默认 60s 空闲线——持续
  * 传数不触发，死链早夭由引擎 PAUSED+Range 续传自愈，方向等价且更稳；
+ * background 会话下停滞/挂起归 `timeoutIntervalForResource` 裁决（默认
+ * 7 天整任务资源时限，request 档不再约束 daemon 代管传输）；
  * `waitsForConnectivity=false` 对齐 okhttp 失败即抛（引擎自建在线 watcher）；
  * `URLCache=null`/`HTTPCookieStorage=null`/`HTTPShouldSetCookies=false`——
  * 媒体流不入缓存、cookie 走 `SessionCookies` 手动注入（与播放器同口径，
@@ -104,8 +113,32 @@ import kotlin.coroutines.resumeWithException
  * `Transfer` 表喂回挂起协程；[handleEventsForBackgroundSession] 供
  * AppDelegate `handleEventsForBackgroundURLSession` 接线。
  *
- * v1 DI 走前台默认配置（`IosModules.kt`）；杀进程续传由引擎 DB 状态机
- * +.part Range 兜底，NSURLSession 级后台续跑是增强项。
+ * **downloadTask 路径的中断续传（N1）**：`.part` 只在成功收口时产出，
+ * 中断（pause/断网/失败）期间体在 daemon tmp——续传语义改由 resumeData
+ * 承载（= android `.part`+Range 的等效件，daemon 已下字节不丢）：
+ * - 捕获：引擎主动停走 `cancelByProducingResumeData` 回调；失败走
+ *   `didCompleteWithError` 的 `userInfo[NSURLSessionDownloadTaskResumeData]`；
+ *   data 可 null（未起传/服务端不可续——ETag/Last-Modified 缺位）→ 不产件整下。
+ * - 持久化：`.tmp/<safe>.resume`（`stagedPathFor` 同目录规范，原子写
+ *   `.wip`→atomicMove）；进程存活期续传与跨进程续传同吃这一件。
+ * - 消费：`download()` 的 downloadTask 分支 `partFile.size()==0 &&
+ *   .resume 在` → `downloadTaskWithResumeData`（消费即删）；`.part>0`
+ *   的既有 Range-append 路径优先（老 .part 兼容面保留）；resume task
+ *   成功/200 全量重写后清 `.resume`。
+ * - 清扫：`.resume` 纳入 `reapOrphanParts` 清扫面（孤儿超龄清），
+ *   非终态行同名件受 `protectedNames` 保护；行删除走
+ *   `deleteArtifacts` 同清。
+ *
+ * **daemon 代管边界（杀进程续传实况）**：
+ * - app 挂起（进程存活）：`transfers` 表在内存——daemon 事件正常回放
+ *   并入本路径，挂起态完成走同一 maybeFinalize 收口；
+ * - 杀进程后：DB 行 RUNNING→QUEUED（引擎冷启动恢复）→ `download()`
+ *   重跑——`.resume` 已捕获时 resumeData 续传，未捕获窗口（daemon
+ *   事件回放入 `transfers` 空表早返、daemon tmp 被弃）引擎全量重下，
+ *   即「DB 行恢复兜底」——不再由 `.part` Range 兜底（downloadTask
+ *   路径 `.part` 恒 0）。
+ * - data task 路径（无 backgroundSessionIdentifier）无 resumeData
+ *   机制——`.part`+Range 原语义不动。
  */
 class IosUrlSessionDownloadTransport(
     private val serverUrlProvider: ServerUrlProvider,
@@ -162,6 +195,18 @@ class IosUrlSessionDownloadTransport(
     /** §3：后台会话事件流收尾回调（`URLSessionDidFinishEventsForBackgroundURLSession` → 应用侧 handler） */
     private var backgroundEventsHandler: (() -> Unit)? = null
 
+    /**
+     * DidFinish 先于 handler 登记的竞序记位：`get<DownloadTransport>()` 建会话
+     * 即触发回放（delegateQueue 并发），若回放完毕（DidFinish 已发）时
+     * AppDelegate 侧 handler 尚未登记，登记点读此位立即直调——
+     * `completionHandler` 不丢即不触系统看门狗。
+     * S3：记位带时间戳——合法「wake→登记」竞序窗亚秒级；运行期
+     * DidFinish（非 wake 场景：TDM lazy 建会话后 daemon 投递批收尾）也会
+     * 置位，若不界窗，隔久的下一次登记会被污染成「就地交付」误放。
+     * 仅 `now - didFinishAtMs < 60s` 才就地交付，过期位消费即弃。
+     */
+    private var backgroundEventsFinishedAtMs: Long? = null
+
     private inline fun <T> locked(block: () -> T): T {
         stateLock.lock()
         try {
@@ -173,16 +218,53 @@ class IosUrlSessionDownloadTransport(
 
     /**
      * AppDelegate 接线口：`application(handleEventsForBackgroundURLSession:)`
-     * 时调用；identifier 匹配本传输后台会话则登记 handler，delegate 在
-     * `URLSessionDidFinishEventsForBackgroundURLSession` 回放后调用之。
+     * 时经 `app.meowsync.di.handleBackgroundUrlSessionEvents` 调用；identifier
+     * 匹配本传输后台会话则登记 handler，delegate 在
+     * `URLSessionDidFinishEventsForBackgroundURLSession` 回放后调用之
+     *（一次性语义——交付即清槽，下一轮事件回放由系统再发 handleEvents 重新登记）。
      * 会话须先于事件回放创建——本传输 `init` 即建 `session`，DI 侧
-     * `get<DownloadTransport>()` 即完成重建（iosApp Swift 侧
-     * `UIApplicationDelegateAdaptor` 缺位——接线属后续分片）。
+     * `get<DownloadTransport>()` 即完成重建。返回是否登记/受理：
+     * identifier 不匹配（本会话非后台配置）→ false，调用方须直调
+     * completionHandler 防系统挂起。
      */
-    fun handleEventsForBackgroundSession(identifier: String, completionHandler: () -> Unit) {
-        if (identifier == sessionIdentifier) {
-            locked { backgroundEventsHandler = completionHandler }
+    fun handleEventsForBackgroundSession(identifier: String, completionHandler: () -> Unit): Boolean {
+        if (identifier != sessionIdentifier) return false
+        var displaced: (() -> Unit)? = null
+        var staleDropped = false
+        val fireNow = locked {
+            val finishedAt = backgroundEventsFinishedAtMs
+            backgroundEventsFinishedAtMs = null     // 竞序位消费即清（过期位同弃）
+            if (finishedAt != null &&
+                epochMillisNow() - finishedAt < BG_EVENTS_RACE_WINDOW_MS
+            ) {
+                // 合法 wake 竞序：回放先于登记完毕——就地交付
+                true
+            } else {
+                staleDropped = finishedAt != null
+                // S5：同 identifier 二次登记覆盖旧 handler——旧值就地交付
+                // 防泄漏（completionHandler 不调会触系统看门狗挂起）
+                displaced = backgroundEventsHandler
+                backgroundEventsHandler = completionHandler
+                false
+            }
         }
+        displaced?.let {
+            iosNsLog("BGSession: 同 identifier 二次登记——就地交付被覆盖的旧 handler")
+            dispatch_async(dispatch_get_main_queue()) { it() }
+        }
+        when {
+            fireNow -> {
+                // n4：就地交付与登记待回放两分支分别留痕
+                iosNsLog("BGSession: DidFinish 已回放先于登记——completionHandler 就地交付")
+                dispatch_async(dispatch_get_main_queue()) { completionHandler() }
+            }
+            staleDropped -> iosNsLog(
+                "BGSession: 过期 DidFinish 竞序位（>${BG_EVENTS_RACE_WINDOW_MS / 1000}s，" +
+                    "运行期回放污染）丢弃——handler 正常登记待下轮回放",
+            )
+            else -> iosNsLog("BGSession: completionHandler 已登记——待 DidFinishEvents 回放交付")
+        }
+        return true
     }
 
     // ── DownloadTransport ──
@@ -261,7 +343,20 @@ class IosUrlSessionDownloadTransport(
                 )
                 val task: NSURLSessionTask =
                     if (transfer.isDownloadTask) {
-                        session.downloadTaskWithRequest(request)
+                        // N1 消费点：.part 恒 0 且有 .resume → resumeData
+                        // 续传（daemon 已下字节不丢）；resumeFrom>0 走既有
+                        // Range-append 路径（老 .part 兼容面保留）
+                        val resumeData =
+                            if (resumeFrom == 0L) consumeResumeData(transfer.resumeFile) else null
+                        if (resumeData != null) {
+                            locked { transfer.usedResumeData = true }
+                            iosNsLog(
+                                "DLTransport: resumeData 续传 file=${partFile.getName()}"
+                            )
+                            session.downloadTaskWithResumeData(resumeData)
+                        } else {
+                            session.downloadTaskWithRequest(request)
+                        }
                     } else {
                         session.dataTaskWithRequest(request)
                     }
@@ -300,7 +395,18 @@ class IosUrlSessionDownloadTransport(
         t.setAbort(CancellationException("download coroutine cancelled"))
         t.progressChan.close()
         t.deliverResponse(NSURLSessionResponseCancel)
-        task.cancel()
+        if (t.isDownloadTask && task is NSURLSessionDownloadTask) {
+            // N1① 引擎主动停（pause/cancel/断网自动停经同径）——产出
+            // resumeData 持久化，daemon 已下字节不丢（= android .part+Range
+            // 等效件）；data 可 null（未起传/服务端无 ETag/Last-Modified
+            // 不可续）→ 不产 .resume，下轮整下。取消本身仍触发
+            // didCompleteWithError(Cancelled)——收口径不变
+            task.cancelByProducingResumeData { data ->
+                data?.let { persistResumeData(t.resumeFile, it) }
+            }
+        } else {
+            task.cancel()
+        }
     }
 
     // ── delegate 事件入口（串行 delegateQueue 上执行）──
@@ -332,7 +438,9 @@ class IosUrlSessionDownloadTransport(
 
     /** data task：写盘块——sink 已随 Allow 开好；写失败归因+取消 */
     private fun onData(task: NSURLSessionDataTask, data: NSData) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return
+        // S4：查表 miss=孤儿 task（杀进程后回放入空表/旧 identifier 残留）
+        // ——cancel 兜底不让 daemon 侧续传烧带宽（已完成 task cancel 为 no-op）
+        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
         val len = data.length.toInt()
         val bytes = data.bytes
         if (len <= 0 || bytes == null) return
@@ -360,7 +468,7 @@ class IosUrlSessionDownloadTransport(
         task: NSURLSessionDownloadTask,
         totalBytesWritten: Long,
     ) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return
+        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
         t.ensureStarted(task)
         val progress = locked {
             t.written = totalBytesWritten
@@ -374,7 +482,7 @@ class IosUrlSessionDownloadTransport(
      * （系统在本回调返回后删除 tmp；收口在 maybeFinalize 统一并入 .part）。
      */
     private fun onFinishedToFile(task: NSURLSessionDownloadTask, location: NSURL) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return
+        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
         t.ensureStarted(task)   // 0 字节响应不触发 didWriteData——此处兜底分类
         val tmp = location.path?.toPath()
         if (tmp == null) {
@@ -402,7 +510,17 @@ class IosUrlSessionDownloadTransport(
     }
 
     private fun onComplete(task: NSURLSessionTask, error: NSError?) {
-        val t = locked { transfers.remove(task.taskIdentifier) } ?: return
+        val t = locked { transfers.remove(task.taskIdentifier) }
+            ?: return cancelOrphan(task)
+        // N1② downloadTask 失败/取消捕获：错误 userInfo 可携带
+        // NSURLSessionDownloadTaskResumeData——持久化供 download() 下轮
+        // downloadTaskWithResumeData 续传。外部 Cancelled（系统停任务）
+        // 同样可带本键；我方取消的 cancelByProducingResumeData 回调径
+        // 自产 data——双径幂等（同内容后写覆盖）
+        if (t.isDownloadTask && error != null) {
+            (error.userInfo[NSURLSessionDownloadTaskResumeData] as? NSData)
+                ?.let { persistResumeData(t.resumeFile, it) }
+        }
         // S1 失败记账：非取消的传输层错误（无 HTTP 应答到手的 IO 失败面）
         // → noteFailure；取消（我方 abort/外部 cancelled）非失联证据豁免
         //（`ServerContactInterceptor` 的 `!isCanceled` 同口径）
@@ -428,6 +546,100 @@ class IosUrlSessionDownloadTransport(
         }
         orphanHandler?.invoke(NSURLSessionResponseCancel)
         t.maybeFinish()
+    }
+
+    /**
+     * download task：续传事件——resumeData 续跑被接受后首个回调
+     *（offset=已恢复偏移，expectedTotalBytes=资源全长）。偏移入
+     * [Transfer.resumedOffset] 供 classify 在 206 Content-Range 缺失时兜底。
+     */
+    private fun onResumed(
+        task: NSURLSessionDownloadTask,
+        offset: Long,
+        expectedTotalBytes: Long,
+    ) {
+        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
+        locked {
+            t.resumedOffset = offset
+            if (expectedTotalBytes > 0) t.expectedTotal = expectedTotalBytes
+        }
+        iosNsLog(
+            "DLTransport: resumeData 续传已起跑 offset=$offset " +
+                "total=$expectedTotalBytes file=${t.partFile.getName()}",
+        )
+    }
+
+    /**
+     * S4 孤儿 task 收口：查表 miss（杀进程后回放入 `transfers` 空表、或旧
+     * identifier 残留任务）——downloadTask 在 daemon 侧会继续烧带宽，统一
+     * `cancel()` 兜底；dataTask/已完成 task cancel 为无害 no-op。
+     */
+    private fun cancelOrphan(task: NSURLSessionTask) {
+        iosNsLog("DLTransport: 孤儿 task id=${task.taskIdentifier}（查表 miss）——cancel")
+        task.cancel()
+    }
+
+    // ── N1 resumeData 持久化（downloadTask 路径 byte 级续传）──
+
+    /**
+     * resumeData → `.tmp/<safe>.resume` 原子写（`.wip`→atomicMove——半成品
+     * 不充当有效续传凭据）。供两处捕获径共用：`cancelByProducingResumeData`
+     * 回调（线程不定）与 `didCompleteWithError` userInfo。失败仅留痕
+     * ——delegate/ObjC 回调内 Throwable 逸出=crash，按整下兜底。
+     */
+    private fun persistResumeData(path: Path, data: NSData) {
+        runCatching {
+            val len = data.length.toInt()
+            val bytes = data.bytes
+            if (len <= 0 || bytes == null) {
+                iosNsLog("DLTransport: resumeData 空件——不落盘（下轮整下）")
+                return
+            }
+            val payload = bytes.reinterpret<ByteVar>().readBytes(len)
+            path.parent?.let {
+                if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.createDirectories(it)
+            }
+            // `.wip.resume` 后缀命中 reap 清扫面——写/移之间崩掉的残件
+            // 按孤儿件超龄清；consume 只读 `.resume` 正名，wip 永不被误消费。
+            // stateLock 串行化双径捕获（cancelByProducingResumeData 回调在
+            // 非 delegateQueue 线程——并发写同名 wip 会撕裂内容）
+            val wip = requireNotNull(path.parent) { "resumeFile 无父目录" } /
+                (path.name.removeSuffix(".resume") + ".wip.resume")
+            locked {
+                FileSystem.SYSTEM.write(wip) { write(payload) }
+                FileSystem.SYSTEM.atomicMove(wip, path)
+            }
+            iosNsLog("DLTransport: resumeData 持久化 ${payload.size}B → ${path.name}")
+        }.onFailure {
+            iosNsLog("DLTransport: resumeData 持久化失败（按整下兜底）：${it.message}")
+        }
+    }
+
+    /**
+     * `.resume` 读盘消费（消费即删——字节进 task 后由系统持有；续传失败
+     * 下轮无件自然整下）。读盘失败/空件按无件处理。
+     */
+    private fun consumeResumeData(path: Path): NSData? {
+        if (!FileSystem.SYSTEM.exists(path)) return null
+        val payload = runCatching {
+            FileSystem.SYSTEM.read(path) { readByteArray() }
+        }.onFailure {
+            iosNsLog("DLTransport: .resume 读盘失败（按整下）：${it.message}")
+        }.getOrNull()
+        // 消费语义：读得出即清——陈旧件不二次复用；读不出也清（坏件死信）
+        runCatching { FileSystem.SYSTEM.delete(path) }
+        if (payload == null || payload.isEmpty()) return null
+        return payload.usePinned { pinned ->
+            NSData.dataWithBytes(bytes = pinned.addressOf(0), length = payload.size.toULong())
+        }
+    }
+
+    /** 200 全量重写/陈旧凭据清理——缺件静默（classify 锁内可调，删档开销微） */
+    private fun deleteResumeFile(path: Path) {
+        if (FileSystem.SYSTEM.exists(path)) {
+            runCatching { FileSystem.SYSTEM.delete(path) }
+            iosNsLog("DLTransport: .resume 已清（${path.name}）")
+        }
     }
 
     private fun NSError.toThrowable(): Throwable =
@@ -506,8 +718,8 @@ class IosUrlSessionDownloadTransport(
                 )
             }
         }
-        val append = code == HTTP_PARTIAL.toLong() && t.resumeFrom > 0
-        if (append) {
+        val partial = code == HTTP_PARTIAL.toLong()
+        if (partial && t.resumeFrom > 0) {
             // 续传校验：Content-Range 起始偏移必须 == resumeFrom，
             // 错位/缺失一律按不可信处理（RangeMismatch → 清档重下）
             val start = CONTENT_RANGE_RE
@@ -522,12 +734,41 @@ class IosUrlSessionDownloadTransport(
                 return RangeMismatchException(start ?: -1L, t.resumeFrom)
             }
             iosNsLog("DLTransport: 206 续传命中 start=$start")
-        } else if (t.resumeFrom > 0) {
-            iosNsLog("DLTransport: HTTP $code 全量重写（服务端未按 Range 回 206）")
+            t.prefix = t.resumeFrom
+        } else if (partial && t.usedResumeData) {
+            // N1 resumeData 路径：staged tmp 即整件（daemon 已下前缀与新增
+            // 字节并入同一落盘）——prefix 恒 0（atomicMove 语义）；206 的
+            // Content-Length 仅余量，总长须加回续传偏移（Content-Range
+            // start 为准，缺失退 didResumeAtOffset 的 fileOffset；
+            // 仍无 → 不可信归因，下轮无 .resume 自然整下）
+            val start = CONTENT_RANGE_RE
+                .find(resp.valueForHTTPHeaderField("Content-Range") ?: "")
+                ?.groupValues?.get(1)
+                ?.toLongOrNull()
+                ?: t.resumedOffset.takeIf { it > 0 }
+            if (start == null) {
+                return IOException("resumed 206 missing Content-Range offset")
+            }
+            t.resumedOffset = start
+            iosNsLog("DLTransport: 206 resumeData 续传命中 offset=$start")
+        } else {
+            if (t.resumeFrom > 0) {
+                iosNsLog("DLTransport: HTTP $code 全量重写（服务端未按 Range 回 206）")
+            }
+            // 200 全量重写——服务端未按 Range/resume 回 206，旧 .resume
+            // 凭据失效（服务端整件供给能力已证），清档防陈旧件复活；
+            // resumedOffset 同步归零，否则 expectedTotal 虚高
+            if (t.isDownloadTask) {
+                deleteResumeFile(t.resumeFile)
+                t.resumedOffset = 0
+            }
         }
-        t.prefix = if (append) t.resumeFrom else 0L
         val contentLength = resp.expectedContentLength.takeIf { it >= 0 }
-        t.expectedTotal = contentLength?.plus(t.prefix)
+        // contentLength 缺失（chunked）不覆写——resume task 的
+        // didResumeAtOffset 可能已先置 expectedTotal（resource 全长）
+        if (contentLength != null) {
+            t.expectedTotal = contentLength + t.prefix + t.resumedOffset
+        }
         t.contentType = resp.valueForHTTPHeaderField("Content-Type") ?: resp.MIMEType
         t.contentDisposition = resp.valueForHTTPHeaderField("Content-Disposition")
         t.finalUrl = resp.URL?.absoluteString ?: t.requestUrl
@@ -561,6 +802,9 @@ class IosUrlSessionDownloadTransport(
         var completeError: Throwable? = null
         var finishClaimed = false       // maybeFinish 单认领标记
         val staged: Path = stagedPathFor(partFile)   // download task：didFinish 暂存点
+        val resumeFile: Path = resumePathFor(partFile)   // N1 resumeData 暂存点
+        var usedResumeData = false      // 本 task 由 downloadTaskWithResumeData 起跑
+        var resumedOffset = 0L          // resumeData 已恢复偏移（didResumeAtOffset/Content-Range）
         var sink: BufferedSink? = null
         var prefix = 0L
         var written = 0L
@@ -746,6 +990,8 @@ class IosUrlSessionDownloadTransport(
                 fail(e)
                 return
             }
+            // N1 成功收口即清 .resume——续传凭据已完成使命（陈旧件防复活）
+            runCatching { FileSystem.SYSTEM.delete(resumeFile) }
             // 锁外读字段安全：finish 仅经 maybeFinish 的 finishClaimed 单认领
             // 进入——锁获取建立 happens-before，此前所有锁内写对本方可见
             iosNsLog(
@@ -854,6 +1100,15 @@ class IosUrlSessionDownloadTransport(
 
         override fun URLSession(
             session: NSURLSession,
+            downloadTask: NSURLSessionDownloadTask,
+            didResumeAtOffset: Long,
+            expectedTotalBytes: Long,
+        ) {
+            onResumed(downloadTask, didResumeAtOffset, expectedTotalBytes)
+        }
+
+        override fun URLSession(
+            session: NSURLSession,
             task: NSURLSessionTask,
             didCompleteWithError: NSError?,
         ) {
@@ -861,7 +1116,19 @@ class IosUrlSessionDownloadTransport(
         }
 
         override fun URLSessionDidFinishEventsForBackgroundURLSession(session: NSURLSession) {
-            locked { backgroundEventsHandler }?.invoke()
+            val handler = locked {
+                val h = backgroundEventsHandler
+                backgroundEventsHandler = null          // 一次性交付
+                // S3：迟到登记竞序记位带时间戳——登记处界窗防运行期污染
+                if (h == null) backgroundEventsFinishedAtMs = epochMillisNow()
+                h
+            }
+            iosNsLog("BGSession: DidFinishEvents 回放收尾（handler=${if (handler != null) "交付" else "未登记"}）")
+            // S2：completionHandler 须主线程调（Apple 明文——本回调跑在
+            // delegateQueue 后台线程）——dispatch_async 主队列交付
+            handler?.let { h ->
+                dispatch_async(dispatch_get_main_queue()) { h() }
+            }
         }
     }
 
@@ -875,6 +1142,12 @@ class IosUrlSessionDownloadTransport(
         // Content-Range: bytes <start>-<end>/<total|*>
         val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
 
+        /**
+         * S3「DidFinish 先于登记」竞序界窗：合法 wake→登记亚秒级；
+         * 运行期（非 wake）DidFinish 置位超龄视为污染——登记处不就地交付
+         */
+        const val BG_EVENTS_RACE_WINDOW_MS = 60_000L
+
         /** .part 落盘字节数（缺件=0——对齐 `File.length()` 缺件 0 语义） */
         fun PlatformFile.size(): Long =
             FileSystem.SYSTEM.metadataOrNull(path)?.size ?: 0L
@@ -887,13 +1160,27 @@ class IosUrlSessionDownloadTransport(
          * download task 暂存点名：`<part 名去 .part>.staged.part`——同目录、
          * `.part` 后缀命中 `reapOrphanParts` 清扫口径（记档：它不在引擎
          * `protectedNames` 集合内——中止残留暂存件按孤儿 .part 超龄清，
-         * v1 后台会话路径休眠，语义可接受）。
+         * P5a 后台会话启用后同样适用）。
          */
         fun stagedPathFor(partFile: PlatformFile): Path {
             val parent = requireNotNull(partFile.getParentFile()) {
                 "partFile 无父目录: ${partFile.getAbsolutePath()}"
             }
             return parent.path / (partFile.getName().removeSuffix(".part") + ".staged.part")
+        }
+
+        /**
+         * N1 resumeData 暂存点名：`<part 名去 .part>.resume`——与
+         * `DownloadLayout.resumePartFile(trackId)` 同规范同目录
+         *（`<safe>=<part 名去 .part>=safeName`）。`.resume` 已在
+         * `reapOrphanParts` 清扫面内（孤儿超龄清），非终态行同名件受
+         * `protectedNames` 保护；行删除经 `deleteArtifacts` 同清。
+         */
+        fun resumePathFor(partFile: PlatformFile): Path {
+            val parent = requireNotNull(partFile.getParentFile()) {
+                "partFile 无父目录: ${partFile.getAbsolutePath()}"
+            }
+            return parent.path / (partFile.getName().removeSuffix(".part") + ".resume")
         }
     }
 }

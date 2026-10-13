@@ -135,6 +135,11 @@ class TrackDownloadManager internal constructor(
                 layout.partFile(it.trackId).getName(),
                 layout.coverPartFile(it.trackId).getName(),
                 layout.lyricsPartFile(it.trackId).getName(),
+                // iOS downloadTask resumeData 件（含 cover/lrc 同名件）——
+                // 非终态行的续传凭据同位保护（android 无此件，仅名单扩位）
+                layout.resumePartFile(it.trackId).getName(),
+                layout.coverResumePartFile(it.trackId).getName(),
+                layout.lyricsResumePartFile(it.trackId).getName(),
             )
         }.toSet()
         return layout.reapOrphanParts(clock(), protected)
@@ -712,6 +717,11 @@ class TrackDownloadManager internal constructor(
         layout.partFile(trackId).delete()
         layout.coverPartFile(trackId).delete()
         layout.lyricsPartFile(trackId).delete()
+        // iOS downloadTask resumeData 件同清（android 无此件——缺件 delete no-op）；
+        // 异步 resumeData 回调晚于本删的竞窗残件归 reapOrphanParts 超龄清扫兜底
+        layout.resumePartFile(trackId).delete()
+        layout.coverResumePartFile(trackId).delete()
+        layout.lyricsResumePartFile(trackId).delete()
     }
 
     private fun errorReason(e: Throwable, offline: Boolean): String = when {
