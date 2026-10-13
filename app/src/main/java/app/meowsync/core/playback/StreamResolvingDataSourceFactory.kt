@@ -34,7 +34,7 @@ class StreamResolvingDataSourceFactory(
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec = runBlocking {
                     try {
                         withTimeout(RESOLVE_TIMEOUT_MS) {
-                            val resolved = resolver.resolveUri(dataSpec.uri)
+                            val resolved = resolver.resolveUri(dataSpec.uri.toString())
                             var spec = dataSpec.withUri(Uri.parse(resolved.uri))
                             if (resolved.headers.isNotEmpty()) {
                                 spec = spec.buildUpon()
