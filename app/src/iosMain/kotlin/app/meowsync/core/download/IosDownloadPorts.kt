@@ -4,12 +4,12 @@ package app.meowsync.core.download
 
 import app.meowsync.core.data.ConnectivityObserver
 import app.meowsync.core.model.Track
+import app.meowsync.core.util.iosNsLog
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import okio.IOException
-import platform.Foundation.NSLog
 import platform.Network.nw_path_monitor_cancel
 import platform.Network.nw_path_monitor_create
 import platform.Network.nw_path_monitor_set_queue
@@ -74,11 +74,11 @@ class IosDownloadServiceController : DownloadServiceController {
 /** `DownloadLogger` 的 iOS 实现：NSLog（对齐 android `LogDownloadLogger` 的 Log.i/w 面） */
 class IosDownloadLogger : DownloadLogger {
     override fun info(msg: String) {
-        NSLog("%@: %@", TAG, msg)
+        iosNsLog("$TAG: $msg")
     }
 
     override fun warn(msg: String, e: Throwable?) {
-        NSLog("%@: %@: %@", TAG, msg, e?.message ?: e?.toString() ?: "")
+        iosNsLog("$TAG: $msg: ${e?.message ?: e?.toString() ?: ""}")
     }
 
     private companion object {
