@@ -6,6 +6,7 @@ import android.os.Bundle
 import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.SyncRepository
 import app.meowsync.core.network.SessionCookieJar
+import app.meowsync.core.playback.PlayingTrackCoverHydrator
 import app.meowsync.di.appModule
 import app.meowsync.di.databaseModule
 import app.meowsync.di.downloadModule
@@ -60,6 +61,8 @@ class MeowSyncApp : Application() {
         // §12.1 播放历史上报 collector 常驻（早于 service attach 也安全——
         // queueState/playback 是 QueueManager 自持 StateFlow）
         playHistoryWriter.start()
+        // §12.9 在播曲封面水合 collector 常驻（幂等 start）
+        koin.get<PlayingTrackCoverHydrator>().start()
         // §12.3 回前台补拉：started 计数 0→1 沿调 onForeground（内部 >60s 节流，
         // 冷启动首 activity 也走此口——与 start() 首拉由 lastPullTry 闸去重）
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

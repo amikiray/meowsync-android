@@ -65,7 +65,13 @@ class IosLockScreenBridge(
     /** (command, opaqueTarget) 台账——release 时 removeTarget 反注册 */
     private val commandTargets = mutableListOf<Pair<MPRemoteCommand, Any>>()
 
-    private var lastTrackId: String? = null
+    /**
+     * 换曲/封面到案键 = (track.id, artworkUrl)。裸 id 键控会吞掉同 id 元数据
+     * 跃迁：`PlayingTrackCoverHydrator` 回填封面走 `updateTrack` 就地修订
+     *（id 不变），裸曲起播时 artworkJob 未起 → 愈后整曲无图；键含 URL 则
+     * 封面到案（null→值/换源）在同曲播放期内即触发重载自愈。
+     */
+    private var lastArtworkKey: Pair<String, String?>? = null
     private var currentArtwork: MPMediaItemArtwork? = null
 
     /** 接管控件 + 起信息流（幂等：内部先 release）。由宿主在播放器就位后调用。 */
@@ -78,7 +84,10 @@ class IosLockScreenBridge(
             queueManager.queueState.collect { s ->
                 refreshCommandEnablement(s)
                 val track = s.current?.track
-                if (track?.id != lastTrackId) onTrackChanged(track)
+                val artworkKey = track?.let {
+                    it.id to coverUrl(it, serverUrlProvider, ARTWORK_SIZE_PX)
+                }
+                if (artworkKey != lastArtworkKey) onTrackChanged(track, artworkKey?.second)
                 pushNowPlaying(track, queueManager.playback.value)
             }
         }
@@ -108,7 +117,7 @@ class IosLockScreenBridge(
             UIApplication.sharedApplication.endReceivingRemoteControlEvents()
         }
         player = null
-        lastTrackId = null
+        lastArtworkKey = null
         currentArtwork = null
     }
 
@@ -141,20 +150,23 @@ class IosLockScreenBridge(
         center.nowPlayingInfo = info
     }
 
-    /** 换曲面：清旧封面 + 异步拉新（完成时若已换曲则丢弃，防陈旧 artwork 错贴） */
-    private fun onTrackChanged(track: Track?) {
-        lastTrackId = track?.id
+    /**
+     * 换曲/封面 URL 变更面：清旧封面 + 异步拉新（完成时若已换曲则丢弃，防陈旧
+     * artwork 错贴）。[url] 与触发键同一次 `coverUrl` 计算产出（null=当前曲无
+     * 可用封面——清 artwork 不起拉取）。
+     */
+    private fun onTrackChanged(track: Track?, url: String?) {
+        lastArtworkKey = track?.let { it.id to url }
         currentArtwork = null
         artworkJob?.cancel()
         artworkJob = null
-        val url = track?.let { coverUrl(it, serverUrlProvider, ARTWORK_SIZE_PX) }
-            ?: return
+        if (url == null) return
         // suspend 拉取不阻塞线程；continuation 落主线程与 pushNowPlaying 契约一致
         artworkJob = scope.launch(Dispatchers.Main) {
             val bytes = runCatching { artworkLoader(url) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() } ?: return@launch
             val image = bytes.toUIImage() ?: return@launch
-            if (queueManager.queueState.value.current?.track?.id != track.id) return@launch
+            if (queueManager.queueState.value.current?.track?.id != track?.id) return@launch
             // boundsSize 用图像自身尺寸——不构造 CGSize（K/N 无 CGSizeMake 便捷出口）
             currentArtwork = MPMediaItemArtwork(boundsSize = image.size) { image }
             pushNowPlaying(

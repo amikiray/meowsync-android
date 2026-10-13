@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,15 +64,21 @@ class QueueManager(
 
     private val playerListener = object : QueuePlayerListener {
         override fun onItemTransition(newIndex: Int) {
-            val s = _queueState.value
-            val idx = if (s.items.isEmpty()) -1 else newIndex.coerceIn(0, s.items.size - 1)
-            if (idx != s.currentIndex) {
-                // §9.4 前进 transition 消费 NextUp：窗口随 currentIndex 前移收缩
-                _queueState.value = s.copy(
-                    currentIndex = idx,
-                    nextUpCount = nextUpAfterAdvance(s, idx),
-                    revision = s.revision + 1,
-                )
+            // `_queueState` 的跨线程写对只有一对：本回调（主线程）与 `updateTrack`
+            //（hydrator 在 Dispatchers.Default 调用）——两侧皆 CAS 才双向不丢写
+            //（盲写 read-modify-write 会把对方已提交的增量回退掉，revision 亦撞值）
+            _queueState.update { s ->
+                val idx = if (s.items.isEmpty()) -1 else newIndex.coerceIn(0, s.items.size - 1)
+                if (idx == s.currentIndex) {
+                    s
+                } else {
+                    // §9.4 前进 transition 消费 NextUp：窗口随 currentIndex 前移收缩
+                    s.copy(
+                        currentIndex = idx,
+                        nextUpCount = nextUpAfterAdvance(s, idx),
+                        revision = s.revision + 1,
+                    )
+                }
             }
             refreshPlayback()
             schedulePersist()
@@ -434,6 +441,50 @@ class QueueManager(
             skipByOffsetLocked(1)
             true
         }
+    }
+
+    /**
+     * 曲目封面元数据就地修订（`PlayingTrackCoverHydrator` 封面/专辑回填消费面）：
+     * **fill-missing**——入参按「封面增量供体」理解，对每个同 `track.id` 条目以
+     * **当前存储实例**为基 `PlayingTrackCoverHydrator.mergeCover` 补缺
+     *（al/album/picUrl 只补不覆盖，非封面字段从不回灌）：水合在途期间队列若被
+     * `playQueue` 富实例重建，陈旧供体的空字段不会回退已富字段。registry 同口径
+     * 补缺同步。
+     *
+     * 纯元数据修订——**不下发 `setQueue` 不动 player 槽位**：player 侧凭据/
+     * 封面读取按 track.id 经 `StreamUrlResolver`→registry 重查即时吃新值；
+     * revision 递推驱动 UI 重组（Player/MiniPlayer/锁屏），下次自然防抖
+     * persist 带上新值。不在队曲目 id → no-op（不扰 revision、不写 registry）。
+     *
+     * 线程安全：hydrator collect 跑 `Dispatchers.Default`，与 `playerListener`
+     *（主线程）构成 `_queueState` 唯一跨线程写对——`update` CAS 在最新提交上
+     * 重算（revision 免撞值）；本调用经 `mutex` 与其余 suspend 写串行。
+     */
+    suspend fun updateTrack(track: Track) = mutex.withLock {
+        var matched = false
+        _queueState.update { s ->
+            if (s.items.none { it.track.id == track.id }) {
+                s
+            } else {
+                matched = true
+                s.copy(
+                    items = s.items.map { item ->
+                        if (item.track.id != track.id) return@map item
+                        val merged = PlayingTrackCoverHydrator.mergeCover(item.track, track)
+                            ?: return@map item
+                        item.copy(track = merged)
+                    },
+                    revision = s.revision + 1,
+                )
+            }
+        }
+        if (!matched) return@withLock
+        // registry 与队列同口径补缺：现存条目为基，陈旧供体不回退已富字段
+        val cur = registry.get(track.id)
+        registry.put(
+            if (cur == null) track
+            else PlayingTrackCoverHydrator.mergeCover(cur, track) ?: cur,
+        )
     }
 
     /** 播放错误提示出口（snackbar 文案由 UI 消费后 `clearPlaybackError`） */

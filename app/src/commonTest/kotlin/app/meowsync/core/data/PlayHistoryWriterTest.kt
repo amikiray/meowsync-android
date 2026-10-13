@@ -12,6 +12,8 @@ import app.meowsync.feature.history.HistoryDocCodec
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -229,6 +231,36 @@ class PlayHistoryWriterTest {
             listOf("2", "1"),   // 新曲 prepend 到既有 doc
             HistoryDocCodec.tracks(store.kvs[HistoryDocCodec.DOC_PLAY_HISTORY]!!.valueJson, json)
                 .map { it.id },
+        )
+    }
+
+    @Test
+    fun `同 id 封面水合回填后重记 - 裸 slim 条目原位愈合`() = runTest {
+        qm.playQueue(listOf(track("1")), 0, plSource("lib_100"))
+        scope.testScheduler.advanceUntilIdle()
+        // 首记为裸 slim 条（无封面字段——下载 stub/旧历史形态）
+        assertNull(
+            HistoryDocCodec.tracks(
+                store.kvs[HistoryDocCodec.DOC_PLAY_HISTORY]!!.valueJson, json,
+            ).first().albumOrNull?.picUrl,
+        )
+        val firstAt = store.kvs[HistoryDocCodec.DOC_PLAY_HISTORY]!!.updatedAt
+
+        // 水合同款操作面：QueueManager.updateTrack 同 id 就地回填封面元数据
+        now += 10_000
+        qm.updateTrack(
+            track("1").copy(
+                al = buildJsonObject { put("picUrl", "http://p.jpg") },
+            ),
+        )
+        scope.testScheduler.advanceUntilIdle()
+
+        // 封面闸捕到「无→有」跃迁 → 重记覆盖裸条
+        val kv = store.kvs[HistoryDocCodec.DOC_PLAY_HISTORY]!!
+        assertTrue(kv.updatedAt > firstAt)
+        assertEquals(
+            "http://p.jpg",
+            HistoryDocCodec.tracks(kv.valueJson, json).first().albumOrNull?.picUrl,
         )
     }
 

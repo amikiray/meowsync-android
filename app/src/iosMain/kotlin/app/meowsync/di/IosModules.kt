@@ -63,6 +63,7 @@ import app.meowsync.core.playback.IosPlaybackErrorMapper
 import app.meowsync.core.playback.IosPlaybackHost
 import app.meowsync.core.playback.IosQueuePlayer
 import app.meowsync.core.playback.PlaybackController
+import app.meowsync.core.playback.PlayingTrackCoverHydrator
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.StreamPrefetcher
 import app.meowsync.core.playback.StreamUrlResolver
@@ -314,6 +315,20 @@ val iosPlaybackModule: Module =
                 connectivity = get(),
                 registry = get(),
                 baseUrlStore = get(),
+            )
+        }
+
+        /**
+         * §12.9 在播曲封面水合（slimTrack 历史条/下载 stub 进队后封面兜底——
+         * `start()` 由 startIosKoin 驱动，只读挂 QueueManager StateFlow；
+         * android PlaybackModule 同条目）。
+         */
+        single {
+            PlayingTrackCoverHydrator(
+                queueManager = get(),
+                music = get(),
+                connectivity = get(),
+                appScope = get(applicationScopeQualifier),
             )
         }
 
@@ -699,6 +714,9 @@ fun startIosKoin(): Koin {
     // attach 也安全）
     runCatching { playHistoryWriter?.start() }
         .onFailure { iosNsLog("PlayHistoryWriter.start 失败：${it.message}") }
+    // §12.9 在播曲封面水合 collector 常驻（幂等 start；android MeowSyncApp 对拍）
+    runCatching { koin.get<PlayingTrackCoverHydrator>().start() }
+        .onFailure { iosNsLog("PlayingTrackCoverHydrator.start 失败：${it.message}") }
     // §12.3 回前台补拉：激活沿 → onForeground（内部节流去重）；observer
     // 常驻 app 生命周期（与 Koin 同寿，无需 remove）
     NSNotificationCenter.defaultCenter.addObserverForName(

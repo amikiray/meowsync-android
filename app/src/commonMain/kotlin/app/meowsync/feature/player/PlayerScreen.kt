@@ -591,7 +591,9 @@ private fun PlayerContent(
         // 后经 coverRequestPx 收敛进 320..1600 请求带宽，URL 键控同 coverSize 语义；
         // ytimg 大图取候选链（maxres→sd→hq 固定档），缺档由 PlayerCover 顺链降档
         val coverPx = coverRequestPx(coverSize)
-        val coverUrls = remember(track.id, coverPx) { coverUrlsForSize(coverPx) }
+        // 键带 track 实例自身（data class 等值）而非 track.id：`PlayingTrackCoverHydrator`
+        // 同 id 就地回填封面元数据时 id 不变，按 id 键控会留陈旧空链 → 封面永占位
+        val coverUrls = remember(track, coverPx) { coverUrlsForSize(coverPx) }
         // 内容列几何 = effH/effW：fillMaxSize 会跟收缩后视口走，退场窗内 weight Box
         // 变矮/钉底行上移/居中块重排 = 整页上跳再滑出。requiredHeight 越界（约束收缩
         // 后超出）会被夹回界内居中 = 列顶 −(旧高−新高)/2 上跳，故前置
