@@ -1301,6 +1301,21 @@ private const val PENDING_SEEK_TOLERANCE_MS = 750L
 private const val PENDING_SEEK_TIMEOUT_MS = 1500L
 
 /**
+ * pending 归还判定（JVM 直测）：落入容差窗即归还；否则按发起侧（pendingFromMs）
+ * 与目标侧方向分判——前向须轮询越过目标（P ≥ T，着陆前陈旧小值恒在异侧不误触发）；
+ * 后向以发起侧水位判落地（P < from）：播放位置只前漂，着陆前陈旧轮询恒 ≥ from
+ *（暂停恒等），P < from 唯一含义 = 后向不连续已发生 = seek 已落地——严格包含
+ * P ≤ T，且免疫落地后漂出容差窗的常规情形（倍速下首轮着陆轮询可漂出容差窗，
+ * 旧 `P <= T` 条款对此失守 → pending 冻结到超时前跳）。已知残例：落地后单轮
+ * 轮询漂过 from（需倍速 > 1.5× 且后向 gap < 500·speed ms）时 P ≥ from 与
+ * 着陆前陈旧值不可区分——(P, T, from) 三元组对此不可判，退化至 1.5s 超时
+ * 归还（有界，与旧判据同包络，非回归）。
+ */
+internal fun pendingSeekSettled(positionMs: Long, pendingMs: Long, pendingFromMs: Long): Boolean =
+    abs(positionMs - pendingMs) <= PENDING_SEEK_TOLERANCE_MS ||
+        if (pendingFromMs <= pendingMs) positionMs >= pendingMs else positionMs < pendingFromMs
+
+/**
  * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按曲目键控——换曲不串 seek）。
  * 松手后 500ms 轮询的 `positionMs` 仍滞后，`pendingSeekMs` 钉住目标位消回跳：
  * 轮询追平即提前归还，超时兜底归还。
@@ -1317,6 +1332,8 @@ private fun SeekBar(
     var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：thumb+标签先钉在这里，等轮询追平或超时再交还实时值
     var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
+    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
@@ -1325,14 +1342,18 @@ private fun SeekBar(
     }
     // pointerInput 内取用最新值，避免 durationMs 抖动重启手势协程
     val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentPositionMs by rememberUpdatedState(positionMs)
     val currentOnSeek by rememberUpdatedState(onSeek)
 
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
-        // 容差内命中；或播放中轮询越过目标（seek 向前、500ms 轮询可能跳过容差窗）
-        if (abs(positionMs - pending) <= PENDING_SEEK_TOLERANCE_MS || positionMs >= pending) {
+        // 容差内命中；或方向感知判落地：前向轮询越过目标、后向低于发起侧水位
+        //（陈旧轮询恒在异侧/恒 ≥from 不误触发，落地后前漂出容差窗也不冻结——
+        // 单轮漂过 from 的已知残例除外，见 pendingSeekSettled KDoc）
+        if (pendingSeekSettled(positionMs, pending, pendingSeekFromMs ?: positionMs)) {
             pendingSeekMs = null
+            pendingSeekFromMs = null
         }
     }
     // 超时兜底：seek 未生效/轮询停滞时归还，防 thumb 钉死在目标位
@@ -1340,6 +1361,7 @@ private fun SeekBar(
         if (pendingSeekMs == null) return@LaunchedEffect
         delay(PENDING_SEEK_TIMEOUT_MS)
         pendingSeekMs = null
+        pendingSeekFromMs = null
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -1350,12 +1372,14 @@ private fun SeekBar(
             onValueChange = {
                 dragValue = it
                 pendingSeekMs = null   // 新拖动覆盖残留 pending
+                pendingSeekFromMs = null
             },
             onValueChangeFinished = {
                 // 键控重置后松手：dragValue 已归 NaN → 不 seek（防换曲瞬态拖值误写）
                 if (dragging) {
                     val target = (dragValue * durationMs).toLong()
                     pendingSeekMs = target   // 钉住目标位，待轮询追平（消松手回跳）
+                    pendingSeekFromMs = positionMs   // 发起侧水位（回调现场实参）
                     onSeek(target)
                 }
                 dragValue = Float.NaN
@@ -1381,6 +1405,7 @@ private fun SeekBar(
                             val fraction = (up.position.x / size.width).coerceIn(0f, 1f)
                             val target = (fraction * duration).toLong()
                             pendingSeekMs = target   // 无拖动阶段：pending 即即时反馈
+                            pendingSeekFromMs = currentPositionMs   // 发起侧水位
                             currentOnSeek(target)
                         }
                     }
