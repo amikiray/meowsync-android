@@ -9,7 +9,8 @@ import org.junit.Test
 
 /**
  * U-LAYOUT 壳层底槽/导航显隐纯逻辑（[showsHomeTabBar] / [showsHomeNavRail] /
- * [isBottomBarEmpty]）：Compact/Medium 与原式逐值等价锁 + Expanded Rail 形态。
+ * [isBottomBarEmpty]）：Compact/Medium 与原式逐值等价锁 + Expanded Rail 形态 +
+ * `tabBarMounted` 闸后挂载态口径（转场窗口内底衬与 chrome 同闸）。
  */
 class AppScaffoldLogicTest {
 
@@ -22,10 +23,16 @@ class AppScaffoldLogicTest {
                 for (hasCurrent in listOf(true, false)) {
                     val old = route != "home" &&
                         (route in MINI_PLAYER_HIDDEN_ROUTES || !hasCurrent)
+                    // 等价锁取落定态口径：tabBarMounted = 路由意愿 showsHomeTabBar
                     assertEquals(
                         "route=$route widthClass=$widthClass hasCurrent=$hasCurrent",
                         old,
-                        isBottomBarEmpty(route, widthClass, hasCurrent),
+                        isBottomBarEmpty(
+                            route,
+                            widthClass,
+                            hasCurrent,
+                            tabBarMounted = showsHomeTabBar(route, widthClass),
+                        ),
                     )
                 }
             }
@@ -41,6 +48,7 @@ class AppScaffoldLogicTest {
                 WindowWidthClass.Compact,
                 hasCurrent = true,
                 chromeSuppressed = true,
+                tabBarMounted = true,
             ),
         )
         assertTrue(
@@ -49,20 +57,73 @@ class AppScaffoldLogicTest {
                 WindowWidthClass.Compact,
                 hasCurrent = true,
                 chromeSuppressed = true,
+                tabBarMounted = false,
             ),
         )
-        // 默认 false 不改变既有判定（home+有曲 → 不透底）
-        assertFalse(isBottomBarEmpty("home", WindowWidthClass.Compact, hasCurrent = true))
+        // 默认 false 不改变既有判定（home+有曲+TabBar 在场 → 不透底）
+        assertFalse(
+            isBottomBarEmpty(
+                "home",
+                WindowWidthClass.Compact,
+                hasCurrent = true,
+                tabBarMounted = true,
+            ),
+        )
     }
 
     @Test
     fun `isBottomBarEmpty - Expanded home 空队列透底 有曲不透底`() {
         // Expanded home 无 TabBar：空队列 → 透底（MiniPlayer 同样早退）
-        assertTrue(isBottomBarEmpty("home", WindowWidthClass.Expanded, hasCurrent = false))
+        assertTrue(
+            isBottomBarEmpty(
+                "home",
+                WindowWidthClass.Expanded,
+                hasCurrent = false,
+                tabBarMounted = false,
+            ),
+        )
         // 有当前曲 → MiniPlayer 在槽内 → 画 pxSurface
-        assertFalse(isBottomBarEmpty("home", WindowWidthClass.Expanded, hasCurrent = true))
+        assertFalse(
+            isBottomBarEmpty(
+                "home",
+                WindowWidthClass.Expanded,
+                hasCurrent = true,
+                tabBarMounted = false,
+            ),
+        )
         // Expanded 非 home 有曲 → MiniPlayer 仍在 → 不透底
-        assertFalse(isBottomBarEmpty("playlist", WindowWidthClass.Expanded, hasCurrent = true))
+        assertFalse(
+            isBottomBarEmpty(
+                "playlist",
+                WindowWidthClass.Expanded,
+                hasCurrent = true,
+                tabBarMounted = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `isBottomBarEmpty - tabBarMounted 闸后口径覆盖转场窗口`() {
+        // pop→home 转场窗口：route 已翻转 home、TabBar 待 RESUMED 才挂载
+        // ——空队列下判空透底，不提前给空槽裸画 pxSurface
+        assertTrue(
+            isBottomBarEmpty(
+                "home",
+                WindowWidthClass.Compact,
+                hasCurrent = false,
+                tabBarMounted = false,
+            ),
+        )
+        // 反向（home→other）转场窗口：route 已离开 home、TabBar 仍在槽内
+        // 走 exit 动画——判非空，pxSurface 陪 chrome 同帧撤离
+        assertFalse(
+            isBottomBarEmpty(
+                "playlist",
+                WindowWidthClass.Compact,
+                hasCurrent = false,
+                tabBarMounted = true,
+            ),
+        )
     }
 
     @Test
