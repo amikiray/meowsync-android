@@ -50,6 +50,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -269,6 +270,12 @@ private class FakeNeteaseApi : MeowSyncApi {
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): ResponseBody = error("unused")
 
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =

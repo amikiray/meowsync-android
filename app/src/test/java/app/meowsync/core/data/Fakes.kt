@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
+import okhttp3.ResponseBody
 
 /** 内存版 SyncStore——合并决策断言面；事务即直跑（合并原子性由 RoomSyncStore 保证） */
 class FakeSyncStore : SyncStore {
@@ -163,6 +164,13 @@ class FakeSyncApi : MeowSyncApi {
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): ResponseBody = error("unused")
+
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         error("unused")

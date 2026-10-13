@@ -20,6 +20,7 @@ import app.meowsync.core.model.SyncPushRequest
 import app.meowsync.core.model.SyncPushResponse
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
+import okhttp3.ResponseBody
 
 /** 内存 CookieStore——替代 SharedPreferences（CookieJar.loadForRequest 同步接口所限） */
 class InMemoryCookieStore : CookieStore {
@@ -65,6 +66,11 @@ class StubMeowSyncApi : MeowSyncApi {
     override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): ResponseBody = error("unused")
     override suspend fun songMeta(songId: String): SongMetaResponse = error("unused")
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         error("unused")
