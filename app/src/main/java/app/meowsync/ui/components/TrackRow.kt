@@ -132,7 +132,7 @@ private fun RowScope.SourceBadge(track: Track) {
         SourceKind.BILIBILI -> "B站"
         SourceKind.YOUTUBE -> "YT"
         SourceKind.QQ -> "QQ"
-        SourceKind.FILE -> "本地"
+        SourceKind.FILE -> "上传"
         SourceKind.NETEASE -> null
     } ?: return
     SourceTag(label, color = PixelColors.pxTextDim)
@@ -140,7 +140,7 @@ private fun RowScope.SourceBadge(track: Track) {
 
 /**
  * 行内像素小牌：`PixelBadge` 同款 1dp 同色描边 + `color@12%` 底，
- * 字号升 `caption`——徽标文案含 CJK（B站/本地），不走 8sp `chip`（§3.2 下限）。
+ * 字号升 `caption`——徽标文案含 CJK（B站/上传），不走 8sp `chip`（§3.2 下限）。
  */
 @Composable
 private fun SourceTag(label: String, color: Color) {
@@ -164,7 +164,7 @@ private fun SourceTag(label: String, color: Color) {
 }
 
 /**
- * 曲目行尾三点菜单（播放下一首 / 加入队列 / 下载）。
+ * 曲目行尾三点菜单（播放下一首 / 加入队列 / 下载到本机）。
  * 回调由宿主屏 VM 提供（QueueManager.addNext/addToQueue、TrackDownloadManager.enqueue）。
  * ghost `PixelIconButton` + `DropdownMenu` 行为壳（形状/底色/描边注入像素壳）。
  */
@@ -200,7 +200,7 @@ fun TrackMenuButton(
                 onClick = { expanded = false; onAddToQueue() },
             )
             DropdownMenuItem(
-                text = { PixelText("下载", style = PixelTypography.body) },
+                text = { PixelText("下载到本机", style = PixelTypography.body) },
                 onClick = { expanded = false; onDownload() },
             )
         }

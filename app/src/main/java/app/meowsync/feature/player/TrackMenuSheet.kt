@@ -91,7 +91,7 @@ fun TrackMenuSheet(
             )
             MenuActionRow(
                 icon = PixelIcons.Download,
-                label = "下载",
+                label = "下载到本机",
                 onClick = { onDownload(); onDismiss() },
             )
             if (onMoveUp != null) {
