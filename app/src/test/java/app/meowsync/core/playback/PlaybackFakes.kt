@@ -19,8 +19,11 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
+import app.meowsync.core.model.RetryMatchBody
+import app.meowsync.core.model.RetryMatchResponse
 import app.meowsync.core.model.ServerPlaylistResponse
 import app.meowsync.core.model.ServerPlaylistsResponse
 import app.meowsync.core.model.SongMetaBody
@@ -236,7 +239,7 @@ fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsR
 
 /**
  * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/
- * `qqStatus` 可编程；其余方法 error("unused") 防误用。
+ * `matchState`/`retryMatch`/`qqStatus` 可编程；其余方法 error("unused") 防误用。
  */
 class FakeMeowSyncApi : MeowSyncApi {
     val calls = mutableListOf<String>()
@@ -255,6 +258,10 @@ class FakeMeowSyncApi : MeowSyncApi {
     var aiStatusHandler: () -> AiStatusResponse = { AiStatusResponse(200, enabled = false) }
     var aiLyricTranslateHandler: (AiLyricTranslateBody) -> AiLyricTranslateResponse =
         { error("unexpected aiLyricTranslate call") }
+    // suspend 类型以便测例模拟在途请求挂起（CE 取消释槽路径）；非挂起 lambda 照旧可赋
+    var matchStateHandler: suspend (String) -> MatchStateResponse = { MatchStateResponse(200) }
+    var retryMatchHandler: suspend (RetryMatchBody) -> RetryMatchResponse =
+        { error("unexpected retryMatch call") }
 
     override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
         calls += "neteaseApi($apiName, $params)"
@@ -278,6 +285,16 @@ class FakeMeowSyncApi : MeowSyncApi {
     ): ResponseBody {
         calls += "fileSongArtifact($id)"
         return fileArtifactHandler(id, playlistId, kind)
+    }
+
+    override suspend fun matchState(trackId: String): MatchStateResponse {
+        calls += "matchState($trackId)"
+        return matchStateHandler(trackId)
+    }
+
+    override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {
+        calls += "retryMatch(${body.trackId})"
+        return retryMatchHandler(body)
     }
 
     override suspend fun songMeta(songId: String): SongMetaResponse = songMetaHandler(songId)

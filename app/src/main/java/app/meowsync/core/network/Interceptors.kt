@@ -67,6 +67,7 @@ class TimeoutOverrideInterceptor : Interceptor {
                 last == "song_detail" -> 60_000
                 last == "song_url" || last == "song_url_v1" -> 90_000
                 last == "external" && prev == "lyric" -> 80_000
+                last == "retry" && prev == "match" -> 60_000    // web retryMatch timeout 60s（服务端预算 ~55s）
                 last == "lyric-translate" && prev == "ai" -> 240_000   // 服务端翻译 deadline ~150s
                 last == "import" && prev == "playlists" -> 600_000
                 last == "refresh" && prev2 == "playlists" -> 600_000   // /playlists/{id}/refresh
@@ -116,7 +117,7 @@ class SessionExpiryInterceptor(
 
 /**
  * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时注入 `x-download-token`：
- * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta 受护段；
+ * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta/match/ai 受护段；
  * - GET 且路径末段为 `qq/stream`、`bilibili/stream`（`prefer=best` 档位要求 GET 也带 token）。
  * token 只发给与当前 serverUrl 同 host 的请求（本拦截器在 BaseUrlInterceptor
  * 重写之后运行，request.url.host 已是真实 host；直链 host 不匹配即放行）。
@@ -138,7 +139,14 @@ class DownloadTokenInterceptor(
 
     private companion object {
         const val TOKEN_HEADER = "x-download-token"
-        val PROTECTED_SEGMENTS = setOf("downloads", "playlists", "sync", "song-meta")
+        // 对账服务端 protectedWrite 前缀集（netease-api-server.js）：downloads/
+        // playlists/ai/settings/song-meta/match/uploads/lyric-align/sync。
+        // 本端写面涉及的全列——"match"=POST /match/retry、"ai"=POST /ai/lyric-translate
+        // （DOWNLOAD_TOKEN+无会话部署下裸写恒 401 的同型缺口，连带收口）；
+        // settings/uploads/lyric-align 本端无写口端点暂不列，增端点时须同步补段
+        val PROTECTED_SEGMENTS = setOf(
+            "downloads", "playlists", "sync", "song-meta", "match", "ai",
+        )
         val STREAM_TOKEN_OWNERS = setOf("qq", "bilibili")
 
         fun needsToken(method: String, segments: List<String>): Boolean = when (method) {

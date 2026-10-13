@@ -3,15 +3,19 @@ package app.meowsync.core.lyrics
 import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.model.AiLyricTranslateBody
 import app.meowsync.core.model.QqLyricResponse
+import app.meowsync.core.model.RetryMatchBody
 import app.meowsync.core.model.SongMetaBody
 import app.meowsync.core.model.Track
+import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.network.apiCall
 import app.meowsync.core.network.unwrap200
+import app.meowsync.core.util.BV_TRACK_ID_RE
 import app.meowsync.core.util.FILE_TRACK_ID_RE
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.QQ_TRACK_ID_RE
+import app.meowsync.core.util.YT_TRACK_ID_RE
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,15 +23,22 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
-/** §10.3 歌词结果：`synced=false` 时 `lines` 为纯文本行（timeMs=-1 哨兵） */
+/**
+ * §10.3 歌词结果：`synced=false` 时 `lines` 为纯文本行（timeMs=-1 哨兵）。
+ * `ownerId` = 词属主键（web lyricOwnerKey 口径）——meta 校准/偏移写回的挂载 id：
+ * local→track.id、qq→`qq_<mid>`、/lyric→词源 id、external→extId、Empty→null。
+ */
 data class LyricsResult(
     val lines: List<LyricLine>,
     val synced: Boolean,
     val source: String? = null,
     val extId: String? = null,
+    val ownerId: String? = null,
 ) {
     companion object {
         val Empty = LyricsResult(emptyList(), synced = false)
@@ -41,7 +52,9 @@ data class LyricsResult(
  * - `qq`：`GET /qq/lyric?mid=`（服务端已解 base64）→ lyric+trans 合并
  * - 网易云数字 id：`/lyric`（lrc+tlyric+romalrc，tlyric/romalrc 缺 offset 用主词兜底）→
  *   空/无时间戳行 → `/lyric/external`（404/异常归一）→ `Empty`
- * - 非数字 id（`yt_`/`bv_` 等）：服务端 `/lyric` 必 400——跳过必败一跳直走 external
+ * - 非数字 id（`yt_`/`bv_` 等 UGC）：先过绑定态水合（`GET /match/state`，服务端
+ *   song_match 正绑补进会话 bindingCache）→ 有绑走 `/lyric?id=绑定 id` 官方词，
+ *   无绑直走 external（裸前缀 id 打 /lyric 必 400）
  *
  * AI 译文后处理（A3）：`aiEnabled` 探针 + `lyricTranslation` 取 `/ai/lyric-translate`
  * 译文 LRC（均会话级记忆，200 响应含 null 负结果）；±0.5s 时间窗附着回写由
@@ -73,6 +86,130 @@ class LyricsRepository @Inject constructor(
         runCatching {
             api.putSongMeta(songId, SongMetaBody(offsetMs.coerceIn(-300_000, 300_000))).code == 200
         }.getOrDefault(false)
+
+    // ── UGC 曲词源绑定（web hydrateMatchBinding/rematchUnbound 同语义）──
+
+    /** trackId → 已绑网易云词源 id（水合/首配命中写入；换服随 clearSessionCaches 同清） */
+    private val bindingCache = ConcurrentHashMap<String, String>()
+
+    /** /match/state 每曲每会话查一次——幂等读也记账（取消/429 释槽，见下） */
+    private val hydrateTried = ConcurrentHashMap.newKeySet<String>()
+
+    /** /match/retry 自动首配每曲每会话一次（与 hydrate 独立账本，web 同构） */
+    private val rematchTried = ConcurrentHashMap.newKeySet<String>()
+
+    /** 绑定事件（trackId）：首配命中后发，歌词屏据以热重载走绑定词源 */
+    private val _bindingEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val bindingEvents: SharedFlow<String> = _bindingEvents
+
+    /**
+     * 有效网易云词源 id：曲对象持久属性 `neteaseId` 优先，其次本会话水合/首配
+     * 落账。仅数字形态放行——`yt_`/`bv_` 等 trackId 形态不作词源 id
+     *（web `lyricId = neteaseId ?? song.id` 同口径）。
+     */
+    private fun effectiveNeteaseId(track: Track): String? =
+        track.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) } ?: bindingCache[track.id]
+
+    /**
+     * meta 校准预热键（ViewModel 并行查 song-meta 用）：file_/qq_/数字 id 曲词源
+     * 可预知——`qq_` 曲挂 `qq_<mid>`（track.qq!=null+数字 id 时同样按 mid 组键，
+     * 与 qqBundle 词源一致）；UGC 曲词源经绑定水合/首配才知，返回 null 令调用方
+     * 延到取词完成后按 `LyricsResult.ownerId` 定稿。
+     */
+    fun preOwnerKey(track: Track): String? = when {
+        FILE_TRACK_ID_RE.matches(track.id) -> track.id
+        track.qq != null || QQ_TRACK_ID_RE.matches(track.id) ->
+            (track.qq?.mid ?: QQ_TRACK_ID_RE.find(track.id)?.groupValues?.get(1))
+                ?.let { "qq_$it" } ?: track.id
+        NETEASE_ID_RE.matches(track.id) -> track.id
+        isUgcTrack(track) -> null
+        else -> track.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) } ?: track.id
+    }
+
+    /**
+     * 绑定态水合（web hydrateMatchBinding 同语义）：UGC 曲本地 neteaseId 缺席 ≠
+     * 服务端 song_match 无正绑（别会话/服务端侧写入不回推本地）——读口补绑成功
+     * 则词链改走 `/lyric?id=绑定 id` 官方词。每曲每会话只查一次：先记账再查；
+     * CE 传播（切歌打断在途请求）与 429（httpStatus/业务 code）释槽——RTT 窗内
+     * 切歌/「稍后再试」不烧本曲下次播放的水合机会；match=null 与其余错误保留
+     * 记账防每播一次刷读口限流桶。静默不抛——后台自愈链不配打扰调用方。
+     */
+    private suspend fun hydrateMatchBinding(track: Track) {
+        if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
+        if (!hydrateTried.add(track.id)) return
+        val resp = try {
+            apiCall(json) { api.matchState(track.id) }
+        } catch (e: Throwable) {
+            // CE 与 429 同列释槽（web abort/ERR_CANCELED 同口径）：切歌打断在途
+            // 请求不烧本曲下次播放的水合机会——释槽后 CE 仍须外抛维持取消语义
+            if (e is CancellationException) {
+                hydrateTried.remove(track.id)
+                throw e
+            }
+            if (e.isRateLimited()) hydrateTried.remove(track.id)
+            return
+        }
+        if (resp.code == 429) {
+            hydrateTried.remove(track.id)
+            return
+        }
+        // match=null（无正绑/负缓存行）与非 200 业务码同终态：不留痕、记账保留
+        val boundId = resp.takeIf { it.code == 200 }?.match
+            ?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
+        bindingCache[track.id] = boundId
+    }
+
+    /**
+     * 外源词全灭后的未绑定 UGC 曲自动首配（web rematchUnbound 同语义）：外源三源
+     * 对 VOCALOID 翻唱等曲天然缺收录，而这些曲网易云本体常有——拿持久化 provider
+     * 字段组匹配材料重跑服务端匹配链。每曲每会话限一次（独立账本）；matched=null
+     * 不留痕；命中即落 bindingCache + 作废旧词 bundle（下次 fetch 走绑定词源）+
+     * 发 bindingEvents 让歌词屏热重载。释槽与水合同口径：CE 传播、429 移除记账，
+     * 其余异常保留记账静默（防每播一次刷 /match/retry 限流桶）。
+     */
+    suspend fun rematchUnbound(track: Track) {
+        if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
+        if (!rematchTried.add(track.id)) return
+        val feed = lyricSearchFeedOf(track)
+        // provider 块无 artists 字段——authorClean 是剥 ' - Topic'/'VEVO' 后的
+        // 真艺人名，一并喂打分器（web retryMatch 同口径）
+        val author = track.youtube?.author ?: track.bilibili?.author ?: ""
+        val matched = try {
+            apiCall(json) {
+                api.retryMatch(
+                    RetryMatchBody(
+                        trackId = track.id,
+                        title = feed.title,
+                        author = author,
+                        artists = listOfNotNull(author, track.youtube?.authorClean)
+                            .filter { it.isNotBlank() },
+                        durationSec = feed.durationSec.takeIf { it > 0 },
+                    ),
+                )
+            }.also { resp ->
+                if (resp.code != 200) {
+                    throw ApiException(resp.code, "retryMatch code=${resp.code}", httpStatus = 200)
+                }
+            }.resolvedMatched
+        } catch (e: Throwable) {
+            // 与水合读口同口径：CE（切歌打断在途请求）也释槽再外抛——RTT 窗内
+            // 打断不烧本曲下次播放的首配机会（web rematchUnboundTried.delete 同列）
+            if (e is CancellationException) {
+                rematchTried.remove(track.id)
+                throw e
+            }
+            if (e.isRateLimited()) rematchTried.remove(track.id)
+            return
+        }
+        val boundId = matched?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
+        bindingCache[track.id] = boundId
+        synchronized(bundleCache) { bundleCache.remove(track.id) }
+        _bindingEvents.tryEmit(track.id)
+    }
+
+    /** web 读/写口分诊同口径：httpStatus 与业务 code 任一 429 即「稍后再试」 */
+    private fun Throwable.isRateLimited(): Boolean =
+        this is ApiException && (httpStatus == 429 || code == 429)
 
     // ── AI 译文（A3，对齐 web usePlayer.postProcessLyrics ②号步）──
 
@@ -112,22 +249,29 @@ class LyricsRepository @Inject constructor(
      * 键的会话缓存——AI 开关探针态、译文记忆、词 bundle 全是向旧服取到的
      * 结果，跨服裸奔会把 A 服词源/开关态带进 B 服。`bundleInflight` 不动：
      * 在飞 deferred 完成即自摘，跟随后进者拿到旧结果属可容窗口。
+     * UGC 词源绑定账（bindingCache/两本 tried）同样指向旧服 song_match 行，
+     * 一并清——新服要重新水合/首配。
      */
     fun clearSessionCaches() {
         aiEnabledCache = null
         synchronized(translationCache) { translationCache.clear() }
         synchronized(bundleCache) { bundleCache.clear() }
+        bindingCache.clear()
+        hydrateTried.clear()
+        rematchTried.clear()
     }
 
     /**
      * 可翻译 lyric id：`/lyric/external` 返回的 extId（ytm_/lrclib_/kugou_）优先；
      * 其次 `qq_<mid>`——携 qq 凭据的曲（含数字 id）词源实际走 /qq/lyric，数字 id
-     * 不是该词的合法 lyric id；再次网易云数字 / `qq_` 形态 track.id；
-     * 其余（yt_/bv_/file_ 等）null。
+     * 不是该词的合法 lyric id；再次绑定词源 neteaseId（UGC 曲水合/首配落账——
+     * 绑上的网易官方词译文键挂绑定 id，web lyricId 同口径）；
+     * 再次网易云数字 / `qq_` 形态 track.id；其余（yt_/bv_/file_ 等）null。
      */
     fun translatableLyricId(track: Track, result: LyricsResult): String? {
         result.extId?.takeIf { EXT_LYRIC_ID_RE.containsMatchIn(it) }?.let { return it }
         track.qq?.mid?.let { return "qq_$it" }
+        effectiveNeteaseId(track)?.let { return it }
         return track.id.takeIf { NETEASE_ID_RE.matches(it) || QQ_TRACK_ID_RE.matches(it) }
     }
 
@@ -215,11 +359,17 @@ class LyricsRepository @Inject constructor(
                 lines = parsed.map { LyricLine(it.timeMs, it.text) },
                 synced = true,
                 source = SOURCE_LOCAL,
+                ownerId = trackId,
             )
             else -> {
                 val plain = plainTextLines(text)
                 if (plain.isEmpty()) return Bundle(local, raw = null)
-                LyricsResult(lines = plain, synced = false, source = SOURCE_LOCAL)
+                LyricsResult(
+                    lines = plain,
+                    synced = false,
+                    source = SOURCE_LOCAL,
+                    ownerId = trackId,
+                )
             }
         }
         // raw 携回工件原文——file_ 词源即该工件本身（§11.3 rawLrc 不再恒 null）
@@ -235,9 +385,15 @@ class LyricsRepository @Inject constructor(
                 lines = parsed.map { LyricLine(it.timeMs, it.text) },
                 synced = true,
                 source = SOURCE_LOCAL,
+                ownerId = trackId,
             )
         } else {
-            LyricsResult(lines = plainTextLines(text), synced = false, source = SOURCE_LOCAL)
+            LyricsResult(
+                lines = plainTextLines(text),
+                synced = false,
+                source = SOURCE_LOCAL,
+                ownerId = trackId,
+            )
         }
     }
 
@@ -261,18 +417,24 @@ class LyricsRepository @Inject constructor(
                 lines = mergeTranslations(primary, trans),
                 synced = true,
                 source = SOURCE_QQ,
+                ownerId = "qq_$mid",
             ),
             raw = resp.lyric,
         )
     }
 
     private suspend fun neteaseBundle(track: Track): Bundle {
-        // A1：yt_/bv_ 等非网易云数字 id 服务端 /lyric 必 400——跳过必败一跳直走 external
-        val resp = if (NETEASE_ID_RE.matches(track.id)) {
-            runCatching { music.lyric(track.id) }
+        // A1 + 绑定词源支：yt_/bv_ 等非数字 id 裸打 /lyric 必 400——但先过绑定态
+        // 水合（UGC 形闸在 hydrate 内）：服务端 song_match 可能已有正绑（别会话/
+        // 服务端侧写入不回推本地），命中则按绑定 id 走官方词支（web lyricId 口径）
+        val boundId = if (NETEASE_ID_RE.matches(track.id)) null else {
+            hydrateMatchBinding(track)
+            effectiveNeteaseId(track)
+        }
+        val lyricSourceId = if (NETEASE_ID_RE.matches(track.id)) track.id else boundId
+        val resp = lyricSourceId?.let { id ->
+            runCatching { music.lyric(id) }
                 .getOrElse { e -> if (e is CancellationException) throw e else null }
-        } else {
-            null
         }
         val lrcText = resp?.lrc?.lyric
         val primary = LrcParser.parse(lrcText)
@@ -287,19 +449,23 @@ class LyricsRepository @Inject constructor(
                     ),
                     synced = true,
                     source = SOURCE_NETEASE,
+                    ownerId = lyricSourceId,
                 ),
                 raw = lrcText,
             )
         }
 
-        // 级联：外部歌词（404/异常由包装层归一 null）
+        // 级联：外部歌词（404/异常由包装层归一 null）——检索喂料走 provider 原
+        // 标题/频道名（绑定曲 name 可能是网易云匹配名；ar 空时 artist 须为空串，
+        // artistsText 的 "未知艺术家" 哨兵会被服务端 artistHit 硬滤成全灭 404）
+        val feed = lyricSearchFeedOf(track)
         val ext = runCatching {
             apiCall(json) {
                 api.externalLyric(
                     id = track.id,
-                    title = track.name,
-                    artist = track.artistsText,
-                    durationSec = track.durationMs / 1000,
+                    title = feed.title,
+                    artist = feed.artist,
+                    durationSec = feed.durationSec,
                 )
             }.takeIf { it.code == 200 }
         }.getOrElse { e -> if (e is CancellationException) throw e else null }
@@ -309,12 +475,13 @@ class LyricsRepository @Inject constructor(
         return when {
             ext.synced == false -> Bundle(
                 result = LyricsResult(
-                    lines = plainTextLines(ext.plain ?: ext.lrc),
+                    lines = plainTextLines(ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc),
                     synced = false,
                     source = ext.source,
                     extId = ext.extId,
+                    ownerId = ext.extId,
                 ),
-                raw = ext.plain ?: ext.lrc,
+                raw = ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc,
             )
             extParsed.isNotEmpty() -> Bundle(
                 result = LyricsResult(
@@ -322,6 +489,7 @@ class LyricsRepository @Inject constructor(
                     synced = true,
                     source = ext.source,
                     extId = ext.extId,
+                    ownerId = ext.extId,
                 ),
                 raw = ext.lrc,
             )
@@ -331,10 +499,31 @@ class LyricsRepository @Inject constructor(
                     synced = false,
                     source = ext.source,
                     extId = ext.extId,
+                    ownerId = ext.extId,
                 ),
                 raw = ext.plain,
             )
-            else -> Bundle(LyricsResult.Empty, null)
+            else -> {
+                // web applyExternalLyricHit 末支 `plainLyricLines(plain || lrc)` 同口径：
+                // lrc 文无有效时间戳（extParsed 空）时取字兜底——「有字无轴」仍是
+                // 可读词稿而非无词；plain 空串按 JS `||` 语义落到 lrc
+                val plainText = ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc
+                val plainLines = plainTextLines(plainText)
+                if (plainLines.isEmpty()) {
+                    Bundle(LyricsResult.Empty, null)
+                } else {
+                    Bundle(
+                        result = LyricsResult(
+                            lines = plainLines,
+                            synced = false,
+                            source = ext.source,
+                            extId = ext.extId,
+                            ownerId = ext.extId,
+                        ),
+                        raw = plainText,
+                    )
+                }
+            }
         }
     }
 
@@ -350,3 +539,38 @@ class LyricsRepository @Inject constructor(
         private val EXT_LYRIC_ID_RE = Regex("^(ytm|lrclib|kugou)_")
     }
 }
+
+// ── UGC 检索喂料 / 形闸纯逻辑（JVM 可测，§15）──
+
+/** 外源级联/匹配链检索喂料（web `lyricSearchFeed` 契约） */
+internal data class LyricSearchFeed(
+    val title: String,
+    val artist: String,
+    val durationSec: Long,
+)
+
+/**
+ * `lyricSearchFeedOf`：provider 原标题/频道名优先——绑定曲 `name` 可能是网易云
+ * 匹配名而非原曲名；`ar` 空时 artist 为空串（`joinToString` 天然空），绝不用
+ * `artistsText` 的 "未知艺术家" 哨兵——服务端 artistHit 硬滤（AI 关时）会拿哨兵
+ * 当真实艺人名滤完全部候选（UGC 曲 ar 恒空 → 恒 404）。
+ */
+internal fun lyricSearchFeedOf(track: Track): LyricSearchFeed = LyricSearchFeed(
+    title = track.youtube?.title?.takeIf { it.isNotBlank() }
+        ?: track.bilibili?.title?.takeIf { it.isNotBlank() }
+        ?: track.name,
+    artist = track.youtube?.author?.takeIf { it.isNotBlank() }
+        ?: track.bilibili?.author?.takeIf { it.isNotBlank() }
+        ?: track.ar.mapNotNull { it.name }.joinToString("/"),
+    // web lyricSearchFeed `Math.round(durationMs / 1000)` 同口径——亚秒四舍五入非截断
+    durationSec = Math.round(track.durationMs / 1000.0),
+)
+
+/**
+ * UGC 外源曲形闸（web `isUgcExternalTrack` 同口径）：provider 对象或裸
+ * `bv_`/`yt_` id 任一命中——老持久化行可能只剩 id 形态。
+ * `qq_`/`file_`/数字 id 不在此列（qq 有自家权威词源不进匹配链）。
+ */
+internal fun isUgcTrack(track: Track): Boolean =
+    track.bilibili != null || track.youtube != null ||
+        BV_TRACK_ID_RE.matches(track.id) || YT_TRACK_ID_RE.matches(track.id)

@@ -16,6 +16,8 @@ data class BilibiliMeta(
 data class YoutubeMeta(
     val videoId: String? = null, val author: String? = null,
     val authorClean: String? = null,
+    /** wire 上带 title（web buildYouTubeSong 同字段）——检索喂料用 provider 原标题 */
+    val title: String? = null,
 )
 
 @Serializable
