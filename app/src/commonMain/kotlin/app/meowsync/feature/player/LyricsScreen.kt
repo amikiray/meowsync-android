@@ -39,6 +39,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +67,8 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.rememberBlink
 import kotlin.math.abs
+import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlinx.coroutines.flow.StateFlow
 import org.koin.compose.viewmodel.koinViewModel
@@ -83,7 +88,10 @@ import org.koin.compose.viewmodel.koinViewModel
  * - 当前行 = `pxPrimary` 字 + 左 `4dp` 实心指针块（530ms 闪烁）+
  *   `pxPrimary@10%` 行底 + 内容微缩放（graphicsLayer，不改行高——消
  *   逐行高亮行高跳变，pixel 字体不放大字号同理）；
- * - 底部 = OffsetBar（PixelButton Medium + mono 值）+ `3dp` 分段进度 + play 钮；
+ * - 底部 = LyricAdjustBar（offset 校准组 `PixelButton(Small)` + mono 值——
+ *   仅 synced 词挂载；字号组 A-/mono %/A+——恒挂，整词块四档样式等比缩放；
+ *   ≥360dp 单行两端 / <360dp 双行分列的 BoxWithConstraints 双档自适应）
+ *   + `3dp` 分段进度 + play 钮；
  * - 顶栏右端模式钮 = `PixelButton(Small, Ghost)`，label 示当前态（双语/原文/译文）；
  * - 无扫描线叠文本区（§5.15——小字文本区不叠效果层）。
  */
@@ -121,14 +129,18 @@ fun LyricsScreen(
             // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
             if (queue.current != null) {
                 Column(Modifier.fillMaxWidth()) {
-                    // §4.10 ±0.5s 校准（仅 synced 词——非同步词无时间轴可校）
-                    if (ui.synced && ui.lines.isNotEmpty()) {
-                        OffsetBar(
+                    // §4.10/§13.4 底部调整条：左 offset 校准组（仅 synced 词——
+                    // 非同步词无时间轴可校）+ 右字号组（恒挂——纯文本词同样可调）
+                    if (ui.lines.isNotEmpty()) {
+                        LyricAdjustBar(
+                            synced = ui.synced,
                             offsetMs = ui.offsetMs,
                             saving = ui.savingOffset,
                             failed = ui.offsetSaveFailed,
                             onAdjust = vm::adjustOffset,
                             onReset = vm::resetOffset,
+                            fontScale = ui.fontScale,
+                            onAdjustFontScale = vm::adjustFontScale,
                             modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
                         )
                     }
@@ -215,12 +227,13 @@ fun LyricsScreen(
                     .padding(padding)
                     .fillMaxSize(),
             )
-            !ui.synced -> StaticLyrics(shownLines, Modifier.padding(padding))
+            !ui.synced -> StaticLyrics(shownLines, ui.fontScale, Modifier.padding(padding))
             else -> SyncedLyrics(
                 trackId = ui.trackId,
                 lines = shownLines,
                 positionFlow = vm.lyricPositionMs,
                 offsetMs = ui.offsetMs,
+                fontScale = ui.fontScale,
                 onLineClick = vm::seekToLine,
                 modifier = Modifier.padding(padding),
             )
@@ -287,9 +300,13 @@ private fun LyricsTopBar(
     }
 }
 
-/** synced=false：纯文本行居中静态展示（timeMs=-1 哨兵不高亮不跳播） */
+/** synced=false：纯文本行居中静态展示（timeMs=-1 哨兵不高亮不跳播；fontScale 同样生效） */
 @Composable
-private fun StaticLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) {
+private fun StaticLyrics(
+    lines: List<LyricLine>,
+    fontScale: Float,
+    modifier: Modifier = Modifier,
+) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(24.dp),
@@ -298,7 +315,7 @@ private fun StaticLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) 
         itemsIndexed(lines, key = { i, _ -> i }) { _, line ->
             PixelText(
                 text = line.text,
-                style = PixelTypography.lyric,
+                style = scaledLyricStyle(PixelTypography.lyric, fontScale),
                 color = PixelColors.pxText,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -325,6 +342,7 @@ private fun SyncedLyrics(
     lines: List<LyricLine>,
     positionFlow: StateFlow<Long>,
     offsetMs: Int,
+    fontScale: Float,
     onLineClick: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -366,13 +384,15 @@ private fun SyncedLyrics(
         val vpH = constraints.maxHeight
         val density = LocalDensity.current
         val vpHalf = with(density) { (vpH / 2).toDp() }
-        val fallbackRowPx = with(density) { AVG_ROW_HEIGHT_DP.dp.roundToPx() }
+        // 冷启行高估算随字号缩放（真实行高由四档 scaledLyricStyle 决定）
+        val fallbackRowPx = with(density) { (AVG_ROW_HEIGHT_DP * fontScale).dp.roundToPx() }
 
         // 跟随高亮行滚到视口中央：首次命中直跳（进屏即落位，无滚动残影），之后动画；
         // 用户滚动结束起 USER_SCROLL_PAUSE_MS 内不抢滚。vpH 入键——折叠屏形态切换
         // 视口变高时按新视口高重新居中；lines 入键——译文 attach 重建行列表后
-        // 按新行高重居中（该趟直跳，见 prevLines）
-        LaunchedEffect(currentLine, vpH, lines) {
+        // 按新行高重居中（该趟直跳，见 prevLines）；fontScale 入键——字号变化后
+        // 行高整体变化，当前行走 animate 分支平滑重居中
+        LaunchedEffect(currentLine, vpH, lines, fontScale) {
             if (vpH <= 0 || currentLine < 0 ||
                 Clock.System.now().toEpochMilliseconds() < autoScrollSuppressedUntil ||
                 listState.isScrollInProgress
@@ -407,6 +427,7 @@ private fun SyncedLyrics(
                 LyricRow(
                     line = line,
                     highlighted = i == currentLine,
+                    fontScale = fontScale,
                     onLineClick = onLineClick,
                 )
             }
@@ -476,6 +497,7 @@ private const val LYRIC_CURRENT_SCALE = 1.04f
 private fun LyricRow(
     line: LyricLine,
     highlighted: Boolean,
+    fontScale: Float,
     onLineClick: (LyricLine) -> Unit,
 ) {
     val accent = PixelColors.pxPrimary
@@ -506,8 +528,12 @@ private fun LyricRow(
         ) {
             PixelText(
                 text = line.text,
-                // 高亮只改色/轻缩放不改字号——消逐行高亮时的行高跳变
-                style = if (highlighted) PixelTypography.lyricCurrent else PixelTypography.lyric,
+                // 高亮只改色/轻缩放不改字号——消逐行高亮时的行高跳变；
+                // fontScale 是用户级整词块缩放，与高亮态正交（四档同乘）
+                style = scaledLyricStyle(
+                    if (highlighted) PixelTypography.lyricCurrent else PixelTypography.lyric,
+                    fontScale,
+                ),
                 color = if (highlighted) {
                     PixelColors.pxPrimary
                 } else {
@@ -519,7 +545,7 @@ private fun LyricRow(
             line.translation?.let { trans ->
                 PixelText(
                     text = trans,
-                    style = PixelTypography.bodySm,
+                    style = scaledLyricStyle(PixelTypography.bodySm, fontScale),
                     color = if (highlighted) {
                         PixelColors.pxText
                     } else {
@@ -534,7 +560,7 @@ private fun LyricRow(
             line.romaji?.let { roma ->
                 PixelText(
                     text = roma,
-                    style = PixelTypography.caption,
+                    style = scaledLyricStyle(PixelTypography.caption, fontScale),
                     color = PixelColors.pxTextDim.copy(alpha = 0.6f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -547,64 +573,180 @@ private fun LyricRow(
 }
 
 /**
- * §4.10/§6.10 offset 校准条：`PixelButton(Medium, Outline)` ±0.5s + `mono` 值
- * + Ghost 复位（三钮同行等高 40dp；原 semantics 文案逐字保留——
- * 「减少/增加歌词偏移 0.5 秒」）。
+ * §4.10/§6.10/§13.4 底部调整条：offset 校准组 + 字号组，`BoxWithConstraints` 双档
+ * 自适应——≥[ADJUST_BAR_ONE_LINE_MIN] 单行两端排布（校准组 + `weight` 间隔 + 字号组）；
+ * 窄于该值（折叠态/极小屏）落双行：校准组一行（Start）、字号组一行（End），
+ * 48dp 触控下限不缩水（复审：单排 6 钮在 372dp 验收视口、复位可见时即溢出）。
+ * - 校准组（仅 synced 挂载——非同步词无时间轴可校）：`PixelButton(Small, Outline)`
+ *   ±0.5s + `mono` 值（saving 追加「 …」/failed 红）+ Ghost 复位；
+ * - 字号组（恒挂——纯文本词同样可调字号）：`PixelButton(Small, Outline)` A-/A+
+ *   + `mono` 百分比值，±0.1 步进持久化 `lyric_font_scale`。
+ * 原 semantics 文案逐字保留（「减少/增加歌词偏移 0.5 秒」），mono 值补当前值朗读。
  */
 @Composable
-fun OffsetBar(
+fun LyricAdjustBar(
+    synced: Boolean,
     offsetMs: Int,
     saving: Boolean,
     failed: Boolean,
     onAdjust: (Int) -> Unit,
     onReset: () -> Unit,
+    fontScale: Float,
+    onAdjustFontScale: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        PixelButton(
-            label = "-0.5s",
-            onClick = { onAdjust(-LyricsViewModel.OFFSET_STEP_MS) },
-            size = PixelButtonSize.Medium,
-            variant = PixelButtonVariant.Outline,
-            enabled = !saving,
-            contentDescription = "减少歌词偏移 0.5 秒",
-        )
-        Spacer(Modifier.width(8.dp))
-        PixelText(
-            text = formatOffsetMs(offsetMs) + if (saving) " …" else "",
-            style = PixelTypography.mono,
-            color = if (failed) {
-                PixelColors.pxError
-            } else {
-                PixelColors.pxTextDim
-            },
-        )
-        Spacer(Modifier.width(8.dp))
-        PixelButton(
-            label = "+0.5s",
-            onClick = { onAdjust(LyricsViewModel.OFFSET_STEP_MS) },
-            size = PixelButtonSize.Medium,
-            variant = PixelButtonVariant.Outline,
-            enabled = !saving,
-            contentDescription = "增加歌词偏移 0.5 秒",
-        )
-        if (offsetMs != 0) {
-            Spacer(Modifier.width(8.dp))
-            PixelButton(
-                label = "复位",
-                onClick = onReset,
-                size = PixelButtonSize.Medium,
-                variant = PixelButtonVariant.Ghost,
-                enabled = !saving,
-            )
+    BoxWithConstraints(modifier) {
+        if (maxWidth >= ADJUST_BAR_ONE_LINE_MIN) {
+            // 单行档：校准组 + weight 间隔 + 字号组（原左右两端排布）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 左组：offset 校准（仅 synced 词——非同步词无时间轴可校）；
+                // 缺席时 weight Spacer 顶字号组靠右，同原口径
+                if (synced) {
+                    OffsetAdjustGroup(
+                        offsetMs = offsetMs,
+                        saving = saving,
+                        failed = failed,
+                        onAdjust = onAdjust,
+                        onReset = onReset,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                // 右组：字号调整（恒挂——静态词/无时间轴时只出本组）
+                FontScaleGroup(fontScale = fontScale, onAdjust = onAdjustFontScale)
+            }
+        } else {
+            // 双行档：校准组一行（Start）、字号组一行（End）——!synced 时首行
+            // 整组缺席，Column 只余 End 对齐的字号行，行为不变无需特判
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (synced) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OffsetAdjustGroup(
+                            offsetMs = offsetMs,
+                            saving = saving,
+                            failed = failed,
+                            onAdjust = onAdjust,
+                            onReset = onReset,
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FontScaleGroup(fontScale = fontScale, onAdjust = onAdjustFontScale)
+                }
+            }
         }
     }
+}
+
+/**
+ * 单行档分界宽：校准组满编 48+4+36+4+48+4+48=192 + 字号组 48+4+32+4+48=136
+ * + weight 最小间距 8 = 内容 336，加横向边距 16 → 352；取 360 让常规手机宽
+ * 保单行，328dp 折叠态落双行（48dp 触控下限不动，靠减组内距/横边距腾预算）。
+ */
+private val ADJUST_BAR_ONE_LINE_MIN = 360.dp
+
+/**
+ * 校准组子节点（单/双行档共用）：Small Outline ±0.5s + mono 值 + Ghost 复位
+ * （offset≠0 才挂）。仅 synced 挂载；组内距紧凑化 8→4dp。
+ */
+@Composable
+private fun OffsetAdjustGroup(
+    offsetMs: Int,
+    saving: Boolean,
+    failed: Boolean,
+    onAdjust: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    PixelButton(
+        label = "-0.5s",
+        onClick = { onAdjust(-LyricsViewModel.OFFSET_STEP_MS) },
+        size = PixelButtonSize.Small,
+        variant = PixelButtonVariant.Outline,
+        enabled = !saving,
+        contentDescription = "减少歌词偏移 0.5 秒",
+    )
+    Spacer(Modifier.width(4.dp))
+    PixelText(
+        text = formatOffsetMs(offsetMs) + if (saving) " …" else "",
+        style = PixelTypography.mono,
+        color = if (failed) {
+            PixelColors.pxError
+        } else {
+            PixelColors.pxTextDim
+        },
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .widthIn(min = 36.dp)
+            .semantics { contentDescription = "当前歌词偏移 ${formatOffsetMs(offsetMs)}" },
+    )
+    Spacer(Modifier.width(4.dp))
+    PixelButton(
+        label = "+0.5s",
+        onClick = { onAdjust(LyricsViewModel.OFFSET_STEP_MS) },
+        size = PixelButtonSize.Small,
+        variant = PixelButtonVariant.Outline,
+        enabled = !saving,
+        contentDescription = "增加歌词偏移 0.5 秒",
+    )
+    if (offsetMs != 0) {
+        Spacer(Modifier.width(4.dp))
+        PixelButton(
+            label = "复位",
+            onClick = onReset,
+            size = PixelButtonSize.Small,
+            variant = PixelButtonVariant.Ghost,
+            enabled = !saving,
+        )
+    }
+}
+
+/** 字号组子节点（单/双行档共用，恒挂）：Small Outline A-/A+ + mono 百分比。 */
+@Composable
+private fun FontScaleGroup(
+    fontScale: Float,
+    onAdjust: (Float) -> Unit,
+) {
+    PixelButton(
+        label = "A-",
+        onClick = { onAdjust(-LyricsViewModel.FONT_SCALE_STEP) },
+        size = PixelButtonSize.Small,
+        variant = PixelButtonVariant.Outline,
+        contentDescription = "减小歌词字号",
+    )
+    Spacer(Modifier.width(4.dp))
+    PixelText(
+        text = fontScaleLabel(fontScale),
+        style = PixelTypography.mono,
+        color = PixelColors.pxTextDim,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .widthIn(min = 32.dp)
+            .semantics { contentDescription = "当前歌词字号 ${fontScaleLabel(fontScale)}" },
+    )
+    Spacer(Modifier.width(4.dp))
+    PixelButton(
+        label = "A+",
+        onClick = { onAdjust(LyricsViewModel.FONT_SCALE_STEP) },
+        size = PixelButtonSize.Small,
+        variant = PixelButtonVariant.Outline,
+        contentDescription = "增大歌词字号",
+    )
 }
 
 // ── 居中数学（纯函数，PlayerUiLogicTest 直测）─────────────────────────────
@@ -655,6 +797,27 @@ internal fun lyricDisplayModeLabel(mode: String): String = when (mode) {
     SettingsRepository.LYRIC_MODE_TRANSLATION -> "译文"
     else -> "双语"
 }
+
+// ── 字号缩放（纯函数，LyricsFontScaleTest 直测）─────────────────────────────
+
+/**
+ * §13.4 歌词字号缩放：fontSize/lineHeight 等比缩放，其余属性原样保留。
+ * 整词块四档（lyric/lyricCurrent/bodySm/caption）共用——字号调整是整词块
+ * 增强而非仅主行放大。
+ */
+internal fun scaledLyricStyle(base: TextStyle, scale: Float): TextStyle =
+    base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
+
+/** 字号组 mono 值：1.0→"100%"、0.8→"80%"、1.6→"160%" */
+internal fun fontScaleLabel(scale: Float): String = "${(scale * 100).roundToInt()}%"
+
+/**
+ * §13.4 字号步进：`(cur + delta)` 十分位归一（消 Float 累加尾差——0.7f+0.1f
+ * 类路径保证回读对账 `==` 成立）后钳入 `LYRIC_FONT_SCALE_RANGE`。
+ * `LyricsViewModel.adjustFontScale` 唯一步进入口。
+ */
+internal fun nextFontScale(cur: Float, delta: Float): Float =
+    (round((cur + delta) * 10f) / 10f).coerceIn(SettingsRepository.LYRIC_FONT_SCALE_RANGE)
 
 // ── 迷你运输行（纯函数，PlayerLayoutLogicTest 直测）────────────────────────
 

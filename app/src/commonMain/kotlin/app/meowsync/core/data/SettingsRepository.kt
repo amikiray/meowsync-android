@@ -59,6 +59,9 @@ class SettingsRepository(
         val THEME_MODES = setOf("system", "dark", "light")
         val SPEED_RANGE = 0.5f..3.0f
 
+        /** §13.4 歌词字号缩放取值域（步进 0.1，读写口同钳） */
+        val LYRIC_FONT_SCALE_RANGE = 0.8f..1.6f
+
         /** §13.4 歌词页显示模式取值域：双语 / 仅原文 / 仅译文（默认 = DEFAULT_LYRIC_DISPLAY_MODE） */
         const val LYRIC_MODE_DUAL = "dual"
         const val LYRIC_MODE_ORIGINAL = "original"
@@ -104,9 +107,11 @@ class SettingsRepository(
     /** /qq/status 缓存（冷启兜底，§4.7 isUnplayable 凭据感知） */
     val qqLoggedIn: Flow<Boolean> = dataStore.data.map { it[KEY_QQ_LOGGED_IN] ?: false }
 
+    /** §13.4 歌词字号缩放 0.8–1.6（读口钳制同 playbackSpeed 口径） */
     val lyricFontScale: Flow<Float> = dataStore.data.map {
-        it[KEY_LYRIC_FONT_SCALE] ?: DEFAULT_LYRIC_FONT_SCALE
-    }
+        it[KEY_LYRIC_FONT_SCALE]?.coerceIn(LYRIC_FONT_SCALE_RANGE)
+            ?: DEFAULT_LYRIC_FONT_SCALE
+    }.distinctUntilChanged()
 
     /** §13.4 歌词页显示模式（dual/original/translation），未知值兜底 dual */
     val lyricDisplayMode: Flow<String> = dataStore.data.map {
@@ -169,7 +174,7 @@ class SettingsRepository(
     }
 
     suspend fun setLyricFontScale(scale: Float) {
-        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale }
+        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale.coerceIn(LYRIC_FONT_SCALE_RANGE) }
     }
 
     suspend fun setLyricDisplayMode(mode: String) {
