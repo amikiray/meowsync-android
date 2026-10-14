@@ -213,6 +213,7 @@ private fun OnboardingContent(
             size = PixelButtonSize.Huge,
             variant = PixelButtonVariant.Filled,
             modifier = Modifier.fillMaxWidth(),
+            fillWidth = true,
         )
         // §6.1 CTA 下方 bodySm 提示；checking 时补行内菊花
         // （原按钮内 CircularProgressIndicator 语义平移至此）

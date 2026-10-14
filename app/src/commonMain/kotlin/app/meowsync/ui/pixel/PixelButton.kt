@@ -3,6 +3,7 @@ package app.meowsync.ui.pixel
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -68,6 +69,8 @@ fun PixelButton(
     contentDescription: String? = null,
     /** 扁平化：去掉落影与按压平移（Filled 默认 4dp 硬投影+按下 4dp 位移）。 */
     flat: Boolean = false,
+    /** 内层帧是否撑满 `modifier` 给定宽度——weight/fillMaxWidth 等宽按钮行场景传 true；默认 false = 帧包内容居中。不传宽度约束的 modifier 下会把帧撑到父级可用宽——仅配合 weight/fillMaxWidth 使用。 */
+    fillWidth: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -136,6 +139,7 @@ fun PixelButton(
     ) {
         Row(
             modifier = Modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .graphicsLayer {
                     if (translate) {
                         translationX = translatePx
@@ -151,6 +155,7 @@ fun PixelButton(
                     shadowColor = if (shadow) PixelColors.pxShadow else null,
                 )
                 .padding(horizontal = size.horizontalPadding()),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null && size != PixelButtonSize.Small) {

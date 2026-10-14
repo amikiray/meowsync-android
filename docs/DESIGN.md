@@ -222,6 +222,8 @@ enum class PixelButtonVariant { Filled, Outline, Ghost }
     icon: ImageVector? = null,          // 24dp 槽位
     enabled: Boolean = true,
     contentDescription: String? = null, // 默认=label
+    flat: Boolean = false,              // 去落影与按压平移
+    fillWidth: Boolean = false,         // 帧撑满 modifier 宽（等宽按钮行）
 )
 ```
 

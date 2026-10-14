@@ -533,6 +533,7 @@ private fun PlaylistActionRow(
                 variant = PixelButtonVariant.Filled,
                 icon = PixelIcons.Play,
                 flat = true,
+                fillWidth = true,
             )
             Spacer(Modifier.width(8.dp))
             PixelButton(
@@ -542,6 +543,7 @@ private fun PlaylistActionRow(
                 size = PixelButtonSize.Medium,
                 variant = PixelButtonVariant.Outline,
                 icon = PixelIcons.Shuffle,
+                fillWidth = true,
             )
             Spacer(Modifier.width(8.dp))
             PixelButton(
@@ -551,6 +553,7 @@ private fun PlaylistActionRow(
                 size = PixelButtonSize.Medium,
                 variant = PixelButtonVariant.Outline,
                 icon = if (showDownloadIcon) PixelIcons.Download else null,
+                fillWidth = true,
             )
         }
     }
@@ -577,6 +580,7 @@ private fun PlaylistSidePane(
         variant = PixelButtonVariant.Filled,
         icon = PixelIcons.Play,
         flat = true,
+        fillWidth = true,
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
@@ -586,6 +590,7 @@ private fun PlaylistSidePane(
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
         icon = PixelIcons.Shuffle,
+        fillWidth = true,
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
@@ -596,6 +601,7 @@ private fun PlaylistSidePane(
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
         icon = PixelIcons.Download,
+        fillWidth = true,
     )
 }
 
