@@ -226,8 +226,13 @@ class PlayingTrackCoverHydratorTest {
         assertEquals("http://p.jpg", qm.queueState.value.items[0].track.albumOrNull?.picUrl)
         assertEquals(1, detailCalls())
 
-        // 历史 slim 回播——同 id 裸轨再入队（实机复现序列：快照复水先愈、回播再裸）
-        qm.playQueue(listOf(track("1")), startIndex = 0, source = src)
+        // 历史 slim 回播——同 id 裸轨异源再入队（实机复现序列：快照复水先愈、回播再裸；
+        // 同源同曲再点已走「重选当前」短路不重建——愈合实例留存本就无需重试，
+        // 裸实例能顶掉愈合实例的重建面只剩异源入队）
+        qm.playQueue(
+            listOf(track("1")), startIndex = 0,
+            source = QueueSource(QueueItemSourceType.HISTORY, null, "历史"),
+        )
         scope.testScheduler.advanceUntilIdle()
         assertEquals("http://p.jpg", qm.queueState.value.items[0].track.albumOrNull?.picUrl)
         assertEquals(2, detailCalls())

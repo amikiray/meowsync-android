@@ -460,4 +460,81 @@ class QueueManagerTest {
         assertFalse(p.isPlaying)
         assertEquals(42_000, p.positionMs)                    // 位置镜像保留供恢复
     }
+
+    // ── 在播曲再点短路（同队同曲 = 重选当前，不重建队列）──
+
+    @Test
+    fun `playQueue - 同队同曲暂停态再点续播不重建`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        qm.pause()                                            // 落暂停态
+        val revBefore = qm.queueState.value.revision
+        val opsBefore = player.ops.toList()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)   // 同队同曲再点
+        val s = qm.queueState.value
+        assertEquals(revBefore, s.revision)                   // 队列未重建
+        assertEquals(1, s.currentIndex)
+        assertEquals(listOf("n1", "n2", "n3", "n4"), s.ids())
+        // 仅补一次 play()——无 setQueue 重建、无 seekToIndex 归零
+        assertEquals(listOf("play"), player.ops.drop(opsBefore.size))
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `playQueue - 同队同曲播放中再点纯 no-op`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        assertTrue(player.isPlaying)
+        val revBefore = qm.queueState.value.revision
+        val opsBefore = player.ops.toList()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        val s = qm.queueState.value
+        assertEquals(revBefore, s.revision)
+        assertEquals(1, s.currentIndex)
+        // play()/setQueue() 均不再调——纯 no-op
+        assertEquals(emptyList(), player.ops.drop(opsBefore.size))
+    }
+
+    @Test
+    fun `playQueue - 同曲异源再点走正常重建`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        player.positionMs = 8_000
+        val revBefore = qm.queueState.value.revision
+        // 同 id 曲在另一歌单被点 = 切队意图，守卫不命中
+        val otherSrc = QueueSource(QueueItemSourceType.PLAYLIST, "pl-other", "另一歌单")
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = otherSrc)
+        val s = qm.queueState.value
+        assertEquals(revBefore + 1, s.revision)               // 整队重建
+        assertEquals(otherSrc, s.source)
+        assertEquals(0L, player.positionMs)                   // 播放位归零
+        assertEquals(2, player.ops.count { it.startsWith("setQueue") })
+    }
+
+    @Test
+    fun `playQueue - 同曲同源 SHUFFLED 乱序意图不被吞`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        val revBefore = qm.queueState.value.revision
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src, order = PlaybackOrder.SHUFFLED)
+        val s = qm.queueState.value
+        assertEquals(revBefore + 1, s.revision)               // 正常乱序重建
+        assertEquals(PlaybackOrder.SHUFFLED, s.order)
+        assertEquals(0, s.currentIndex)                       // 乱序锚定 index0
+        assertEquals("n2", s.current?.track?.id)
+        assertEquals(2, player.ops.count { it.startsWith("setQueue") })
+    }
+
+    @Test
+    fun `playQueue - 同队不同曲再点正常重建`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        val revBefore = qm.queueState.value.revision
+        qm.playQueue(tracks("n", 4), startIndex = 2, source = src)   // 点 n3 ≠ current n2
+        val s = qm.queueState.value
+        assertEquals(revBefore + 1, s.revision)
+        assertEquals(2, s.currentIndex)
+        assertEquals("n3", s.current?.track?.id)
+        assertTrue(player.ops.contains("setQueue(4,2,0)"))
+    }
 }
