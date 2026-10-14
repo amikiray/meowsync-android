@@ -38,7 +38,9 @@ val playbackModule =
         factory<OkHttpDataSource.Factory> { OkHttpDataSource.Factory(get<OkHttpClient>()) }
 
         factory<DefaultDataSource.Factory> {
-            DefaultDataSource.Factory(androidContext(), get())
+            // upstream 必须是 OkHttpDataSource.Factory——裸 get() 会按 DataSource.Factory
+            // 解析回 StreamResolving 包装层（互踢 StackOverflow），原 Hilt 签名亦为此型
+            DefaultDataSource.Factory(androidContext(), get<OkHttpDataSource.Factory>())
         }
 
         /** meowsync://resolve/<id> → 终链（每次 open 重新解析，§8.5 方案 C） */
