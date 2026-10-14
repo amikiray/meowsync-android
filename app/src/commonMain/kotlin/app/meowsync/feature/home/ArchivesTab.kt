@@ -130,7 +130,7 @@ fun ArchivesTab(
                             // 下拉手势依赖可滚子项（同 LibraryTab 口径）
                             item(key = "empty") {
                                 PixelEmptyState(
-                                    icon = PixelIcons.Cloud,
+                                    icon = PixelIcons.ListBox,
                                     title = "还没有已下载歌单",
                                     supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
                                     actionLabel = "导入",
