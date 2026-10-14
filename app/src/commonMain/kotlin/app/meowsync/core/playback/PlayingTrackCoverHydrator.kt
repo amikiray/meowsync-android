@@ -1,6 +1,7 @@
 package app.meowsync.core.playback
 
 import app.meowsync.core.data.ConnectivityObserver
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.util.NETEASE_ID_RE
@@ -50,6 +51,7 @@ class PlayingTrackCoverHydrator(
     private val music: MusicRepository,
     private val connectivity: ConnectivityObserver,
     private val appScope: CoroutineScope,
+    private val localCovers: DownloadedCoverIndex,
 ) {
     // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean 公共对等型
     private val started = AtomicBoolean(false)
@@ -71,6 +73,10 @@ class PlayingTrackCoverHydrator(
                 .collect { (track, online) ->
                     // 离线不标 tried——回网重发射自然重试
                     if (track == null || !online || !needsHydration(track)) return@collect
+                    // S8：本地 .cover 工件在案（已下载曲）——渲染链走 file://，
+                    // 不必烧远端 song_detail 水合；不计 tried，索引摘除/行离
+                    // COMPLETED 后裸曲仍可补水
+                    if (localCovers.coverUri(track.id) != null) return@collect
                     if (!tried.add(track.id)) return@collect
                     hydrate(track)
                 }

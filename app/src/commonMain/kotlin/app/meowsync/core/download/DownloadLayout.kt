@@ -1,6 +1,7 @@
 package app.meowsync.core.download
 
 import okio.ByteString.Companion.encodeUtf8
+import okio.IOException
 
 /**
  * §11.3 下载工件布局与命名（纯文件逻辑，JVM 可测；commonMain 化后
@@ -96,15 +97,23 @@ class DownloadLayout(
         // rootDir 先建：iOS 侧 mkdirs 附带 iCloud 备份排除标记
         //（PlatformFile.mkdirs actual）——仅调 tmpDir.mkdirs() 时
         // downloads/ 由 createDirectories 隐建、本体漏标排除；
-        // 先标 rootDir 消该窗口。Android 双调幂等无害
-        rootDir.mkdirs()
-        tmpDir.mkdirs()
+        // 先标 rootDir 消该窗口。Android 双调幂等无害。
+        // N3：mkdirs 返回 false 可能只是「目录已在」（mkdirs 语义=本次
+        // 新建与否）——exists() 复核后才算真失败；真失败抛 IOException
+        // 上抛 bootstrap runCatching → logWarn 留痕（不静默吞）。
+        if (!rootDir.mkdirs() && !rootDir.exists()) {
+            throw IOException("ensureDirs failed: ${rootDir.getAbsolutePath()}")
+        }
+        if (!tmpDir.mkdirs() && !tmpDir.exists()) {
+            throw IOException("ensureDirs failed: ${tmpDir.getAbsolutePath()}")
+        }
     }
 
     /**
      * §11.4 孤儿 .part 清理：`.tmp` 下 `lastModified` 超龄的残件删除（默认 >24h）。
-     * [protectedNames] 内的文件名跳过——调用方传入仍被非终态行引用的
-     * `.part` 名（QUEUED/RUNNING/PAUSED 均有续传语义）。返回删除数。
+     * [protectedNames] 内的文件名跳过——调用方传入仍被非终态/可重试行引用的
+     * `.part` 名（QUEUED/RUNNING/PAUSED 在飞续传 + FAILED 续传凭据——D7：
+     * FAILED 行重试依赖 .part 残件，收割掉会从 0 重下）。返回删除数。
      *
      * 清扫面扩至 `.resume` 件（iOS downloadTask resumeData 暂存）——
      * 取消回调异步落盘晚于行删除的场景按孤儿件超龄清，防无界泄漏；

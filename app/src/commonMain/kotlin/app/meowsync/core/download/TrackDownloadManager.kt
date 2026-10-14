@@ -10,13 +10,17 @@ import app.meowsync.core.util.FILE_TRACK_ID_RE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -26,6 +30,28 @@ import okio.IOException
 
 /** 存储不足终败标记（§11.4 error=INSUFFICIENT_STORAGE） */
 private class InsufficientStorageException : IOException("insufficient storage")
+
+/**
+ * §11.2 单曲幂等入队结果（F2）——判定与写入在同一 per-id 条纹锁事务内
+ * 完成并回传，调用方（单曲入口 VM）据枚举报提示文案；判读不再依赖
+ * 入队前的旧状态快照（幽灵 COMPLETED 行不再被「已下载」早退挡住自愈）。
+ */
+enum class EnqueueResult {
+    /** 无行 / FAILED / CANCELLED / 幽灵 COMPLETED（行在件亡）→（重）排 QUEUED */
+    ENQUEUED,
+
+    /** COMPLETED 且音频工件仍在案——幂等（可附 playlistId 条件补登） */
+    ALREADY_DOWNLOADED,
+
+    /** QUEUED/RUNNING 活跃行幂等（可附 playlistId 条件补登） */
+    ALREADY_QUEUED,
+
+    /** PAUSED 行幂等（仍停暂停态，等用户 resume） */
+    PAUSED,
+
+    /** 入队路径异常（详情已落日志）——调用方报通用失败文案 */
+    FAILED,
+}
 
 /**
  * §11 `TrackDownloadManager`：Room 状态机驱动的下载调度器 + `LocalFileLocator` 实现。
@@ -70,11 +96,24 @@ class TrackDownloadManager internal constructor(
     private val logger: DownloadLogger = DownloadLogger.NOOP,
 ) : LocalFileLocator {
 
-    /** §11.2 下载管理 UI 数据源（DAO Flow 直通） */
-    val downloads: Flow<List<DownloadEntity>> get() = dao.observeAll()
+    /**
+     * §11.2 下载管理 UI 数据源（F4——单份共享上游）：`dao.observeAll()` 在
+     * 本对象内 stateIn(Eagerly) 收敛一份订阅，各 VM `downloadStates`/
+     * `DownloadedCoverIndex`/首页/下载页/平台 notifier 全部消费本流——
+     * 下载期 ~300ms 一次的进度落库不再触发 N 份全表重查。
+     */
+    val downloads: StateFlow<List<DownloadEntity>> =
+        dao.observeAll().stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** 活跃 worker（含 dispatcher 排队中的） */
     private val activeJobs = PlatformConcurrentMap<String, Job>()
+
+    /**
+     * worker 槽位「put+0→1 判定+FGS/acquire」与「remove+末位判定+stop/release」
+     * 的互斥锁（F1）——两段都是非挂起 check-then-act：若分置交错，旧 worker
+     * 的 release/requestStop 会把新 worker 的非引用计数 wakelock 剥脱。
+     */
+    private val jobsLock = PlatformLock()
 
     /** enqueue 带入的 Track 凭据（进程内）；恢复场景缺失时仅 id 前缀解析 */
     private val trackRefs = PlatformConcurrentMap<String, Track>()
@@ -126,10 +165,18 @@ class TrackDownloadManager internal constructor(
         pump()
     }
 
-    /** §11.4 孤儿 .part 清理：仍被非终态行（QUEUED/RUNNING/PAUSED）引用的残件跳过；返回清理数 */
+    /**
+     * §11.4 孤儿 .part 清理：仍被非终态/可重试行引用的残件跳过；返回清理数。
+     * 保护集 = QUEUED/RUNNING/PAUSED + FAILED（D7：FAILED 行 .part 是
+     * retry 续传凭据——`enqueueInternal` 的 hasPart 逻辑明示续传语义，
+     * 收割后重试会从 0 重下）。
+     */
     private suspend fun reapOrphanPartsGuarded(): Int {
         val protected = dao.byState(
-            listOf(DownloadStates.QUEUED, DownloadStates.RUNNING, DownloadStates.PAUSED),
+            listOf(
+                DownloadStates.QUEUED, DownloadStates.RUNNING,
+                DownloadStates.PAUSED, DownloadStates.FAILED,
+            ),
         ).flatMap {
             listOf(
                 layout.partFile(it.trackId).getName(),
@@ -224,20 +271,24 @@ class TrackDownloadManager internal constructor(
 
     // ── 公开 API（§11.2 签名） ──────────────────────────────────
 
-    /** 幂等入队：COMPLETED/RUNNING/QUEUED/PAUSED 已有行直接返回；FAILED/CANCELLED/无行 → QUEUED */
-    fun enqueue(track: Track, playlistId: String?) {
-        scope.launch {
-            try {
-                enqueueInternal(track, playlistId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                logWarn("enqueue(${track.id}) 失败", e)
-            } finally {
-                wake.trySend(Unit)
-            }
+    /**
+     * 幂等入队（suspend——F2：判定与写入在同一 per-id 条纹锁事务内完成
+     * 并回传结果）：RUNNING/QUEUED/PAUSED/COMPLETED（且工件仍在）已有行
+     * 幂等返回对应枚举；FAILED/CANCELLED/无行/COMPLETED 工件缺失（D9 自愈）
+     * → QUEUED 返回 [EnqueueResult.ENQUEUED]。单曲入口据结果映射提示
+     * 文案——幽灵行不再被入队前 notice 早退挡住自愈路径。
+     */
+    suspend fun enqueue(track: Track, playlistId: String?): EnqueueResult =
+        try {
+            enqueueInternal(track, playlistId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logWarn("enqueue(${track.id}) 失败", e)
+            EnqueueResult.FAILED
+        } finally {
+            wake.trySend(Unit)
         }
-    }
 
     fun enqueueAll(tracks: List<Track>, playlistId: String?) {
         scope.launch {
@@ -254,52 +305,78 @@ class TrackDownloadManager internal constructor(
         }
     }
 
-    private suspend fun enqueueInternal(track: Track, playlistId: String?) {
+    private suspend fun enqueueInternal(track: Track, playlistId: String?): EnqueueResult =
         opLock(track.id).withLock {
-            trackRefs[track.id] = track
             val existing = dao.byTrackId(track.id)
-            when (existing?.state) {
-                DownloadStates.COMPLETED, DownloadStates.RUNNING,
-                DownloadStates.QUEUED, DownloadStates.PAUSED,
-                -> {
-                    // 幂等返回；playlistId 补登仅落稳定态行（PAUSED/COMPLETED）——
-                    // QUEUED/RUNNING 行归 worker 条件写所有，REPLACE 会与
-                    // markRunningIfQueued/completeIfRunning 竞写回拨状态
-                    if (playlistId != null && existing.playlistId == null &&
-                        (existing.state == DownloadStates.PAUSED ||
-                            existing.state == DownloadStates.COMPLETED)
-                    ) {
-                        dao.upsert(existing.copy(playlistId = playlistId, updatedAt = clock()))
+            // D9：COMPLETED 行音频工件已被外删（或 filePath 本就空）——
+            // 幂等早退会留下「行在件亡」幽灵行；按重排队分支自愈，
+            // filePath/coverPath/lyricsPath 随新行清零、progress/bytes 归零
+            val completedArtifactGone =
+                existing?.state == DownloadStates.COMPLETED &&
+                    existing.filePath?.let { layout.resolve(it).exists() } != true
+            val keepable = when (existing?.state) {
+                DownloadStates.RUNNING, DownloadStates.QUEUED,
+                DownloadStates.PAUSED,
+                -> true
+                DownloadStates.COMPLETED -> !completedArtifactGone
+                else -> false
+            }
+            if (existing != null && keepable) {
+                // 幂等返回；playlistId 补登（S19：歌单批量下载先行入队的单曲
+                // 也须登记，「已下载 x」徽标才不漏计）——
+                // - PAUSED/COMPLETED 稳定态行：整行 REPLACE（worker 条件写
+                //   不碰这些行，无竞）
+                // - QUEUED/RUNNING 活跃行：条件 UPDATE 仅填空位——整行
+                //   REPLACE 会与 markRunningIfQueued/completeIfRunning 竞写
+                //   回拨状态；SQL 内不 bump updatedAt（QUEUED FIFO 序按
+                //   updatedAt ASC 排，bump 会把已排队行挤到队尾）
+                if (playlistId != null && existing.playlistId == null) {
+                    when (existing.state) {
+                        DownloadStates.PAUSED, DownloadStates.COMPLETED ->
+                            dao.upsert(
+                                existing.copy(playlistId = playlistId, updatedAt = clock()),
+                            )
+                        else ->
+                            dao.backfillPlaylistIdIfActive(track.id, playlistId)
                     }
                 }
-                else -> {
-                    // FAILED/CANCELLED/无行 → （重）排队；.part 残件保留续传语义
-                    val hasPart = layout.partFile(track.id).exists()
-                    dao.upsert(
-                        DownloadEntity(
-                            trackId = track.id,
-                            playlistId = playlistId ?: existing?.playlistId,
-                            title = track.name,
-                            artist = track.artistsText,
-                            // v3 曲长快照：与 title/artist 同款入队写点——冷启后
-                            // playDownloaded 桩补水 dt 用（DEF-02/05）
-                            durationMs = track.durationMs,
-                            state = DownloadStates.QUEUED,
-                            progress = if (hasPart) existing?.progress ?: 0f else 0f,
-                            filePath = null,
-                            bytes = if (hasPart) existing?.bytes ?: 0L else 0L,
-                            totalBytes = existing?.totalBytes,
-                            coverPath = null,
-                            lyricsPath = null,
-                            downloadedAt = null,
-                            error = null,
-                            updatedAt = clock(),
-                        ),
-                    )
+                // F2：结果分级在判后同事务产出——调用方提示与引擎判定零窗
+                return@withLock when (existing.state) {
+                    DownloadStates.COMPLETED -> EnqueueResult.ALREADY_DOWNLOADED
+                    DownloadStates.PAUSED -> EnqueueResult.PAUSED
+                    else -> EnqueueResult.ALREADY_QUEUED
                 }
+            } else {
+                // FAILED/CANCELLED/无行/COMPLETED 工件缺失（D9）→ （重）排队；
+                // .part 残件保留续传语义
+                // N6：Track 凭据仅随重排队驻留——COMPLETED/在飞幂等早退
+                // 不写（行不归本路径所有，凭据留着也是死重）
+                trackRefs[track.id] = track
+                val hasPart = layout.partFile(track.id).exists()
+                dao.upsert(
+                    DownloadEntity(
+                        trackId = track.id,
+                        playlistId = playlistId ?: existing?.playlistId,
+                        title = track.name,
+                        artist = track.artistsText,
+                        // v3 曲长快照：与 title/artist 同款入队写点——冷启后
+                        // playDownloaded 桩补水 dt 用（DEF-02/05）
+                        durationMs = track.durationMs,
+                        state = DownloadStates.QUEUED,
+                        progress = if (hasPart) existing?.progress ?: 0f else 0f,
+                        filePath = null,
+                        bytes = if (hasPart) existing?.bytes ?: 0L else 0L,
+                        totalBytes = existing?.totalBytes,
+                        coverPath = null,
+                        lyricsPath = null,
+                        downloadedAt = null,
+                        error = null,
+                        updatedAt = clock(),
+                    ),
+                )
+                EnqueueResult.ENQUEUED
             }
         }
-    }
 
     fun pause(trackId: String) {
         scope.launch {
@@ -310,6 +387,12 @@ class TrackDownloadManager internal constructor(
                     if (dao.pauseIfActive(trackId, clock()) > 0) {
                         activeJobs[trackId]?.cancel()
                     }
+                    // D5：worker 的断网 PAUSED(NETWORK) 可能先于本 pause
+                    // 落库（pauseIfActive 返回 0 的那条路径）——error=NETWORK
+                    // 残留会让 onOnline 把用户明确要停的行当断网暂停复活；
+                    // PAUSED 行 error 域只产 null/NETWORK，条件清零无损，
+                    // 故无论 pauseIfActive 命中与否都补一刀
+                    dao.clearNetworkErrorIfPaused(trackId)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -478,18 +561,24 @@ class TrackDownloadManager internal constructor(
 
     override suspend fun entry(trackId: String): DownloadEntity? = dao.byTrackId(trackId)
 
-    override fun observeDownloads(): Flow<List<DownloadEntity>> = dao.observeAll()
+    // F4：复用共享 StateFlow——契约面 Flow 不变，订阅方不再各拉一份 DAO 上游
+    override fun observeDownloads(): Flow<List<DownloadEntity>> = downloads
 
     /**
      * §7.3 `markComplete`：当前无生产调用方（worker 收口走 `completeIfRunning`
      * 条件写并落 filePath）；仅保留接口契约实现——不回拨 QUEUED/RUNNING
      * 活跃行，亦无法补 filePath（勿用于真实下载完成登记）。
+     * N5 防御：filePath 为 null 的行（PAUSED/FAILED 等无工件态）拒绝回拨——
+     * 置 COMPLETED 而无工件即成幽灵行（`audioFile` 永不命中、enqueue 靠
+     * D9 文件存在校验才能自愈）。
      */
     override suspend fun markComplete(trackId: String) {
         opLock(trackId).withLock {
             dao.byTrackId(trackId)
                 ?.takeIf {
-                    it.state != DownloadStates.QUEUED && it.state != DownloadStates.RUNNING
+                    it.state != DownloadStates.QUEUED &&
+                        it.state != DownloadStates.RUNNING &&
+                        it.filePath != null
                 }
                 ?.let {
                     dao.upsert(it.copy(
@@ -497,6 +586,9 @@ class TrackDownloadManager internal constructor(
                         progress = 1f,
                         downloadedAt = clock(),
                         updatedAt = clock(),
+                        // N-c：PAUSED("NETWORK")→COMPLETED 的 error 一并清零——
+                        // 否则完成行 noteText 残留「NETWORK」侧记文案
+                        error = null,
                     ))
                 }
         }
@@ -505,28 +597,54 @@ class TrackDownloadManager internal constructor(
     // ── worker ─────────────────────────────────────────────────
 
     private fun startWorker(trackId: String) {
-        val job = scope.launch(workerDispatcher) { runTask(trackId) }
-        val wasIdle = activeJobs.isEmpty()
-        activeJobs[trackId] = job
-        if (wasIdle) {
-            serviceController.ensureForeground()
-            // 活跃下载期持 PARTIAL_WAKE_LOCK——灭屏不暂停；
-            // 末位 worker 退出时 release（下方 completion 分支）
-            wakeLock.acquire()
+        // D2/D3 时序收口：LAZY 起跑——先落槽位登记与 completion 回调，
+        // 再 start，消掉两个原破口：
+        // - wasIdle 预采样 TOCTOU：put 前采样，在飞 worker 的 completion
+        //   （清空表→release）可夹进采样与 put 之间 → 新 worker 无 FGS/
+        //   wakelock 裸跑。判据改为 put 之后 `activeJobs.size == 1`：
+        //   0→1 转换的拥有者必负责拉起 FGS/锁，且 acquire/release 在任意
+        //   交错下保持配对（先 release 再 put → size==1 新 acquire；
+        //   先 put 再 remove → 表非空不 release，覆盖无缝）。
+        // - invokeOnCompletion 曾注册在 ensureForeground/acquire（不可信
+        //   端口可抛）之后——抛异常则回调未挂、槽位泄漏、FGS 永不释放。
+        //   现回调紧贴 launch 注册、ports 调用 runCatching 隔离。
+        val job = scope.launch(workerDispatcher, start = CoroutineStart.LAZY) {
+            runTask(trackId)
         }
         job.invokeOnCompletion {
-            // 条件移除：同 id 新 job 已入位时不动（cancel 收敛窗超时后的
-            // 复起场景）；另注：worker 全部 DB 写皆条件式，陈旧 worker 天然
-            // 写不动新行——无需额外 epoch/attempt 标记
-            activeJobs.remove(trackId, job)
-            lastPersistAt.remove(trackId)
-            lastPersistBytes.remove(trackId)
-            if (activeJobs.isEmpty()) {
-                serviceController.requestStop()
-                wakeLock.release()
+            jobsLock.withLock {
+                // 条件移除：同 id 新 job 已入位时不动（cancel 收敛窗超时后的
+                // 复起场景）；另注：worker 全部 DB 写皆条件式，陈旧 worker 天然
+                // 写不动新行——无需额外 epoch/attempt 标记
+                activeJobs.remove(trackId, job)
+                lastPersistAt.remove(trackId)
+                lastPersistBytes.remove(trackId)
+                if (activeJobs.isEmpty()) {
+                    // 末位 worker 退出收尾——remove+判定+stop/release 整体在
+                    // jobsLock 内（F1：判与做若可交错，sandwich 时序下本段会
+                    // 把新 worker 的 FGS/非引用计数 wakelock 剥脱）；
+                    // 不可信端口包 runCatching：抛异常不阻断槽位清理与 wake
+                    runCatching { serviceController.requestStop() }
+                        .onFailure { logWarn("requestStop 失败", it) }
+                    runCatching { wakeLock.release() }
+                        .onFailure { logWarn("wakeLock.release 失败", it) }
+                }
             }
             wake.trySend(Unit)
         }
+        jobsLock.withLock {
+            activeJobs[trackId] = job
+            if (activeJobs.size == 1) {
+                // 活跃下载期持 PARTIAL_WAKE_LOCK——灭屏不暂停；
+                // 末位 worker 退出时 release（上方 completion 分支）；
+                // put+判定+拉起同锁内，与 completion 收尾段互斥（F1）
+                runCatching { serviceController.ensureForeground() }
+                    .onFailure { logWarn("ensureForeground 失败", it) }
+                runCatching { wakeLock.acquire() }
+                    .onFailure { logWarn("wakeLock.acquire 失败", it) }
+            }
+        }
+        job.start()
     }
 
     private suspend fun runTask(trackId: String) {
@@ -542,9 +660,15 @@ class TrackDownloadManager internal constructor(
             val result = transport.download(
                 url = url,
                 partFile = part,
-                onStart = { total ->
-                    // §11.4 存储门：enqueue 时 Content-Length 未知，响应头到达后校验
-                    if (!layout.hasSpaceFor(total ?: row?.totalBytes)) {
+                onStart = { total, remaining ->
+                    // §11.4 存储门：enqueue 时 Content-Length 未知，响应头
+                    // 到达后校验。D4：判「还需写入的字节」——206 续传时
+                    // total 含盘上 prefix（资源全长），按全长判会把大文件
+                    // 续传误毙 INSUFFICIENT_STORAGE 永远撞墙；remaining
+                    // = Content-Length 余量。实现层未拆余量时桥回
+                    // remaining=total（旧语义兜底）；DB totalBytes 落库
+                    // 语义不变（仍记资源全长，供进度分母）
+                    if (!layout.hasSpaceFor(remaining ?: row?.totalBytes)) {
                         throw InsufficientStorageException()
                     }
                     // 条件写 totalBytes：pause 落库后在飞帧不复活 RUNNING
@@ -599,18 +723,18 @@ class TrackDownloadManager internal constructor(
             }
             logInfo("下载完成 id=$trackId bytes=${result.bytes} file=${layout.relative(target)}")
             // 副工件失败备注：completeIfRunning 不写 error 列——COMPLETED
-            // 稳定态上补登（REPLACE 仅触稳定行，与 worker 写无竞）
+            // 稳定态上补登。D6：条件 UPDATE（WHERE state='COMPLETED'）替代
+            // 旧「读-改-写」upsert——读与写之间 delete 可插队复活整行，
+            // 条件写命中即写、行不在则 0，无复活窗
             if (notes.isNotEmpty()) {
-                dao.byTrackId(trackId)
-                    ?.takeIf { it.state == DownloadStates.COMPLETED }
-                    ?.let { dao.upsert(it.copy(error = notes.joinToString(";"))) }
+                dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
             }
             trackRefs.remove(trackId)       // 终态清凭据，防只增不减
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            // pause()/cancel() 竞态：failIfActive 仅覆盖活跃行——PAUSED/已删
-            // 行写不动（返回 0），替代旧「读-改-写」复检路径
+            // pause()/cancel() 竞态：failIfActive 的 WHERE 只钉 RUNNING——
+            // PAUSED/已删行写不动（返回 0），替代旧「读-改-写」复检路径
             val offline = !connectivity.isOnlineNow()
             val storage = e.isStorageFull()
             val newState = when {
@@ -641,10 +765,11 @@ class TrackDownloadManager internal constructor(
         ) {
             return
         }
-        // 条件写：行已 PAUSED/删除 → 0，在飞进度帧不复活 RUNNING
+        // 条件写：行已 PAUSED/删除 → 0，在飞进度帧不复活 RUNNING；
+        // N-e：total<=0 记 0f——除零得 +Inf→coerce 假满或 0/0=NaN
         dao.updateProgressIfRunning(
             trackId,
-            total?.let { (bytes.toFloat() / it).coerceIn(0f, 1f) } ?: 0f,
+            total?.takeIf { it > 0 }?.let { (bytes.toFloat() / it).coerceIn(0f, 1f) } ?: 0f,
             bytes,
             total,
             now,
@@ -653,14 +778,21 @@ class TrackDownloadManager internal constructor(
         lastPersistBytes[trackId] = bytes
     }
 
-    /** §11.3 封面副工件：失败仅记备注 */
+    /** §11.3 封面副工件：失败仅记备注（含 resolver 解析异常——N10，不升级整任务 FAILED） */
     private suspend fun fetchCover(
         trackId: String,
         track: Track?,
         ext: String,
         notes: MutableList<String>,
     ): String? {
-        val artifact = planResolver.coverArtifact(track) ?: return null
+        val artifact = try {
+            planResolver.coverArtifact(track)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            notes += "cover:resolve:${e.brief()}"
+            return null
+        } ?: return null
         if (artifact !is RemoteArtifact.Url) return null
         val tmp = layout.coverPartFile(trackId)
         return try {
@@ -675,14 +807,21 @@ class TrackDownloadManager internal constructor(
         }
     }
 
-    /** §11.3/§10.3 歌词副工件（主 LRC 原文或纯文本）；失败仅记备注 */
+    /** §11.3/§10.3 歌词副工件（主 LRC 原文或纯文本）；失败仅记备注（含 resolver 解析异常——N10） */
     private suspend fun fetchLyrics(
         trackId: String,
         track: Track?,
         ext: String,
         notes: MutableList<String>,
     ): String? {
-        val artifact = planResolver.lyricsArtifact(trackId, track) ?: return null
+        val artifact = try {
+            planResolver.lyricsArtifact(trackId, track)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            notes += "lrc:resolve:${e.brief()}"
+            return null
+        } ?: return null
         val tmp = layout.lyricsPartFile(trackId)
         return try {
             when (artifact) {
@@ -728,7 +867,9 @@ class TrackDownloadManager internal constructor(
         e.isStorageFull() -> "INSUFFICIENT_STORAGE"
         offline -> ERR_NETWORK
         e is DownloadHttpException ->
-            if (e.code == HTTP_UNAUTHORIZED) "AUTH" else "HTTP_${e.code}"
+            // D8：SPEC §6.6——仅 401 + x-ms-auth: required 判会话失效；
+            // 裸 401（登录密码错、provider 直链鉴权等）记 HTTP_401 不误归 AUTH
+            if (e.code == HTTP_UNAUTHORIZED && e.authMarked) "AUTH" else "HTTP_${e.code}"
         e is DownloadUnplayableException -> "UNPLAYABLE:${e.reason}"
         else -> "IO:${e.brief()}"
     }

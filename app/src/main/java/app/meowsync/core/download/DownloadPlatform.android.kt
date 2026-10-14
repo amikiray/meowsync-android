@@ -34,3 +34,6 @@ internal actual fun platformFileUri(file: PlatformFile): String = file.toURI().t
 /** Android actual：`PlatformConcurrentMap` 即 `ConcurrentHashMap`——与搬迁前逐位等价。 */
 internal actual typealias PlatformConcurrentMap<K, V> =
     java.util.concurrent.ConcurrentHashMap<K, V>
+
+/** Android actual：`ReentrantLock`——与 JVM `synchronized` 同语义的阻塞互斥锁。 */
+internal actual typealias PlatformLock = java.util.concurrent.locks.ReentrantLock

@@ -45,6 +45,11 @@ class PlayingTrackCoverHydratorTest {
     private lateinit var registry: TrackRegistry
     private lateinit var qm: QueueManager
     private lateinit var player: FakeQueuePlayer
+    private lateinit var coverLocator: FakeLocalFileLocator
+    private lateinit var coverRows: kotlinx.coroutines.flow.MutableStateFlow<
+        List<app.meowsync.core.data.DownloadEntity>,
+    >
+    private lateinit var covers: app.meowsync.core.download.DownloadedCoverIndex
 
     private val src = QueueSource(QueueItemSourceType.SEARCH, null, "搜索")
 
@@ -78,6 +83,7 @@ class PlayingTrackCoverHydratorTest {
             music = MusicRepository(api, json),
             connectivity = conn,
             appScope = scope,
+            localCovers = covers,
         ).start()
     }
 
@@ -92,6 +98,14 @@ class PlayingTrackCoverHydratorTest {
         player = FakeQueuePlayer()
         qm = QueueManager(FakeQueueSnapshotDao(), json, registry, scope)
         qm.attachPlayer(player)
+        coverLocator = FakeLocalFileLocator()
+        coverRows = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        covers = app.meowsync.core.download.DownloadedCoverIndex(
+            locator = coverLocator,
+            rows = coverRows,
+            appScope = scope,
+        )
+        covers.start()
     }
 
     // ── needsHydration ──

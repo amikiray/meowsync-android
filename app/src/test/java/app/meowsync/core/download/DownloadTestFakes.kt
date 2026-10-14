@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 
 /**
  * 下载域共享测试 fakes（`ServerSwitchJanitorTest`/`OnboardingViewModelTest`
@@ -60,6 +61,16 @@ class StubNetworkSignal : NetworkChangeSignal {
  * `TrackDownloadManager` 真身 + 全 fake 依赖的装配（internal 构造可注入
  * dispatcher/时钟）。`scope`/`workerDispatcher` 由调用方给——
  * 传未驱动的 TestScope 可让 bootstrap/pump 静默不跑。
+ *
+ * `workerDispatcher` 默认独占一台永不驱动的 scheduler——不能写
+ * `StandardTestDispatcher()` 无参形态：它会继承 `Dispatchers.Main`
+ * 的 TestCoroutineScheduler（TestMainDispatcher.currentTestScheduler），
+ * 一旦 Main 与 runTest 共享 scheduler，LAZY worker 会被 advanceUntilIdle
+ * 真跑起来；FakeDownloadDao 的 worker CAS 族是 error("unused")，
+ * worker 抛错→completion→wake→pump→startWorker 形成无限 ping-pong，
+ * advanceUntilIdle 永不返回（runTest 超时也救不了——自调度 job 挂在
+ * 独立 scope 上）。隔离 scheduler 下 worker 提交即沉默：行停 QUEUED，
+ * playlistId 等入队断言照常可读。
  */
 fun testTrackDownloadManager(
     dao: DownloadDao,
@@ -67,7 +78,7 @@ fun testTrackDownloadManager(
     settings: SettingsRepository,
     connectivity: ConnectivityObserver,
     scope: CoroutineScope,
-    workerDispatcher: CoroutineDispatcher = StandardTestDispatcher(),
+    workerDispatcher: CoroutineDispatcher = StandardTestDispatcher(TestCoroutineScheduler()),
 ): TrackDownloadManager = TrackDownloadManager(
     dao = dao,
     transport = StubTransport(),

@@ -4,6 +4,7 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -163,6 +164,28 @@ class DownloadLayoutTest {
         val tight = DownloadLayout(filesDir) { DownloadLayout.MIN_FREE_MARGIN - 1 }
         assertFalse(tight.hasSpaceFor(1))
         assertTrue(tight.hasSpaceFor(null))   // 未知仍放行
+    }
+
+    // ── N3：ensureDirs 显式判返 ────────────────────────────────
+
+    @Test
+    fun `ensureDirs 目录已在幂等不抛（mkdirs false+exists 复核放行）`() {
+        layout.ensureDirs()
+        layout.ensureDirs()          // 二次调用 mkdirs 返 false 但 exists——不算失败
+        assertTrue(layout.rootDir.exists())
+        assertTrue(layout.tmpDir.exists())
+    }
+
+    @Test
+    fun `ensureDirs 撞同名普通文件 → 抛 IOException 上抛（N3 不静默吞）`() {
+        // files/downloads 路径被普通文件占坑——mkdirs 必败且 exists 复核仍不成立
+        File(filesDir, "downloads").writeBytes(byteArrayOf(1))
+        try {
+            layout.ensureDirs()
+            fail("expected IOException")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("ensureDirs failed"))
+        }
     }
 
     // ── §11.4 孤儿 .part 清理（>24h） ──────────────────────────

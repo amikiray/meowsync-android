@@ -193,10 +193,16 @@ interface DownloadDao {
         now: Long,
     ): Int
 
-    /** 活跃态（QUEUED/RUNNING）→ :state 记账（FAILED 或断网 PAUSED）；非活跃不盖 */
+    /**
+     * worker 失败记账：RUNNING→:state（FAILED 或断网 PAUSED）。
+     * WHERE 只钉 RUNNING（D1 收窄——原含 QUEUED）：worker 对行的所有权
+     * 声明止于 RUNNING（markRunningIfQueued CAS 夺行）；行已变 QUEUED
+     * 必然是被 pause→resume 等外部路径转移过所有权，陈旧 worker 的迟到
+     * 失败帧不得盖掉新排队（QUEUED 无合法写入目标）。
+     */
     @Query(
         "UPDATE downloads SET state = :state, error = :error, updatedAt = :now " +
-            "WHERE trackId = :trackId AND state IN ('QUEUED', 'RUNNING')",
+            "WHERE trackId = :trackId AND state = 'RUNNING'",
     )
     suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int
 
@@ -206,6 +212,43 @@ interface DownloadDao {
             "WHERE trackId = :trackId AND state IN ('QUEUED', 'RUNNING')",
     )
     suspend fun pauseIfActive(trackId: String, now: Long): Int
+
+    /**
+     * 用户 pause 收口（D5）：worker 的断网 `PAUSED(NETWORK)` 可能先于用户
+     * pause 落库——`error='NETWORK'` 残留会让 `onOnline` 把用户明确要停的
+     * 行当断网自动暂停复活。PAUSED 行 error 域只产 null/NETWORK，条件
+     * 清零无损；非 PAUSED/非 NETWORK 行 WHERE 不中。
+     */
+    @Query(
+        "UPDATE downloads SET error = NULL " +
+            "WHERE trackId = :trackId AND state = 'PAUSED' AND error = 'NETWORK'",
+    )
+    suspend fun clearNetworkErrorIfPaused(trackId: String): Int
+
+    /**
+     * COMPLETED 稳定态行补登副工件失败备注（D6）：条件写——行被外部删除
+     * 时 0 命中不复活（替代旧「读-改-写」upsert，读与写之间 delete 可插队
+     * 复活整行）。不 bump updatedAt（对齐旧 REPLACE 语义）。
+     */
+    @Query(
+        "UPDATE downloads SET error = :error " +
+            "WHERE trackId = :trackId AND state = 'COMPLETED'",
+    )
+    suspend fun noteErrorIfCompleted(trackId: String, error: String): Int
+
+    /**
+     * QUEUED/RUNNING 行补登 playlistId（S19）：歌单批量下载时先行入队的
+     * 单曲原不漏登记，「已下载 x」徽标漏计。条件写仅填空位
+     * （`playlistId IS NULL` 钉死），与 worker 条件写无竞；**不动
+     * updatedAt**——QUEUED FIFO 序按 `updatedAt ASC` 排，bump 会把已
+     * 排队行挤到队尾。
+     */
+    @Query(
+        "UPDATE downloads SET playlistId = :playlistId " +
+            "WHERE trackId = :trackId AND playlistId IS NULL " +
+            "AND state IN ('QUEUED', 'RUNNING')",
+    )
+    suspend fun backfillPlaylistIdIfActive(trackId: String, playlistId: String): Int
 
     @Query("DELETE FROM downloads WHERE trackId = :trackId")
     suspend fun deleteById(trackId: String)

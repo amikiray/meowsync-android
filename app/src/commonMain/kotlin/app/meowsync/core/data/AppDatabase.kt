@@ -70,7 +70,9 @@ expect object AppDatabaseConstructor : RoomDatabaseConstructor<AppDatabase> {
 /**
  * 各端 `RoomDatabase.Builder` 工厂：
  * - androidMain：`context` 须传 `Context`（内部取 `applicationContext`），
- *   走 `Room.databaseBuilder` 框架 SQLite 驱动——与原 `DatabaseModule` 配置逐字一致；
+ *   走 `Room.databaseBuilder` + `BundledSQLiteDriver`——不再用 framework
+ *   `SQLiteConnectionPool`：该池在启动并发负载下存在 waiter 饥饿缺陷
+ *   （suspend DAO 写静默挂死），切 bundled 驱动绕开（两端同栈，KMP 口径一致）；
  * - iosMain：`context` 忽略，DB 落 `NSDocumentDirectory/<NAME>`，BundledSQLiteDriver。
  *
  * 只出裸 builder——迁移链由 [buildAppDatabase] 统一注册（两端同构，schema 唯一事实源

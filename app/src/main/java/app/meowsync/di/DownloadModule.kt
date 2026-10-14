@@ -5,6 +5,7 @@ import app.meowsync.core.download.ApiDownloadPlanResolver
 import app.meowsync.core.download.ConnectivityDownloadNetworkPort
 import app.meowsync.core.download.ConnectivityManagerChangeSignal
 import app.meowsync.core.download.ContextDownloadServiceController
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.download.DownloadLayout
 import app.meowsync.core.download.DownloadLogger
 import app.meowsync.core.download.DownloadNetworkPort
@@ -50,6 +51,21 @@ val downloadModule =
                 logger = get(),
             )
         } bind LocalFileLocator::class
+
+        /**
+         * S8 本地封面索引（trackId → `file://` 同步读表）——MediaItemMapper/
+         * trackCoverUrls/PlayingTrackCoverHydrator 的同步消费面桥接挂起型
+         * `LocalFileLocator.coverFile`；`start()` 归 `MeowSyncApp.onCreate`。
+         */
+        single {
+            get<TrackDownloadManager>().let { mgr ->
+                DownloadedCoverIndex(
+                    locator = mgr,
+                    rows = mgr.downloads,
+                    appScope = get(applicationScopeQualifier),
+                )
+            }
+        }
 
         single { ApiDownloadPlanResolver(get(), get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
         single { ContextDownloadServiceController(androidContext()) } bind DownloadServiceController::class

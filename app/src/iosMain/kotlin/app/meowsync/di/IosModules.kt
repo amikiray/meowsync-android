@@ -23,6 +23,7 @@ import app.meowsync.core.data.SyncedKvDao
 import app.meowsync.core.data.SyncedPlaylistDao
 import app.meowsync.core.data.buildAppDatabase
 import app.meowsync.core.data.createSettingsDataStore
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.download.DownloadLayout
 import app.meowsync.core.download.DownloadLogger
 import app.meowsync.core.download.DownloadNetworkPort
@@ -329,6 +330,7 @@ val iosPlaybackModule: Module =
                 music = get(),
                 connectivity = get(),
                 appScope = get(applicationScopeQualifier),
+                localCovers = get(),
             )
         }
 
@@ -389,6 +391,8 @@ val iosPlaybackModule: Module =
                 scope = get(mainScopeQualifier),
                 serverUrlProvider = get(),
                 artworkLoader = IosPlaybackHost.ktorArtworkLoader(get()),
+                // F3：锁屏封面链本地 .cover 工件居首（对齐 android MediaItemMapper）
+                localCovers = get(),
             )
         }
 
@@ -442,6 +446,22 @@ val iosDownloadModule: Module =
             )
         } bind LocalFileLocator::class
 
+        /**
+         * S8 本地封面索引（trackId → `file://` 同步读表）——trackCoverUrls/
+         * PlayingTrackCoverHydrator 的同步消费面桥接挂起型
+         * `LocalFileLocator.coverFile`；`start()` 归 `startIosKoin`（android
+         * `MeowSyncApp.onCreate` 对拍）。
+         */
+        single {
+            get<TrackDownloadManager>().let { mgr ->
+                DownloadedCoverIndex(
+                    locator = mgr,
+                    rows = mgr.downloads,
+                    appScope = get(applicationScopeQualifier),
+                )
+            }
+        }
+
         single<DownloadPlanResolver> {
             IosDownloadPlanResolver(
                 api = get(),
@@ -494,7 +514,8 @@ val iosDownloadModule: Module =
          */
         single {
             IosDownloadNotifier(
-                dao = get(),
+                // F4：共享上游——与各 VM/Index 同一份订阅，不再独拉 dao.observeAll()
+                rows = get<TrackDownloadManager>().downloads,
                 scope = get(applicationScopeQualifier),
                 clock = ::epochMillisNow,
             )
@@ -584,6 +605,7 @@ val iosViewModelModule: Module =
                 settings = get(),
                 downloads = get(),
                 serverUrlStore = get(),
+                localCovers = get(),
             )
         }
         viewModel {
@@ -591,6 +613,7 @@ val iosViewModelModule: Module =
                 queueManager = get(),
                 downloads = get(),
                 serverUrlStore = get(),
+                localCovers = get(),
             )
         }
         viewModel {
@@ -600,6 +623,7 @@ val iosViewModelModule: Module =
                 serverUrlStore = get(),
                 settings = get(),
                 appScope = get(applicationScopeQualifier),
+                localCovers = get(),
             )
         }
         viewModel {
@@ -714,6 +738,11 @@ fun startIosKoin(): Koin {
     // attach 也安全）
     runCatching { playHistoryWriter?.start() }
         .onFailure { iosNsLog("PlayHistoryWriter.start 失败：${it.message}") }
+    // S8 本地封面索引常驻（downloads 行流 → file:// URI 表；幂等 start）；
+    // N-f：先于水合器起跑（与 android MeowSyncApp 同序对拍）——hydrator
+    // 的本地封面候选须命中已建索引
+    runCatching { koin.get<DownloadedCoverIndex>().start() }
+        .onFailure { iosNsLog("DownloadedCoverIndex.start 失败：${it.message}") }
     // §12.9 在播曲封面水合 collector 常驻（幂等 start；android MeowSyncApp 对拍）
     runCatching { koin.get<PlayingTrackCoverHydrator>().start() }
         .onFailure { iosNsLog("PlayingTrackCoverHydrator.start 失败：${it.message}") }

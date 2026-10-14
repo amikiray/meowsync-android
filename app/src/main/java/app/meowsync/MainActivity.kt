@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.download.DownloadNotifier
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.ServerReachability
@@ -28,6 +29,7 @@ import app.meowsync.core.network.apiCall
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.ui.components.AppScaffold
 import app.meowsync.ui.components.LoadingBox
+import app.meowsync.ui.components.LocalDownloadedCovers
 import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.nav.PendingNavigation
@@ -65,6 +67,7 @@ class MainActivity : ComponentActivity() {
     private val api: MeowSyncApi by inject()
     private val serverUrlStore: ServerUrlStore by inject()
     private val json: Json by inject()
+    private val downloadedCovers: DownloadedCoverIndex by inject()
 
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)
@@ -156,9 +159,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 CompositionLocalProvider(
                     // common 读口（ServerUrlStore IS-A ServerUrlProvider 透传，
-                    // 与 MainViewController 注入同位）+ android HttpUrl 读口并存
+                    // 与 MainViewController 注入同位）+ android HttpUrl 读口并存；
+                    // S8 本地封面索引同缝（trackCoverUrls 链首 file:// 源）
                     LocalServerUrlProvider provides serverUrlStore,
                     LocalServerUrlStore provides serverUrlStore,
+                    LocalDownloadedCovers provides downloadedCovers,
                 ) {
                     when (val d = dest) {
                         null -> {

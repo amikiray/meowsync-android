@@ -9,6 +9,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -118,6 +119,42 @@ class OkHttpDownloaderTest {
     }
 
     @Test
+    fun `206 无 Range 请求却收到（起点非 0）→ 清档整下`() = runTest {
+        // N-d：无 .part（resumeFrom=0）不发 Range；服务端惯性回 206 且
+        // Content-Range 起点非 0——该响应只是资源后缀段，错信即截断数据，
+        // 按错位处理重发一次（重试仍无 Range）
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes 50-99/100")
+                .setBody(body(50, 2)),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body(20, 5)))
+        val r = downloader.download(url("/a.mp3"), part)
+        assertNull(server.takeRequest().getHeader("Range"))   // 首发无 Range
+        assertNull(server.takeRequest().getHeader("Range"))   // 重试亦无
+        assertEquals(20L, r.bytes)
+        assertArrayEquals(ByteArray(20) { 5 }, part.readBytes())
+    }
+
+    @Test
+    fun `206 无 Range 请求但起点为 0 → 合法全量写`() = runTest {
+        // N-d 对偶钉：resumeFrom==0 时 Content-Range 起点 0 即等价全量——
+        // 不误判错位（append=false 截断写、total=Content-Length）
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes 0-99/100")
+                .setBody(body(100, 6)),
+        )
+        val r = downloader.download(url("/a.mp3"), part)
+        assertNull(server.takeRequest().getHeader("Range"))
+        assertEquals(100L, r.bytes)
+        assertEquals(100L, r.totalBytes)
+        assertArrayEquals(ByteArray(100) { 6 }, part.readBytes())
+    }
+
+    @Test
     fun `Range 请求回 200 → 截断重写`() = runTest {
         part.writeBytes(ByteArray(100) { 7 })
         server.enqueue(MockResponse().setResponseCode(200).setBody(body(30, 3)))
@@ -155,7 +192,10 @@ class OkHttpDownloaderTest {
     fun `onStart 抛异常即中止（存储门挂点）`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(body(100)))
         try {
-            downloader.download(url("/a.mp3"), part, onStart = { throw IllegalStateException("full") })
+            downloader.download(
+                url("/a.mp3"), part,
+                onStart = { _, _ -> throw IllegalStateException("full") },
+            )
             fail("expected abort")
         } catch (e: IllegalStateException) {
             assertEquals("full", e.message)
@@ -169,5 +209,67 @@ class OkHttpDownloaderTest {
         val r = downloader.download(url("/a.mp3"), part)
         assertEquals(9L, r.bytes)
         assertNull(r.totalBytes)
+    }
+
+    // ── D4：onStart 第二参 = 尚需写入字节（续传余量） ──────────────
+
+    @Test
+    fun `D4 206 续传 onStart 报（总长含前缀, 余量 Content-Length）`() = runTest {
+        part.writeBytes(ByteArray(100) { 7 })
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes 100-149/150")
+                .setBody(body(50, 2)),
+        )
+        var sawTotal: Long? = null
+        var sawRemaining: Long? = null
+        downloader.download(
+            url("/a.mp3"), part,
+            onStart = { t, r -> sawTotal = t; sawRemaining = r },
+        )
+        assertEquals(150L, sawTotal)        // 资源全长（含盘上 100 前缀）
+        assertEquals(50L, sawRemaining)     // 尚需写入仅本次余量
+    }
+
+    @Test
+    fun `D4 200 全量 onStart remaining=contentLength（无 prefix 扣减）`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body(5000)))
+        var sawTotal: Long? = null
+        var sawRemaining: Long? = null
+        downloader.download(
+            url("/a.mp3"), part,
+            onStart = { t, r -> sawTotal = t; sawRemaining = r },
+        )
+        assertEquals(5000L, sawTotal)
+        assertEquals(5000L, sawRemaining)
+    }
+
+    // ── D8：x-ms-auth 标记提取 ──────────────────────────────────
+
+    @Test
+    fun `D8 401+x-ms-auth required → HttpFailure authMarked=true`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(401).addHeader("x-ms-auth", "required"),
+        )
+        try {
+            downloader.download(url("/a.mp3"), part)
+            fail("expected HttpFailure")
+        } catch (e: OkHttpDownloader.HttpFailure) {
+            assertEquals(401, e.code)
+            assertTrue(e.authMarked)
+        }
+    }
+
+    @Test
+    fun `D8 裸 401（无 x-ms-auth 头）→ authMarked=false`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401))
+        try {
+            downloader.download(url("/a.mp3"), part)
+            fail("expected HttpFailure")
+        } catch (e: OkHttpDownloader.HttpFailure) {
+            assertEquals(401, e.code)
+            assertFalse(e.authMarked)
+        }
     }
 }

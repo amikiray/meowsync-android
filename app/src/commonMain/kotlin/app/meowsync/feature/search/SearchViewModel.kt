@@ -13,6 +13,7 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.feature.downloads.enqueueResultNotice
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.userMessage
 import kotlinx.coroutines.CancellationException
@@ -194,9 +195,10 @@ class SearchViewModel(
             .onFailure { notify(it.userMessage()) }
     }
 
-    fun downloadTrack(track: Track) {
-        downloads.enqueue(track, null)
-        notify("已加入下载队列")
+    fun downloadTrack(track: Track) = viewModelScope.launch {
+        // F2：判定+写入由引擎同一事务回传——幽灵 COMPLETED 行（行在件亡）
+        // 在此走重排队自愈，不再被入队前的状态快照早退挡住
+        notify(enqueueResultNotice(downloads.enqueue(track, null)))
     }
 
     private fun notify(message: String) {

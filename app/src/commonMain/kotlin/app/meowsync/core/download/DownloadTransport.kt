@@ -13,8 +13,10 @@ import okio.IOException
  * - `resumeFrom = partFile` 已落盘字节：>0 发 `Range: bytes=<n>-`；
  *   206 追加写（Content-Range 起始偏移必须 == resumeFrom，错位/缺失按不可信
  *   清档重试一次），200 截断重写，416 清档后无 Range 重试一次；
- * - [onStart]：响应头到达、写盘前回调预期总长——实现方在此挂存储门，
- *   抛异常即中止（响应体关闭）；
+ * - `onStart`：响应头到达、写盘前回调预期总长——实现方在此挂存储门，
+ *   抛异常即中止（响应体关闭）。二参扩展形（下方 overload）增报
+ *   `remainingBytes`=尚需写入字节数（D4：206 续传时总长含盘上前缀，
+ *   存储门按全长判会把大文件续传误毙 INSUFFICIENT_STORAGE）；
  * - [onProgress]：每缓冲块回调 `(已落盘字节, 预期总长)`；落库节流归调用侧；
  * - 协程取消须传播中止传输。
  */
@@ -25,6 +27,24 @@ interface DownloadTransport {
         onStart: suspend (totalBytes: Long?) -> Unit = {},
         onProgress: suspend (bytes: Long, total: Long?) -> Unit = { _, _ -> },
     ): DownloadResult
+
+    /**
+     * D4 扩展口：`onStart` 增报 `remainingBytes`（尚需写入字节数）——
+     * 206 续传 = Content-Length 余量（盘上前缀不重复计），200/无 Range
+     * = Content-Length 全长；chunked 时 `totalBytes`/`remainingBytes` 同 null。
+     *
+     * 默认实现桥回一参 `onStart` 旧口（remaining=total——与拆分前逐位等价，
+     * 即 iOS 传输层跟进前的原语义）；Android `OkHttpDownloadTransport` 覆盖
+     * 本口报真余量。两 overload 同名 `onStart` 参数——按 lambda arity 分派：
+     * 一参 lambda → 旧口，二参 lambda → 本口。
+     */
+    suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
+        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
+    ): DownloadResult =
+        download(url, partFile, { total -> onStart(total, total) }, onProgress)
 }
 
 /** 一次下载的最终事实 */
@@ -36,9 +56,18 @@ data class DownloadResult(
     val url: String,                // 重定向后的最终请求 URL
 )
 
-/** 非 2xx（且非可恢复 416）终败；`code` 供引擎归因（401→AUTH 等） */
-open class DownloadHttpException(val code: Int, message: String) :
-    IOException("HTTP $code: $message")
+/**
+ * 非 2xx（且非可恢复 416）终败；`code` 供引擎归因。
+ * [authMarked]：响应带 `x-ms-auth: required`（头名大小写不敏感，传输层
+ * 提取——D8）——SPEC §6.6 仅 `401 + x-ms-auth: required` 判会话失效，
+ * 引擎据此 `401 && authMarked → AUTH`，裸 401 → `HTTP_401`（登录密码错
+ * 等不误归因 AUTH）。
+ */
+open class DownloadHttpException(
+    val code: Int,
+    message: String,
+    val authMarked: Boolean = false,
+) : IOException("HTTP $code: $message")
 
 /** 日志 URL 截尾长度（防超长链接刷爆日志） */
 internal const val LOG_URL_TAIL = 72

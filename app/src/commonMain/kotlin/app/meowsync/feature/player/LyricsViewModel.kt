@@ -10,6 +10,7 @@ import app.meowsync.core.lyrics.LyricsResult
 import app.meowsync.core.lyrics.attachTranslations
 import app.meowsync.core.lyrics.isUgcTrack
 import app.meowsync.core.model.Track
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueState
@@ -43,6 +44,7 @@ class LyricsViewModel(
     private val serverUrlStore: ServerUrlProvider,
     private val settings: SettingsRepository,
     private val appScope: CoroutineScope,
+    private val localCovers: DownloadedCoverIndex,
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
@@ -327,8 +329,9 @@ class LyricsViewModel(
         viewModelScope.launch { settings.setLyricFontScale(next) }
     }
 
+    /** N-g：本地 `.cover` 工件优先——与 Player/Queue 同构（远端链兜底） */
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
-        coverUrl(track, serverUrlStore, sizePx)
+        localCovers.coverUri(track.id) ?: coverUrl(track, serverUrlStore, sizePx)
 
     private fun launch(block: suspend () -> Unit) {
         viewModelScope.launch { block() }

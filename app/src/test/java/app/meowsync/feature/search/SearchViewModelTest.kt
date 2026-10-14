@@ -1,6 +1,8 @@
 package app.meowsync.feature.search
 
 import android.app.Application
+import app.meowsync.core.data.DownloadEntity
+import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.FakeConnectivityObserver
 import app.meowsync.core.data.FakeDownloadDao
 import app.meowsync.core.data.SettingsRepository
@@ -27,6 +29,7 @@ import app.meowsync.core.model.SongMetaResponse
 import app.meowsync.core.model.SyncPullResponse
 import app.meowsync.core.model.SyncPushRequest
 import app.meowsync.core.model.SyncPushResponse
+import app.meowsync.core.model.Track
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.MusicRepository
 import app.meowsync.core.playback.FakeLocalFileLocator
@@ -41,9 +44,14 @@ import app.meowsync.core.util.JsonUtil
 import app.meowsync.feature.fakeSettingsRepository
 import app.meowsync.ui.components.ScreenState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -56,6 +64,7 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -86,10 +95,17 @@ class SearchViewModelTest {
     private val base = "http://test.local/".toHttpUrl()
     private lateinit var api: FakeNeteaseApi
     private lateinit var music: MusicRepository
+    private lateinit var downloadDao: FakeDownloadDao
+    private lateinit var dlDir: java.io.File
+
+    /** 单 scheduler 共享 Main/runTest——dlScope 同钟驱动 manager 内部 launch */
+    private lateinit var scheduler: TestCoroutineScheduler
+    private lateinit var dlScope: CoroutineScope
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(StandardTestDispatcher())
+        scheduler = TestCoroutineScheduler()
+        Dispatchers.setMain(StandardTestDispatcher(scheduler))
         api = FakeNeteaseApi()
         api.responder = { name, _ ->
             when (name) {
@@ -108,7 +124,10 @@ class SearchViewModelTest {
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        if (::dlScope.isInitialized) dlScope.cancel()
+        Dispatchers.resetMain()
+    }
 
     private fun json(raw: String): JsonObject = JsonUtil.json.parseToJsonElement(raw).jsonObject
 
@@ -137,12 +156,15 @@ class SearchViewModelTest {
             ),
             scope = TestScope(),
         )
+        downloadDao = FakeDownloadDao()
+        dlScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        dlDir = tmp.newFolder("dl")
         val downloads = testTrackDownloadManager(
-            dao = FakeDownloadDao(),
-            layout = DownloadLayout(tmp.newFolder("dl")) { Long.MAX_VALUE },
+            dao = downloadDao,
+            layout = DownloadLayout(dlDir) { Long.MAX_VALUE },
             settings = settings,
             connectivity = connectivity,
-            scope = TestScope(),
+            scope = dlScope,
         )
         return SearchViewModel(
             music = music,
@@ -154,7 +176,7 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun `submit 后清空 X 回引导态 - searched 复位且结果不再滞留`() = runTest {
+    fun `submit 后清空 X 回引导态 - searched 复位且结果不再滞留`() = runTest(scheduler) {
         val vm = newViewModel()
         advanceUntilIdle()
         vm.onQueryChange("abc")
@@ -174,7 +196,7 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun `空白输入同样回引导态 - 空格输入不算已搜`() = runTest {
+    fun `空白输入同样回引导态 - 空格输入不算已搜`() = runTest(scheduler) {
         val vm = newViewModel()
         advanceUntilIdle()
         vm.submit("abc")
@@ -186,7 +208,7 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun `清空作废在途搜索 - 迟到回包不回填三态`() = runTest {
+    fun `清空作废在途搜索 - 迟到回包不回填三态`() = runTest(scheduler) {
         val gate = CompletableDeferred<JsonObject>()
         api.responder = { name, _ ->
             when (name) {
@@ -215,7 +237,7 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun `清空后 retry 仍按原关键词重搜 - keyword 保留`() = runTest {
+    fun `清空后 retry 仍按原关键词重搜 - keyword 保留`() = runTest(scheduler) {
         val vm = newViewModel()
         advanceUntilIdle()
         vm.submit("abc")
@@ -230,6 +252,95 @@ class SearchViewModelTest {
         assertTrue(vm.searched.value)
         assertEquals("abc", vm.keyword.value)
         assertTrue(api.calls.containsAll(listOf("cloudsearch", "search")))
+    }
+
+    // ── S5/F2：下载提示以 enqueue 同事务回传的分级为准——与 History/Queue 同口径 ──
+
+    @Test
+    fun `downloadTrack on completed row posts 已下载 without re-enqueue`() = runTest(scheduler) {
+        val vm = newViewModel()
+        advanceUntilIdle()
+        // F2：完好 COMPLETED 判据须工件在案——真建 downloads/<id>.<ext>
+        java.io.File(dlDir, "downloads/1.mp3").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        downloadDao.upsert(
+            DownloadEntity(
+                trackId = "1", playlistId = null, state = DownloadStates.COMPLETED,
+                progress = 1f, filePath = "downloads/1.mp3", bytes = 0,
+                totalBytes = null, coverPath = null, lyricsPath = null,
+                downloadedAt = null, error = null, updatedAt = 0,
+                title = "", artist = "", durationMs = 0,
+            ),
+        )
+        advanceUntilIdle()
+
+        val received = mutableListOf<String>()
+        // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
+        // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()   // collector 就位（MutableSharedFlow 无 replay——须先订阅）
+
+        vm.downloadTrack(Track(id = "1", name = "S1"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("已下载"), received)
+        // 行未被重复入队重写
+        assertEquals(DownloadStates.COMPLETED, downloadDao.rows["1"]?.state)
+        assertEquals(1, downloadDao.rows.size)
+        job.cancel()
+    }
+
+    @Test
+    fun `downloadTrack on ghost completed row re-enqueues`() = runTest(scheduler) {
+        // F2：行在件亡的幽灵 COMPLETED（filePath 指空）——引擎判后
+        // 重排 QUEUED 报「已加入下载队列」，VM 不再凭下载前快照判态
+        val vm = newViewModel()
+        advanceUntilIdle()
+        downloadDao.upsert(
+            DownloadEntity(
+                trackId = "1", playlistId = null, state = DownloadStates.COMPLETED,
+                progress = 1f, filePath = null, bytes = 0,
+                totalBytes = null, coverPath = null, lyricsPath = null,
+                downloadedAt = null, error = null, updatedAt = 0,
+                title = "", artist = "", durationMs = 0,
+            ),
+        )
+        advanceUntilIdle()
+
+        val received = mutableListOf<String>()
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()
+
+        vm.downloadTrack(Track(id = "1", name = "S1"))
+        advanceUntilIdle()
+        scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("已加入下载队列"), received)
+        assertEquals(DownloadStates.QUEUED, downloadDao.rows["1"]?.state)
+        job.cancel()
+    }
+
+    @Test
+    fun `downloadTrack on fresh track enqueues and reports 已加入下载队列`() = runTest(scheduler) {
+        val vm = newViewModel()
+        advanceUntilIdle()
+        val received = mutableListOf<String>()
+        // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
+        // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()
+
+        vm.downloadTrack(Track(id = "2", name = "S2"))
+        advanceUntilIdle()
+        scheduler.advanceUntilIdle()   // enqueue 内部 launch → QUEUED 落库
+
+        assertEquals(listOf("已加入下载队列"), received)
+        assertEquals(DownloadStates.QUEUED, downloadDao.rows["2"]?.state)
+        // S18：search 屏无歌单上下文——playlistId 恒 null
+        assertNull(downloadDao.rows["2"]?.playlistId)
+        job.cancel()
     }
 }
 

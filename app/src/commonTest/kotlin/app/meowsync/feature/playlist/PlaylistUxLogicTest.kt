@@ -2,12 +2,14 @@ package app.meowsync.feature.playlist
 
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.data.DownloadStates
+import app.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * UX 修复落地的纯逻辑：下载反馈状态感知（[downloadStateNotice]）、
+ * UX 修复落地的纯逻辑：下载反馈状态感知（`downloadStateNotice`——已迁
+ * feature/downloads/DownloadNotices.kt 共享，本文件回归其判定契约）、
  * srv_ 删除确认正文（[srvDeleteDialogText]）、nc_ 外链（[neteasePlaylistUrl]）。
  */
 class PlaylistUxLogicTest {

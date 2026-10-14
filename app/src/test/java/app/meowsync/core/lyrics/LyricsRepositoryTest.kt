@@ -167,6 +167,79 @@ class LyricsRepositoryTest {
         assertTrue(r.lines.all { it.timeMs == -1L })
     }
 
+    // ── S8 本地优先：非 file_ 已下载曲 .lrc 工件先于一切网络分支 ──
+
+    @Test
+    fun `netease 曲本地 lrc 工件优先 - 不打网络`() = runTest {
+        val f = tmp.newFile("33894312.lrc").apply {
+            writeText("[00:01.00]本地词\n[00:02.00]第二行")
+        }
+        downloads.lyricFiles["33894312"] = f
+        api.neteaseHandler = { name, _ -> error("unexpected $name") }
+        api.externalLyricHandler = { _, _, _, _ -> error("unexpected external") }
+        val r = repo.fetch(
+            Track(id = "33894312", name = "晴天", ar = listOf(Artist(name = "周杰伦"))),
+        )
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(listOf(1000L, 2000L), r.lines.map { it.timeMs })
+        assertEquals("本地词", r.lines[0].text)
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun `qq 曲本地 lrc 工件优先 - 不打 qq lyric`() = runTest {
+        val f = tmp.newFile("qq_m1.lrc").apply { writeText("[00:01.00]本地词") }
+        downloads.lyricFiles["qq_m1"] = f
+        api.neteaseHandler = { name, _ -> error("unexpected $name") }
+        val r = repo.fetch(Track(id = "qq_m1", qq = QqMeta(mid = "m1")))
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals("本地词", r.lines[0].text)
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun `netease 曲本地纯文本工件 - 非同步词不打网络`() = runTest {
+        val f = tmp.newFile("88.lrc").apply { writeText("第一行\n第二行") }
+        downloads.lyricFiles["88"] = f
+        api.neteaseHandler = { name, _ -> error("unexpected $name") }
+        val r = repo.fetch(Track(id = "88"))
+        assertFalse(r.synced)
+        assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
+        assertEquals(2, r.lines.size)
+        assertTrue(r.lines.all { it.timeMs == -1L })
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun `netease 曲本地工件退化空白 - 落回在线链`() = runTest {
+        // 空白/无词行工件不算命中——落回 /lyric 在线链（与 file_ 兜底同口径）
+        val f = tmp.newFile("77.lrc").apply { writeText("   \n\n") }
+        downloads.lyricFiles["77"] = f
+        api.neteaseHandler = { name, _ ->
+            assertEquals("lyric", name)
+            lrcJson(lyric = "[00:01.00]在线词")
+        }
+        val r = repo.fetch(Track(id = "77"))
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_NETEASE, r.source)
+        assertEquals("在线词", r.lines[0].text)
+        assertEquals(1, api.calls.count { it.startsWith("neteaseApi") })
+    }
+
+    @Test
+    fun `netease 曲无本地工件 - 在线链行为不变`() = runTest {
+        api.neteaseHandler = { name, _ ->
+            assertEquals("lyric", name)
+            lrcJson(lyric = "[00:01.00]在线词")
+        }
+        val r = repo.fetch(Track(id = "78"))
+        assertTrue(r.synced)
+        assertEquals(LyricsRepository.SOURCE_NETEASE, r.source)
+        assertEquals("在线词", r.lines[0].text)
+    }
+
     // ── QQ：/qq/lyric 两段路径 ──
 
     @Test
