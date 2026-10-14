@@ -63,7 +63,7 @@ MeowSync 服务端（默认端口 3101），即可播放网易/B站/YouTube/QQ/�
 | 状态层 | 全部 ViewModel / `core/` | 本次为**纯视觉重设计**：VM、仓库、网络、播放、下载代码零改动 |
 | 显隐契约 | `MiniPlayer.kt:58` | `MINI_PLAYER_HIDDEN_ROUTES = player/queue/lyrics/onboarding/login` 且 `queueState.current != null` 才渲染 |
 | 可访问性 | 全屏 | `contentDescription` 全量保留；最小触控 48dp；TalkBack 语义不降级 |
-| 小屏 | 372×428dp 外屏 | 正文有效字号 ≥ ~10-12sp；触控仍 48dp；播放页封面允许按高收缩 |
+| 小屏 | 372×428dp 外屏 | 正文有效字号 ≥ ~10-12sp；触控仍 48dp；播放页封面允许按高收缩；次级调校控件放宽先例存在（`PixelChip` 24dp / `PixelStepper` 28dp） |
 
 ## 验收口径
 

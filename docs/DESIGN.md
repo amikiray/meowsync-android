@@ -203,7 +203,8 @@ fun pixelPath(size: Size, steps: Int, s: Float): Path = Path().apply {
 公共包建议 `ui/pixel/`（见 REDESIGN-SPEC）。所有组件保留 `modifier` 参数；凡交互控件
 最小触控 **48dp**（可用 `Modifier.sizeIn(minWidth=48.dp, minHeight=48.dp)` 或
 `minimumInteractiveComponentSize` 思路自实现——注意 M3 的该 modifier 即将弃用，
-用 `sizeIn` 等价实现）。
+用 `sizeIn` 等价实现）。次级密度件可放宽——`PixelChip` `minHeight=24`（§5.3）、
+`PixelStepper` 单元 28dp（§5.17）。
 
 ### 5.1 PixelButton —— Finamp CTA 阶梯对应
 
@@ -446,6 +447,33 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
   一整条 `2dp` 框内填色块切换（更"游戏机"），与 `PixelTabRow` 二选一，推荐它用于
   SearchScreen，TabRow 留给顶部。
 
+### 5.17 PixelStepper
+
+```kotlin
+@Composable fun PixelStepper(
+    valueLabel: String,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    decreaseDesc: String,               // a11y 必填
+    increaseDesc: String,
+    modifier: Modifier = Modifier,
+    decreaseLabel: String = "-",
+    increaseLabel: String = "+",
+    enabled: Boolean = true,
+    valueDesc: String? = null,
+    valueColor: Color = PixelColors.pxTextDim,
+    resetLabel: String? = null,         // 非 null → 尾部再挂复位段
+    onReset: (() -> Unit)? = null,
+    resetDesc: String? = null,          // null 回落 resetLabel
+)
+```
+
+28dp 单框分段步进器：`1dp pxBorder` `steps=2,step=1dp` 切角框，段间 `1dp`
+竖分隔线（复刻 §5.16 一条框内分段结构）。减/值/加三段 + 可选复位段；单元
+`caption` 字、值格 `mono` 字（`pxTextDim`，`valueColor` 可覆写异常态），
+pressed 字变 `pxPrimary`（同 Ghost 钮口径），值格不可点。触控 28dp——次级
+调校控件放宽 48dp 惯例，对齐 `PixelChip minHeight` 先例（§5.3）。
+
 ---
 
 ## 6. 逐屏规格
@@ -556,12 +584,12 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 - 列表保留 `LazyColumn` + 手动滚动暂停跟随逻辑；每行 `lyric` 档，当前行 =
   `pxPrimary` 字 + 左 `4dp` 实心色块（像素"指针"）+ `pxPrimary@10%` 行底；翻译/罗马音
   副行 `caption` `pxTextDim`。无词 `PixelEmptyState`。
-- 底部调整条双组 `BoxWithConstraints` 双档自适应排布：≥360dp 单行两端——
-  左 offset 校准组 `-0.5s [mono 值] +0.5s` 用 `PixelButton(Small)`（仅 synced 词
-  挂载，offset≠0 附 Ghost 复位）+ `weight` 间隔 + 右字号组 `A-/[mono %]/A+`
-  （恒挂——纯文本词同样可调；`lyric_font_scale` 持久化 0.8–1.6、±0.1 步进，
-  整词块四档样式 fontSize/lineHeight 等比缩放）；<360dp（折叠态/极小屏）落
-  双行——校准组一行 Start、字号组一行 End，48dp 触控下限不缩水。取舍留痕：
+- 底部调整条 = 双 `PixelStepper`（§5.17，28dp 单框分段步进器）单行两端
+  排布，单行恒在、无宽窄分档：左 offset 校准器 `-0.5s [mono 值] +0.5s`
+  （仅 synced 词挂载，offset≠0 尾部附复位段）+ `weight` 间隔 + 右字号器
+  `A- [mono %] A+`（恒挂——纯文本词同样可调；`lyric_font_scale` 持久化
+  0.8–1.6、±0.1 步进，整词块四档样式 fontSize/lineHeight 等比缩放）。
+  28dp 触控高为次级调校控件放宽（`PixelChip minHeight` 先例）。取舍留痕：
   0.8× 下限会使 caption/bodySm 副行低于 §3.2 字号下限——属用户主动缩放，豁免。
 - 顶栏右端显示模式钮 `PixelButton(Small, Ghost)`：词含译文/罗马音时可见，
   label = 当前态（双语/原文/译文），点按三态循环，选择经 `SettingsRepository` 持久化。
