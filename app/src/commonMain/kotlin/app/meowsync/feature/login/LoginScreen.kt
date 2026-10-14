@@ -300,6 +300,7 @@ private fun LoginContent(
             variant = PixelButtonVariant.Filled,
             icon = PixelIcons.Login,
             modifier = Modifier.fillMaxWidth(),
+            fillWidth = true,
         )
         // 提交中行内菊花（原按钮内 CircularProgressIndicator 语义平移至此）
         if (uiState.submitting) {
