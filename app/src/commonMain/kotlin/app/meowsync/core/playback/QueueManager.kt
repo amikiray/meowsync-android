@@ -129,6 +129,28 @@ class QueueManager(
         startPositionMs: Long = 0,
         playWhenReady: Boolean = true,
     ) = mutex.withLock {
+        // 同队同曲再点 = 重选当前——不重建队列、不重置播放位；暂停态续播（播放中纯 no-op）。
+        // 守卫条件缺一不可：LINEAR（乱序重建是显式不同意图，不可吞）、同 source
+        //（QueueSource data class 按 type+id+name 判等——同 id 曲在另一歌单被点仍走
+        // 正常重建=切队意图）、startPositionMs==0（带显式续播位的调用按位起播不吃守卫）。
+        // s.source 可空：为 null 时等式不命中，自然走正常路径。
+        val s = _queueState.value
+        // (size-1) 夹 0 防空表 coerceIn 空域抛 IAE；tracks.isNotEmpty() 在下方条件中
+        // 先行短路，保证 tracks[tappedIdx] 不越界
+        val tappedIdx = startIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+        val currentItem = s.items.getOrNull(s.currentIndex)
+        if (tracks.isNotEmpty() && order == PlaybackOrder.LINEAR &&
+            startPositionMs == 0L &&
+            tracks[tappedIdx].id == currentItem?.track?.id &&
+            source == s.source
+        ) {
+            if (!shouldBePlaying) {
+                shouldBePlaying = true
+                player?.play()
+                refreshPlayback()
+            }
+            return@withLock
+        }
         if (tracks.size > MAX_QUEUE_SIZE) throw QueueFullException()
         val newItems = tracks.map { QueueItem(nextQueueId++, nextSeq++, it, source) }
         // startIndex 双侧夹取（§9.3 越界防御）——state 先行夹取保证与播放器侧一致
