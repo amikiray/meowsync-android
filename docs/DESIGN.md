@@ -556,7 +556,13 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 - 列表保留 `LazyColumn` + 手动滚动暂停跟随逻辑；每行 `lyric` 档，当前行 =
   `pxPrimary` 字 + 左 `4dp` 实心色块（像素"指针"）+ `pxPrimary@10%` 行底；翻译/罗马音
   副行 `caption` `pxTextDim`。无词 `PixelEmptyState`。
-- 顶部 offset 控件：`- 0.5s [value] +0.5s` 用 `PixelButton(Small)` + `mono` 值。
+- 底部调整条双组 `BoxWithConstraints` 双档自适应排布：≥360dp 单行两端——
+  左 offset 校准组 `-0.5s [mono 值] +0.5s` 用 `PixelButton(Small)`（仅 synced 词
+  挂载，offset≠0 附 Ghost 复位）+ `weight` 间隔 + 右字号组 `A-/[mono %]/A+`
+  （恒挂——纯文本词同样可调；`lyric_font_scale` 持久化 0.8–1.6、±0.1 步进，
+  整词块四档样式 fontSize/lineHeight 等比缩放）；<360dp（折叠态/极小屏）落
+  双行——校准组一行 Start、字号组一行 End，48dp 触控下限不缩水。取舍留痕：
+  0.8× 下限会使 caption/bodySm 副行低于 §3.2 字号下限——属用户主动缩放，豁免。
 - 顶栏右端显示模式钮 `PixelButton(Small, Ghost)`：词含译文/罗马音时可见，
   label = 当前态（双语/原文/译文），点按三态循环，选择经 `SettingsRepository` 持久化。
 - 点击行 seek 保留；`pixelScanline` 不叠文本区。

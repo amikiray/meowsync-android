@@ -62,6 +62,8 @@ class LyricsViewModel(
         val offsetSaveFailed: Boolean = false,
         /** §13.4 显示模式：dual 双语 / original 仅原文 / translation 仅译文（持久化） */
         val displayMode: String = SettingsRepository.DEFAULT_LYRIC_DISPLAY_MODE,
+        /** §13.4 歌词字号缩放（lyric_font_scale 持久化，0.8–1.6） */
+        val fontScale: Float = SettingsRepository.DEFAULT_LYRIC_FONT_SCALE,
     )
 
     val queueState: StateFlow<QueueState> = controller.queueState
@@ -92,6 +94,15 @@ class LyricsViewModel(
      * viewModelScope 主线程 + AtomicReference load/store 序足够，不引锁。
      */
     private val pendingModeWrite = AtomicReference<String?>(null)
+
+    /**
+     * §13.4 字号乐观写在途标记（pendingModeWrite 同款对账）：adjustFontScale
+     * 置位后，DS 对首笔写的延迟回射会先携带旧值到达——仅当回射值 == 本标记
+     *（落笔值）才采信并清位，其余发射一律丢弃，防快速连点时 _ui 被打回
+     * 过期间值。落笔值经 `nextFontScale` 十分位归一，DS Float 往返位级
+     * 保真，`==` 判等成立。
+     */
+    private val pendingScaleWrite = AtomicReference<Float?>(null)
 
     init {
         viewModelScope.launch {
@@ -133,6 +144,20 @@ class LyricsViewModel(
             }
         }
 
+        // 歌词字号持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）；
+        // pendingScaleWrite 对账口径与 lyricDisplayMode 收集块全同
+        viewModelScope.launch {
+            settings.lyricFontScale.collect { scale ->
+                val pending = pendingScaleWrite.load()
+                if (pending == null) {
+                    _ui.update { it.copy(fontScale = scale) }
+                } else if (scale == pending) {
+                    pendingScaleWrite.store(null)
+                    _ui.update { it.copy(fontScale = scale) }
+                }
+            }
+        }
+
         // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）
         viewModelScope.launch {
             lyrics.bindingEvents.collect { id ->
@@ -151,7 +176,10 @@ class LyricsViewModel(
 
     private suspend fun load(track: Track?) {
         if (track == null) {
-            _ui.value = LyricsUiState(displayMode = _ui.value.displayMode)
+            _ui.value = LyricsUiState(
+                displayMode = _ui.value.displayMode,
+                fontScale = _ui.value.fontScale,
+            )
             return
         }
         _ui.value = LyricsUiState(
@@ -160,6 +188,7 @@ class LyricsViewModel(
             artistText = track.artistsText,
             loading = true,
             displayMode = _ui.value.displayMode,
+            fontScale = _ui.value.fontScale,
         )
         // meta 校准键（web lyricOwnerKey 口径）：file_/qq_/数字 id 曲词源可预知
         // （preOwnerKey）——取词与 song-meta 偏移并行不白等 RTT；UGC 曲词源经绑定
@@ -284,6 +313,20 @@ class LyricsViewModel(
         adjustOffset(-cur.offsetMs)
     }
 
+    /**
+     * §13.4 歌词字号 ±0.1 步进（0.8–1.6，写 `lyric_font_scale` 持久化）：
+     * 乐观落 _ui 即时生效；`nextFontScale` 十分位归一消 Float 累加尾差——
+     * 连点回读对账 `==` 判等成立（pendingScaleWrite 语义同 pendingModeWrite）。
+     */
+    fun adjustFontScale(delta: Float) {
+        val cur = _ui.value.fontScale
+        val next = nextFontScale(cur, delta)
+        if (next == cur) return
+        pendingScaleWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
+        _ui.update { it.copy(fontScale = next) }
+        viewModelScope.launch { settings.setLyricFontScale(next) }
+    }
+
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
         coverUrl(track, serverUrlStore, sizePx)
 
@@ -294,6 +337,9 @@ class LyricsViewModel(
     companion object {
         /** ±0.5s 步进 */
         const val OFFSET_STEP_MS = 500
+
+        /** §13.4 歌词字号步进（取值域 = SettingsRepository.LYRIC_FONT_SCALE_RANGE） */
+        const val FONT_SCALE_STEP = 0.1f
 
         /** song-meta 取值域（LyricsRepository 同口径 ±300s） */
         val OFFSET_RANGE = -300_000..300_000
