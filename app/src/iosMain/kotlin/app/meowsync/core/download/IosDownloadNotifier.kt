@@ -2,9 +2,7 @@
 
 package app.meowsync.core.download
 
-import app.meowsync.core.data.DownloadDao
 import app.meowsync.core.data.DownloadEntity
-import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.util.iosNsLog
 import app.meowsync.ui.nav.PendingNavigation
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -14,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import platform.Foundation.NSError
@@ -36,10 +35,11 @@ import platform.darwin.NSObject
  * 单条通知（android 侧 FGS 进度通知在 iOS 无对应物——spec 既定「不做系统级
  * 下载进度通知」，本件只发完成收口一条）：
  *
- * - 行流观察：`DownloadDao.observeAll()`（= `TrackDownloadManager.downloads`
- *   同源），批内帧不打扰——只在「活跃→0」的批次收尾沿发一条。
+ * - 行流观察：`TrackDownloadManager.downloads` 共享 StateFlow（F4——与
+ *   各 VM/Index 同源的单份上游，本件不再独拉 `dao.observeAll()`），
+ *   批内帧不打扰——只在「活跃→0」的批次收尾沿发一条。
  * - 批次口径：`batchStartMs` = 本批首个活跃（RUNNING/QUEUED）帧时刻——对齐
- *   android `sessionStartMs`（service 存活期≈一次活跃批）：done 只计
+ *   android `batchStartMs`（decideBatchEdge 双端同名闩）：done 只计
  *   此戳之后 `downloadedAt` 的 COMPLETED 行，历史完成不进分母；批间重臂
  *   （活跃再升→再归零）各发一条，跨批不累计虚报。
  * - 冷启首帧豁免：进程拉起后首帧即「活跃=0、历史 done>0」属存量展示，
@@ -72,7 +72,8 @@ import platform.darwin.NSObject
  */
 @OptIn(ExperimentalAtomicApi::class)
 class IosDownloadNotifier(
-    private val dao: DownloadDao,
+    /** F4：装配侧传 `TrackDownloadManager.downloads`（共享上游，单份订阅） */
+    private val rows: Flow<List<DownloadEntity>>,
     private val scope: CoroutineScope,
     private val clock: () -> Long,
 ) {
@@ -84,7 +85,7 @@ class IosDownloadNotifier(
 
     private var collectJob: Job? = null
 
-    /** 本批起点（首活跃帧时刻）——android `sessionStartMs` 等价量 */
+    /** 本批起点（首活跃帧时刻）——android `batchStartMs` 同名闩 */
     private var batchStartMs = 0L
 
     /** 已见活跃批闩——批次收尾沿判定 + 冷启首帧豁免 */
@@ -103,7 +104,7 @@ class IosDownloadNotifier(
         collectJob = scope.launch {
             while (currentCoroutineContext().isActive) {
                 try {
-                    dao.observeAll().collect { rows -> onRows(rows) }
+                    rows.collect { rows -> onRows(rows) }
                     break                       // Flow 正常完成即退出
                 } catch (e: CancellationException) {
                     throw e
@@ -214,61 +215,6 @@ private const val EXTRA_NAVIGATE_TO = "navigate_to"
 /** n2：行流观察异常重订阅退避（比照 TrackDownloadManager.WATCH_RETRY_MS） */
 private const val WATCH_RETRY_MS = 1_000L
 
-/**
- * `onRows` 批次沿判定结果（n7 纯函数产物——三态：活跃中/归零播报/归零不播）：
- * - [sawActive]/[batchStartMs]：新闩值与批起点回写宿主字段；
- * - [armAuth]：活跃帧到达→权限申请时机（宿主侧一次门收口）；
- * - [notifyDone]>0：本批完成数→播报。
- */
-internal data class BatchEdgeDecision(
-    val sawActive: Boolean,
-    val batchStartMs: Long,
-    val armAuth: Boolean,
-    val notifyDone: Int,
-)
-
-/**
- * `observeAll` 行帧→批次沿判定（纯函数，iosTest 钉三态）：
- * - 活跃帧（RUNNING/QUEUED>0）：闩置位、首活跃帧定批起点=nowMs（批间
- *   重臂——再活跃时批起点刷新，跨批不累计虚报）、权限臂置位；
- * - 归零帧且闩未置（冷启首帧/杀进程前批已完成的存量展示）：不播；
- * - 归零帧且闩已置（批收尾沿）：计本批完成（`downloadedAt>=batchStartMs`
- *   的 COMPLETED——历史完成不进分母）→ >0 播报、=0 不播
- *   （PAUSED/FAILED/CANCELLED 归零面）。
- */
-internal fun decideBatchEdge(
-    rows: List<DownloadEntity>,
-    sawActive: Boolean,
-    batchStartMs: Long,
-    nowMs: Long,
-): BatchEdgeDecision {
-    val active = rows.count {
-        it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
-    }
-    if (active > 0) {
-        return BatchEdgeDecision(
-            sawActive = true,
-            batchStartMs = if (sawActive) batchStartMs else nowMs,
-            armAuth = true,
-            notifyDone = 0,
-        )
-    }
-    if (!sawActive) {
-        return BatchEdgeDecision(
-            sawActive = false,
-            batchStartMs = batchStartMs,
-            armAuth = false,
-            notifyDone = 0,
-        )
-    }
-    val done = rows.count {
-        it.state == DownloadStates.COMPLETED &&
-            (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs
-    }
-    return BatchEdgeDecision(
-        sawActive = false,
-        batchStartMs = batchStartMs,
-        armAuth = false,
-        notifyDone = done,
-    )
-}
+// `BatchEdgeDecision`/`decideBatchEdge`（n7 批次沿判定纯函数）已平移
+// commonMain `BatchEdge.kt`——android `DownloadExecutorService` 批次收口
+// 通知复用同一判定矩阵；本类 onRows 调用面不变（同包无需 import）。

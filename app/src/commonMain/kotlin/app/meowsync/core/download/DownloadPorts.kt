@@ -36,7 +36,11 @@ interface DownloadServiceController {
     /** 活跃任务 0→>0：拉起 dataSync FGS（后台启动限制下失败仅吞掉，不影响任务） */
     fun ensureForeground()
 
-    /** 活跃任务归零：请服务收尾（ACTION_STOP → stopSelf） */
+    /**
+     * 活跃任务归零：请服务收尾——Android 实现为存活实例直达
+     * `DownloadExecutorService.peekInstance()?.requestStopIfIdle()`（不走
+     * ACTION_STOP intent：服务未运行时会被反向拉起 FGS 闪空帧）
+     */
     fun requestStop()
 }
 

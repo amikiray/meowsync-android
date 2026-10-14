@@ -3,7 +3,6 @@ package app.meowsync.feature.playlist
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.PlaylistCacheRepository
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.data.SyncRepository
@@ -26,6 +25,8 @@ import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.core.util.ServerProvenance
 import app.meowsync.core.util.provenance
 import app.meowsync.core.util.refreshableByUpstream
+import app.meowsync.feature.downloads.downloadStateNotice
+import app.meowsync.feature.downloads.enqueueResultNotice
 import app.meowsync.feature.playlist.PlaylistIdCodec.Ref
 import app.meowsync.feature.playlist.PlaylistIdCodec.Scope
 import app.meowsync.ui.components.AppNotices
@@ -446,19 +447,16 @@ class PlaylistViewModel(
             .onFailure { notify(it.userMessage()) }
     }
 
-    /** trackId → 下载态（下载反馈状态感知；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel） */
+    /** trackId → 下载态（批量下载反馈状态感知；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel） */
     private val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
         .map { rows -> rows.associate { it.trackId to it.state } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    fun downloadTrack(track: Track) {
-        when (val notice = downloadStateNotice(downloadStates.value, listOf(track.id))) {
-            null -> {
-                downloads.enqueue(track, ref?.encoded)
-                notify("已加入下载队列")
-            }
-            else -> notify(notice)
-        }
+    fun downloadTrack(track: Track) = launch {
+        // F2：单曲入口与 Queue/History/Search/Player 同口径——判定与写入在
+        // enqueue 同一 per-id 事务内完成、按引擎回传分级报文案；行在件亡的
+        // 幽灵 COMPLETED 不再被入队前状态快照的「已下载」早退挡住自愈
+        notify(enqueueResultNotice(downloads.enqueue(track, ref?.encoded)))
     }
 
     /**
@@ -619,22 +617,5 @@ class PlaylistViewModel(
 }
 
 // ── 纯逻辑 helpers（JVM 可测）──
-
-/**
- * 入队前状态感知文案（对齐 PlayerViewModel.download 的判定与文案口径）：
- * 全曲已下载 →「已下载」；全曲在队/下载中/已暂停 →「已在下载队列中」；
- * 其余（含混合态/未下载）→ null，调用方入队并报「已加入下载队列」。
- */
-internal fun downloadStateNotice(
-    states: Map<String, String>,
-    trackIds: List<String>,
-): String? = when {
-    trackIds.isNotEmpty() && trackIds.all { states[it] == DownloadStates.COMPLETED } ->
-        "已下载"
-    trackIds.isNotEmpty() && trackIds.all {
-        states[it] == DownloadStates.QUEUED ||
-            states[it] == DownloadStates.RUNNING ||
-            states[it] == DownloadStates.PAUSED
-    } -> "已在下载队列中"
-    else -> null
-}
+// `downloadStateNotice` 已迁至 feature/downloads/DownloadNotices.kt
+// （S5：Search/History/Queue/Player 共享同口径——避免跨屏判定漂移）

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
+import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,13 @@ import org.koin.android.ext.android.inject
  * §11.2 自管前台服务（`foregroundServiceType="dataSync"`，manifest 已注册）：
  * 活跃下载 >0 时由 [DownloadServiceController.ensureForeground] 拉起，
  * 挂聚合进度通知；队列清空 → `stopSelf`。
+ *
+ * 批次收尾沿（对拍 iOS `IosDownloadNotifier`）：行流经 commonMain
+ * `decideBatchEdge` 同一纯函数判定——活跃→0 收尾沿且本批完成数 >0 时，
+ * 先发一条静态完成通知（[DownloadNotifier.notifyBatchCompleted]，
+ * 独立 id 不被前景摘除连带），再 `stopSelf`；闩未置的冷启存量帧不播。
+ * `sawActive`/`batchStartMs` 即 iOS 同名闩对（N8：批边界由闩重置——
+ * STOP/RUN 竞序下跨批完成数不混入，原 `sessionStartMs` 一次性口径废止）。
  *
  * 生命周期是「通知宿主」而非任务宿主：任务实际跑在
  * `TrackDownloadManager` 的 applicationScope（进程级），服务被杀不影响
@@ -37,40 +45,30 @@ class DownloadExecutorService : Service() {
     private var collectJob: Job? = null
     private var foreground = false
 
-    /** 本服务存活期≈一次活跃批——通知 done 计数只计此点之后完成的行 */
-    private var sessionStartMs = 0L
+    /**
+     * 批次沿闩对（commonMain `decideBatchEdge` 状态——iOS `sawActive`/
+     * `batchStartMs` 同名字段逐字对拍）：首活跃帧定批起点、归零沿复位，
+     * 批间重臂跨批不累计。全经主线程 onRows 读写（collect 与
+     * requestStopIfIdle 同在 serviceScope/Main）。
+     */
+    private var sawActive = false
+    private var batchStartMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        sessionStartMs = System.currentTimeMillis()
+        instance = this
         notifier.ensureChannel()
         enterForeground()
         collectJob = serviceScope.launch {
-            downloads.downloads.collect { rows ->
-                val active = rows.count {
-                    it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
-                }
-                if (active == 0) {
-                    stopSelf()
-                } else {
-                    notifier.notify(notifier.build(rows, sessionStartMs))
-                }
-            }
+            downloads.downloads.collect { rows -> onRows(rows) }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            // 与新 worker 的 ACTION_RUN intent 竞序：查最新行快照，仍有活跃
-            // （含排队中）则忽略本次 STOP——活跃下载中被旧 STOP 误杀前台
-            serviceScope.launch {
-                val stillActive = downloads.downloads.first().any {
-                    it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
-                }
-                if (!stillActive) stopSelf()
-            }
+            requestStopIfIdle()
             return START_NOT_STICKY
         }
         enterForeground()
@@ -79,6 +77,7 @@ class DownloadExecutorService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         collectJob?.cancel()
         serviceScope.cancel()
         if (foreground) {
@@ -86,6 +85,43 @@ class DownloadExecutorService : Service() {
             foreground = false
         }
         super.onDestroy()
+    }
+
+    /**
+     * 收尾请求（`ContextDownloadServiceController.requestStop` 存活实例直达
+     * 与 ACTION_STOP 共用）：行快照仍有活跃（含排队中）则忽略——与新 worker
+     * 的 ACTION_RUN intent 竞序，活跃下载中不被旧 STOP 误杀前台；归零帧走
+     * 与 collect 同一 [onRows] 批次沿（完成通知 + stopSelf）。
+     */
+    internal fun requestStopIfIdle() {
+        serviceScope.launch {
+            onRows(downloads.downloads.first())
+        }
+    }
+
+    /**
+     * 行帧统一处理（iOS `IosDownloadNotifier.onRows` 对拍）：批次沿判定 →
+     * 闩回写 → 收尾沿有完成先发静态完成通知 → 再按活跃态收口/刷新进度。
+     */
+    private fun onRows(rows: List<DownloadEntity>) {
+        val d = decideBatchEdge(rows, sawActive, batchStartMs, System.currentTimeMillis())
+        sawActive = d.sawActive
+        batchStartMs = d.batchStartMs
+        // armAuth 仅 iOS 消费（UN 权限申请时机）；android POST_NOTIFICATIONS
+        // 由 MainActivity 会话路径申请（manifest 已声明）
+        if (d.notifyDone > 0) {
+            // 收口顺序：先发完成通知再 stopSelf——onDestroy 的
+            // stopForeground(REMOVE) 只摘前台进度 id，静态通知留存
+            notifier.notifyBatchCompleted(d.notifyDone)
+        }
+        val active = rows.count {
+            it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+        }
+        if (active == 0) {
+            stopSelf()
+        } else {
+            notifier.notify(notifier.build(rows, batchStartMs))
+        }
     }
 
     private fun enterForeground() {
@@ -108,5 +144,16 @@ class DownloadExecutorService : Service() {
     companion object {
         const val ACTION_RUN = "app.meowsync.download.RUN"
         const val ACTION_STOP = "app.meowsync.download.STOP"
+
+        /**
+         * 存活实例（N7：`requestStop` 直达口——`context.startService(ACTION_STOP)`
+         * 会在服务未运行时反向拉起一次 FGS 占位帧）。服务与
+         * `ContextDownloadServiceController` 同进程（manifest 未设 process），
+         * onDestroy 后读 null——进程死/服务已停天然免拉起。
+         */
+        @Volatile
+        private var instance: DownloadExecutorService? = null
+
+        internal fun peekInstance(): DownloadExecutorService? = instance
     }
 }

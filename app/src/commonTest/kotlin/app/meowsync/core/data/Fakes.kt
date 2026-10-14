@@ -369,6 +369,35 @@ class FakeDownloadDao : DownloadDao {
 
     override suspend fun pauseIfActive(trackId: String, now: Long): Int = error("unused")
 
+    /** D5/D6/S19 条件写——按 WHERE 语义逐字实现（与 DownloadStateMachineTest 内 fake 同口径） */
+    override suspend fun clearNetworkErrorIfPaused(trackId: String): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.PAUSED || row.error != "NETWORK") return 0
+        rows[trackId] = row.copy(error = null)
+        emit()
+        return 1
+    }
+
+    override suspend fun noteErrorIfCompleted(trackId: String, error: String): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.state != DownloadStates.COMPLETED) return 0
+        rows[trackId] = row.copy(error = error)
+        emit()
+        return 1
+    }
+
+    override suspend fun backfillPlaylistIdIfActive(trackId: String, playlistId: String): Int {
+        val row = rows[trackId] ?: return 0
+        if (row.playlistId != null ||
+            (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING)
+        ) {
+            return 0
+        }
+        rows[trackId] = row.copy(playlistId = playlistId)
+        emit()
+        return 1
+    }
+
     override suspend fun deleteById(trackId: String) {
         rows.remove(trackId)
         emit()

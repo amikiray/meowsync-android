@@ -177,6 +177,22 @@ internal actual class PlatformConcurrentMap<K, V> actual constructor() : Mutable
         get() = locked { map.entries.toMutableSet() }
 }
 
+/**
+ * iOS actual：NSLock 薄包——与 `PlatformConcurrentMap` 同件同形；
+ * `withLock` 扩展在 common 侧内联（F1——engine worker 槽位两临界段互斥）。
+ */
+internal actual class PlatformLock actual constructor() {
+    private val nsLock = NSLock()
+
+    actual fun lock() {
+        nsLock.lock()
+    }
+
+    actual fun unlock() {
+        nsLock.unlock()
+    }
+}
+
 private fun hexValue(c: Char): Int = when (c) {
     in '0'..'9' -> c - '0'
     in 'a'..'f' -> c - 'a' + 10

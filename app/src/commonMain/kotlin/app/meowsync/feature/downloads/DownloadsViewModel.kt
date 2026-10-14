@@ -12,6 +12,8 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueSource
 import app.meowsync.core.playback.TrackRegistry
+import app.meowsync.ui.components.AppNotices
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -29,13 +31,18 @@ data class DownloadRowUi(
     val durationMs: Long,
     val state: String,
     val stateLabel: String,
-    /** 0..1；进行态展示进度条 */
+    /**
+     * 0..1 有界进度；`-1f` = RUNNING 且服务端未给总长（totalBytes=null）的
+     * 不定态哨兵——`PixelProgressBar` 对负值走扫描态；QUEUED/PAUSED 恒 0..1。
+     */
     val progress: Float,
     val bytes: Long,
     val totalBytes: Long?,
     val sizeText: String,
-    /** 归因后的错误/备注文案（FAILED/PAUSED-NETWORK 行展示） */
+    /** 归因后的错误文案——仅 FAILED/PAUSED 行携带（红字错误槽） */
     val errorText: String?,
+    /** COMPLETED 行的副工件备注（`cover:*`/`lrc:*`）→ 低度非错误文案 */
+    val noteText: String?,
 ) {
     /** 进行中（QUEUED/RUNNING/PAUSED）——显示进度条 */
     val inFlight: Boolean
@@ -54,17 +61,57 @@ internal fun stateLabel(state: String): String = when (state) {
     else -> state
 }
 
-/** §11.4 error 归因码 → 用户可读文案（纯函数，JVM 可测） */
+/** §11.4 error 归因码 → 用户可读文案（纯函数，JVM 可测；空码后缀不产悬挂括号/冒号） */
 internal fun errorLabel(error: String?): String? = when {
     error.isNullOrBlank() -> null
     error == TrackDownloadManager.ERR_NETWORK -> "网络断开，恢复后自动继续"
     error == "INSUFFICIENT_STORAGE" -> "存储空间不足"
     error == "AUTH" -> "登录已过期，请重新登录"
-    error.startsWith("HTTP_") -> "服务器错误（${error.removePrefix("HTTP_")}）"
-    error.startsWith("UNPLAYABLE:") -> "曲目不可播放（${error.substringAfter(':')}）"
-    error.startsWith("IO:") -> "写入失败：${error.removePrefix("IO:")}"
-    error.startsWith("ERR:") -> "下载失败：${error.removePrefix("ERR:")}"
+    error.startsWith("HTTP_") -> "服务器错误" + parenSuffix(error.removePrefix("HTTP_"))
+    error.startsWith("UNPLAYABLE:") -> "曲目不可播放" +
+        (unplayableReasonLabel(error.substringAfter(':'))?.let { "（$it）" } ?: "")
+    error.startsWith("IO:") -> "写入失败" + colonSuffix(error.removePrefix("IO:"))
+    error.startsWith("ERR:") -> "下载失败" + colonSuffix(error.removePrefix("ERR:"))
     else -> error
+}
+
+/** `HTTP_`/`UNPLAYABLE:` 型码后缀的括注尾段——空后缀不产 `（）` */
+private fun parenSuffix(suffix: String): String =
+    suffix.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
+
+/** `IO:`/`ERR:` 型码后缀的冒号尾段——空后缀不产裸冒号 */
+private fun colonSuffix(suffix: String): String =
+    suffix.takeIf { it.isNotBlank() }?.let { "：$it" } ?: ""
+
+/**
+ * 下载侧 `DownloadUnplayableException.reason` 原值 → 中文归因
+ * （文案对齐播放侧 `failedReasonLabel` 的同族语义；未知码 → null 落通用文案，
+ * 裸英文名不上屏）。`BAD_URL` 是下载域私有码，对位 `MALFORMED_URL` 文案。
+ */
+internal fun unplayableReasonLabel(reason: String): String? = when (reason) {
+    "TRIAL_ONLY" -> "仅试听片段"
+    "UNLOCK_FAILED" -> "无可用音源"
+    "NOT_FOUND" -> "曲目不存在"
+    "NO_SERVER_URL" -> "未配置服务器"
+    "UNSUPPORTED_ID" -> "不支持的曲目"
+    "BAD_URL" -> "音源地址异常"
+    else -> null
+}
+
+/**
+ * §11.3 COMPLETED 行 error 列的副工件备注（`cover:*`/`lrc:*`，`;` 分隔）→
+ * 低度提示文案——不是错误，不进 errorText 红字槽；未知段原文透出（保守）。
+ */
+internal fun sidecarNoteLabel(error: String?): String? {
+    if (error.isNullOrBlank()) return null
+    val labels = error.split(';').mapNotNull { seg ->
+        when {
+            seg.startsWith("cover:") -> "封面未保存"
+            seg.startsWith("lrc:") -> "歌词未保存"
+            else -> seg.takeIf { it.isNotBlank() }
+        }
+    }.distinct()
+    return if (labels.isEmpty()) null else labels.joinToString(" · ")
 }
 
 /** toRowUi subtitle 的 playlistId 兜底前缀 */
@@ -79,6 +126,8 @@ internal fun formatBytes(bytes: Long): String {
         return if (r == r.toLong().toDouble()) "${r.toLong()}.0" else r.toString()
     }
     return when {
+        // 负字节（异常计数/迁移脏值）不产 "-x B" 怪文案——归一为 0 B
+        bytes < 0 -> "0 B"
         bytes >= 1L shl 30 -> "${d1(bytes / (kib * kib * kib))} GB"
         bytes >= 1L shl 20 -> "${d1(bytes / (kib * kib))} MB"
         bytes >= 1L shl 10 -> "${d1(bytes / kib)} KB"
@@ -95,10 +144,13 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
     val title = title.takeIf { it.isNotBlank() }
         ?: track?.name?.takeIf { it.isNotBlank() }
         ?: trackId
+    // S23：`track?.albumName!!` 不安全链——albumName 归一器可能返回空白串，
+    // takeIf 挡掉空白再走 playlistId/trackId 兜底，不裸 !!
+    val albumName = track?.albumName?.takeIf { it.isNotBlank() }
     val subtitle = when {
         artist.isNotBlank() -> artist
         track != null && track.ar.isNotEmpty() -> track.artistsText
-        track?.albumName != null -> track.albumName!!
+        albumName != null -> albumName
         playlistId != null -> "$PLAYLIST_SUBTITLE_PREFIX$playlistId"
         else -> trackId
     }
@@ -114,11 +166,24 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
         durationMs = durationMs.takeIf { it > 0 } ?: track?.durationMs ?: 0,
         state = state,
         stateLabel = stateLabel(state),
-        progress = progress.coerceIn(0f, 1f),
+        // S10：RUNNING 无总长 → -1f 不定态哨兵（PixelProgressBar 扫描态）；
+        // 其余态恒夹取 0..1
+        progress = if (state == DownloadStates.RUNNING && totalBytes == null) {
+            -1f
+        } else {
+            progress.coerceIn(0f, 1f)
+        },
         bytes = bytes,
         totalBytes = totalBytes,
         sizeText = sizeText,
-        errorText = errorLabel(error),
+        // S6/S7：错误槽只挂 FAILED/PAUSED 的归因错误；COMPLETED 行 error 列
+        // 装的是副工件备注（cover:*/lrc:*），走低度 noteText 不上红字
+        errorText = if (state == DownloadStates.FAILED || state == DownloadStates.PAUSED) {
+            errorLabel(error)
+        } else {
+            null
+        },
+        noteText = if (state == DownloadStates.COMPLETED) sidecarNoteLabel(error) else null,
     )
 }
 
@@ -159,6 +224,11 @@ class DownloadsViewModel(
     data class DownloadsUiState(
         val rows: List<DownloadRowUi> = emptyList(),
         val wifiOnly: Boolean = true,
+        /**
+         * S13：首帧「加载中/空态」区分——combine 首次发射前 loaded=false，
+         * 屏侧渲染 Loading 而非闪现「暂无下载任务」
+         */
+        val loaded: Boolean = false,
     ) {
         val hasFailed: Boolean get() = rows.any { it.state == DownloadStates.FAILED }
         val inFlightCount: Int get() = rows.count { it.inFlight }
@@ -171,32 +241,72 @@ class DownloadsViewModel(
         DownloadsUiState(
             rows = list.map { it.toRowUi(trackRegistry.get(it.trackId)) },
             wifiOnly = wifi,
+            loaded = true,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadsUiState())
 
     // ── 单行操作（manager 内部 applicationScope fire-and-forget） ──
 
-    fun pause(trackId: String) = downloadsManager.pause(trackId)
+    /**
+     * S1/S2 统一收口：行/顶部操作的同步派发段（manager 各公开方法是
+     * fire-and-forget 内部 launch，同步段异常仅可能来自 dispatch/锁路径）
+     * 失败经 [AppNotices] 全局 snackbar 上报——不再静默只留日志。
+     */
+    private fun tryOp(op: () -> Unit) {
+        runCatching(op).onFailure { AppNotices.post("操作失败，请重试") }
+    }
 
-    fun resume(trackId: String) = downloadsManager.resume(trackId)
+    fun pause(trackId: String) = tryOp { downloadsManager.pause(trackId) }
 
-    fun cancel(trackId: String) = downloadsManager.cancel(trackId)
+    fun resume(trackId: String) = tryOp { downloadsManager.resume(trackId) }
+
+    fun cancel(trackId: String) = tryOp { downloadsManager.cancel(trackId) }
 
     // ── 顶部操作 ──
 
     fun setWifiOnly(enabled: Boolean) {
-        viewModelScope.launch { runCatching { settings.setWifiOnly(enabled) } }
+        viewModelScope.launch {
+            runCatching { settings.setWifiOnly(enabled) }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e   // 协程取消不可吞
+                    AppNotices.post("设置失败，请重试")
+                }
+        }
     }
 
     fun retryFailed() {
-        viewModelScope.launch { downloadsManager.retryFailed() }
+        viewModelScope.launch {
+            // S1：挂起的 DAO/锁路径会真抛——runCatching 收口 + 用户可读提示，
+            // 不再裸奔到 uncaught-exception
+            runCatching { downloadsManager.retryFailed() }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    AppNotices.post("操作失败，请重试")
+                }
+        }
     }
 
-    fun cancelAll() = downloadsManager.cancelAll()
+    fun cancelAll() = tryOp { downloadsManager.cancelAll() }
 
-    /** §11.5 COMPLETED 行 → 单曲队列播放（离线优先解析本地工件） */
+    /**
+     * §11.5 COMPLETED 行 → 单曲队列播放（离线优先解析本地工件）。
+     * S9：音频工件可能已被外删——先经 `LocalFileLocator.audioFile` 命中口径
+     * （COMPLETED+文件存在）校验；miss 给「文件已被删除」提示，不静默走网络流。
+     */
     fun playDownloaded(row: DownloadRowUi) {
         viewModelScope.launch {
+            val audio = try {
+                downloadsManager.audioFile(row.trackId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppNotices.post("操作失败，请重试")
+                return@launch
+            }
+            if (audio == null) {
+                AppNotices.post("下载文件已被删除，请重新下载")
+                return@launch
+            }
             runCatching {
                 // registry 命中的完整 Track 优先（provider 凭据全，行为不变）；
                 // 否则行快照桩（name/ar/dt 补水——DEF-02/05），`StreamUrlResolver`
@@ -211,6 +321,9 @@ class DownloadsViewModel(
                         name = row.title,
                     ),
                 )
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                AppNotices.post("播放失败")
             }
         }
     }

@@ -2,30 +2,27 @@ package app.meowsync.ui.components
 
 import androidx.compose.runtime.Composable
 import app.meowsync.core.model.Track
-import app.meowsync.core.util.coverUrl
+import app.meowsync.core.util.coverUrls
 import app.meowsync.feature.player.MiniPlayer
 
-// `LocalServerUrlProvider` 已上提 commonMain `CoverImage.kt`（common 各屏
-// coverThumbUrl 调用面共用）——本文件经同包直接引用；`MainViewController`
-// 注入 DI 图同一单例，`trackCoverUrl` 重组期直读。
+// `LocalServerUrlProvider`/`LocalDownloadedCovers` 已上提 commonMain
+// `CoverImage.kt`（common 各屏调用面共用）——本文件经同包直接引用；
+// `MainViewController` 注入 DI 图同一单例，`trackCoverUrls` 重组期直读。
 
 /**
- * iOS actual：委托 common `coverUrl`（§8.7 归一）——`file_` 曲走
+ * iOS actual：S8 本地工件链首 + common `coverUrls` 远端兜底——
+ * `LocalDownloadedCovers` 命中的 `file://` URI 居首（已下载 `.cover` 工件，
+ * 离线直读；缺席/外删时 Coil 顺链落远端）；其后 `file_` 曲走
  * `platformCoverFileUrl`（`core/util/CoverUrls.ios.kt`：ktor `URLBuilder`
  * 同构拼接 `<base>/downloads/songs/<id>/file?playlistId=local_uploads&
  * kind=cover[&v=]`，与 android `HttpUrl.newBuilder` 链输出等价）；
  * picUrl/CDN 曲走 `thumbUrl`（与 `remoteCoverThumb` 逐字同规则）。base
- * 未配置（onboarding 前的空串态）时 file_ 封面落空、远程封面照常——
- * common `coverUrl` 原生语义。
- *
- * 「本地已下载封面」分支记档：`coverUrl` 在 android 侧亦无本地工件短路
- * （封面恒走服务端 `/downloads/...` 口径；`LocalFileLocator.coverFile`
- * Phase-3 起已由 `TrackDownloadManager` 真实现）——iOS 不另开本地
- * 分支，两端零漂移。
+ * 未配置（onboarding 前的空串态）时 file_ 封面落空、远程封面照常。
  */
 @Composable
-internal actual fun trackCoverUrl(track: Track, sizePx: Int): String? =
-    coverUrl(track, LocalServerUrlProvider.current, sizePx)
+internal actual fun trackCoverUrls(track: Track, sizePx: Int): List<String> =
+    listOfNotNull(LocalDownloadedCovers.current?.coverUri(track.id)) +
+        coverUrls(track, LocalServerUrlProvider.current, sizePx)
 
 /**
  * iOS actual：转发 common `MiniPlayer`（与 android actual 逐字同形）——

@@ -40,7 +40,9 @@ import okhttp3.Request
 /**
  * `DownloadTransport` 生产实现：`OkHttpDownloader` 薄包（§11 方案 B 执行体）。
  * `OkHttpDownloader.Result` → common `DownloadResult` 字段一一映射；
- * `HttpFailure` → `DownloadHttpException`（引擎经 `code` 归因 401→AUTH 等）。
+ * `HttpFailure` → `DownloadHttpException`（`code`+`authMarked` 双带——
+ * 引擎据此 `401 && authMarked → AUTH`，裸 401 → `HTTP_401`，D8）。
+ * 一参 `onStart` 旧口桥到二参形（丢弃余量——旧口调用方不消费 D4 信息）。
  */
 class OkHttpDownloadTransport(
     private val downloader: OkHttpDownloader,
@@ -49,6 +51,14 @@ class OkHttpDownloadTransport(
         url: String,
         partFile: PlatformFile,
         onStart: suspend (totalBytes: Long?) -> Unit,
+        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
+    ): DownloadResult =
+        download(url, partFile, { total, _ -> onStart(total) }, onProgress)
+
+    override suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
     ): DownloadResult = try {
         downloader.download(url, partFile, onStart, onProgress).let {
@@ -66,6 +76,7 @@ class OkHttpDownloadTransport(
         throw DownloadHttpException(
             e.code,
             e.message?.removePrefix("HTTP ${e.code}: ") ?: "http failure",
+            e.authMarked,
         )
     }
 }

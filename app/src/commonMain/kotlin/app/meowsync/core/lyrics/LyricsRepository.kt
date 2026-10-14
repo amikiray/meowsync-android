@@ -334,6 +334,11 @@ class LyricsRepository(
      * 级联截断 miss 可自愈（重查时服务端自带 pos 6h/neg 10min 缓存）。
      * follower 重试循环：leader 取消/异常不传染——await 失败摘掉败将 deferred，
      * 回到 putIfAbsent 竞争自领 leader（收敛由竞争天然保证）。
+     *
+     * N-k 会话级取舍记档①：已缓的**在线**词在本会话不回溯本地——曲目
+     * 下载完成 `.lrc` 工件落盘后，若 bundleCache 已持在线结果，本进程期
+     * 内仍服务在线词（LRU 逐出/进程重启后才切本地优先）。反之亦然：
+     * 已缓本地词期间 `.lrc` 工件被外删/换源，同会话不回流在线链。
      */
     private suspend fun bundleCached(track: Track): Bundle {
         bundleCacheGet(track.id)?.let { return it }
@@ -370,10 +375,23 @@ class LyricsRepository(
         }
     }
 
-    private suspend fun bundle(track: Track): Bundle = when {
-        FILE_TRACK_ID_RE.matches(track.id) -> localBundle(track.id)
-        track.qq != null || QQ_TRACK_ID_RE.matches(track.id) -> qqBundle(track)
-        else -> neteaseBundle(track)
+    private suspend fun bundle(track: Track): Bundle {
+        // file_ 走既有 localBundle（本地命中即返；退化才落服务端歌词工件兜底一跳）
+        if (FILE_TRACK_ID_RE.matches(track.id)) return localBundle(track.id)
+        // S8 本地优先：非 file_ 已下载曲的 `.lrc` 工件先于一切网络分支
+        // （离线/省流正确性；qq_/数字/UGC 同口径）。与 file_ 本地命中同语义——
+        // 有词行才算命中；退化/空白工件不算，落回在线链，raw 携 null
+        //（本地已有工件时 §11.3 三件式无需再取原文）
+        // N-k 会话级取舍记档②：本地词命中是永久遮蔽——`.lrc` 工件存续期间
+        // 服务端歌词修正（官方换源/时间轴修补）不可达 UI；工件被删/退化
+        // （无词行）才回流在线链。重下曲目（行删后 enqueue）会重置工件，
+        // 但同 id 在线结果若已入 bundleCache 仍按 ① 不回溯。
+        val local = localResult(track.id)
+        if (local.lines.isNotEmpty()) return Bundle(local, raw = null)
+        return when {
+            track.qq != null || QQ_TRACK_ID_RE.matches(track.id) -> qqBundle(track)
+            else -> neteaseBundle(track)
+        }
     }
 
     /**

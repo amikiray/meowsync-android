@@ -2,6 +2,7 @@
 
 package app.meowsync.core.playback
 
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.util.coverUrl
@@ -44,15 +45,18 @@ import platform.UIKit.*
  * QueueManager「非挂起 API 仅主线程」契约；suspend 命令（skipToNext/seekTo 等）
  * 统一 `scope.launch(Dispatchers.Main)`。
  *
- * 封面：`coverUrl(track, serverUrlProvider, px)`（commonMain 纯函数）出 URL；
- * `artworkLoader` 由宿主注入——`/img-proxy` 与 `file_` `kind=cover` 是受门控 GET
- *（spec §5.3 ImageLoader 行），须走带凭据客户端；裸 loader 时公共 CDN 封面照常、
- * 门控封面优雅落空。
+ * 封面：F3 起本地 `.cover` 工件 `file://` URI 优先（`DownloadedCoverIndex`
+ * 同步读表——对齐 android `MediaItemMapper` 本地居首链），缺席落回
+ * `coverUrl(track, serverUrlProvider, px)`（commonMain 纯函数）远端 URL；
+ * `artworkLoader` 由宿主注入——`file:` 在 loader 内直读（Ktor 无该协议面），
+ * `/img-proxy` 与 `file_` `kind=cover` 是受门控 GET（spec §5.3 ImageLoader
+ * 行），须走带凭据客户端；裸 loader 时公共 CDN 封面照常、门控封面优雅落空。
  */
 class IosLockScreenBridge(
     private val queueManager: QueueManager,
     private val serverUrlProvider: ServerUrlProvider?,
     private val artworkLoader: suspend (url: String) -> ByteArray?,
+    private val localCovers: DownloadedCoverIndex?,
     private val scope: CoroutineScope,
 ) {
     /** 已挂接的播放器——elapsed 轮询与 skip 夹取读实时位置/时长（应用线程语义） */
@@ -85,7 +89,10 @@ class IosLockScreenBridge(
                 refreshCommandEnablement(s)
                 val track = s.current?.track
                 val artworkKey = track?.let {
-                    it.id to coverUrl(it, serverUrlProvider, ARTWORK_SIZE_PX)
+                    // F3：本地封面 URI 居首（file:// 直读链），远端 URL 兜底——
+                    // 对齐 android MediaItemMapper 的同序链
+                    it.id to (localCovers?.coverUri(it.id)
+                        ?: coverUrl(it, serverUrlProvider, ARTWORK_SIZE_PX))
                 }
                 if (artworkKey != lastArtworkKey) onTrackChanged(track, artworkKey?.second)
                 pushNowPlaying(track, queueManager.playback.value)

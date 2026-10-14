@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,11 +32,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.feature.onboarding.popOrHome
@@ -79,7 +82,8 @@ fun DownloadsScreen(
     navController: NavController,
     viewModel: DownloadsViewModel = koinViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var playCandidate by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
@@ -111,18 +115,27 @@ fun DownloadsScreen(
                 )
                 PixelDivider()
 
-                if (uiState.rows.isEmpty()) {
-                    PixelEmptyState(
-                        icon = PixelIcons.Download,
-                        title = "暂无下载任务",
-                        supporting = "在歌单或曲目菜单中点「下载到本机」",
+                when {
+                    // S13：首帧 combine 未发射 → Loading，不再闪空态文案
+                    !uiState.loaded -> Box(
                         modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = side),
+                        contentAlignment = Alignment.Center,
                     ) {
+                        PixelLoader(style = PixelLoaderStyle.Spin, loadingLabel = "加载中")
+                    }
+                    uiState.rows.isEmpty() -> {
+                        PixelEmptyState(
+                            icon = PixelIcons.Download,
+                            title = "暂无下载任务",
+                            supporting = "在歌单或曲目菜单中点「下载到本机」",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = side),
+                        ) {
                         // §6.14 Finamp downloads_overview 汇总块——随列表滚走，给小屏留行高
                         item(contentType = "summary") {
                             DownloadsSummary(
@@ -151,6 +164,7 @@ fun DownloadsScreen(
                             PixelDivider()
                         }
                         item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+                        }
                     }
                 }
             }
@@ -288,7 +302,8 @@ private fun DownloadRow(
     onClick: () -> Unit,
     clickEnabled: Boolean,
 ) {
-    val slot = downloadSizeSlot(row.inFlight, row.errorText != null)
+    // S6：COMPLETED 副工件备注（noteText）占同一行槽但不上错误色
+    val slot = downloadSizeSlot(row.inFlight, row.errorText != null || row.noteText != null)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -348,7 +363,16 @@ private fun DownloadRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PixelProgressBar(
                     progress = { row.progress },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        // S11：进度条范围语义——负值哨兵（RUNNING 无总长）报不定态
+                        .semantics {
+                            progressBarRangeInfo = if (row.progress < 0f) {
+                                ProgressBarRangeInfo.Indeterminate
+                            } else {
+                                ProgressBarRangeInfo(row.progress, 0f..1f)
+                            }
+                        },
                     height = 6.dp,
                     // 状态语义（§2.1）：进行中 pxInfo，排队/暂停压暗
                     color = if (row.state == DownloadStates.RUNNING) {
@@ -367,8 +391,10 @@ private fun DownloadRow(
             }
         }
 
-        // 错误行：仅失败/异常文案独立一行（常态大小已并入副标题，不再单列）
-        if (row.errorText != null) {
+        // 状态说明行：FAILED/PAUSED 错误文案红字；COMPLETED 副工件备注低度灰字
+        // （常态大小已并入副标题/进度条右，不再单列——本槽只在有文案时出现）
+        val statusLine = row.errorText ?: row.noteText
+        if (statusLine != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -376,9 +402,13 @@ private fun DownloadRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PixelText(
-                    text = row.errorText,
+                    text = statusLine,
                     style = PixelTypography.caption,
-                    color = PixelColors.pxError,
+                    color = if (row.errorText != null) {
+                        PixelColors.pxError
+                    } else {
+                        PixelColors.pxTextDim
+                    },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -401,30 +431,37 @@ private fun DownloadRow(
  */
 @Composable
 private fun DownloadStatus(row: DownloadRowUi) {
+    // S11：状态徽标语义——TalkBack 读「排队中/下载中/已暂停/已完成/失败/已取消」
+    //（PixelLoader 自带 stateDescription=loadingLabel；其余分支由本槽承载）
     when (row.state) {
         DownloadStates.RUNNING -> PixelLoader(
             style = PixelLoaderStyle.Spin,
             color = PixelColors.pxInfo,
+            loadingLabel = row.stateLabel,
             // Spin 自带 16dp 内垫——限 48dp 槽位得居中 ~16dp 步进菊花
             modifier = Modifier.size(48.dp),
         )
-        DownloadStates.COMPLETED -> Box(
-            Modifier.size(48.dp),
+        else -> Box(
+            Modifier
+                .size(48.dp)
+                .semantics { stateDescription = row.stateLabel },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = PixelIcons.Check,
-                contentDescription = null,
-                tint = PixelColors.pxPrimary,
-                modifier = Modifier.size(20.dp),
-            )
+            when (row.state) {
+                DownloadStates.COMPLETED -> Icon(
+                    imageVector = PixelIcons.Check,
+                    contentDescription = null,
+                    tint = PixelColors.pxPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                DownloadStates.FAILED -> StateTag(
+                    label = row.stateLabel,
+                    color = PixelColors.pxError,
+                    icon = PixelIcons.SquareAlert,
+                )
+                else -> StateTag(label = row.stateLabel, color = PixelColors.pxTextDim)
+            }
         }
-        DownloadStates.FAILED -> StateTag(
-            label = row.stateLabel,
-            color = PixelColors.pxError,
-            icon = PixelIcons.SquareAlert,
-        )
-        else -> StateTag(label = row.stateLabel, color = PixelColors.pxTextDim)
     }
 }
 
@@ -476,12 +513,13 @@ private fun RowActions(
     onResume: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    // S11：同表多行同名操作钮不可辨——描述带曲名（「暂停 晴天」「删除 晴天」）
     when (row.state) {
         DownloadStates.QUEUED, DownloadStates.RUNNING -> {
             PixelIconButton(
                 icon = PixelIcons.Pause,
                 onClick = onPause,
-                contentDescription = "暂停",
+                contentDescription = "暂停 ${row.title}",
                 boxed = false,
             )
         }
@@ -489,7 +527,7 @@ private fun RowActions(
             PixelIconButton(
                 icon = PixelIcons.Play,
                 onClick = onResume,
-                contentDescription = "继续",
+                contentDescription = "继续 ${row.title}",
                 boxed = false,
             )
         }
@@ -497,7 +535,7 @@ private fun RowActions(
             PixelIconButton(
                 icon = PixelIcons.Refresh,
                 onClick = onResume,
-                contentDescription = "重试",
+                contentDescription = "重试 ${row.title}",
                 boxed = false,
             )
         }
@@ -505,7 +543,7 @@ private fun RowActions(
     PixelIconButton(
         icon = PixelIcons.Close,
         onClick = onCancel,
-        contentDescription = "删除",
+        contentDescription = "删除 ${row.title}",
         boxed = false,
     )
 }

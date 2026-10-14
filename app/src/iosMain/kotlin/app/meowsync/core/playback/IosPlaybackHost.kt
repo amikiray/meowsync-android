@@ -1,16 +1,21 @@
 package app.meowsync.core.playback
 
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.util.platformLogWarn
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsBytes
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import platform.Foundation.NSURL
 
 /**
  * §7.3/P4 `IosPlaybackHost`——`MeowSyncPlaybackService` 的 iOS 生命周期等价物。
@@ -42,6 +47,8 @@ import kotlinx.coroutines.launch
  * @param artworkLoader 封面字节加载器；门控封面（`/img-proxy`、`file_` `kind=cover`）
  *   须带凭据（Cookie/`x-download-token`）——装配时传 `ktorArtworkLoader(凭据client)`；
  *   传 null → 锁屏不出封面，其余功能无损。
+ * @param localCovers F3：已下载曲 `.cover` 工件索引——锁屏候选链本地 `file://`
+ *   居首（对齐 android `MediaItemMapper`）；传 null → 仅远端 URL 候选。
  */
 class IosPlaybackHost(
     private val queueManager: QueueManager,
@@ -49,12 +56,14 @@ class IosPlaybackHost(
     private val scope: CoroutineScope,
     serverUrlProvider: ServerUrlProvider? = null,
     artworkLoader: (suspend (url: String) -> ByteArray?)? = null,
+    localCovers: DownloadedCoverIndex? = null,
 ) {
     private val audioSessionCenter = IosAudioSessionCenter(queueManager)
     private val lockScreenBridge = IosLockScreenBridge(
         queueManager = queueManager,
         serverUrlProvider = serverUrlProvider,
         artworkLoader = artworkLoader ?: { null },
+        localCovers = localCovers,
         scope = scope,
     )
 
@@ -119,8 +128,29 @@ class IosPlaybackHost(
          * 兜底链：网络/超时等异常由 `runCatching`→`getOrNull` 落空；非 2xx 态 ktor
          * 默认不抛（`expectSuccess=false`）——错误页字节流到桥内
          * `UIImage.imageWithData` 解码失败落空（均无封面，不致命）。
+         * F3：`file:` URI（本地 `.cover` 工件）分流 [localFileBytes] 直读——
+         * Ktor client 无 file: 协议面，硬塞只会落空。
          */
         fun ktorArtworkLoader(client: HttpClient): suspend (String) -> ByteArray? =
-            { url -> runCatching { client.get(url).bodyAsBytes() }.getOrNull() }
+            { url ->
+                if (url.startsWith("file:")) {
+                    localFileBytes(url)
+                } else {
+                    runCatching { client.get(url).bodyAsBytes() }.getOrNull()
+                }
+            }
+
+        /**
+         * `file://` URI → 全量字节（本地 `.cover` 工件直读链，F3）：
+         * NSURL 解 `%XX`/fileURL 门后走 okio `FileSystem`——与 PlatformFile
+         * iOS 工件读取同栈（K/N NSData 工厂面无 `dataWithContentsOfURL`）。
+         */
+        @OptIn(ExperimentalForeignApi::class)
+        private fun localFileBytes(uri: String): ByteArray? = runCatching {
+            val nsUrl = NSURL.URLWithString(uri) ?: return null
+            if (!nsUrl.fileURL) return null   // 非 file: 不当路径读（防御）
+            val path = nsUrl.path ?: return null
+            FileSystem.SYSTEM.read(path.toPath()) { readByteArray() }
+        }.getOrNull()
     }
 }

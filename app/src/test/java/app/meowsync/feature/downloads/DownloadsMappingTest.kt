@@ -53,7 +53,12 @@ class DownloadsMappingTest {
 
     @Test
     fun `row uses track name and artists when registry hit`() {
-        val row = entity(DownloadStates.RUNNING, progress = 0.4f).toRowUi(track)
+        // totalBytes 非空 → RUNNING 进度走 0..1 夹取（null 则落 -1f 不定态哨兵，S10）
+        val row = entity(
+            DownloadStates.RUNNING,
+            progress = 0.4f,
+            totalBytes = 10L * 1024 * 1024,
+        ).toRowUi(track)
         assertEquals("晴天", row.title)
         assertEquals("周杰伦", row.subtitle)
         assertEquals("下载中", row.stateLabel)
@@ -232,7 +237,168 @@ class DownloadsMappingTest {
 
     @Test
     fun `progress is clamped into 0-1`() {
-        val row = entity(DownloadStates.RUNNING, progress = 1.7f).toRowUi(track)
+        // 有总长（totalBytes 非空）的 RUNNING 仍走 0..1 夹取
+        val row = entity(
+            DownloadStates.RUNNING,
+            progress = 1.7f,
+            totalBytes = 10L * 1024 * 1024,
+        ).toRowUi(track)
         assertEquals(1f, row.progress, 0.001f)
+        // 负进度同理夹取
+        assertEquals(
+            0f,
+            entity(
+                DownloadStates.RUNNING,
+                progress = -0.5f,
+                totalBytes = 1024,
+            ).toRowUi(track).progress,
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `running without total bytes exposes -1 indeterminate sentinel`() {
+        // S10：服务端未给总长（totalBytes=null）——进度不可夹取，-1f 交 UI
+        // 渲染不定态扫描（PixelProgressBar 对负值走扫描态）
+        val row = entity(DownloadStates.RUNNING, progress = 0.42f).toRowUi(track)
+        assertEquals(-1f, row.progress, 0.001f)
+        assertTrue(row.inFlight)
+    }
+
+    @Test
+    fun `queued and paused keep bounded progress even without total bytes`() {
+        // S10：-1f 哨兵仅限 RUNNING——QUEUED/PAUSED 无总长仍 0..1 有界
+        assertEquals(
+            0.42f,
+            entity(DownloadStates.QUEUED, progress = 0.42f).toRowUi(track).progress,
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            entity(DownloadStates.PAUSED, progress = 1.7f).toRowUi(track).progress,
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            entity(DownloadStates.PAUSED, progress = -0.5f).toRowUi(track).progress,
+            0.001f,
+        )
+    }
+
+    // ── S6：COMPLETED 副工件备注不走红字错误槽 ──
+
+    @Test
+    fun `completed sidecar note lands in noteText not errorText`() {
+        // COMPLETED 行 error 列装副工件备注（cover:*/lrc:*）——低度 noteText，
+        // 不占 errorText 红字槽
+        val row = entity(DownloadStates.COMPLETED, error = "cover:rename").toRowUi(track)
+        assertNull(row.errorText)
+        assertEquals("封面未保存", row.noteText)
+
+        // 多段备注 `;` 分隔 → 「 · 」并置
+        val dual = entity(DownloadStates.COMPLETED, error = "cover:io;lrc:net").toRowUi(track)
+        assertNull(dual.errorText)
+        assertEquals("封面未保存 · 歌词未保存", dual.noteText)
+
+        // 非 COMPLETED 态不产 noteText
+        assertNull(
+            entity(DownloadStates.FAILED, error = "cover:rename").toRowUi(track).noteText,
+        )
+        // COMPLETED 无 error 列 → noteText 也为 null
+        assertNull(entity(DownloadStates.COMPLETED).toRowUi(track).noteText)
+    }
+
+    @Test
+    fun `failed and paused rows still use the error slot`() {
+        val paused = entity(DownloadStates.PAUSED, error = TrackDownloadManager.ERR_NETWORK)
+            .toRowUi(track)
+        assertEquals("网络断开，恢复后自动继续", paused.errorText)
+        assertNull(paused.noteText)
+        val failed = entity(DownloadStates.FAILED, error = "HTTP_500").toRowUi(track)
+        assertEquals("服务器错误（500）", failed.errorText)
+        assertNull(failed.noteText)
+    }
+
+    // ── S7：UNPLAYABLE:* 码中文归因 + 空后缀不产畸形文案 ──
+
+    @Test
+    fun `unplayable error codes map to readable chinese`() {
+        assertEquals(
+            "曲目不可播放（仅试听片段）",
+            errorLabel("UNPLAYABLE:TRIAL_ONLY"),
+        )
+        assertEquals(
+            "曲目不可播放（无可用音源）",
+            errorLabel("UNPLAYABLE:UNLOCK_FAILED"),
+        )
+        assertEquals(
+            "曲目不可播放（曲目不存在）",
+            errorLabel("UNPLAYABLE:NOT_FOUND"),
+        )
+        assertEquals(
+            "曲目不可播放（未配置服务器）",
+            errorLabel("UNPLAYABLE:NO_SERVER_URL"),
+        )
+        assertEquals(
+            "曲目不可播放（不支持的曲目）",
+            errorLabel("UNPLAYABLE:UNSUPPORTED_ID"),
+        )
+        assertEquals(
+            "曲目不可播放（音源地址异常）",
+            errorLabel("UNPLAYABLE:BAD_URL"),
+        )
+    }
+
+    @Test
+    fun `unplayable unknown or empty suffix stays clean`() {
+        // 未知码 → 通用文案无悬挂括号；空后缀（UNPLAYABLE: 结尾）同样不落 `（）`
+        assertEquals("曲目不可播放", errorLabel("UNPLAYABLE:WUT"))
+        assertEquals("曲目不可播放", errorLabel("UNPLAYABLE:"))
+        // HTTP_/IO:/ERR: 空后缀同理不产畸形尾段
+        assertEquals("服务器错误", errorLabel("HTTP_"))
+        assertEquals("写入失败", errorLabel("IO:"))
+        assertEquals("下载失败", errorLabel("ERR:"))
+        // 行级端到端：FAILED + UNPLAYABLE 归因进 errorText
+        val row = entity(DownloadStates.FAILED, error = "UNPLAYABLE:UNLOCK_FAILED")
+            .toRowUi(track)
+        assertEquals("曲目不可播放（无可用音源）", row.errorText)
+    }
+
+    @Test
+    fun `unplayableReasonLabel covers download reason family`() {
+        // 下载域私有码 BAD_URL 对位播放侧 MALFORMED_URL 文案
+        assertEquals("音源地址异常", unplayableReasonLabel("BAD_URL"))
+        assertEquals("未配置服务器", unplayableReasonLabel("NO_SERVER_URL"))
+        assertNull(unplayableReasonLabel("WHATEVER"))
+    }
+
+    // ── S23：空白专辑名不落空白副标题 ──
+
+    @Test
+    fun `blank album name falls through subtitle chain`() {
+        // albumName 归一器可能返回空白串——takeIf 挡掉再走 playlistId/trackId 兜底
+        val blankAlbum = track.copy(ar = emptyList(), al = JsonPrimitive(""))
+        assertEquals(
+            "歌单：srv_9",
+            entity(DownloadStates.COMPLETED, playlistId = "srv_9")
+                .toRowUi(blankAlbum).subtitle,
+        )
+        assertEquals(
+            "33894312",
+            entity(DownloadStates.COMPLETED).toRowUi(blankAlbum).subtitle,
+        )
+        // 非空专辑名照旧落专辑档
+        assertEquals(
+            "叶惠美",
+            entity(DownloadStates.COMPLETED)
+                .toRowUi(track.copy(ar = emptyList(), al = JsonPrimitive("叶惠美"))).subtitle,
+        )
+    }
+
+    @Test
+    fun `formatBytes normalizes negative bytes`() {
+        // 异常计数/迁移脏值的负字节不产 "-x B" 怪文案
+        assertEquals("0 B", formatBytes(-5))
+        assertEquals("0 B", formatBytes(-1L shl 40))
     }
 }

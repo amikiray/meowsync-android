@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.ui.pixel.PixelColors
@@ -40,6 +41,14 @@ import coil3.request.crossfade
  * MainViewController 注入 DI 图同一 ServerUrlProvider 单例。
  */
 val LocalServerUrlProvider = compositionLocalOf<ServerUrlProvider?> { null }
+
+/**
+ * 已下载曲本地 `.cover` 工件索引载体（S8）：`file://` URI 供 [trackCoverUrls]
+ * 候选链居首——本地工件被外删/缺席时顺链回退远端，线上行为不变。
+ * MainActivity/MainViewController 注入 DI 图同一 `DownloadedCoverIndex` 单例；
+ * 未注入（预览/测试壳）时为 null，链退化为纯远端——与本地工件缺席同口径。
+ */
+val LocalDownloadedCovers = compositionLocalOf<DownloadedCoverIndex?> { null }
 
 /**
  * §8.7/§6.19 封面图（Coil3 KMP：Android 侧共享 OkHttpClient——Cookie/UA
@@ -116,7 +125,7 @@ fun CoverImage(
     }
 }
 
-/** 曲目封面：§8.7 `Track.coverUrl`（file_ 工件链 / picUrl / CDN 缩略） */
+/** 曲目封面：§8.7 `trackCoverUrls` 候选链（S8 本地 `file://` 工件居首，远端链兜底） */
 @Composable
 fun TrackCover(
     track: Track,
@@ -127,7 +136,7 @@ fun TrackCover(
     steps: Int = 0,
 ) {
     CoverImage(
-        url = trackCoverUrl(track, sizePx),
+        urls = trackCoverUrls(track, sizePx),
         modifier = modifier,
         corner = corner,
         contentDescription = contentDescription,
@@ -136,15 +145,19 @@ fun TrackCover(
 }
 
 /**
- * 曲目封面 URL 解析钩子：统一口径为 common `coverUrl(track, base, sizePx)`
+ * 曲目封面候选链解析钩子（S8 本地工件优先 + §8.7 远端链兜底）：
+ * 链首 = [LocalDownloadedCovers] 命中的 `file://` URI（已下载 `.cover` 工件，
+ * 离线/免代取直读）；其后为 common `coverUrls(track, base, sizePx)`
  *（core/util/CoverThumbs.kt）——`file_` 曲拼服务端 base 经
  * `platformCoverFileUrl`（双端 actual 就位：android=okhttp `HttpUrl`
  * builder 链、iOS=ktor `URLBuilder` 同构），远程 picUrl 分支 CDN 缩略 +
  * 白名单图床 /img-proxy 包装同口径；actual 读 [LocalServerUrlProvider]
  * 供 base（android 兜底 `LocalServerUrlStore`）。
+ * 本地链首须保远端兜底——工件被外删/索引未暖时 `CoverImage` onError
+ * 顺链降档，仍不白图。
  */
 @Composable
-internal expect fun trackCoverUrl(track: Track, sizePx: Int): String?
+internal expect fun trackCoverUrls(track: Track, sizePx: Int): List<String>
 
 /**
  * 显示边长（Dp）→ 封面请求边长（px）的归一策略（§8.7，ui 层持有显示

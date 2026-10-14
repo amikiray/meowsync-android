@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.meowsync.core.data.DownloadEntity
@@ -30,12 +31,11 @@ class ContextDownloadServiceController(
     }
 
     override fun requestStop() {
-        runCatching {
-            context.startService(
-                Intent(context, DownloadExecutorService::class.java)
-                    .setAction(DownloadExecutorService.ACTION_STOP),
-            )
-        }
+        // N7：startService(ACTION_STOP) 在服务未运行时会反向拉起一次 FGS——
+        // onCreate 先 enterForeground 挂占位帧再被 ACTION_STOP 收掉，通知栏
+        // 闪一帧空进度；改为存活实例直达（服务不在即无可停，天然免拉起）。
+        // 仍走服务内同款「快照仍活跃则忽略」竞序守卫（requestStopIfIdle）。
+        DownloadExecutorService.peekInstance()?.requestStopIfIdle()
     }
 }
 
@@ -67,29 +67,18 @@ class DownloadNotifier(
      *
      * - rows 空：FGS 启动占位帧（首帧数据未达）——不报 "0/0" 假数，
      *   挂不定进度条占位，真实数据到达后立即被 collect 侧覆盖。
-     * - [sessionStartMs]：本批起点（service 存活期≈一次活跃批）——done
-     *   只计此戳之后完成的行，全历史 COMPLETED 不进分母。
+     * - [batchStartMs]：本批起点——调用方传 commonMain `decideBatchEdge`
+     *   回写的同名闩（首个活跃帧时刻，批间重臂刷新；与 iOS
+     *   `batchStartMs` 口径一致）——done 只计此戳之后完成的行，全历史
+     *   COMPLETED 不进分母。
      */
-    fun build(rows: List<DownloadEntity>, sessionStartMs: Long? = null): Notification {
+    fun build(rows: List<DownloadEntity>, batchStartMs: Long? = null): Notification {
         ensureChannel()
-        // D-10 round-3：getActivity 直达透明跳板 NavTrampolineActivity——
-        // HyperOS 存活态直达 MainActivity 的 PI 被 delivered-to-top 吞掉；
-        // broadcast 间接层是 Android 12+ trampoline 限制对象且 HyperOS BAL 拦截，
-        // Activity 跳板是合规收口（与播放会话 sessionActivity 同一路径）
-        val intent = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, NavTrampolineActivity::class.java)
-                .setAction(ACTION_NAVIGATE)
-                .putExtra(EXTRA_NAVIGATE_TO, PendingNavigation.ROUTE_DOWNLOADS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(intent)
+            .setContentIntent(downloadsTapIntent())
         if (rows.isEmpty()) {
             return builder
                 // res/strings 归 U1/U5 域——通知文案本类内联，避免跨域改动
@@ -102,7 +91,7 @@ class DownloadNotifier(
         }
         val done = rows.count {
             it.state == DownloadStates.COMPLETED &&
-                (sessionStartMs == null || (it.downloadedAt ?: Long.MIN_VALUE) >= sessionStartMs)
+                (batchStartMs == null || (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs)
         }
         val total = active + done
         val progressPct = aggregatePercent(rows, active)
@@ -129,10 +118,65 @@ class DownloadNotifier(
         manager?.notify(NOTIFICATION_ID, notification)
     }
 
+    /**
+     * 批次收尾沿静态通知（对拍 iOS `IosDownloadNotifier.postCompleted`）：
+     * title「下载完成」+ text「已完成 N 首」（N=本批完成数，口径经
+     * commonMain `decideBatchEdge` 与 iOS 同一判定）。
+     *
+     * - 独立 [NOTIFICATION_ID_COMPLETED]：与 FGS 进度通知（[NOTIFICATION_ID]）
+     *   隔离——服务收口 `stopForeground(STOP_FOREGROUND_REMOVE)` 只摘前台
+     *   id，静态完成通知留存通知栏（先发通知再 stopSelf 的顺序保证）。
+     * - 非 ongoing + autoCancel：可划走、点击落地 `navigate_to=downloads`
+     *   即自消（复用 [downloadsTapIntent] 链路——同 requestCode 0 合理：
+     *   PI 等价判定不含 extras，但两通知 intent 本体逐字相同，无覆写问题；
+     *   播放侧 `REQUEST_CODE_SESSION_ACTIVITY=1` 注释即此约定）。
+     * - IMPORTANCE_LOW channel 复用：与 iOS Banner+List 口径对拍（不打断，
+     *   但沉底通知中心可点）。
+     */
+    fun notifyBatchCompleted(done: Int) {
+        ensureChannel()
+        // N-j：POST_NOTIFICATIONS 被拒时 notify() 静默丢批——留一行可查痕迹
+        if (manager?.areNotificationsEnabled() == false) {
+            Log.d(TAG, "notifyBatchCompleted 被通知权限拦截，静默丢弃 done=$done")
+            return
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("下载完成")
+            .setContentText("已完成 $done 首")
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(downloadsTapIntent())
+            .build()
+        manager?.notify(NOTIFICATION_ID_COMPLETED, notification)
+    }
+
+    /**
+     * 通知点击落地 PI：getActivity 直达透明跳板 NavTrampolineActivity——
+     * HyperOS 存活态直达 MainActivity 的 PI 被 delivered-to-top 吞掉；
+     * broadcast 间接层是 Android 12+ trampoline 限制对象且 HyperOS BAL 拦截，
+     * Activity 跳板是合规收口（与播放会话 sessionActivity 同一路径）。
+     * 进度通知与批完成通知共用（intent 逐字相同 → 同一 PI 对象）。
+     */
+    private fun downloadsTapIntent(): PendingIntent = PendingIntent.getActivity(
+        context,
+        0,
+        Intent(context, NavTrampolineActivity::class.java)
+            .setAction(ACTION_NAVIGATE)
+            .putExtra(EXTRA_NAVIGATE_TO, PendingNavigation.ROUTE_DOWNLOADS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
     companion object {
+        private const val TAG = "DownloadNotifier"
+
         const val CHANNEL_ID = "meowsync_downloads"
         const val CHANNEL_NAME = "下载"
         const val NOTIFICATION_ID = 4104
+
+        /** 批次完成静态通知 id——与 FGS 进度 [NOTIFICATION_ID] 隔离（免被摘除连带） */
+        const val NOTIFICATION_ID_COMPLETED = 4105
 
         /** 通知导航 intent action（PI → NavTrampolineActivity → MainActivity 共用） */
         const val ACTION_NAVIGATE = "app.meowsync.action.NAVIGATE"

@@ -78,6 +78,7 @@ val viewModelModule =
                 settings = get(),
                 downloads = get(),
                 serverUrlStore = get(),
+                localCovers = get(),
             )
         }
         viewModel {
@@ -85,6 +86,7 @@ val viewModelModule =
                 queueManager = get(),
                 downloads = get(),
                 serverUrlStore = get(),
+                localCovers = get(),
             )
         }
         viewModel {
@@ -94,6 +96,7 @@ val viewModelModule =
                 serverUrlStore = get(),
                 settings = get(),
                 appScope = get(applicationScopeQualifier),
+                localCovers = get(),
             )
         }
         viewModel {

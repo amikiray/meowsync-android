@@ -2,13 +2,15 @@ package app.meowsync.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.download.TrackDownloadManager
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.coverUrl
-import app.meowsync.core.data.DownloadStates
+import app.meowsync.feature.downloads.downloadSourcePlaylistId
+import app.meowsync.feature.downloads.enqueueResultNotice
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +29,7 @@ class QueueViewModel(
     private val queueManager: QueueManager,
     private val downloads: TrackDownloadManager,
     private val serverUrlStore: ServerUrlProvider,
+    private val localCovers: DownloadedCoverIndex,
 ) : ViewModel() {
 
     val queueState: StateFlow<QueueState> = queueManager.queueState
@@ -39,13 +42,9 @@ class QueueViewModel(
     private val _notice = Channel<String>(Channel.BUFFERED)
     val notice: Flow<String> = _notice.receiveAsFlow()
 
-    /** trackId → 下载态（download() 幂等提示用，§11.5 同口径） */
-    private val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
-        .map { rows -> rows.associate { it.trackId to it.state } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
-
+    /** S8：已下载曲本地 `.cover` 工件（file://）优先，远端链兜底 */
     fun coverUrl(track: Track, sizePx: Int = 96): String? =
-        coverUrl(track, serverUrlStore, sizePx)
+        localCovers.coverUri(track.id) ?: coverUrl(track, serverUrlStore, sizePx)
 
     /**
      * 点击行跳播——按 `queueId` 传参，落点在 QueueManager 锁内实时解析
@@ -112,18 +111,16 @@ class QueueViewModel(
             .onFailure { notify(queueFailureMessage(it)) }
     }
 
-    fun download(track: Track) {
-        // 幂等提示按 Room 现有行区分（enqueue 返回 void——终态/在飞不重复报「已加入」）
-        val state = downloadStates.value[track.id]
-        when (state) {
-            DownloadStates.COMPLETED -> notify("已下载")
-            DownloadStates.QUEUED, DownloadStates.RUNNING, DownloadStates.PAUSED ->
-                notify("已在下载队列中")
-            else -> {
-                downloads.enqueue(track, queueState.value.source?.id)
-                notify("已加入下载队列")
-            }
-        }
+    fun download(track: Track) = launch {
+        // F2：判定+写入由引擎同一事务回传——幽灵 COMPLETED 行（行在件亡）
+        // 在此走重排队自愈，不再被入队前的状态快照早退挡住；
+        // S18：只登记列表形来源 id——SINGLE 源的 id=trackId 会污染
+        // DownloadEntity.playlistId（archives「已下载 x」徽标 join 键）
+        notify(
+            enqueueResultNotice(
+                downloads.enqueue(track, downloadSourcePlaylistId(queueState.value.source)),
+            ),
+        )
     }
 
     private fun notify(message: String) {

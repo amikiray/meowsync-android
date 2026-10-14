@@ -78,3 +78,26 @@ internal expect class PlatformConcurrentMap<K, V>() : MutableMap<K, V> {
     /** ConcurrentHashMap 式「缺席才写」：已存在返回现值，缺席写入并返回 null（in-flight 去重竞争） */
     fun putIfAbsent(key: K, value: V): V?
 }
+
+/**
+ * 非挂起互斥锁（F1）——`Mutex.lock` 是 suspend、`kotlin.synchronized` 无
+ * KMP common 面：`Job.invokeOnCompletion` 回调与 `startWorker` 尾段均为
+ * 非挂起语境，「put+0→1 判定+FGS/acquire」与「remove+末位判定+stop/release」
+ * 两段须互斥，取平台阻塞锁薄口保持原并发粒度。
+ * - androidMain：`java.util.concurrent.locks.ReentrantLock` typealias；
+ * - iosMain：NSLock 薄包（`PlatformConcurrentMap` actual 同件同形）。
+ */
+internal expect class PlatformLock() {
+    fun lock()
+    fun unlock()
+}
+
+/** `kotlin.concurrent.withLock`/`synchronized(lock)` 的 common 对等（内联零开销） */
+internal inline fun <T> PlatformLock.withLock(block: () -> T): T {
+    lock()
+    try {
+        return block()
+    } finally {
+        unlock()
+    }
+}

@@ -1,6 +1,7 @@
 package app.meowsync.feature.home
 
 import app.meowsync.core.model.ServerPlaylist
+import app.meowsync.feature.playlist.PlaylistIdCodec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -41,5 +42,47 @@ class ArchivesLabelsTest {
             "将删除该云端歌单及服务器上对应的已下载文件。",
             archivesDeleteDialogText(p),
         )
+    }
+
+    // ── archivesDownloadedCount（S22 徽标 join 键）──
+
+    @Test
+    fun `srv key counts downloads enqueued in archives context`() {
+        val p = ServerPlaylist(id = 7, name = "n")
+        val counts = mapOf(PlaylistIdCodec.encodeSrv(7) to 3)
+        assertEquals(3, archivesDownloadedCount(counts, p))
+    }
+
+    @Test
+    fun `mirror row falls back to lib key via encodeLib`() {
+        // 镜像行（neteasePlaylistId=webId）的下载行可能由 library 上下文登记
+        // lib_<webId>——srv_ 键无命中时须回退 encodeLib 键（修前裸用未编码 id）
+        val p = ServerPlaylist(id = 8, neteasePlaylistId = "99887", name = "m")
+        val counts = mapOf(PlaylistIdCodec.encodeLib("99887") to 5)
+        assertEquals(5, archivesDownloadedCount(counts, p))
+    }
+
+    @Test
+    fun `srv and lib counts add without double counting`() {
+        // 单行 playlistId 唯一 ⇒ 两 key 的计数集互斥——相加口径
+        val p = ServerPlaylist(id = 9, neteasePlaylistId = "55", name = "m")
+        val counts = mapOf(
+            PlaylistIdCodec.encodeSrv(9) to 2,
+            PlaylistIdCodec.encodeLib("55") to 3,
+        )
+        assertEquals(5, archivesDownloadedCount(counts, p))
+    }
+
+    @Test
+    fun `uploads pseudo playlist and blank webId never map to lib key`() {
+        val uploads = ServerPlaylist(id = 10, neteasePlaylistId = "local_uploads", name = "u")
+        val counts = mapOf(
+            PlaylistIdCodec.encodeLib("local_uploads") to 9,
+            PlaylistIdCodec.encodeSrv(10) to 1,
+        )
+        assertEquals(1, archivesDownloadedCount(counts, uploads))
+
+        val blank = ServerPlaylist(id = 11, neteasePlaylistId = "  ", name = "b")
+        assertEquals(0, archivesDownloadedCount(mapOf(PlaylistIdCodec.encodeLib("  ") to 4), blank))
     }
 }

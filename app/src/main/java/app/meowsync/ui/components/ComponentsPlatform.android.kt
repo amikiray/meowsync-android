@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import app.meowsync.core.model.Track
 import app.meowsync.core.network.ServerUrlStore
-import app.meowsync.core.util.coverUrl
+import app.meowsync.core.util.coverUrls
 import app.meowsync.feature.player.MiniPlayer
 
 /**
@@ -17,11 +17,14 @@ import app.meowsync.feature.player.MiniPlayer
 val LocalServerUrlStore = compositionLocalOf<ServerUrlStore?> { null }
 
 @Composable
-internal actual fun trackCoverUrl(track: Track, sizePx: Int): String? {
+internal actual fun trackCoverUrls(track: Track, sizePx: Int): List<String> {
     // common LocalServerUrlProvider 优先（img-proxy 化后的统一缝）；
-    // LocalServerUrlStore 兜底——旧注入点未迁期间 trackCoverUrl 不丢 base
+    // LocalServerUrlStore 兜底——旧注入点未迁期间 trackCoverUrls 不丢 base
     val provider = LocalServerUrlProvider.current ?: LocalServerUrlStore.current
-    return coverUrl(track, provider, sizePx)
+    // S8：已下载曲本地 .cover 工件（file://）居链首，远端候选兜底——
+    // 工件被外删时 CoverImage onError 顺链回退，不白图
+    return listOfNotNull(LocalDownloadedCovers.current?.coverUri(track.id)) +
+        coverUrls(track, provider, sizePx)
 }
 
 @Composable

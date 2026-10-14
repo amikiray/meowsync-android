@@ -191,13 +191,14 @@ class FakeQueueSnapshotDao : QueueSnapshotDao {
     }
 }
 
-/** `LocalFileLocator` fake——audio/lyrics 工件表驱动（`PlatformFile` 于 Android=java.io.File） */
+/** `LocalFileLocator` fake——audio/cover/lyrics 工件表驱动（`PlatformFile` 于 Android=java.io.File） */
 class FakeLocalFileLocator : LocalFileLocator {
     val audioFiles = mutableMapOf<String, PlatformFile>()
+    val coverFiles = mutableMapOf<String, PlatformFile>()
     val lyricFiles = mutableMapOf<String, PlatformFile>()
 
     override suspend fun audioFile(trackId: String): PlatformFile? = audioFiles[trackId]
-    override suspend fun coverFile(trackId: String): PlatformFile? = null
+    override suspend fun coverFile(trackId: String): PlatformFile? = coverFiles[trackId]
     override suspend fun lyricsFile(trackId: String): PlatformFile? = lyricFiles[trackId]
     override suspend fun entry(trackId: String): DownloadEntity? = null
     override fun observeDownloads(): Flow<List<DownloadEntity>> = flowOf(emptyList())

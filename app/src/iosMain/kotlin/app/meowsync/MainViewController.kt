@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
 import app.meowsync.core.data.SettingsRepository
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.network.MeowSyncApi
 import app.meowsync.core.network.ServerReachability
 import app.meowsync.core.network.ServerUrlProvider
@@ -33,6 +34,7 @@ import app.meowsync.core.util.iosNsLog
 import app.meowsync.di.startIosKoin
 import app.meowsync.ui.components.AppScaffold
 import app.meowsync.ui.components.LoadingBox
+import app.meowsync.ui.components.LocalDownloadedCovers
 import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.pixel.PixelColors
@@ -126,6 +128,7 @@ private class IosShellDeps(koin: Koin) {
     val playbackController: PlaybackController = koin.get()
     val serverReachability: ServerReachability = koin.get()
     val serverUrlProvider: ServerUrlProvider = koin.get()
+    val downloadedCovers: DownloadedCoverIndex = koin.get()
 }
 
 /**
@@ -153,7 +156,11 @@ private fun IosAppRoot(deps: IosShellDeps) {
         scanlinesEnabled = pixelScanlines,
         ditherEnabled = pixelDither,
     ) {
-        CompositionLocalProvider(LocalServerUrlProvider provides deps.serverUrlProvider) {
+        CompositionLocalProvider(
+            // S8 本地封面索引与 server provider 同缝（trackCoverUrls 消费面）
+            LocalServerUrlProvider provides deps.serverUrlProvider,
+            LocalDownloadedCovers provides deps.downloadedCovers,
+        ) {
             Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
                 when (val d = dest) {
                     null -> {

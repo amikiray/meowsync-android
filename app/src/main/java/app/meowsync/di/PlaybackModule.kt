@@ -87,6 +87,7 @@ val playbackModule =
                 music = get(),
                 connectivity = get(),
                 appScope = get(applicationScopeQualifier),
+                localCovers = get(),
             )
         }
         single {
@@ -116,7 +117,7 @@ val playbackModule =
         }
 
         // 原 unscoped → factory
-        factory { MediaItemMapper(get()) }
+        factory { MediaItemMapper(get(), get()) }
 
         // lyrics 域单体（消费侧挂播放链，归本模块）
         single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }

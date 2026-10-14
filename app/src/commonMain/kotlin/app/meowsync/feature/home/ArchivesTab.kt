@@ -21,9 +21,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,7 +84,9 @@ fun ArchivesTab(
 ) {
     // rememberLazyListState = rememberSaveable 底座：tab 来回切不丢滚动位置
     val listState = rememberLazyListState()
-    var pendingDelete by remember { mutableStateOf<ServerPlaylist?>(null) }
+    // S16：rememberSaveable——进程回收/配置变更不丢挂起确认；ServerPlaylist
+    // 非 Bundle 可存，只持 dbId、渲染时回查 Ready 列表（行消失自清）
+    var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     val refreshState = rememberPullToRefreshState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val side = centeredSideInset(maxWidth, AdaptiveWidths.List)
@@ -144,15 +148,16 @@ fun ArchivesTab(
                             items(list, key = { it.id }) { p ->
                                 ArchivesRow(
                                     playlist = p,
-                                    downloaded = downloadedCounts[
-                                        PlaylistIdCodec.encodeSrv(p.id),
-                                    ] ?: 0,
+                                    downloaded = archivesDownloadedCount(
+                                        downloadedCounts,
+                                        p,
+                                    ),
                                     busy = busy,
                                     onClick = {
                                         onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
                                     },
                                     onRefresh = { onRefreshRow(p) },
-                                    onDelete = { pendingDelete = p },
+                                    onDelete = { pendingDeleteId = p.id },
                                     onDownloadAll = { onDownloadAll(p) },
                                 )
                             }
@@ -165,17 +170,38 @@ fun ArchivesTab(
     }
 
     // srv_ 删除会级联清服务器已下载文件——轻确认（参照 DownloadsScreen 删除确认用法）
-    pendingDelete?.let { p ->
-        PixelDialog(
-            title = "删除歌单",
-            text = archivesDeleteDialogText(p),
-            icon = PixelIcons.WarningDiamond,
-            confirmLabel = "删除",
-            onConfirm = { onDeleteRow(p); pendingDelete = null },
-            dismissLabel = "取消",
-            onDismiss = { pendingDelete = null },
-        )
+    pendingDeleteId?.let { id ->
+        val p = (state as? ScreenState.Ready)?.data?.firstOrNull { it.id == id }
+        if (p == null) {
+            // 行已被乐观摘/重拉抹掉——清挂起 id，不留指向幽灵行的确认框
+            LaunchedEffect(id) { pendingDeleteId = null }
+        } else {
+            PixelDialog(
+                title = "删除歌单",
+                text = archivesDeleteDialogText(p),
+                icon = PixelIcons.WarningDiamond,
+                confirmLabel = "删除",
+                onConfirm = { onDeleteRow(p); pendingDeleteId = null },
+                dismissLabel = "取消",
+                onDismiss = { pendingDeleteId = null },
+            )
+        }
     }
+}
+
+/**
+ * 「已下载 x」徽标计数（S22）：下载行登记的 `playlistId` 可能是
+ * `srv_<dbId>`（archives 行内「下载到本机」/详情屏上下文）或
+ * `lib_<webId>`（library 我的歌单上下文——镜像行 `neteasePlaylistId`
+ * 即该 webId）。单行 `playlistId` 唯一 ⇒ 两 key 的计数集互斥，相加不双计；
+ * uploads 伪单（`local_uploads`）不映射 lib_ 键。
+ */
+internal fun archivesDownloadedCount(counts: Map<String, Int>, p: ServerPlaylist): Int {
+    val srv = counts[PlaylistIdCodec.encodeSrv(p.id)] ?: 0
+    val lib = p.neteasePlaylistId
+        ?.takeIf { it.isNotBlank() && it != "local_uploads" }
+        ?.let { counts[PlaylistIdCodec.encodeLib(it)] } ?: 0
+    return srv + lib
 }
 
 /**

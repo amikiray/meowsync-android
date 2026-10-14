@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import app.meowsync.core.data.PlayHistoryWriter
 import app.meowsync.core.data.SyncRepository
+import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.network.SessionCookieJar
 import app.meowsync.core.playback.PlayingTrackCoverHydrator
 import app.meowsync.di.appModule
@@ -61,6 +62,9 @@ class MeowSyncApp : Application() {
         // §12.1 播放历史上报 collector 常驻（早于 service attach 也安全——
         // queueState/playback 是 QueueManager 自持 StateFlow）
         playHistoryWriter.start()
+        // S8 本地封面索引常驻（downloads 行流 → file:// URI 表；幂等 start）；
+        // N-f：先于水合器起跑——hydrator 的本地封面候选须命中已建索引
+        koin.get<DownloadedCoverIndex>().start()
         // §12.9 在播曲封面水合 collector 常驻（幂等 start）
         koin.get<PlayingTrackCoverHydrator>().start()
         // §12.3 回前台补拉：started 计数 0→1 沿调 onForeground（内部 >60s 节流，
