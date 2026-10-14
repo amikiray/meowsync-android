@@ -167,7 +167,7 @@ fun LibraryTab(
                         if (list.isEmpty()) {
                             item(key = "empty") {
                                 EmptyState(
-                                    icon = PixelIcons.ListBox,
+                                    icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
@@ -248,7 +248,7 @@ fun LibraryTab(
                         if (list.isEmpty()) {
                             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                                 EmptyState(
-                                    icon = PixelIcons.ListBox,
+                                    icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),

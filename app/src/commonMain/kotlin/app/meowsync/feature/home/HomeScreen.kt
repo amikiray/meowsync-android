@@ -288,7 +288,7 @@ internal fun DownloadedTag(count: Int) {
 /** 两种导航形态共用的 items（顺序 = HomeTab 序：0 我的歌单 / 1 已下载） */
 private val HomeNavItems = listOf(
     PixelNavItem(
-        icon = PixelIcons.ListBox,
+        icon = PixelIcons.Heart,
         label = "我的歌单",
         contentDescription = "我的歌单，与 Web 端同步",
     ),
