@@ -14,9 +14,13 @@ import kotlinx.coroutines.runBlocking
  * Content-Length ≤cap 读尽（task 正常完成释槽）、超 cap/未知长度只消费前缀
  * 即 cancel（放弃该次连接复用，换「服务端不理 Range 回 200」整曲不入内存）。
  *
- * `ByteReadChannel(ByteArray)` 把整段内容预置进 readBuffer（等价"已到达"段）：
- * 小响应断言 `exhausted`+无 cause（干净 EOF）；截断支断言 `closedCause`
- * 落 IOException（`cancel()` 语义——早断流标记，非干净关闭）。
+ * `ByteReadChannel(ByteArray)` 把整段内容预置进 `SourceByteReadChannel` 的
+ * source（等价"已到达"段）：小响应断言 `exhausted`+无 cause（干净 EOF）；
+ * 截断支断言 `closedCause` 非空 + 续读 `awaitContent` 抛（`cancel()` 扩展
+ * 以 `IOException("Channel was cancelled")` 落 cause=早断流标记）。
+ * 注意 `SourceByteReadChannel.isClosedForRead` 只反映 `source.exhausted()`
+ * （残留缓冲未读尽时恒 false，不随 cancel 翻转）——不能当取消观测量，
+ * 首轮实现误断言它导致两例恒挂。
  *
  * 注：K/N 测试函数须 Unit 返回——`runBlocking { }` 块体包裹（`assertNotNull`
  * 返回值非 Unit，不能挂 `= runBlocking` 表达式体）。
@@ -30,8 +34,13 @@ class StreamPrefetcherIosTest {
         runBlocking {
             val channel = ByteReadChannel(ByteArray(bigSize))
             StreamPrefetcher.drainBodyCapped(channel, bigSize.toLong())
-            assertTrue(channel.isClosedForRead, "截断后 channel 应关闭")
+            // cancel 观测量 = closedCause 落因 + 续读抛（isClosedForRead 对
+            // SourceByteReadChannel 只反映 source 耗尽，残留缓冲下恒 false）
             assertNotNull(channel.closedCause, "超 cap 放弃复用——cancel 应带 cause")
+            assertTrue(
+                runCatching { channel.awaitContent(1) }.isFailure,
+                "cancel 后续读应抛 closedCause",
+            )
         }
     }
 
@@ -50,8 +59,8 @@ class StreamPrefetcherIosTest {
         runBlocking {
             val channel = ByteReadChannel(ByteArray(bigSize))
             StreamPrefetcher.drainBodyCapped(channel, null)
-            assertTrue(channel.isClosedForRead)
             assertNotNull(channel.closedCause)
+            assertTrue(runCatching { channel.awaitContent(1) }.isFailure)
         }
     }
 }
