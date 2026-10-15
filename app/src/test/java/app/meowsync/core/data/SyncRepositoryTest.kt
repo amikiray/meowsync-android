@@ -6,6 +6,9 @@ import app.meowsync.core.model.SyncItem
 import app.meowsync.core.model.SyncPullResponse
 import app.meowsync.core.model.SyncPushResponse
 import app.meowsync.core.util.JsonUtil
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -469,6 +472,67 @@ class SyncRepositoryTest {
         assertEquals(2, api.pushedBodies.size)            // 只发出 2 批
         assertEquals(2, store.tombs.values.count { it.pushed })   // 批1 已收口
         assertEquals(3, store.unpushedTombstones().size)  // 批2/3 未应用：留待续推
+    }
+
+    @Test
+    fun `pull 分页循环总时限：挂起页按 pullAllTimeoutMs 收敛并释锁`() = runTest {
+        repo.pullAllTimeoutMs = 1_000
+        api.pullHook = { delay(60_000) }             // 页请求挂 60s——超总时限 1s
+        try {
+            repo.pullAll()
+            org.junit.Assert.fail("expected IOException")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("timed out"))
+        }
+        // 总时限翻译为业务 IOException——非 CE 吞帧；锁已释放可再进
+        api.pullHook = {}
+        api.pullPages += SyncPullResponse(code = 200, items = listOf(playlistItem("a", 10, seq = 1)))
+        repo.pullAll()
+        assertEquals(1L, store.since())
+        assertEquals(setOf("a"), store.playlists.keys)
+    }
+
+    @Test
+    fun `syncSafely 内 pull 超时按失败计——退避补拉链不断`() = runTest {
+        repo.pullAllTimeoutMs = 1_000
+        repo.pullRetryMs = 2_000
+        var calls = 0
+        api.pullHook = {
+            calls++
+            if (calls == 1) delay(60_000)            // 仅首趟挂——超时后排退避
+        }
+        api.pullPages += SyncPullResponse(code = 200, items = listOf(playlistItem("a", 10, seq = 1)))
+        repo.start()
+        scope.testScheduler.runCurrent()             // 首拉发起即挂起
+        scope.testScheduler.advanceTimeBy(1_500)     // 超总时限 → 按失败排 2s 退避
+        scope.testScheduler.runCurrent()
+        scope.testScheduler.advanceTimeBy(2_000)     // 退避到点 → 重拉成功
+        scope.testScheduler.runCurrent()
+        assertEquals(2, calls)
+        assertEquals(1L, store.since())
+    }
+
+    @Test
+    fun `回网边沿不被在途 sync 吞掉——collect 内 launch 子协程等锁`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        api.pullHook = {
+            calls++
+            if (calls == 1) gate.await()             // 首趟挂死持锁
+        }
+        api.pullPages += SyncPullResponse(code = 200, items = listOf(playlistItem("a", 10, seq = 1)))
+        connectivity.onlineFlow.value = true
+        repo.start()
+        scope.testScheduler.runCurrent()             // 首趟 syncSafely 持锁挂起
+        connectivity.onlineFlow.value = false
+        scope.testScheduler.runCurrent()
+        connectivity.onlineFlow.value = true         // 恢复沿：collect 若仍堵在
+        scope.testScheduler.runCurrent()             // syncSafely 直跑上，本帧与
+        // distinct 上帧(true)同值被 distinct 滤掉→恢复沿丢；launch 后逐帧入队
+        gate.complete(Unit)
+        scope.testScheduler.advanceUntilIdle()
+        assertTrue("恢复沿应再起一趟 sync", calls >= 2)
+        assertEquals(1L, store.since())
     }
 
     @Test

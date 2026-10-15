@@ -537,4 +537,155 @@ class QueueManagerTest {
         assertEquals("n3", s.current?.track?.id)
         assertTrue(player.ops.contains("setQueue(4,2,0)"))
     }
+
+    // ── P1/P2 回归：缓冲期意图口径 + 未挂接期拉起闭环 + 外部意图回写 ──
+
+    @Test
+    fun `togglePlayPause - 缓冲期 pWR=true isPlaying=false 点按即暂停`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        // 缓冲期窗口：意图在播但实物未响（原死窗——isPlaying 口径把暂停误翻 play）
+        player.isPlaying = false
+        player.playbackState = QueuePlayer.STATE_BUFFERING
+        val opsBefore = player.ops.toList()
+        qm.togglePlayPause()
+        assertEquals(listOf("pause"), player.ops.drop(opsBefore.size))
+        assertFalse(player.playWhenReady)
+        assertFalse(qm.playback.value.playWhenReady)
+        // 再点 → play（意图位双向可翻转，不被死窗卡死）
+        qm.togglePlayPause()
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test
+    fun `togglePlayPause - ENDED 态 pWR 残留 true 按播完处理`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        // ExoPlayer 播完仍留 pWR=true——图标口径「显示▶点下必 play」。
+        // fake 已模拟平台 no-op：ENDED 态裸 play() 记 play-ended-stuck 且留
+        // ENDED（假绿无处遁形）——真钉要求 QM 先 seek 回曲首再播
+        player.playbackState = QueuePlayer.STATE_ENDED
+        val opsBefore = player.ops.toList()
+        qm.togglePlayPause()
+        assertEquals(listOf("seekToIndex(0,0)", "play"), player.ops.drop(opsBefore.size))
+        assertTrue(player.isPlaying)
+        assertEquals(QueuePlayer.STATE_READY, player.playbackState)
+    }
+
+    @Test
+    fun `play - ENDED 态直调同样先 seek 复位再播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        player.playbackState = QueuePlayer.STATE_ENDED
+        val opsBefore = player.ops.toList()
+        qm.play()
+        assertEquals(listOf("seekToIndex(1,0)", "play"), player.ops.drop(opsBefore.size))
+        assertTrue(player.ops.none { it == "play-ended-stuck" })
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `onStateChanged - ENDED 检出清 shouldBePlaying detach 后 attach 不回放`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 0, source = src)
+        // 平台 ENDED 事件（自然播完/seekCurrentToEnd 同通道）——记账意图即清
+        player.playbackState = QueuePlayer.STATE_ENDED
+        player.listener?.onStateChanged()
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        // 播完队列不回放陈旧意图：attach 落定暂停而非续播
+        assertFalse(late.playWhenReady)
+        assertFalse(late.isPlaying)
+    }
+
+    @Test
+    fun `seekCurrentToEnd - 落 ENDED 经事件通道清意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 0, source = src)
+        player.seekCurrentToEnd()                                  // fake 置 ENDED + 上报
+        assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady)
+    }
+
+    @Test
+    fun `detach - 意图存活时镜像 pWR 保意图位 图标与 toggle 判据一致`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 0, source = src)
+        qm.detachPlayer()
+        // 未挂接期镜像 pWR=shouldBePlaying——意图存活显 ⏸
+        val p = qm.playback.value
+        assertTrue(p.playWhenReady)
+        assertTrue(p.playingIntent)
+        assertFalse(p.isPlaying)
+        // toggle 判据同口径：detach 期点按即 pause（意图可关）
+        qm.togglePlayPause()
+        assertFalse(qm.playback.value.playWhenReady)
+        assertFalse(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `play - 空队列不记意图不拉起 后续 attach 不开播`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, this)   // 不 attach
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        qm.play()                                             // 空队 play → 纯 no-op
+        assertEquals(0, activated)
+        assertFalse(qm.playback.value.playingIntent)
+        // 后续入队不自动开播——陈旧 shouldBePlaying 不再漂移
+        qm.addNext(track("x1"))
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady)
+        assertFalse(late.isPlaying)
+    }
+
+    @Test
+    fun `playQueue - 未挂接期建队回调拉起钩 attach 回放意图`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, this)  // 不 attach
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        assertEquals(1, activated)                             // 拉起钩被回调
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.ops.contains("setQueue(3,1,0)"))
+        assertTrue(late.isPlaying)                             // attach 按记账意图续播
+    }
+
+    @Test
+    fun `pause - 未挂接期回调拉起钩 暂停意图随 attach 落定`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, this)
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        // 暂停意图建队不拉起（无播放意图）；detach 期 pause 仍回调拉起钩——
+        // 挂接后把「已暂停」落定到播放器，防拉起链带过期播放意图落地
+        qm.playQueue(tracks("n", 2), startIndex = 0, source = src, playWhenReady = false)
+        assertEquals(0, activated)
+        qm.pause()
+        assertEquals(1, activated)
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady)
+        assertFalse(late.isPlaying)
+    }
+
+    @Test
+    fun `onPlayWhenReadyChanged - 外部暂停意图回写记账 detach 后不回放旧意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        assertTrue(player.playWhenReady)
+        // 外部控制（通知栏暂停/音频焦点）直接翻转播放器 pWR——事件回写记账
+        player.flipPlayWhenReady(false)
+        player.isPlaying = false
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        // shouldBePlaying 已随外部暂停翻 false——attach 回放出暂停而非旧播放意图
+        assertFalse(late.playWhenReady)
+        assertFalse(late.isPlaying)
+    }
 }

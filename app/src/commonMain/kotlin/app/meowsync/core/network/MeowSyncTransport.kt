@@ -93,16 +93,17 @@ private fun Throwable.isCancellation(): Boolean =
 
 /**
  * §6.1 装配（Ktor 版——对照 buildOkHttpClient 拦截链逐环复刻）：
- * ContentNegotiation（JsonUtil.json）→ HttpTimeout（10s 连/30s socket 读写，
- *   不设 requestTimeout 总时限——基线只有 withReadTimeout 单次读超时，
- *   OkHttp 引擎 socketTimeout→read+writeTimeout 即其等价物）→
+ * ContentNegotiation（JsonUtil.json）→ HttpTimeout（10s 连/30s socket 读写；
+ *   客户端级不设 requestTimeout 总时限——长任务路径合法，总硬截止只按
+ *   §6.4b 矩阵落在 UI 直等路径上，见 onRequest）→
  * HttpCookies（ms_session 内胆）→ Logging（`requestLogging` 开启时装，
  *   `LogLevel.INFO` = 请求/响应行+耗时，对齐 okhttp `Level.BASIC`；
  *   严禁 HEADERS/BODY——Cookie/Authorization/x-download-token 不落日志；
  *   `Logger.DEFAULT` 即 android→Logcat、darwin→NSLog）→
  * MeowSyncTransport 插件：
  * 占位 host 重写 → UA → `_t` 反缓存 → `x-download-token` 写保护 →
- * 路径超时覆写；Send 钩子剥 Accept（retrofit 不发送，见下）；
+ * 路径超时覆写（§6.4 socket 档 + §6.4b UI 直等总时限档）；Send 钩子剥
+ * Accept（retrofit 不发送，见下）；
  * 响应侧：server host:port 记账 → 非 2xx peek {code,message}（onHttpError）→
  * 401+`x-ms-auth` 会话失效 → 抛 ApiException；IO 失败（非取消、非
  * ApiException）→ onServerFailure；ktor 超时异常族统一翻译为平台
@@ -115,9 +116,11 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
     configure: HttpClientConfig<T>.() -> Unit = {},
 ): HttpClient = HttpClient(engine) {
     install(ContentNegotiation) { json(JsonUtil.json) }
-    // 不设 requestTimeoutMillis：基线 OkHttp 链只有 read/write/connect 超时，
-    // 无单请求总时限——ktor 的 requestTimeout 是硬截止（killer job），会杀掉
-    // 慢但持续传数的长请求（import/refresh 600s 档尤甚），语义漂移故移除。
+    // 客户端级不设 requestTimeoutMillis：基线 OkHttp 链只有 read/write/connect
+    // 超时，无单请求总时限——ktor 的 requestTimeout 是硬截止（killer job），
+    // 全局启用会杀掉慢但持续传数的长请求（import/refresh 600s 档尤甚）。
+    // UI 直等路径的 20s 硬顶由 §6.4b 矩阵按路径覆写（onRequest），
+    // 引擎侧另有 callTimeout 兜底排队无界（NetworkModule）。
     install(HttpTimeout) {
         connectTimeoutMillis = 10_000
         socketTimeoutMillis = 30_000
@@ -161,12 +164,22 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 config.downloadToken()?.takeIf { it.isNotBlank() }
                     ?.let { request.headers.set(TOKEN_HEADER, it) }
             }
-            // §6.4 超时矩阵：按路径末段覆写 socket 超时——OkHttp 引擎
-            // socketTimeout→read+writeTimeout，即原 withReadTimeout 语义；
-            // 不写 requestTimeoutMillis（总时限硬截止非基线语义，见上）
-            RequestPolicies.timeoutForPath(request.url.encodedPath)?.let { ms ->
+            // §6.4/§6.4b 两矩阵合并为单次 timeout{} 写：Ktor `timeout{}` 每次
+            // 整体替换 HttpTimeoutConfig——分写时后写矩阵会整组盖掉先写矩阵
+            // 的字段（含把对方已设值清回默认）。当前两表按 RequestPolicies
+            // 设计互不相交故无实害，单写从根上消除该回归引信（互斥性另有
+            // TimeoutInterceptorTest 双表钉测兜底）。
+            // socket 档：§6.4 按路径末段覆写——OkHttp 引擎 socketTimeout→
+            // read+writeTimeout，即原 withReadTimeout 语义；
+            // requestTimeout 档：§6.4b UI 直等路径的 20s 硬顶（协程级
+            // killer，Send 阶段起跑——覆盖引擎 per-host=5 排队+执行全程，
+            // 排队无界等待收口）；长任务/媒体路径不命中（RequestPolicies 注释）
+            val socketTierMs = RequestPolicies.timeoutForPath(request.url.encodedPath)
+            val requestTierMs = RequestPolicies.requestTimeoutForPath(request.url.encodedPath)
+            if (socketTierMs != null || requestTierMs != null) {
                 request.timeout {
-                    socketTimeoutMillis = ms.toLong()
+                    socketTierMs?.let { socketTimeoutMillis = it.toLong() }
+                    requestTierMs?.let { requestTimeoutMillis = it.toLong() }
                 }
             }
         }

@@ -16,3 +16,17 @@ data class PlaybackUiState(
 ) {
     companion object { val IDLE = PlaybackUiState() }
 }
+
+/**
+ * P1 播放意图口径（图标「⏸=点下必 pause / ▶=点下必 play」与
+ * `QueueManager.togglePlayPause` 同判据）：`playWhenReady` 为意图位——
+ * 缓冲期 `isPlaying=false` 不再误判为暂停（死窗消除）；ENDED 态播放器
+ * 残留 `pWR=true` 但已是播完事实，按非播放处理（media3
+ * `shouldShowPlayButton` 同口径）。
+ */
+val PlaybackUiState.playingIntent: Boolean
+    get() = playWhenReady && playbackState != QueuePlayer.STATE_ENDED
+
+/** P3 缓冲期加载反馈位——`playbackState == STATE_BUFFERING` 时 UI 挂加载指示 */
+val PlaybackUiState.buffering: Boolean
+    get() = playbackState == QueuePlayer.STATE_BUFFERING

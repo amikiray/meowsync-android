@@ -28,6 +28,7 @@ import app.meowsync.ui.components.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,11 +37,15 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
 /** home 屏双 Tab（§13.1 library/archives） */
@@ -69,9 +74,24 @@ class HomeViewModel(
 
     // ── library tab ──
 
-    val library: StateFlow<ScreenState<List<LibraryPlaylistBrief>>> = playlistCache.library
-        .map<List<LibraryPlaylistBrief>, ScreenState<List<LibraryPlaylistBrief>>> {
-            ScreenState.Ready(it)
+    /**
+     * library 上游重订阅触发：`.catch` 落 Error 后上游 Flow 已终结（死流），
+     * Error 态重试钮/下拉刷新（同走 [syncNow]）必须经本信号驱动
+     * flatMapLatest 重收 `playlistCache.library`，恢复出口才可达。
+     */
+    private val libraryRetry = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    @OptIn(ExperimentalCoroutinesApi::class)   // flatMapLatest
+    val library: StateFlow<ScreenState<List<LibraryPlaylistBrief>>> = libraryRetry
+        .onStart { emit(Unit) }   // 每次订阅先自触发一趟——WhileSubscribed 复订同口径
+        .flatMapLatest {
+            playlistCache.library
+                .map<List<LibraryPlaylistBrief>, ScreenState<List<LibraryPlaylistBrief>>> {
+                    ScreenState.Ready(it)
+                }
+                // 上游 Room Flow 链抛错不裸崩 collect——落 Error（带重试钮），
+                // §13.5 三态约定；重订阅由 libraryRetry 触发（本趟内流已终结）
+                .catch { e -> emit(ScreenState.Error(e.userMessage())) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ScreenState.Loading)
 
@@ -174,11 +194,20 @@ class HomeViewModel(
 
     /** 下拉刷新：SyncRepository pull+push（§13.4 library tab 契约） */
     fun syncNow() {
-        if (_syncing.value) return
+        // CAS 原子入场——launch 块内置位的 check-then-set 有重入窗口
+        if (!_syncing.compareAndSet(false, true)) return
+        // library 死流的恢复出口（F2）：catch 落 Error 后上游已终结，发重订阅
+        // 信号让 flatMapLatest 重收 playlistCache.library——Error 态重试钮与
+        // 下拉同走本入口；Ready 态重收只是复读当前行集（StateFlow 等值去重
+        // 不闪帧）。先于同步本体发射，上游恢复不等 sync 跑完
+        libraryRetry.tryEmit(Unit)
         viewModelScope.launch {
-            _syncing.value = true
             try {
-                sync.syncNow()
+                // VM 层显示态兜底：syncNow 内部锁楔死时 spinner 不永转
+                //（锁本体修复归 SyncRepository 侧——withLock 可取消，超时即收）
+                if (withTimeoutOrNull(SYNC_TIMEOUT_MS) { sync.syncNow() } == null) {
+                    notify("同步超时，请稍后重试")
+                }
             } catch (e: CancellationException) {
                 throw e    // 协程取消不可吞
             } catch (e: Exception) {
@@ -206,16 +235,31 @@ class HomeViewModel(
 
     private var archivesJob: Job? = null
 
+    /**
+     * 重拉 /playlists 单飞。重试语义 = 重启 Job（对齐 PlaylistViewModel.reload）：
+     * 在途 job 先作废再重发——isActive 早退会把楔死请求锁成永久 Loading
+     * （Loading 态无重试钮、空 Loading 无可滚子项下拉手势也失效）。
+     */
     fun refreshArchives() {
-        if (archivesJob?.isActive == true) return
+        archivesJob?.cancel()
         archivesJob = viewModelScope.launch {
             // 已有 Ready 内容时保留不翻 Loading——否则下拉重拉会 LazyColumn→
             // LoadingBox 双菊花 + 内容闪空；失败也不翻 Error，改走 notice 报一声
             val keepContent = _archives.value is ScreenState.Ready
             if (!keepContent) _archives.value = ScreenState.Loading
             try {
-                val resp = apiCall(json) { api.serverPlaylists() }
-                if (resp.code == 200) {
+                // VM 层兜底超时（传输层 socket 档之外的双保险）：请求永挂落
+                // Error/notice 收口，不再把 archivesJob 与 Loading 态楔死
+                val resp = withTimeoutOrNull(ARCHIVES_FETCH_TIMEOUT_MS) {
+                    apiCall(json) { api.serverPlaylists() }
+                }
+                if (resp == null) {
+                    if (keepContent) {
+                        notify("刷新失败：请求超时，请重试")
+                    } else {
+                        _archives.value = ScreenState.Error("请求超时，请重试")
+                    }
+                } else if (resp.code == 200) {
                     // 滤除在途删除行：本次 GET 可能先于服务端 commit 发出，不回魂已删行
                     val pending = pendingDeleteIds.value
                     _archives.value =
@@ -238,16 +282,17 @@ class HomeViewModel(
     }
 
     /**
-     * archives tab 下拉刷新：复用 refreshArchives 单飞语义（在途 job 直接 join 等落地，
-     * 不并发第二发 GET），转轮置位到本批写完再收。
+     * archives tab 下拉刷新：复用 refreshArchives 重启语义（在途 job 作废重发），
+     * 转轮置位到本批写完再收；join 设上限兜底——新批 job 自带拉取超时，本窗
+     * 仅作保险丝保证 `_archivesRefreshing` 必复位。
      */
     fun pullRefreshArchives() {
-        if (_archivesRefreshing.value) return
+        // CAS 原子入场——launch 块内置位的 check-then-set 有重入窗口
+        if (!_archivesRefreshing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _archivesRefreshing.value = true
             try {
                 refreshArchives()
-                archivesJob?.join()
+                withTimeoutOrNull(ARCHIVES_PULL_JOIN_TIMEOUT_MS) { archivesJob?.join() }
             } finally {
                 _archivesRefreshing.value = false
             }
@@ -261,14 +306,19 @@ class HomeViewModel(
             notify("请输入有效的网易云歌单 ID 或链接")
             return
         }
-        if (_busy.value) return
+        // CAS 原子入场（对齐 deleteServerPlaylist）——launch 块内置位的
+        // check-then-set 窗口期可放双发；请求楔死由超时兜底复位 busy
+        if (!_busy.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _busy.value = true
             try {
-                val resp = apiCall(json) {
-                    api.importPlaylist(ImportPlaylistBody(neteasePlaylistId = id))
+                val resp = withTimeoutOrNull(BUSY_OP_TIMEOUT_MS) {
+                    apiCall(json) {
+                        api.importPlaylist(ImportPlaylistBody(neteasePlaylistId = id))
+                    }
                 }
-                if (resp.code == 200) {
+                if (resp == null) {
+                    notify("导入超时，请稍后重试")
+                } else if (resp.code == 200) {
                     notify("导入完成")
                     refreshArchives()
                 } else {
@@ -291,12 +341,16 @@ class HomeViewModel(
 
     /** 行菜单「从网易云重新拉取」（非数字 nid 行服务端回 400——屏侧已隐藏入口，此处再兜） */
     fun refreshServerPlaylist(p: ServerPlaylist) {
-        if (!p.refreshableByUpstream() || _busy.value) return
+        if (!p.refreshableByUpstream()) return
+        if (!_busy.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _busy.value = true
             try {
-                val resp = apiCall(json) { api.refreshPlaylist(p.id) }
-                if (resp.code == 200) {
+                val resp = withTimeoutOrNull(BUSY_OP_TIMEOUT_MS) {
+                    apiCall(json) { api.refreshPlaylist(p.id) }
+                }
+                if (resp == null) {
+                    notify("刷新超时，请稍后重试")
+                } else if (resp.code == 200) {
                     notify("已刷新")
                     refreshArchives()
                 } else {
@@ -375,11 +429,18 @@ class HomeViewModel(
 
     /** 「下载到本机」：先拉 detail 拿 tracks，再 enqueueAll（上下文 = srv_<dbId>） */
     fun downloadServerPlaylist(p: ServerPlaylist) {
-        if (_busy.value) return
+        if (!_busy.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _busy.value = true
             try {
-                val resp = apiCall(json) { api.serverPlaylistDetail(p.id) }
+                // detail 预拉是唯一的挂起点（enqueueAll 本身即返）——兜底超时
+                // 防请求楔死把 busy 锁成真，行操作全瘫
+                val resp = withTimeoutOrNull(DETAIL_FETCH_TIMEOUT_MS) {
+                    apiCall(json) { api.serverPlaylistDetail(p.id) }
+                }
+                if (resp == null) {
+                    notify("请求超时，请重试")
+                    return@launch
+                }
                 val tracks = resp.playlist?.tracks ?: emptyList()
                 if (resp.code != 200 || resp.playlist == null) {
                     notify("歌单不存在")
@@ -403,5 +464,41 @@ class HomeViewModel(
         _notice.tryEmit(message)
     }
 
-    private companion object { const val RECENT_CAP = 20 }
+    companion object {
+        internal const val RECENT_CAP = 20
+
+        /**
+         * /playlists 拉取 VM 层兜底超时——绑定的是 UI 档 requestTimeout
+         * （RequestPolicies.UI_REQUEST_TIMEOUT_MS=20s，/playlists 列表与
+         * /playlists/{id} 详情同命中），非 socket 30s 档：同值双保险，先触发
+         * 者收口——apiCall 挂起点若落在 requestTimeout 覆盖之外（策略漂移/
+         * 引擎排队前的挂起段）仍由本档兜底，archivesJob/Loading 态不楔死
+         */
+        internal const val ARCHIVES_FETCH_TIMEOUT_MS = 20_000L
+
+        /** 下拉转轮 join 上限（略大于拉取超时，保证转轮必复位） */
+        internal const val ARCHIVES_PULL_JOIN_TIMEOUT_MS = 25_000L
+
+        /** import/refresh 长请求兜底：对齐 RequestPolicies 600s 档 + 余量 */
+        internal const val BUSY_OP_TIMEOUT_MS = 620_000L
+
+        /**
+         * 「下载到本机」detail 预拉兜底：/playlists/{id} 同命中 UI 档
+         * requestTimeout=20s 先行收口——60s 在实际层级下是死保险（仅当
+         * requestTimeout 策略漂移、路径掉出 UI 档后才可能触达）；值保留
+         */
+        internal const val DETAIL_FETCH_TIMEOUT_MS = 60_000L
+
+        /**
+         * syncNow 显示态兜底：VM 保险丝必须高于内核 pullAll 总截止
+         * （SyncRepository.pullAllTimeoutMs=PULL_ALL_TIMEOUT_MS=300s）——
+         * 330s = 300s + 30s push 余量，否则合法长同步（首拉/慢分页
+         * 120–300s）反被 VM 超时主动取消可续传工作。现实触发面 = syncMutex
+         * 被后台 syncSafely 占死的锁等待路径（spinners 不永转）。诚实记档：
+         * withTimeoutOrNull 超时确会取消块内工作——若本趟 pull+push 真超过
+         * 330s（须内核档先上调才可达），在途 syncNow 被本保险丝打断，sync
+         * 按 since 水位续传、非破坏性。
+         */
+        internal const val SYNC_TIMEOUT_MS = 330_000L
+    }
 }

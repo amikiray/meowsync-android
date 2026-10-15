@@ -19,6 +19,85 @@ object RequestPolicies {
             encodedPath.contains("/downloads/songs/") ||
             encodedPath.endsWith("/stream")
 
+    /**
+     * §6.4b 总时限矩阵（requestTimeout，与 [timeoutForPath] 的 socket 档并行）：
+     * 挂在默认 30s socket 桶、**UI 直等**的列表/状态类路径给
+     * [UI_REQUEST_TIMEOUT_MS] 硬顶——ktor `requestTimeoutMillis` 是协程级
+     * killer（Send 阶段起跑，覆盖引擎排队+执行全程），专治 per-host=5
+     * 调度槽排队的无界等待。
+     * **写口同盖**（矩阵按路径判定、不分 method）：登录页表单写口
+     * /auth/setup|login|logout 与下载镜像删除 DELETE /downloads/local/mirror/{id}
+     * 同为 UI 直等；反例——import/refresh(600s)、sync/pull|push(60s)、
+     * media 流路径、下载文件口与其他长任务档**不给**，长任务合法，
+     * 总时限硬截止会误杀。null = 无总时限覆写（沿用引擎层 callTimeout 兜底）。
+     */
+    fun requestTimeoutForPath(encodedPath: String): Int? {
+        val segments = encodedPath.split('/').filter { it.isNotEmpty() }
+        val last = segments.lastOrNull()
+        val prev = segments.getOrNull(segments.size - 2)
+        val prev2 = segments.getOrNull(segments.size - 3)
+        val prev3 = segments.getOrNull(segments.size - 4)
+        return when {
+            // /playlists 列表（GET 直等）；/playlists/{id} 详情——
+            // prev==playlists 且末段非 import（600s 档长任务豁免；refresh
+            // 是三段路径 prev 为 {id} 天然不命中）
+            last == "playlists" -> UI_REQUEST_TIMEOUT_MS
+            prev == "playlists" && last != "import" -> UI_REQUEST_TIMEOUT_MS
+            // /auth/status /qq/status /ai/status
+            last == "status" && prev in UI_STATUS_PARENTS -> UI_REQUEST_TIMEOUT_MS
+            // /auth/me 读口 + /auth/setup|login|logout 登录页表单写口
+            prev == "auth" && last in UI_AUTH_NAMES -> UI_REQUEST_TIMEOUT_MS
+            // DELETE /downloads/local/mirror/{id}——{id} 末段任取，
+            // 锚 mirror/local/downloads 三段（该路径仅 DELETE 一个动词）
+            prev == "mirror" && prev2 == "local" && prev3 == "downloads" ->
+                UI_REQUEST_TIMEOUT_MS
+            last == "state" && prev == "match" -> UI_REQUEST_TIMEOUT_MS   // /match/state
+            prev == "song-meta" -> UI_REQUEST_TIMEOUT_MS                  // /song-meta/{id}
+            // /qq/lyric 复合 apiName——provider 段锚定（qq 属 API 域段，
+            // 下方名单规则的反锚会把它滤掉，故单列；/lyric/external 末段
+            // external 不命中，仍走 80s socket 档）
+            last == "lyric" && prev == "qq" -> UI_REQUEST_TIMEOUT_MS
+            // neteaseApi 根级 apiName 的 UI 直等读口：末段名单 + 父段反锚——
+            // 父段落在已知 API 域段上的是撞名端点而非动态代理（防未来
+            // `/downloads/search` 一类撞名端点误吃 20s）。base-path 前缀段
+            // 任取不可枚举、白名单写不出，只能反向锚定已知域段；漏判方向
+            // 安全（仅退回 socket 档、丢 20s 硬顶——如 base-path 段恰撞
+            // 域名）。新增 API 域段须同步 API_DOMAIN_SEGMENTS。
+            last in UI_NETEASE_NAMES && prev !in API_DOMAIN_SEGMENTS -> UI_REQUEST_TIMEOUT_MS
+            else -> null
+        }
+    }
+
+    /** `/auth|qq|ai` 三段共享末段 `status` 的父段白名单 */
+    private val UI_STATUS_PARENTS = setOf("auth", "qq", "ai")
+
+    /** `/auth` 下的 UI 直等口（me 读 + setup/login/logout 登录页写） */
+    private val UI_AUTH_NAMES = setOf("me", "setup", "login", "logout")
+
+    /**
+     * 已知 API 域段清单（服务端路由一级段）——netease 根级 apiName 的父段
+     * 反锚用：末段名单名的父段若是这些域段，即为撞名端点而非动态代理。
+     * 新增 API 域段落地时须同步本表。
+     */
+    private val API_DOMAIN_SEGMENTS = setOf(
+        "auth", "ai", "qq", "playlists", "match", "song-meta",
+        "downloads", "sync", "lyric", "settings", "uploads", "lyric-align",
+        "audio-proxy", "img-proxy", "ping", "bilibili", "youtube", "remote",
+    )
+
+    /**
+     * neteaseApi 动态代理的 UI 直等 apiName（§4.4 白名单子集）——
+     * song_url/song_detail/playlist_detail 等已有 socket 档的不在此列。
+     */
+    private val UI_NETEASE_NAMES = setOf(
+        "search", "cloudsearch", "search_suggest", "search_hot",
+        "lyric", "lyric_new", "check_music",
+        "album", "artists", "toplist", "personalized", "banner",
+    )
+
+    /** §6.4b UI 直等路径总时限档（requestTimeout 硬顶） */
+    const val UI_REQUEST_TIMEOUT_MS = 20_000
+
     /** §6.4 超时矩阵：按路径末段取覆写值 ms；null = 用客户端默认（30s） */
     fun timeoutForPath(encodedPath: String): Int? {
         val segments = encodedPath.split('/').filter { it.isNotEmpty() }

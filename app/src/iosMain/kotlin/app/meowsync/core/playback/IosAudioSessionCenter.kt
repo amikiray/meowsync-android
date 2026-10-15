@@ -82,8 +82,9 @@ class IosAudioSessionCenter(
             ?.unsignedLongLongValue ?: return
         when (type) {
             AVAudioSessionInterruptionTypeBegan -> {
-                // 来电/Siri 抢占：记意图 + pause；意图位只对【播放中被打断】置真
-                resumeAfterInterruption = queueManager.playback.value.isPlaying
+                // 来电/Siri 抢占：记意图 + pause；意图位用 playingIntent（pWR
+                // 口径——缓冲中被来电打断 isPlaying=false 也应恢复续播）
+                resumeAfterInterruption = queueManager.playback.value.playingIntent
                 queueManager.pause()
             }
             AVAudioSessionInterruptionTypeEnded -> {

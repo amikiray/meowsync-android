@@ -7,7 +7,13 @@ import kotlinx.coroutines.flow.Flow
  * U2 `SyncRepository` 回网补拉消费）。
  */
 interface ConnectivityObserver {
-    /** 在线态流：默认网络具备 NET_CAPABILITY_VALIDATED 即 true；变化才发 */
+    /**
+     * 在线态流：默认网络存在且已连接即 true；变化才发。
+     * 口径=链路能力（android `NET_CAPABILITY_INTERNET`，**非 VALIDATED**
+     * 公网校验——本 app 服务器常在 LAN，VALIDATED 抖动不该误杀播放/同步/
+     * 下载；iOS `NWPath satisfied` 同型）；「服务器是否答话」归
+     * `ServerReachability` 裁定。
+     */
     val isOnline: Flow<Boolean>
 
     /** 当前快照（非挂起读口） */

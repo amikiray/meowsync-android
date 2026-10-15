@@ -128,8 +128,13 @@ actual class StreamPrefetcher(
      * 60s 缓存 TTL），整段服务端重解一跳被跳过；即使服务端未升级 §2 缓存，
      * 预热收益也完整落袋。非 http(s) 终链由 `notePrefetchedStream` 内部挡掉。
      *
-     * body 处置：2xx/其他响应读尽即弃（S3-4——只 close 不消费会让 h1 连接无法
-     * 回池）；3xx 由 `use` 关闭即够，要的只是 `Location` 头而非内容。
+     * body 处置（S3-4 记档修订）：`Range: bytes=0-0` 预期 206（≈1 字节 body）
+     * ——读尽即弃让 h1 连接回池复用。但服务端不理 Range 回 **200 全量**时，
+     * `body.bytes()` 会把**整曲**拉进内存——改为 [drainBodyCapped] 截断消费：
+     * Content-Length ≤ cap（206/小响应）照旧读尽回池；超过 cap 或未知长度只
+     * 抽首 [WARM_DRAIN_CAP_BYTES] 即 close——放弃该次连接复用，换内存不上
+     * 整曲（预热本就可放弃，下一曲重建连接代价可忽略）。3xx 由 `use` 关闭
+     * 即够，要的只是 `Location` 头而非内容。
      * `newBuilder()` 派生禁跳转+超时实例，不改动共享 client（§6.1 超时矩阵不
      * 覆盖预热路径）。
      */
@@ -151,7 +156,7 @@ actual class StreamPrefetcher(
                             ?.let { serverUrlStore.absoluteUrl(it) }
                             ?.let { resolver.notePrefetchedStream(trackId, it) }
                     } else {
-                        response.body?.bytes()  // 读尽 body——连接回池复用（S3-4）
+                        response.body?.let(::drainBodyCapped)
                     }
                 }
         }
@@ -159,6 +164,37 @@ actual class StreamPrefetcher(
     companion object {
         /** 首字节 GET 超时上限——只等链路建立 */
         const val WARM_CALL_TIMEOUT_MS = 15_000L
+
+        /** 预热 body 消费上限：200 全量/未知长度只抽首段即弃（S3-4 截断记档） */
+        const val WARM_DRAIN_CAP_BYTES = 8L * 1024
+
+        /**
+         * body 截断消费（internal 供单测直测 drain 界）：
+         * - Content-Length ≤ [WARM_DRAIN_CAP_BYTES]（206 单字节等）→ 读尽，
+         *   h1 连接可回池复用；
+         * - 超 cap / 未知长度（chunked 200 全量）→ 只读 cap 前缀即 close——
+         *   记档放弃本次连接复用（早断流对 h1 是不可复用标记），
+         *   换 `Range` 被无视时整曲不入内存。
+         */
+        internal fun drainBodyCapped(body: okhttp3.ResponseBody) {
+            body.use {
+                if (it.contentLength() in 0..WARM_DRAIN_CAP_BYTES) {
+                    it.bytes()                          // 小响应读尽——连接回池
+                    return
+                }
+                val stream = it.byteStream()
+                val buf = ByteArray(8_192)
+                var drained = 0L
+                while (drained < WARM_DRAIN_CAP_BYTES) {
+                    val n = stream.read(
+                        buf, 0,
+                        minOf(buf.size.toLong(), WARM_DRAIN_CAP_BYTES - drained).toInt(),
+                    )
+                    if (n < 0) break
+                    drained += n
+                }
+            }
+        }
 
         /**
          * §3.2 预热目标计算（纯函数，单测直测）：`currentIndex+1` 下一曲优先，

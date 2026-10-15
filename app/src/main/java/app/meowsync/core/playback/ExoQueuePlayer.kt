@@ -34,6 +34,14 @@ class ExoQueuePlayer(
             listener?.onStateChanged()
         }
 
+        // 外部控制（通知栏暂停/音频焦点丢失/蓝牙断开）经 session 改 playWhenReady
+        // → 上抛 QueueManager 回写 shouldBePlaying（意图漂移修复）；命令路径
+        // play()/pause() 同样过本事件但回写同值，幂等
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            listener?.onPlayWhenReadyChanged(playWhenReady)
+            listener?.onStateChanged()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -118,6 +126,10 @@ class ExoQueuePlayer(
     override fun play() {
         // IDLE 兜备：items 经 insertItems 进未备播放器（清后追加/挂接期插队）时补备，已备则短路
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+        // ENDED 复活：media3 `play()` ≡ setPlayWhenReady(true)，ENDED 态不出——
+        // 先回当前曲默认位（iOS `activate(logicalIndex,0)` 同语义）再播；
+        // QueueManager 命令路径另有 seekToIndex 前置，本支防直调漏网（双兜底同口径）
+        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
         player.play()
     }
     override fun pause() = player.pause()

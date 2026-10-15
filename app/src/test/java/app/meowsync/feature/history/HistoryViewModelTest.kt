@@ -1,6 +1,7 @@
 package app.meowsync.feature.history
 
 import android.app.Application
+import androidx.media3.session.MediaController
 import app.meowsync.core.data.DownloadEntity
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.core.data.FakeConnectivityObserver
@@ -23,6 +24,7 @@ import app.meowsync.core.playback.StreamUrlResolver
 import app.meowsync.core.playback.TrackRegistry
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.feature.fakeSettingsRepository
+import com.google.common.util.concurrent.Futures
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -136,8 +138,20 @@ class HistoryViewModelTest {
                 FakeServerUrlStore(base),
                 scope,
             ),
-            scope = scope,
+            // init 重连/轮询环是 Dispatchers.Main 上的常驻 delay 环——挂活
+            // scope 时共享 scheduler 的 advanceUntilIdle/runTest 收尾排空永不
+            // 收敛（OOM 实锤）。挂「已取消」独占 scope 让该环不起跑；playQueue
+            // 走调用方协程上下文（awaitController suspend），断言面不受影响
+            //（纪律对齐 PlaybackControllerTest 的 scope.cancel() 止血）
+            scope = CoroutineScope(
+                SupervisorJob() + Dispatchers.Main.immediate,
+            ).also { it.cancel() },
         )
+        // 防未来用例触 playQueue 撞真 buildAsync（同 HomeViewModelTest 缝注）：
+        // 即败 future 让 awaitController 快败，不依赖 Robolectric service 绑定
+        controller.futureFactory = {
+            Futures.immediateFailedFuture<MediaController>(RuntimeException("test-no-service"))
+        }
         vm = HistoryViewModel(
             playlistCache = PlaylistCacheRepository(
                 FakeSyncedPlaylistDao(), FakeSyncedKvDao(), JsonUtil.json,

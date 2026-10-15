@@ -50,8 +50,9 @@ import app.meowsync.ui.adaptive.WindowWidthClass
 import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.components.CoverImage
 import app.meowsync.ui.components.EmptyState
+import app.meowsync.ui.components.ErrorState
+import app.meowsync.ui.components.LoadingBox
 import app.meowsync.ui.components.LocalServerUrlProvider
-import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.pixel.PixelButton
@@ -110,14 +111,40 @@ fun LibraryTab(
             }
         },
     ) {
-        playlists.Render(onRetry = onRefresh) { list ->
-            when (viewMode) {
-                LibraryViewMode.List -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
-                    ) {
+        // Loading/Error 态同样落 LazyColumn 可滚子项——PullToRefreshBox 下拉
+        // 手势依赖可滚子项，异常态也要可下拉触发 onRefresh 恢复；三态共用
+        // listState + 居中 contentPadding（对齐 Ready 单列口径，切态不丢滚动位）
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val listContentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List)
+        when (val s = playlists) {
+            ScreenState.Loading -> LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = listContentPadding,
+            ) {
+                item(key = "loading") { LoadingBox(Modifier.fillParentMaxSize()) }
+            }
+            is ScreenState.Error -> LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = listContentPadding,
+            ) {
+                item(key = "error") {
+                    ErrorState(
+                        message = s.message,
+                        onRetry = if (s.retryable) onRefresh else null,
+                        modifier = Modifier.fillParentMaxSize(),
+                    )
+                }
+            }
+            is ScreenState.Ready -> {
+                val list = s.data
+                when (viewMode) {
+                LibraryViewMode.List -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = listContentPadding,
+                ) {
                         if (recent.isNotEmpty()) {
                             item(key = "recent_header") {
                                 HomeSectionHeader(
@@ -192,10 +219,8 @@ fun LibraryTab(
                         }
                         item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
                     }
-                }
 
-                LibraryViewMode.Grid -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(
+                LibraryViewMode.Grid -> LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 150.dp),
                         state = gridState,
                         modifier = Modifier.fillMaxSize(),
@@ -274,6 +299,7 @@ fun LibraryTab(
                     }
                 }
             }
+        }
         }
     }
 }

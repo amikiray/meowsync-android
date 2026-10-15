@@ -44,7 +44,11 @@ class PlayerViewModel(
     /** 队列唯一事实源（§9.1） */
     val queueState: StateFlow<QueueState> = controller.queueState
 
-    /** 播放态 500ms 轮询流（进度条/歌词行高亮共用，§8.3） */
+    /**
+     * 播放态合一流（§8.3）：意图/状态/错误 = QueueManager 事件镜像（即沿），
+     * positionMs/bufferedMs = controller 500ms 轮询心跳——合流在
+     * `PlaybackController.playback` 收口，本屏与 MiniPlayer 同读。
+     */
     val playback: StateFlow<PlaybackUiState> = controller.playback
 
     /** 默认音质（QualitySheet 展示/写入，§14 设置项）；WhileSubscribed 免空转 */

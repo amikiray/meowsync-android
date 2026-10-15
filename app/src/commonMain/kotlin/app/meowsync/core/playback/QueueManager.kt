@@ -54,6 +54,16 @@ class QueueManager(
     private var shouldBePlaying = false
     private var lastPositionMs = 0L
 
+    /**
+     * P2：未挂接期（service 未起/已亡）播放命令的拉起钩——`player==null` 时
+     * play/pause/playAt/skip 除 `shouldBePlaying` 记账外回调本钩，由
+     * `PlaybackController` 侧注入（android=MediaController `buildAsync` 触发
+     * service onCreate→attachPlayer；iOS=host 幂等 attach）。attach 后
+     * [attachPlayer] 按 `shouldBePlaying` 回放——命令不真空丢弃。
+     * 同步非挂起签名，调用线程约定与本类非挂起 API 同（主线程）；实现须幂等。
+     */
+    var playerActivator: (() -> Unit)? = null
+
     private val _queueState = MutableStateFlow(QueueState.EMPTY)
     val queueState: StateFlow<QueueState> = _queueState.asStateFlow()
 
@@ -88,6 +98,19 @@ class QueueManager(
             val p = player ?: return
             // §8.8 连续失败计数：成功进入 READY（媒体实际加载完成）才归零
             if (p.playbackState == QueuePlayer.STATE_READY) consecutiveFailures = 0
+            // ENDED 检出即清播放意图——播完留 pWR=true 是平台事实而非意图，
+            // 防 detach→attach 对播完队列回放陈旧意图
+            if (p.playbackState == QueuePlayer.STATE_ENDED) shouldBePlaying = false
+            refreshPlayback()
+            schedulePersist()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean) {
+            // S-附属：外部控制（通知栏暂停/音频焦点丢失/蓝牙断开）经播放器改
+            // pWR → 回写意图记账，消 shouldBePlaying 与播放器真实意图的漂移
+            //（detach→attach 回放按 shouldBePlaying 裁定，漂移会被回放出旧态）。
+            // 命令路径 play()/pause() 先落记账再触发本事件——回写同值，幂等无害。
+            shouldBePlaying = playWhenReady
             refreshPlayback()
             schedulePersist()
         }
@@ -146,7 +169,7 @@ class QueueManager(
         ) {
             if (!shouldBePlaying) {
                 shouldBePlaying = true
-                player?.play()
+                if (player == null) requestPlayer() else player?.let(::playOrRestartEnded)
                 refreshPlayback()
             }
             return@withLock
@@ -177,6 +200,8 @@ class QueueManager(
             p.setQueue(ordered, idx, startPositionMs)
             if (shouldBePlaying) p.play() else p.pause()
         }
+        // P2：未挂接期建队+播放意图——拉起 service，attachPlayer 时回放
+        if (player == null && shouldBePlaying) requestPlayer()
         refreshPlayback()
         schedulePersist()
     }
@@ -262,6 +287,7 @@ class QueueManager(
             )
             lastPositionMs = positionMs
             shouldBePlaying = true
+            requestPlayer()        // P2：点歌意图随拉起闭环
             refreshPlayback()
             schedulePersist()
             return
@@ -423,21 +449,60 @@ class QueueManager(
     // 锁保证串行；新增调用点务必守同一约定，勿在后台 dispatcher 上调用。
 
     fun play() {
+        val p = player
+        // 幂等：意图已播且播放器认账——不重复下发/调度（缓冲期连点防抖）。
+        // ENDED 不算播放中：ExoPlayer 播完仍留 pWR=true（media3
+        // `shouldShowPlayButton` 同口径——ENDED/IDLE 按非播放态处理）
+        if (p != null && p.playWhenReady &&
+            p.playbackState != QueuePlayer.STATE_ENDED && shouldBePlaying
+        ) {
+            return
+        }
+        // 空队不记播放意图——无可播内容时意图无意义，防后续 addNext/insert
+        // 撞陈旧 shouldBePlaying 在 attach 时自动开播（意图漂移）
+        if (_queueState.value.items.isEmpty()) return
         shouldBePlaying = true
-        player?.play()
+        if (p == null) requestPlayer() else playOrRestartEnded(p)
         refreshPlayback()
         schedulePersist()
     }
 
+    /**
+     * ENDED 复活前置：平台 `play()` 于 ENDED 是 no-op（media3
+     * play≡setPlayWhenReady(true) 不动 ENDED；FakeQueuePlayer 同语义记
+     * `play-ended-stuck`）——先 seek 回当前曲首再播（iOS
+     * `activate(logicalIndex,0)` 同语义；`ExoQueuePlayer.play()` 内部有
+     * 同口径分支作第二兜底防直调漏网）。
+     */
+    private fun playOrRestartEnded(p: QueuePlayer) {
+        if (p.playbackState == QueuePlayer.STATE_ENDED && p.currentIndex >= 0) {
+            p.seekToIndex(p.currentIndex, 0)
+        }
+        p.play()
+    }
+
     fun pause() {
+        val p = player
+        // 幂等同 play()：pWR 已 false 且记账已 false → 纯 no-op
+        if (p != null && !p.playWhenReady && !shouldBePlaying) return
         shouldBePlaying = false
-        player?.pause()
+        // P2：detach 期 pause 同样拉起——挂接即把「已暂停」意图落定到播放器
+        //（attachPlayer 回放口径），防拉起链半途带着过期播放意图落地
+        if (p == null) requestPlayer() else p.pause()
         refreshPlayback()
         schedulePersist()
     }
 
     fun togglePlayPause() {
-        if (player?.isPlaying == true) pause() else play()
+        val p = player
+        // P1：按播放意图（playWhenReady）判定而非 isPlaying——缓冲期
+        // isPlaying=false 不再把暂停意图误翻成 play（死窗消除）；ENDED 态
+        // pWR 残留 true 但已是播完事实——与图标「显示▶点下必 play」闭环。
+        // 未挂接期落回 shouldBePlaying 记账位（detach 态的意图语义同构）
+        val playingIntent = p?.let {
+            it.playWhenReady && it.playbackState != QueuePlayer.STATE_ENDED
+        } ?: shouldBePlaying
+        if (playingIntent) pause() else play()
     }
 
     // ── 播放错误面（PlaybackErrorHandler 调用，§8.8）──
@@ -530,9 +595,13 @@ class QueueManager(
      * UI 进 miniplayer「上次队列」态。队列非空返回 true。
      * 恢复失败（json 解析失败/版本不符）→ 删行返回 false。
      */
-    suspend fun restoreSnapshot(): Boolean = mutex.withLock {
+    suspend fun restoreSnapshot(): Boolean {
+        // dao 读在锁外预取——Room 查询不再占 mutex 排他窗（活队列短路判仍在锁内，
+        // 读行作废充其量是白读一行）
+        val row = runCatching { snapshotDao.get() }.getOrNull()
+        return mutex.withLock {
         if (_queueState.value.items.isNotEmpty()) return@withLock true   // 活队列优先于冷快照
-        val row = runCatching { snapshotDao.get() }.getOrNull() ?: return@withLock false
+        if (row == null) return@withLock false
         val snap = runCatching { json.decodeFromString<QueueSnapshot>(row.json) }.getOrNull()
         if (snap == null || snap.version != QueueSnapshot.VERSION) {
             runCatching { snapshotDao.clear() }
@@ -563,6 +632,7 @@ class QueueManager(
         }
         refreshPlayback()
         true
+        }
     }
 
     // ── 内部 ──
@@ -590,6 +660,8 @@ class QueueManager(
                         revision = s.revision + 1,
                     )
                     lastPositionMs = 0
+                    // P2：播放意图仍活时跳曲须拉起——detach 态记账+拉起闭环
+                    if (shouldBePlaying) requestPlayer()
                     refreshPlayback()
                     schedulePersist()
                 } else {
@@ -597,6 +669,15 @@ class QueueManager(
                 }
             }
         }
+    }
+
+    /**
+     * P2：未挂接期命令的拉起动作——回调 `playerActivator`（PlaybackController
+     * 注入；未注入=无宿主可拉，静默落记账语义）。runCatching 兜底防拉起侧
+     * 异常反噬命令路径（记账仍成立，attach 后照常回放）。
+     */
+    private fun requestPlayer() {
+        runCatching { playerActivator?.invoke() }
     }
 
     private fun nextInsertIndex(): Int =
@@ -680,10 +761,12 @@ class QueueManager(
         val p = player
         if (p == null) {
             // 未挂接期归零播放器镜像（进度保留 lastPositionMs 供恢复）——
-            // 防 detach 后 UI 残留陈旧 state/duration/speed
+            // 防 detach 后 UI 残留陈旧 state/duration/speed。
+            // pWR 镜像写 shouldBePlaying：意图存活显 ⏸，与 toggle 判据
+            //（未挂接期落 shouldBePlaying 记账位）同口径——图标与意图不漂移
             _playback.value = _playback.value.copy(
                 isPlaying = false,
-                playWhenReady = false,
+                playWhenReady = shouldBePlaying,
                 playbackState = QueuePlayer.STATE_IDLE,
                 positionMs = lastPositionMs,
                 durationMs = 0,

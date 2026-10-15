@@ -148,6 +148,19 @@ internal fun buildMeowSyncHttpClient(
             connectTimeout(10, TimeUnit.SECONDS)
             readTimeout(30, TimeUnit.SECONDS)
             writeTimeout(30, TimeUnit.SECONDS)
+            // 引擎级兜底总截止：Ktor OkHttp 引擎按 socket 超时值分桶派生 client、
+            // 每桶 dispatcher per-host=5、enqueue 排队本身无超时。注意
+            // OkHttp callTimeout 的 AsyncTimeout 在 AsyncCall.run() 内才
+            // enter——**enqueue 排队时长不计入**，本项只兜「执行+读 body」段。
+            // 排队无界按面分层收口：UI 直等路径由 §6.4b 的 20s requestTimeout
+            //（协程级 killer，Send 起跑即含排队段）覆盖；sync/pull 分页循环
+            // 由 SyncRepository 300s 协程级总截止覆盖；其余路径（含 sync/push
+            // 与各长档）残留排队无界为已确认口径——长任务合法、硬截止误杀
+            // 代价更高。
+            // 取值须 > 全矩阵最大合法档（import/refresh socket 600s）——
+            // 90s 一类紧值会把 90/120/240/600s 档长任务误杀在半途；
+            // 660s = 最大档 + 60s 传输余量。
+            callTimeout(660, TimeUnit.SECONDS)
             retryOnConnectionFailure(true)
         }
     }

@@ -1,11 +1,5 @@
 package app.meowsync.ui.pixel
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +11,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -33,7 +26,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.floor
 
 /**
  * DESIGN.md §5.13–5.15 文本/反馈组件。
@@ -160,22 +152,8 @@ fun PixelLoader(
         }
 
         PixelLoaderStyle.Spin -> {
-            // 相位 0→8（800ms 线性），取整得 8 帧 × 45°——每帧恰好停 100ms。
-            val degrees = if (LocalPixelEffects.current.reducedMotion) {
-                0f
-            } else {
-                val transition = rememberInfiniteTransition(label = "pixelSpinLoader")
-                val phase by transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 8f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(800, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "phase",
-                )
-                floor(phase.coerceIn(0f, 7.999f)) * 45f
-            }
+            // 8 帧 × 45° 步进角收在 rememberSpinDegrees（与运输键缓冲菊花同源）
+            val degrees = rememberSpinDegrees()
             Column(
                 modifier = modifier.then(a11y).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
