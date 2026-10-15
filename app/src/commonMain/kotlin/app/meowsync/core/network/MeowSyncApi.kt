@@ -9,6 +9,9 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.LyricCandidatesResponse
+import app.meowsync.core.model.LyricManualHitResponse
+import app.meowsync.core.model.LyricManualPickBody
 import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
@@ -52,6 +55,19 @@ interface MeowSyncApi {
         artist: String,
         durationSec: Long,
     ): ExternalLyricResponse
+
+    // ── 手选词源绑定（lyric-manual.js：级联是「系统判官」，错配时用户是终审——
+    //    绑定行压过全部自动词源。GET /lyric/manual 未绑 404 由包装层归一，
+    //    与 externalLyric 同口径；durationSec 缺省不捎 duration 参）──
+    suspend fun lyricCandidates(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long?,
+    ): LyricCandidatesResponse
+    suspend fun manualLyric(id: String): LyricManualHitResponse
+    suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse
+    suspend fun unbindManualLyric(id: String): OkResponse
 
     // ── AI 歌词翻译（§10.3 后处理；id = 网易云数字 / qq_<mid> / ytm|lrclib|kugou_<x>）──
     suspend fun aiStatus(): AiStatusResponse

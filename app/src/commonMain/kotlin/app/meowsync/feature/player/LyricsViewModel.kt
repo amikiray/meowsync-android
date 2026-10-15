@@ -9,6 +9,8 @@ import app.meowsync.core.lyrics.LyricsRepository
 import app.meowsync.core.lyrics.LyricsResult
 import app.meowsync.core.lyrics.attachTranslations
 import app.meowsync.core.lyrics.isUgcTrack
+import app.meowsync.core.model.LyricCandidate
+import app.meowsync.core.model.ManualLyricHit
 import app.meowsync.core.model.Track
 import app.meowsync.core.download.DownloadedCoverIndex
 import app.meowsync.core.network.ServerUrlProvider
@@ -21,7 +23,9 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -73,6 +78,37 @@ class LyricsViewModel(
 
     private val _ui = MutableStateFlow(LyricsUiState())
     val ui: StateFlow<LyricsUiState> = _ui.asStateFlow()
+
+    /**
+     * 手选词源面板态（lyric-manual.js UI 层——「级联是系统判官，错配时用户是终审」）：
+     * - `Closed`：面板关（初态/关屏/换曲清态归宿）；
+     * - `Loading`：开屏在途——候选池与当前绑定态并发取；
+     * - `Ready`：落地态——候选列 + `bound` 当前手选行 + `busy` 写在途防连点。
+     * 读口失败语义在 repo 侧已归一（候选故障→空池、绑定读故障→null——「没挑过」
+     * 是常态结局），UI 不再单设 Error 态；写口失败经 [notice] toast。
+     */
+    sealed interface LyricPickerState {
+        data object Closed : LyricPickerState
+        data object Loading : LyricPickerState
+
+        data class Ready(
+            val candidates: List<LyricCandidate>,
+            /** 当前手选绑定（未绑/读故障 → null——不挂「恢复自动匹配」钮） */
+            val bound: ManualLyricHit?,
+            /** pick/unbind 在途——行与解绑钮禁点防连点 */
+            val busy: Boolean = false,
+        ) : LyricPickerState
+    }
+
+    private val _candidateState = MutableStateFlow<LyricPickerState>(LyricPickerState.Closed)
+    val candidateState: StateFlow<LyricPickerState> = _candidateState.asStateFlow()
+
+    /**
+     * 一次性提示（QueueViewModel.notice 同款收口）：pick/unbind 成败 toast，
+     * 由歌词屏 Scaffold 的 PixelSnackbarHost 消费。
+     */
+    private val _notice = Channel<String>(Channel.BUFFERED)
+    val notice: Flow<String> = _notice.receiveAsFlow()
 
     /**
      * §17.6 歌词高亮 <200ms：`playback` 上游为 500ms 轮询（§8.3），
@@ -167,12 +203,16 @@ class LyricsViewModel(
             }
         }
 
-        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）
+        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）；
+        // 手选面板同清——残留候选池跨曲挂载即污染（候选/绑定态全是旧曲的）
         viewModelScope.launch {
             queueState
                 .map { it.current?.track }
                 .distinctUntilChanged { old, new -> old?.id == new?.id }
-                .collectLatest { track -> load(track) }
+                .collectLatest { track ->
+                    _candidateState.value = LyricPickerState.Closed
+                    load(track)
+                }
         }
     }
 
@@ -225,8 +265,13 @@ class LyricsViewModel(
         // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
         // 「有字」不算「有词」）→ 未绑定 UGC 曲后台自动首配一次（web
         // rematchUnbound：绑上网易词源换滚动词是严格升级）。非阻塞后台链——
-        // 命中经 bindingEvents 热重载；每曲每会话一次，闸/释槽语义在 repo
-        if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L }) {
+        // 命中经 bindingEvents 热重载；每曲每会话一次，闸/释槽语义在 repo。
+        // 手选绑定曲除外（hasManualBinding——此窗 manual 读口已落账，键可靠）：
+        // 用户点名的纯文本词是终态而非「外源全灭」，误触会非自愿打
+        // /match/retry 写口 + 烧本会话唯一 rematch 槽
+        if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L } &&
+            !lyrics.hasManualBinding(track.id)
+        ) {
             appScope.launch { lyrics.rematchUnbound(track) }
         }
     }
@@ -327,6 +372,96 @@ class LyricsViewModel(
         pendingScaleWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
         _ui.update { it.copy(fontScale = next) }
         viewModelScope.launch { settings.setLyricFontScale(next) }
+    }
+
+    // ── 手选词源（lyric-manual.js UI 层，数据面四读写在 LyricsRepository）──
+
+    /**
+     * 开手选面板：候选池与当前绑定态并发取（互不阻塞——绑定读口本就是
+     * `bundle()` 链顶同一份 `manualHitOrNull`）。竞关/换曲丢弃落屏：
+     * 仅当态仍 `Loading` 且属主曲未易才写 `Ready`。
+     */
+    fun openPicker() {
+        val track = queueState.value.current?.track ?: return
+        // 重入闸：非 Closed 态（Loading 在装 / Ready 已开）的入口连点直接拒——
+        // 再发一遍候选池+绑定读口是纯双发，Ready 重进也无刷新语义只会盖现态
+        if (_candidateState.value != LyricPickerState.Closed) return
+        _candidateState.value = LyricPickerState.Loading
+        viewModelScope.launch {
+            val (list, bound) = coroutineScope {
+                val candidates = async { lyrics.manualLyricCandidates(track) }
+                val binding = async { lyrics.manualLyricBinding(track) }
+                candidates.await() to binding.await()
+            }
+            _candidateState.update {
+                if (it is LyricPickerState.Loading &&
+                    queueState.value.current?.track?.id == track.id
+                ) {
+                    LyricPickerState.Ready(list, bound)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun dismissPicker() {
+        _candidateState.value = LyricPickerState.Closed
+    }
+
+    /**
+     * 点名候选绑定（`POST /lyric/manual`）：busy 闸防连点；成功发 notice +
+     * 关面板。词面热重载不在此刷——repo 侧 `bindingEvents.emit` 由上方
+     * 既有 collect 收口（与 rematchUnbound 命中同链路）。
+     */
+    fun pick(candidate: LyricCandidate) {
+        val track = queueState.value.current?.track ?: return
+        val ready = _candidateState.value as? LyricPickerState.Ready ?: return
+        if (ready.busy) return
+        _candidateState.value = ready.copy(busy = true)
+        viewModelScope.launch {
+            val ok = lyrics.pickManualLyric(track, candidate)
+            if (ok) {
+                _notice.trySend("已切换为 ${lyricSourceLabel(candidate.source)} 词源")
+                _candidateState.value = LyricPickerState.Closed
+            } else {
+                _notice.trySend("切换词源失败，请稍后再试")
+                _candidateState.update { st ->
+                    if (st is LyricPickerState.Ready &&
+                        queueState.value.current?.track?.id == track.id
+                    ) {
+                        st.copy(busy = false)
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 解绑恢复自动级联（`DELETE /lyric/manual`，服务端幂等）：成功留面板并把
+     * 绑定态清 null（用户可续挑别源/直接收面板）；失败绑态原样保留。
+     * 词面热重载同 pick——`bindingEvents` 收口。
+     */
+    fun unbind() {
+        val track = queueState.value.current?.track ?: return
+        val ready = _candidateState.value as? LyricPickerState.Ready ?: return
+        if (ready.busy) return
+        _candidateState.value = ready.copy(busy = true)
+        viewModelScope.launch {
+            val ok = lyrics.unbindManualLyric(track)
+            _notice.trySend(if (ok) "已恢复自动匹配" else "操作失败，请稍后再试")
+            _candidateState.update { st ->
+                if (st is LyricPickerState.Ready &&
+                    queueState.value.current?.track?.id == track.id
+                ) {
+                    st.copy(bound = if (ok) null else st.bound, busy = false)
+                } else {
+                    st
+                }
+            }
+        }
     }
 
     /** N-g：本地 `.cover` 工件优先——与 Player/Queue 同构（远端链兜底） */

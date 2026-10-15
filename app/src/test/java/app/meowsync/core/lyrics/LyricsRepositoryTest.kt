@@ -6,8 +6,14 @@ import app.meowsync.core.model.AiStatusResponse
 import app.meowsync.core.model.Artist
 import app.meowsync.core.model.BilibiliMeta
 import app.meowsync.core.model.ExternalLyricResponse
+import app.meowsync.core.model.LyricCandidate
+import app.meowsync.core.model.LyricCandidatesResponse
+import app.meowsync.core.model.LyricManualHitResponse
+import app.meowsync.core.model.LyricManualPickBody
+import app.meowsync.core.model.ManualLyricHit
 import app.meowsync.core.model.MatchedSong
 import app.meowsync.core.model.MatchStateResponse
+import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqMeta
 import app.meowsync.core.model.RetryMatchBody
 import app.meowsync.core.model.RetryMatchData
@@ -184,7 +190,8 @@ class LyricsRepositoryTest {
         assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
         assertEquals(listOf(1000L, 2000L), r.lines.map { it.timeMs })
         assertEquals("本地词", r.lines[0].text)
-        assertTrue(api.calls.isEmpty())
+        // manual 覆盖层读口置顶是链顶唯一合法调用（未绑归 null 落本地支）
+        assertTrue(api.calls.all { it.startsWith("manualLyric") })
     }
 
     @Test
@@ -196,7 +203,7 @@ class LyricsRepositoryTest {
         assertTrue(r.synced)
         assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
         assertEquals("本地词", r.lines[0].text)
-        assertTrue(api.calls.isEmpty())
+        assertTrue(api.calls.all { it.startsWith("manualLyric") })
     }
 
     @Test
@@ -209,7 +216,7 @@ class LyricsRepositoryTest {
         assertEquals(LyricsRepository.SOURCE_LOCAL, r.source)
         assertEquals(2, r.lines.size)
         assertTrue(r.lines.all { it.timeMs == -1L })
-        assertTrue(api.calls.isEmpty())
+        assertTrue(api.calls.all { it.startsWith("manualLyric") })   // 仅 manual 闸读口
     }
 
     @Test
@@ -991,5 +998,322 @@ class LyricsRepositoryTest {
         api.putSongMetaHandler = { id, body -> captured = body; SongMetaResponse(200, id, body.offsetMs) }
         assertTrue(repo.setLyricOffsetMs("s1", 999_999))   // 越界夹取 ±300000
         assertEquals(300_000, captured?.offsetMs)
+    }
+
+    // ── 手选词源绑定：manual 覆盖层置顶（压过全部自动词源，web loadLyrics 手动支同口径）──
+
+    private fun manualHit(
+        lrc: String? = null,
+        plain: String? = null,
+        source: String? = "lrclib",
+        extId: String? = "lrclib_9",
+        synced: Boolean = true,
+    ) = LyricManualHitResponse(200, hit = ManualLyricHit(lrc, plain, source, extId, synced))
+
+    @Test
+    fun `manual 绑定命中压过本地工件与 lyric 链`() = runTest {
+        // 本地 .lrc 在库也照压——手选词是终态
+        val f = tmp.newFile("7788.lrc").apply { writeText("[00:01.00]本地词") }
+        downloads.lyricFiles["7788"] = f
+        api.manualLyricHandler = { id ->
+            assertEquals("7788", id)
+            manualHit(lrc = "[00:05.00]手选词")
+        }
+        api.neteaseHandler = { name, _ -> error("不应落自动链 $name") }
+        api.externalLyricHandler = { _, _, _, _ -> error("不应落自动链") }
+        val r = repo.fetch(Track(id = "7788"))
+        assertTrue(r.synced)
+        assertEquals("手选词", r.lines[0].text)
+        assertEquals(5000L, r.lines[0].timeMs)
+        assertEquals("lrclib", r.source)
+        assertEquals("lrclib_9", r.extId)
+        assertEquals("lrclib_9", r.ownerId)                      // extId 挂属主键（web 同口径）
+        assertTrue(api.calls.none { it.startsWith("neteaseApi") || it.startsWith("externalLyric") })
+        assertEquals("lrclib_9", repo.preOwnerKey(Track(id = "7788")))   // 提示账已落
+    }
+
+    @Test
+    fun `manual 绑定压过 file_ 本地上传词`() = runTest {
+        val f = tmp.newFile("file_m1.lrc").apply { writeText("[00:01.00]上传词") }
+        downloads.lyricFiles["file_m1"] = f
+        api.fileArtifactHandler = { _, _, _ -> error("不应兜底") }
+        api.manualLyricHandler = {
+            manualHit(lrc = "[00:02.00]手选词", extId = "ytm_v1", source = "ytm")
+        }
+        val r = repo.fetch(Track(id = "file_m1"))
+        assertEquals("手选词", r.lines[0].text)
+        assertEquals("ytm_v1", r.ownerId)
+    }
+
+    @Test
+    fun `manual 未绑 404 与异常同归落自动链`() = runTest {
+        api.manualLyricHandler = { throw ApiException(404, "未绑定手选词源", httpStatus = 404) }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]在线词") }
+        val r1 = repo.fetch(Track(id = "7799"))
+        assertEquals("在线词", r1.lines[0].text)
+        assertEquals(LyricsRepository.SOURCE_NETEASE, r1.source)
+        // DB 抖动/网络错同口径放行——覆盖层永不锁死主链
+        api.manualLyricHandler = { throw ApiException(500, "db boom", httpStatus = 500) }
+        val r2 = repo.fetch(Track(id = "7801"))
+        assertEquals("在线词", r2.lines[0].text)
+        // 体 code 非 200（含漂移 404）同归
+        api.manualLyricHandler = { LyricManualHitResponse(404) }
+        val r3 = repo.fetch(Track(id = "7802"))
+        assertEquals("在线词", r3.lines[0].text)
+    }
+
+    @Test
+    fun `manual hit 两槽皆空按无绑落自动链`() = runTest {
+        api.manualLyricHandler = {
+            manualHit(lrc = "  ", plain = "", extId = "lrclib_1")
+        }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]在线词") }
+        val r = repo.fetch(Track(id = "7803"))
+        assertEquals("在线词", r.lines[0].text)
+    }
+
+    @Test
+    fun `manual synced=false 走 plain 分行 UGC 曲不再水合-external`() = runTest {
+        api.manualLyricHandler = {
+            manualHit(plain = "纯文甲\n纯文乙", source = "kugou", extId = "kugou_7", synced = false)
+        }
+        api.matchStateHandler = { error("绑定曲不查 matchState") }
+        api.externalLyricHandler = { _, _, _, _ -> error("绑定曲不级联") }
+        val r = repo.fetch(Track(id = "yt_abcdefg"))
+        assertFalse(r.synced)
+        assertEquals(listOf("纯文甲", "纯文乙"), r.lines.map { it.text })
+        assertTrue(r.lines.all { it.timeMs == -1L })
+        assertEquals("kugou_7", r.ownerId)
+        assertEquals("kugou_7", r.extId)
+        assertTrue(api.calls.none { it.startsWith("matchState") || it.startsWith("externalLyric") })
+    }
+
+    @Test
+    fun `manual synced 词无轴时拿 plain-lrc 兜底非空词稿`() = runTest {
+        api.manualLyricHandler = {
+            manualHit(lrc = "无戳甲\n无戳乙", source = "lrclib", extId = "lrclib_8", synced = true)
+        }
+        val r = repo.fetch(Track(id = "7804"))
+        assertFalse(r.synced)                                   // 剥戳解空 → synced 归 false
+        assertEquals(listOf("无戳甲", "无戳乙"), r.lines.map { it.text })
+        assertEquals("lrclib_8", r.ownerId)
+    }
+
+    @Test
+    fun `manualLyricBinding - 404 归 null 命中回 hit`() = runTest {
+        api.manualLyricHandler = { throw ApiException(404, "x", httpStatus = 404) }
+        assertNull(repo.manualLyricBinding(Track(id = "7808")))
+        api.manualLyricHandler = { LyricManualHitResponse(404) }
+        assertNull(repo.manualLyricBinding(Track(id = "7808")))
+        api.manualLyricHandler = { manualHit(lrc = "[00:01.00]x", extId = "lrclib_5") }
+        val hit = repo.manualLyricBinding(Track(id = "7808"))
+        assertEquals("lrclib_5", hit?.extId)
+        assertEquals("[00:01.00]x", hit?.lrc)
+        // 命中即落属主提示
+        assertEquals("lrclib_5", repo.preOwnerKey(Track(id = "7808")))
+    }
+
+    @Test
+    fun `manualLyricCandidates - 组参同 lyricSearchFeedOf 口径 失败归 emptyList`() = runTest {
+        // 参数断言放 handler 外——handler 内断言失败会被「失败归 emptyList」吞掉成假绿盲区
+        val seenArgs = mutableListOf<List<Any?>>()
+        api.lyricCandidatesHandler = { id, title, artist, dur ->
+            seenArgs += listOf(id, title, artist, dur)
+            LyricCandidatesResponse(
+                200,
+                listOf(
+                    LyricCandidate(
+                        extId = "lrclib_1", source = "lrclib", title = "T",
+                        durationSec = 199.5, synced = true, preview = "首行",
+                    ),
+                ),
+            )
+        }
+        val track = Track(
+            id = "yt_abcdefg", name = "匹配名", dt = 200_000,
+            youtube = YoutubeMeta(videoId = "abcdefg", title = "原标题", author = "频道A"),
+        )
+        val list = repo.manualLyricCandidates(track)
+        // provider 原标题/频道名压匹配名（匹配名是污染不是用户意图）；durationMs/1000 四舍五入
+        assertEquals(listOf("yt_abcdefg", "原标题", "频道A", 200L), seenArgs[0])
+        assertEquals(1, list.size)
+        assertEquals("lrclib_1", list[0].extId)
+        assertEquals(199.5, list[0].durationSec!!, 0.001)
+        assertEquals("首行", list[0].preview)
+
+        // 无时长元数据 → duration 参不捎（null——服务端对缺省归一 null）
+        repo.manualLyricCandidates(Track(id = "yt_abcdefg"))
+        assertEquals(listOf("yt_abcdefg", "", "", null), seenArgs[1])
+
+        // 失败面：异常与业务码同归 emptyList
+        api.lyricCandidatesHandler = { _, _, _, _ -> throw ApiException(502, "boom", httpStatus = 502) }
+        assertTrue(repo.manualLyricCandidates(track).isEmpty())
+        api.lyricCandidatesHandler = { _, _, _, _ -> LyricCandidatesResponse(429) }
+        assertTrue(repo.manualLyricCandidates(track).isEmpty())
+    }
+
+    @Test
+    fun `pickManualLyric 成功 - token 原样回传 bundle 作废 bindingEvents 发射`() = runTest {
+        val track = Track(id = "7805", name = "歌", dt = 200_000)
+        api.manualLyricHandler = { LyricManualHitResponse(404) }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]自动词") }
+        assertEquals("自动词", repo.fetch(track).lines[0].text)   // 自动词落 bundleCache
+
+        val events = mutableListOf<String>()
+        val job = launch { repo.bindingEvents.collect { events += it } }
+        runCurrent()
+
+        var seen: LyricManualPickBody? = null
+        api.bindManualLyricHandler = { body ->
+            seen = body
+            manualHit(lrc = "[00:02.00]手选词", extId = "kugou_9", source = "kugou")
+        }
+        val cand = LyricCandidate(extId = "kugou_9", source = "kugou", title = "歌", token = "ak-1")
+        assertTrue(repo.pickManualLyric(track, cand))
+        assertEquals("7805", seen?.id)
+        assertEquals("kugou_9", seen?.extId)
+        assertEquals("ak-1", seen?.token)                        // kugou accesskey 原样回传
+        runCurrent()
+        assertEquals(listOf("7805"), events)
+
+        // bundle 作废 → 重取命中手选词；属主提示经 POST hit 落账
+        api.manualLyricHandler = {
+            manualHit(lrc = "[00:02.00]手选词", extId = "kugou_9", source = "kugou")
+        }
+        api.neteaseHandler = { _, _ -> error("绑定后不落自动链") }
+        val r2 = repo.fetch(track)
+        assertEquals("手选词", r2.lines[0].text)
+        assertEquals("kugou_9", r2.ownerId)
+        assertEquals("kugou_9", repo.preOwnerKey(track))
+        job.cancel()
+    }
+
+    @Test
+    fun `pickManualLyric 失败归 false - 不作废缓存不发事件`() = runTest {
+        val track = Track(id = "7806")
+        api.manualLyricHandler = { LyricManualHitResponse(404) }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]自动词") }
+        repo.fetch(track)
+        api.manualLyricHandler = { error("count only") }
+        api.bindManualLyricHandler = { LyricManualHitResponse(404) }        // 词源失效
+        assertFalse(repo.pickManualLyric(track, LyricCandidate(extId = "lrclib_1")))
+        api.bindManualLyricHandler = { throw ApiException(429, "频繁", httpStatus = 429) }
+        assertFalse(repo.pickManualLyric(track, LyricCandidate(extId = "lrclib_1")))
+        // 缓存未作废——重取仍命中旧自动词（manual 读口照常顶查一次）
+        val r = repo.fetch(track)
+        assertEquals("自动词", r.lines[0].text)
+        assertEquals(1, api.calls.count { it.startsWith("neteaseApi") })    // 只打过首取一次
+    }
+
+    @Test
+    fun `unbindManualLyric 幂等 - 作废缓存发事件恢复自动链`() = runTest {
+        val track = Track(id = "7807")
+        api.manualLyricHandler = {
+            manualHit(lrc = "[00:03.00]手选词", extId = "lrclib_3")
+        }
+        assertEquals("手选词", repo.fetch(track).lines[0].text)
+        assertEquals("lrclib_3", repo.preOwnerKey(track))
+
+        val events = mutableListOf<String>()
+        val job = launch { repo.bindingEvents.collect { events += it } }
+        runCurrent()
+        api.unbindManualLyricHandler = { id -> assertEquals("7807", id); OkResponse(200) }
+        assertTrue(repo.unbindManualLyric(track))
+        runCurrent()
+        assertEquals(listOf("7807"), events)
+        assertEquals("7807", repo.preOwnerKey(track))              // 提示账除账回常轨
+
+        api.manualLyricHandler = { LyricManualHitResponse(404) }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]自动词") }
+        val r2 = repo.fetch(track)
+        assertEquals("自动词", r2.lines[0].text)
+        job.cancel()
+
+        // 失败不发作废/事件
+        val events2 = mutableListOf<String>()
+        val job2 = launch { repo.bindingEvents.collect { events2 += it } }
+        runCurrent()
+        api.unbindManualLyricHandler = { throw ApiException(500, "x", httpStatus = 500) }
+        assertFalse(repo.unbindManualLyric(track))
+        runCurrent()
+        assertTrue(events2.isEmpty())
+        job2.cancel()
+    }
+
+    // ── 写口 vs 在途 fetch 竞态（bundleInflight 摘牌）──
+
+    @Test
+    fun `pickManualLyric 摘牌在途 fetch - 陈果不固化 follower 转自领见手选词`() = runTest {
+        val track = Track(id = "yt_abcdefg", youtube = YoutubeMeta(videoId = "abcdefg"))
+        var boundHit: ManualLyricHit? = null
+        api.manualLyricHandler = {
+            boundHit?.let { LyricManualHitResponse(200, hit = it) }
+                ?: throw ApiException(404, "no bind", 404)
+        }
+        val gate = CompletableDeferred<Unit>()
+        api.matchStateHandler = {
+            gate.await()                                    // 水合挂起 = fetch leader 在飞（外源级联 80s 窗同型）
+            MatchStateResponse(200)
+        }
+        api.externalLyricHandler = { _, _, _, _ ->
+            ExternalLyricResponse(200, lrc = "[00:03.00]自动词", source = "ytm", extId = "ytm_1")
+        }
+        val leader = async { repo.fetch(track) }
+        val follower = async { repo.fetch(track) }
+        runCurrent()                                        // leader 挂 gate 在飞；follower await 同一 deferred
+
+        api.bindManualLyricHandler = {
+            boundHit = ManualLyricHit(lrc = "[00:02.00]手选词", source = "lrclib", extId = "lrclib_9")
+            LyricManualHitResponse(200, hit = boundHit)
+        }
+        assertTrue(repo.pickManualLyric(track, LyricCandidate(extId = "lrclib_9", source = "lrclib")))
+        gate.complete(Unit)
+        runCurrent()
+
+        // 被摘牌 leader 本趟结果仍回其调用方（请求时刻语义），但陈果不固化进缓存
+        assertEquals("自动词", leader.await().lines[0].text)
+        // follower 不吃陈果——摘牌信号转自领重查 → manual 覆盖层命中手选词
+        assertEquals("手选词", follower.await().lines[0].text)
+        // 后续 fetch 命中 follower 重查落的正确 bundle——「绑定整会话不生效」回归点
+        val r = repo.fetch(track)
+        assertEquals("手选词", r.lines[0].text)
+        assertEquals("lrclib_9", r.ownerId)
+        assertEquals("lrclib_9", repo.preOwnerKey(track))
+    }
+
+    @Test
+    fun `unbindManualLyric 摘牌在途 fetch - 后续 fetch 回自动链`() = runTest {
+        val track = Track(id = "7811")
+        var bound = true
+        val gate = CompletableDeferred<Unit>()
+        api.manualLyricHandler = {
+            gate.await()                                    // manual 读口挂起 = fetch leader 在飞
+            if (bound) {
+                LyricManualHitResponse(
+                    200,
+                    hit = ManualLyricHit(
+                        lrc = "[00:03.00]手选词", source = "lrclib", extId = "lrclib_3",
+                    ),
+                )
+            } else {
+                throw ApiException(404, "no bind", 404)
+            }
+        }
+        api.neteaseHandler = { _, _ -> lrcJson(lyric = "[00:01.00]自动词") }
+        val inflight = async { repo.fetch(track) }
+        runCurrent()                                        // leader 挂 gate 在飞
+
+        api.unbindManualLyricHandler = { id -> assertEquals("7811", id); OkResponse(200) }
+        assertTrue(repo.unbindManualLyric(track))           // 摘牌在途 leader + 摘缓存
+        gate.complete(Unit)
+        runCurrent()
+
+        // 在途 fetch 收尾读到的是跨作废窗的 hit（请求时刻语义）——结果回其
+        // 调用方，但摘牌闸挡下陈果固化（manualOwners 被这趟读口回填的提示账
+        // 由下次确定性读口自清）
+        assertEquals("手选词", inflight.await().lines[0].text)
+        bound = false                                       // 之后读口确证无绑
+        assertEquals("自动词", repo.fetch(track).lines[0].text)
+        assertEquals("7811", repo.preOwnerKey(track))       // 提示账经 404 读口归常轨
     }
 }

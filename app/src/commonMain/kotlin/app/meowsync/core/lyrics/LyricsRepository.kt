@@ -2,8 +2,13 @@ package app.meowsync.core.lyrics
 
 import app.meowsync.core.data.LocalFileLocator
 import app.meowsync.core.download.PlatformConcurrentMap
+import app.meowsync.core.download.PlatformLock
 import app.meowsync.core.download.platformReadText
+import app.meowsync.core.download.withLock
 import app.meowsync.core.model.AiLyricTranslateBody
+import app.meowsync.core.model.LyricCandidate
+import app.meowsync.core.model.LyricManualPickBody
+import app.meowsync.core.model.ManualLyricHit
 import app.meowsync.core.model.QqLyricResponse
 import app.meowsync.core.model.RetryMatchBody
 import app.meowsync.core.model.SongMetaBody
@@ -49,6 +54,10 @@ data class LyricsResult(
 
 /**
  * §10.3 取词链：
+ * - **手选绑定覆盖层置顶**：`GET /lyric/manual` 命中即终态，压过 file_ 工件/
+ *   本地词/QQ/网易/外源级联全部自动词源（web `loadLyrics` 手动支与
+ *   file-downloader 同口径——用户点名的词是终审）；404/异常归一无绑落自动
+ *   链——覆盖层永不锁死词载主链
  * - `file_`：本地下载歌词工件（`.lrc`/`txt` 原文）命中即返；缺失/退化 →
  *   服务端 `kind=lyrics` 工件兜底一跳（对齐 web usePlayer 按需取词）
  * - `qq`：`GET /qq/lyric?mid=`（服务端已解 base64）→ lyric+trans 合并
@@ -117,8 +126,11 @@ class LyricsRepository(
      * 可预知——`qq_` 曲挂 `qq_<mid>`（track.qq!=null+数字 id 时同样按 mid 组键，
      * 与 qqBundle 词源一致）；UGC 曲词源经绑定水合/首配才知，返回 null 令调用方
      * 延到取词完成后按 `LyricsResult.ownerId` 定稿。
+     * 手选绑定曲优先取 [manualOwners] 提示账（hit.extId——web `lyricOwnerKey
+     * = hit?.extId || song.id` 同键）；冷启窗（本进程首次读口未落账）回退常轨
+     * 预判——绑后首载 meta 键读偏一次（曲 id 键），提示账落账后次载即正。
      */
-    fun preOwnerKey(track: Track): String? = when {
+    fun preOwnerKey(track: Track): String? = manualOwners[track.id] ?: when {
         FILE_TRACK_ID_RE.matches(track.id) -> track.id
         track.qq != null || QQ_TRACK_ID_RE.matches(track.id) ->
             (track.qq?.mid ?: QQ_TRACK_ID_RE.find(track.id)?.groupValues?.get(1))
@@ -205,13 +217,178 @@ class LyricsRepository(
         }
         val boundId = matched?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
         bindingCache[track.id] = boundId
-        cacheUpdate(bundleCache) { it.remove(track.id) }
+        bundleInvalidate(track.id)
         _bindingEvents.tryEmit(track.id)
     }
 
     /** web 读/写口分诊同口径：httpStatus 与业务 code 任一 429 即「稍后再试」 */
     private fun Throwable.isRateLimited(): Boolean =
         this is ApiException && (httpStatus == 429 || code == 429)
+
+    // ── 手选词源绑定（lyric-manual.js——级联是「系统判官」，错配时用户是终审）──
+
+    /**
+     * 手选绑定属主提示账：trackId → 词属主键（`hit.extId`，缺席降级 trackId）。
+     * [preOwnerKey] 是同步读口无法现查网络——本账由 manualHitOrNull 读口、
+     * pick/unbind 写口维护（确证无绑除账、瞬态故障留账），令绑定态已知后
+     * 的 meta 预热直接挂对键；随 [clearSessionCaches] 同清（换服绑定行不随迁）。
+     */
+    private val manualOwners = PlatformConcurrentMap<String, String>()
+
+    /**
+     * `GET /lyric/manual` 归一读口（web `getManualLyric` 同口径）：未绑
+     *（HTTP 404 / 体 code 404）、hit 两槽（lrc/plain）皆空、读故障一律
+     * 归 null——「没挑过」是常态结局不是错误；CE 照常外抛（切歌打断在途
+     * 请求不吞取消语义）。副作用：确定性结局（命中/确证无绑）顺手更新
+     * [manualOwners] 提示账；瞬态故障不记账（绑定可能仍在，留旧值）。
+     */
+    private suspend fun manualHitOrNull(trackId: String): ManualLyricHit? {
+        val resp = try {
+            apiCall(json) { api.manualLyric(trackId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 404 = 「没绑过」常态结局——确证无绑除提示账；其余异常（含传输层
+            // 已归一的 ApiException）留账放行，归 null 不落 commit
+            if (e is ApiException && (e.httpStatus == 404 || e.code == 404)) {
+                manualOwners.remove(trackId)
+            }
+            return null
+        }
+        if (resp.code == 404) {          // 体 code 404（契约漂移防御，web 读口同查）
+            manualOwners.remove(trackId)
+            return null
+        }
+        val hit = resp.takeIf { it.code == 200 }?.resolvedHit ?: return null
+        // 纯文本绑定 lrc 可缺席（正文在 plain）——两槽皆空才算「无绑」
+        if (hit.lrc.isNullOrBlank() && hit.plain.isNullOrBlank()) {
+            manualOwners.remove(trackId)
+            return null
+        }
+        manualOwners[trackId] = hit.extId?.takeIf { it.isNotBlank() } ?: trackId
+        return hit
+    }
+
+    /**
+     * 手选绑定覆盖层（`bundle()` 链顶）：绑定行命中即按 hit 构 Bundle 短路整链。
+     * hit 与 /lyric/external 级联回形同构——行集收口与外源命中面**同待遇**
+     *（一致性优先）：synced 词走 LrcParser 剥戳、无轴/解空拿 plain||lrc 取字
+     * 兜底成 -1 哨兵行；`source` 透传 hit.source（区分手选走 manualLyricBinding
+     * 读口）；`ownerId` 挂 extId（web `hit?.extId || song.id` 同口径）——meta
+     * 偏移校准与 AI 译文键随之挂 extId，与 external 命中面同位（web 手动支
+     * postProcess 仅跳核验腿、翻译腿照常；本端本就无核验腿，零差异）。
+     * 行集为空也返 Bundle（hit 在=词属手选，空词终态而非落自动链——web
+     * applyExternalLyricHit applied 空行同口径）；空行结果不落 bundleCache
+     * 属既有口径（下次 fetch 重打读口，与 web 每次 loadLyrics 现查一致）。
+     */
+    private suspend fun manualBundle(track: Track): Bundle? {
+        val hit = manualHitOrNull(track.id) ?: return null
+        val lrc = hit.lrc?.takeIf { it.isNotBlank() }
+        val owner = hit.extId?.takeIf { it.isNotBlank() } ?: track.id
+        var synced = hit.synced
+        var lines = if (synced) {
+            LrcParser.parse(lrc).map { LyricLine(it.timeMs, it.text) }
+        } else {
+            emptyList()
+        }
+        if (lines.isEmpty()) {
+            synced = false
+            lines = plainTextLines(hit.plain?.takeIf { it.isNotBlank() } ?: lrc)
+        }
+        return Bundle(
+            result = LyricsResult(
+                lines = lines,
+                synced = synced,
+                source = hit.source,
+                extId = hit.extId,
+                ownerId = owner,
+            ),
+            raw = lrc ?: hit.plain?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /**
+     * `GET /lyric/candidates`：三路外源宽检候选池（服务端摘尽标题/艺人/时长
+     * 硬滤——人眼终审看全池）。检索喂料与词载链同一份口径（[lyricSearchFeedOf]：
+     * provider 原标题/频道名优先，ar 斜杠兜底——不用 "未知艺术家" 哨兵）；
+     * track 无时长元数据（durationMs≤0）不捎 duration 参——服务端对非法/
+     * 缺省归一 null。失败（网络/超时/业务码）归一 emptyList——本层不区分
+     * 「池空」与「检索故障」（UI 契约）；CE 照常外抛。
+     */
+    suspend fun manualLyricCandidates(track: Track): List<LyricCandidate> {
+        val feed = lyricSearchFeedOf(track)
+        return runCatching {
+            apiCall(json) {
+                api.lyricCandidates(
+                    id = track.id,
+                    title = feed.title,
+                    artist = feed.artist,
+                    durationSec = feed.durationSec.takeIf { it > 0 },
+                )
+            }.takeIf { it.code == 200 }?.candidates
+        }.getOrElse { e -> if (e is CancellationException) throw e else null }
+            .orEmpty()
+    }
+
+    /**
+     * 当前手选绑定读口（picker 开屏态/「恢复自动匹配」显隐依据）：未绑/读失败
+     * 归 null（[manualHitOrNull] 归一口径）。
+     */
+    suspend fun manualLyricBinding(track: Track): ManualLyricHit? = manualHitOrNull(track.id)
+
+    /**
+     * 「该曲有手选绑定」会话探针——`manualOwners` 键存在即判有绑。歌词屏
+     * `load()` 的 UGC 自动首配闸用：手选**纯文本**词的 UGC 曲 lines 全 -1
+     * 哨兵，无本闸会被误判成「未绑外源全灭」误触 `POST /match/retry`（非
+     * 自愿打写口 + 烧本会话唯一 rematch 槽）。消费窗可靠：本探针被消费时
+     * `manualHitOrNull` 刚跑过（bundle 链顶读口先于结果落屏），命中已落账。
+     * 反向不保证——读口未跑的冷启窗/瞬态故障窗缺席可能是服务端仍有绑；
+     * 漏判方向安全（仅退回既有 rematch 行为，不反向误伤）。
+     */
+    fun hasManualBinding(trackId: String): Boolean = manualOwners.containsKey(trackId)
+
+    /**
+     * `POST /lyric/manual`：点名绑定——服务端按 extId 重取词文整行落库；
+     * `candidate.token` 原样回传（kugou accesskey 是 download 唯一取词凭证）。
+     * 成功（code 200）：属主提示落账 + 本曲 bundle 缓存作废 + bindingEvents
+     * 发射（歌词屏热重载走手选词——与 rematchUnbound 命中同套收口）。
+     * 失败（404 词源失效/429 写桶限流/网络异常）归 false——分诊文案留 UI；
+     * 失败不作废缓存不发事件。
+     */
+    suspend fun pickManualLyric(track: Track, candidate: LyricCandidate): Boolean {
+        val extId = candidate.extId.takeIf { it.isNotBlank() } ?: return false
+        val resp = runCatching {
+            apiCall(json) {
+                api.bindManualLyric(
+                    LyricManualPickBody(id = track.id, extId = extId, token = candidate.token),
+                )
+            }
+        }.getOrElse { e -> if (e is CancellationException) throw e else null }
+        // code==200 即绑定已落库——hit 缺席（契约漂移）不挡收口：属主提示
+        // 回退 extId，缓存作废+事件照常（服务端态已变，界面不能停在旧词）
+        if (resp?.code != 200) return false
+        manualOwners[track.id] =
+            resp.resolvedHit?.extId?.takeIf { it.isNotBlank() } ?: extId
+        bundleInvalidate(track.id)
+        _bindingEvents.tryEmit(track.id)
+        return true
+    }
+
+    /**
+     * `DELETE /lyric/manual`：解绑恢复自动级联（服务端幂等 200——没绑过也回
+     * 200，「目标状态=无绑定」已达成）。成功同 pick 口径收口（除提示账 +
+     * 作废缓存 + 发事件）；失败归 false 不动本地态。
+     */
+    suspend fun unbindManualLyric(track: Track): Boolean {
+        val ok = runCatching {
+            apiCall(json) { api.unbindManualLyric(track.id) }.code == 200
+        }.getOrElse { e -> if (e is CancellationException) throw e else false }
+        if (!ok) return false
+        manualOwners.remove(track.id)
+        bundleInvalidate(track.id)
+        _bindingEvents.tryEmit(track.id)
+        return true
+    }
 
     // ── AI 译文（A3，对齐 web usePlayer.postProcessLyrics ②号步）──
 
@@ -254,7 +431,8 @@ class LyricsRepository(
      * 结果，跨服裸奔会把 A 服词源/开关态带进 B 服。`bundleInflight` 不动：
      * 在飞 deferred 完成即自摘，跟随后进者拿到旧结果属可容窗口。
      * UGC 词源绑定账（bindingCache/两本 tried）同样指向旧服 song_match 行，
-     * 一并清——新服要重新水合/首配。
+     * 一并清——新服要重新水合/首配。手选属主提示账（manualOwners）指向旧服
+     * song_lyric_manual 行同清——绑定行不落本地，新服按新库重查。
      */
     fun clearSessionCaches() {
         aiEnabledCache.store(null)
@@ -263,6 +441,7 @@ class LyricsRepository(
         bindingCache.clear()
         hydrateTried.clear()
         rematchTried.clear()
+        manualOwners.clear()
     }
 
     /**
@@ -328,12 +507,48 @@ class LyricsRepository(
     }
 
     /**
+     * 在途 leader 被写口摘牌的信号：pick/unbind/rematchUnbound 作废旧词时以此
+     * 异常完成在途 deferred——`bundleCached` follower 的 `await` 捕到后走既有
+     *「摘败将 deferred → continue 自领 leader 重查」路径，不吃被摘牌 leader
+     * 回的陈果。
+     */
+    private class StaleBundleException : Exception()
+
+    /**
+     * inflight 摘除与本曲 bundleCache 摘除的互斥锁（`bundleCached` 收尾的落缓存
+     * 闸与 [bundleInvalidate] 两侧临界区必须互斥）：若无互斥，leader「登记仍属
+     * 自己 → 落缓存」与 invalidate「摘登记 → 摘缓存」交错——已摘牌 leader 的
+     * 陈果会在缓存摘除**之后**回写固化（fetch 在飞时 pick 的「绑定整会话不生
+     * 效」竞态，外源级联 80s socket 窗把在飞概率放得很大）。临界区仅纳秒级
+     * map 读写，PlatformLock（JVM ReentrantLock / iOS NSLock）足够，不引挂起锁。
+     */
+    private val bundleInvalidationLock = PlatformLock()
+
+    /**
+     * 写口作废本曲词 bundle（pick/unbind/rematchUnbound 成功收口共用）：摘
+     * inflight 登记（在途 deferred 携 [StaleBundleException] 令在途 follower
+     * 转自领重查而非吃陈果）+ 摘缓存。与 leader 收尾闸同锁互斥——先行序对
+     * 两侧皆安全（摘牌先于闸判定则闸 false 不落；后于闸判定则本处缓存摘除
+     * 抹掉刚写入的陈果）。
+     */
+    private fun bundleInvalidate(trackId: String) {
+        bundleInvalidationLock.withLock {
+            bundleInflight.remove(trackId)?.completeExceptionally(StaleBundleException())
+            cacheUpdate(bundleCache) { it.remove(trackId) }
+        }
+    }
+
+    /**
      * 同 `track.id` 重复取词直接命中缓存；并发首个未完成时后入者 await 同一结果。
      * **不缓存空行结果**——`Empty` 与 `lines` 为空的退化态（external synced=false
      * 空行 / local 空白工件，≠ Empty 故不能拿 `!= Empty` 判定）同样不落 LRU：
      * 级联截断 miss 可自愈（重查时服务端自带 pos 6h/neg 10min 缓存）。
      * follower 重试循环：leader 取消/异常不传染——await 失败摘掉败将 deferred，
      * 回到 putIfAbsent 竞争自领 leader（收敛由竞争天然保证）。
+     * 写口摘牌（pick/unbind/rematchUnbound 经 [bundleInvalidate]）：在途 deferred
+     * 被携 [StaleBundleException] 完成——await 它的 follower 同走摘败将路径
+     * 自领重查；被摘牌 leader 自身仍正常收尾，结果回其调用方（请求时刻语义），
+     * 但落缓存闸挡下陈果固化。
      *
      * N-k 会话级取舍记档①：已缓的**在线**词在本会话不回溯本地——曲目
      * 下载完成 `.lrc` 工件落盘后，若 bundleCache 已持在线结果，本进程期
@@ -361,8 +576,16 @@ class LyricsRepository(
             try {
                 val b = bundle(track)
                 if (b.result.lines.isNotEmpty()) {
-                    // 先于 complete 落缓存——deferred 完成点之后到达者直接走缓存
-                    bundleCachePut(track.id, b)
+                    // 摘牌闸（与 bundleInvalidate 同锁互斥成原子段）：登记仍属
+                    // 本 leader 才落缓存——写口作废期间完成的在飞本趟是陈果，
+                    // 闸 false 丢弃不写；摘牌若后于本段，invalidate 的缓存摘除
+                    // 会把刚写入的陈果抹掉。先于 complete 落缓存——deferred
+                    // 完成点之后到达者直接走缓存
+                    bundleInvalidationLock.withLock {
+                        if (bundleInflight.remove(track.id, mine)) {
+                            bundleCachePut(track.id, b)
+                        }
+                    }
                 }
                 mine.complete(b)
                 return b
@@ -376,6 +599,12 @@ class LyricsRepository(
     }
 
     private suspend fun bundle(track: Track): Bundle {
+        // 手选绑定覆盖层置顶（web loadLyrics 手动支 + file-downloader:1143 同
+        // 口径）：song_lyric_manual 有行即终态，压过 file_ 工件/本地词/QQ/网易/
+        // 外源级联全部自动词源；未绑 404/读故障归 null 放行——覆盖层永不锁死
+        // 主链。id 形态闸在服务端（SONG_ID_RES），本地不预判防双源漂移——
+        // 非法 id 的 400 与未绑同归 null
+        manualBundle(track)?.let { return it }
         // file_ 走既有 localBundle（本地命中即返；退化才落服务端歌词工件兜底一跳）
         if (FILE_TRACK_ID_RE.matches(track.id)) return localBundle(track.id)
         // S8 本地优先：非 file_ 已下载曲的 `.lrc` 工件先于一切网络分支

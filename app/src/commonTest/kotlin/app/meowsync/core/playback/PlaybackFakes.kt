@@ -18,6 +18,9 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.LyricCandidatesResponse
+import app.meowsync.core.model.LyricManualHitResponse
+import app.meowsync.core.model.LyricManualPickBody
 import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
@@ -257,7 +260,8 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
 
 /**
  * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/
- * `matchState`/`retryMatch`/`qqStatus` 可编程；其余方法 error("unused") 防误用。
+ * `matchState`/`retryMatch`/`qqStatus`/手选词源四口 可编程；其余方法
+ * error("unused") 防误用。
  */
 class FakeMeowSyncApi : MeowSyncApi {
     val calls = mutableListOf<String>()
@@ -280,6 +284,16 @@ class FakeMeowSyncApi : MeowSyncApi {
     var matchStateHandler: suspend (String) -> MatchStateResponse = { MatchStateResponse(200) }
     var retryMatchHandler: suspend (RetryMatchBody) -> RetryMatchResponse =
         { error("unexpected retryMatch call") }
+    // 手选词源四口：manualLyric 默认 error——覆盖层闸吞非 CE 异常归「无绑」落
+    // 自动链，未显式编程的测例走默认安全态；calls 仍记账供断言
+    var lyricCandidatesHandler: (String, String, String, Long?) -> LyricCandidatesResponse =
+        { _, _, _, _ -> error("unexpected lyricCandidates call") }
+    var manualLyricHandler: suspend (String) -> LyricManualHitResponse =
+        { error("unexpected manualLyric call") }
+    var bindManualLyricHandler: (LyricManualPickBody) -> LyricManualHitResponse =
+        { error("unexpected bindManualLyric call") }
+    var unbindManualLyricHandler: (String) -> OkResponse =
+        { error("unexpected unbindManualLyric call") }
 
     override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
         calls += "neteaseApi($apiName, $params)"
@@ -308,6 +322,31 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun matchState(trackId: String): MatchStateResponse {
         calls += "matchState($trackId)"
         return matchStateHandler(trackId)
+    }
+
+    override suspend fun lyricCandidates(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long?,
+    ): LyricCandidatesResponse {
+        calls += "lyricCandidates($id)"
+        return lyricCandidatesHandler(id, title, artist, durationSec)
+    }
+
+    override suspend fun manualLyric(id: String): LyricManualHitResponse {
+        calls += "manualLyric($id)"
+        return manualLyricHandler(id)
+    }
+
+    override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse {
+        calls += "bindManualLyric(${body.id},${body.extId})"
+        return bindManualLyricHandler(body)
+    }
+
+    override suspend fun unbindManualLyric(id: String): OkResponse {
+        calls += "unbindManualLyric($id)"
+        return unbindManualLyricHandler(id)
     }
 
     override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {

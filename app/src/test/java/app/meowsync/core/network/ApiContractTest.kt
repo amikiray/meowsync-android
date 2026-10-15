@@ -1,12 +1,14 @@
 package app.meowsync.core.network
 
 import app.cash.turbine.test
+import app.meowsync.core.model.LyricManualPickBody
 import app.meowsync.core.util.JsonUtil
 import app.meowsync.di.buildMeowSyncHttpClient
 import app.meowsync.di.buildOkHttpClient
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -255,6 +257,26 @@ class ApiContractTest {
     }
 
     @Test
+    fun `lyric manual POST-DELETE 注 token - GET 不注`() {
+        // §4.9 受护段补 "lyric"（服务端 protected-write.js 表已含 /lyric）——
+        // DOWNLOAD_TOKEN+无会话部署下裸写恒 401；GET 仅 stream owner 注 token
+        token = "tok-secret"
+        listOf("POST", "DELETE").forEach { method ->
+            enqueueOk()
+            client.newCall(rawRequest("/lyric/manual?id=123", method)).execute().close()
+            val req = server.takeRequest()
+            assertEquals(method, req.method)
+            assertEquals("tok-secret", req.getHeader("x-download-token"))
+        }
+        enqueueOk()
+        client.newCall(rawRequest("/lyric/manual?id=123", "GET")).execute().close()
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+        enqueueOk()
+        client.newCall(rawRequest("/lyric/candidates?id=123", "GET")).execute().close()
+        assertNull(server.takeRequest().getHeader("x-download-token"))
+    }
+
+    @Test
     fun `GET qq-stream 与 bilibili-stream 注 token - prefer=best 档位要求`() {
         token = "tok-secret"
         enqueueOk()
@@ -291,6 +313,129 @@ class ApiContractTest {
         val recorded = server.takeRequest()
         assertNull(recorded.getHeader("x-download-token"))
         assertNull(recorded.requestUrl!!.queryParameter("_t"))
+    }
+
+    // ⑪ 手选词源绑定四端点（lyric-manual.js 契约）：路径/参数/体与 404 归一
+    @Test
+    fun `lyric candidates GET 参数与候选字段解析`() = runTest {
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"candidates":[{"extId":"kugou_9","source":"kugou","title":"T","artist":"A","album":"AL","durationSec":200.5,"synced":false,"preview":"","token":"ak-1"}]}""",
+            ),
+        )
+        val resp = api.lyricCandidates("yt_abc", "歌", "艺人", 200)
+        val req = server.takeRequest()
+        assertEquals("/lyric/candidates", req.requestUrl!!.encodedPath)
+        assertEquals("yt_abc", req.requestUrl!!.queryParameter("id"))
+        assertEquals("歌", req.requestUrl!!.queryParameter("title"))
+        assertEquals("艺人", req.requestUrl!!.queryParameter("artist"))
+        assertEquals("200", req.requestUrl!!.queryParameter("duration"))
+        assertEquals(1, resp.candidates.size)
+        val c = resp.candidates[0]
+        assertEquals("kugou_9", c.extId)
+        assertEquals("kugou", c.source)
+        assertEquals("AL", c.album)
+        assertEquals(200.5, c.durationSec!!, 0.001)
+        assertEquals("ak-1", c.token)
+        assertEquals(false, c.synced)
+    }
+
+    @Test
+    fun `lyric candidates durationSec null 不捎 duration 参`() = runTest {
+        server.enqueue(jsonResponse(200, """{"code":200,"candidates":[]}"""))
+        api.lyricCandidates("1", "t", "", null)
+        val req = server.takeRequest()
+        assertNull(req.requestUrl!!.queryParameter("duration"))
+        assertEquals("", req.requestUrl!!.queryParameter("artist"))
+    }
+
+    @Test
+    fun `lyric manual GET 命中-404 归一 ApiException`() = runTest {
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"hit":{"lrc":"[00:01.00]x","plain":"","source":"lrclib","extId":"lrclib_9","synced":true}}""",
+            ),
+        )
+        val resp = api.manualLyric("123")
+        val g = server.takeRequest()
+        assertEquals("/lyric/manual", g.requestUrl!!.encodedPath)
+        assertEquals("123", g.requestUrl!!.queryParameter("id"))
+        assertEquals("lrclib_9", resp.resolvedHit?.extId)
+        assertEquals("[00:01.00]x", resp.resolvedHit?.lrc)
+        // 未绑 404 → 传输层归一 ApiException（repo 包装层归 null）
+        server.enqueue(jsonResponse(404, """{"code":404,"message":"未绑定手选词源"}"""))
+        try {
+            api.manualLyric("123")
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals(404, e.code)
+            assertEquals(404, e.httpStatus)
+        }
+        server.takeRequest()
+    }
+
+    @Test
+    fun `lyric manual GET 平铺 hit 兜底解析 - web 第三级`() = runTest {
+        // web getManualLyric `data.hit ?: data.data ?: data`——hit/data 键缺席时
+        // 体顶层字段即 hit（契约漂移防御第三级）
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"lrc":"[00:01.00]平铺","source":"lrclib","extId":"lrclib_7","synced":true}""",
+            ),
+        )
+        val resp = api.manualLyric("123")
+        server.takeRequest()
+        assertEquals("lrclib_7", resp.resolvedHit?.extId)
+        assertEquals("[00:01.00]平铺", resp.resolvedHit?.lrc)
+        assertEquals(true, resp.resolvedHit?.synced)
+        // data 嵌套形仍命中第二级
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"data":{"plain":"嵌套词","extId":"ytm_2","synced":false}}""",
+            ),
+        )
+        val resp2 = api.manualLyric("123")
+        server.takeRequest()
+        assertEquals("ytm_2", resp2.resolvedHit?.extId)
+        assertEquals("嵌套词", resp2.resolvedHit?.plain)
+        assertEquals(false, resp2.resolvedHit?.synced)
+    }
+
+    @Test
+    fun `lyric manual POST 体含 token 原样与 null 不落键`() = runTest {
+        server.enqueue(
+            jsonResponse(200, """{"code":200,"hit":{"lrc":"x","extId":"kugou_9","synced":false}}"""),
+        )
+        api.bindManualLyric(LyricManualPickBody(id = "123", extId = "kugou_9", token = "ak-1"))
+        val p = server.takeRequest()
+        assertEquals("POST", p.method)
+        assertEquals("/lyric/manual", p.requestUrl!!.encodedPath)
+        val body = JsonUtil.json.parseToJsonElement(p.body.readUtf8()).jsonObject
+        assertEquals(JsonPrimitive("123"), body["id"])
+        assertEquals(JsonPrimitive("kugou_9"), body["extId"])
+        assertEquals(JsonPrimitive("ak-1"), body["token"])
+        // token=null 不落 body（explicitNulls=false——kugou 外源不携凭证字段）
+        server.enqueue(
+            jsonResponse(200, """{"code":200,"hit":{"lrc":"x","extId":"lrclib_1","synced":true}}"""),
+        )
+        api.bindManualLyric(LyricManualPickBody(id = "123", extId = "lrclib_1"))
+        val body2 = JsonUtil.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertNull(body2["token"])
+    }
+
+    @Test
+    fun `lyric manual DELETE 路径与幂等 200`() = runTest {
+        server.enqueue(jsonResponse(200, """{"code":200}"""))
+        val resp = api.unbindManualLyric("123")
+        val d = server.takeRequest()
+        assertEquals("DELETE", d.method)
+        assertEquals("/lyric/manual", d.requestUrl!!.encodedPath)
+        assertEquals("123", d.requestUrl!!.queryParameter("id"))
+        assertEquals(200, resp.code)
     }
 
     @Test

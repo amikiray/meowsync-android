@@ -13,12 +13,17 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -34,11 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,25 +56,32 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.lyrics.LyricLine
+import app.meowsync.core.model.LyricCandidate
+import app.meowsync.core.model.ManualLyricHit
 import app.meowsync.core.playback.buffering
 import app.meowsync.core.playback.playingIntent
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredMaxWidth
+import app.meowsync.ui.pixel.PixelBottomSheet
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelColors
+import app.meowsync.ui.pixel.PixelCornerShape
 import app.meowsync.ui.pixel.PixelDivider
 import app.meowsync.ui.pixel.PixelEmptyState
 import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelLoader
+import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelMarquee
 import app.meowsync.ui.pixel.PixelProgressBar
+import app.meowsync.ui.pixel.PixelSnackbarHost
 import app.meowsync.ui.pixel.PixelStepper
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
+import app.meowsync.ui.pixel.pixelFrame
 import app.meowsync.ui.pixel.rememberBlink
 import app.meowsync.ui.pixel.rememberSpinDegrees
 import kotlin.math.abs
@@ -105,6 +121,13 @@ fun LyricsScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
     val queue by vm.queueState.collectAsStateWithLifecycle()
+    val pickerState by vm.candidateState.collectAsStateWithLifecycle()
+    val snackbarHost = remember { SnackbarHostState() }
+
+    // 手选词源 pick/unbind 成败 toast（QueueScreen 同款收口）
+    LaunchedEffect(vm) {
+        vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
+    }
 
     // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
     //（防御性兜底：routeFor 不映射 lyrics，不会真作通知落地 startDestination）
@@ -115,13 +138,17 @@ fun LyricsScreen(
 
     Scaffold(
         containerColor = PixelColors.pxBg,
+        snackbarHost = { PixelSnackbarHost(snackbarHost) },
         topBar = {
             LyricsTopBar(
                 trackName = ui.trackName,
                 artistText = ui.artistText,
                 displayMode = ui.displayMode,
                 showModeToggle = showModeToggle,
+                // 手选词源入口：暂无播放空态藏钮（面板依赖 queue.current 属主）
+                showPickerEntry = queue.current != null,
                 onCycleMode = vm::cycleDisplayMode,
+                onOpenPicker = vm::openPicker,
                 // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
                 onBack = { nav.popOrHome() },
             )
@@ -258,11 +285,24 @@ fun LyricsScreen(
             )
         }
     }
+
+    // 手选词源候选池面板（lyric-manual.js UI 层）——Closed 不挂载，scrim 都省；
+    // pick 成功/换曲由 VM 收回 Closed 自然下屏，词面热重载走 repo bindingEvents
+    if (pickerState !is LyricsViewModel.LyricPickerState.Closed) {
+        LyricPickerSheet(
+            state = pickerState,
+            trackDurationMs = queue.current?.track?.durationMs ?: 0L,
+            onPick = vm::pick,
+            onUnbind = vm::unbind,
+            onDismiss = vm::dismissPicker,
+        )
+    }
 }
 
 /**
  * 像素顶栏：`pxSurface` 底 + `2dp` 底边线（同 `PixelTopBar` 外壳），
  * 标题区两行——曲名（title 档单行）+ 艺人（caption `pxTextDim`）。
+ * 右端动作组 = 显示模式三态钮（可选挂载）+ 手选词源入口图标钮（有曲才挂）。
  */
 @Composable
 private fun LyricsTopBar(
@@ -270,7 +310,9 @@ private fun LyricsTopBar(
     artistText: String,
     displayMode: String,
     showModeToggle: Boolean,
+    showPickerEntry: Boolean,
     onCycleMode: () -> Unit,
+    onOpenPicker: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
@@ -312,6 +354,15 @@ private fun LyricsTopBar(
                     variant = PixelButtonVariant.Ghost,
                     contentDescription =
                         "歌词显示：${lyricDisplayModeLabel(displayMode)}，点击切换",
+                )
+            }
+            // 手选词源入口（BadgeCaptions = 词/字幕语义图标，同「暂无歌词」空态件）
+            if (showPickerEntry) {
+                PixelIconButton(
+                    icon = PixelIcons.BadgeCaptions,
+                    onClick = onOpenPicker,
+                    contentDescription = "手动选择歌词",
+                    boxed = false,
                 )
             }
         }
@@ -655,6 +706,250 @@ private fun LyricAdjustBar(
     }
 }
 
+// ── 手选词源面板（lyric-manual.js UI 层：「级联是系统判官，错配时用户是终审」）──
+
+/**
+ * 候选池 `PixelBottomSheet`：标题行 + 当前绑定态区 + 候选列/空态/菊花。
+ * - `Loading`：居中 Spin 菊花（固定高防跳动）；
+ * - `Ready`：绑定行（`bound` 非空挂「恢复自动匹配」Outline 钮，空挂灰注）
+ *   + `PixelDivider` + 候选列（`weight(1f, fill=false)` 自适应内容高，
+ *   上限受 sheet 自身约束）/ 空池 `PixelEmptyState`；
+ * - 写口在途（`busy`）行禁点+半透——VM 侧同样闸防连点，UI 层只做反馈。
+ */
+@OptIn(ExperimentalMaterial3Api::class)   // PixelBottomSheet 默认 sheetState 参数在调用侧展开（TrackMenuSheet 同例）
+@Composable
+private fun LyricPickerSheet(
+    state: LyricsViewModel.LyricPickerState,
+    trackDurationMs: Long,
+    onPick: (LyricCandidate) -> Unit,
+    onUnbind: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    PixelBottomSheet(onDismiss = onDismiss) {
+        PixelText(
+            text = "手动选择歌词",
+            style = PixelTypography.title,
+            color = PixelColors.pxText,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        PixelDivider(thickness = 1.dp)
+        when (state) {
+            is LyricsViewModel.LyricPickerState.Loading -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PixelLoader(
+                    label = "检索候选词源",
+                    style = PixelLoaderStyle.Spin,
+                    loadingLabel = "检索候选词源中",
+                )
+            }
+
+            is LyricsViewModel.LyricPickerState.Ready -> {
+                // 当前绑定态区：有绑挂「恢复自动匹配」钮；无绑灰注说明本列语义
+                state.bound?.let { hit ->
+                    BoundLyricRow(hit = hit, busy = state.busy, onUnbind = onUnbind)
+                } ?: PixelText(
+                    text = "未绑定手选词源，当前为自动匹配结果",
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                PixelDivider(thickness = 1.dp)
+                if (state.candidates.isEmpty()) {
+                    PixelEmptyState(
+                        icon = PixelIcons.BadgeCaptions,
+                        title = "没有可选词源",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                    ) {
+                        items(state.candidates, key = { it.extId }) { candidate ->
+                            LyricCandidateRow(
+                                candidate = candidate,
+                                trackDurationMs = trackDurationMs,
+                                busy = state.busy,
+                                onClick = { onPick(candidate) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> Unit    // Closed 由宿主不挂载本件，到不了此分支
+        }
+    }
+}
+
+/**
+ * 当前手选绑定行：「当前手选」+ 源徽标 + extId（mono caption 截断）+
+ * 尾部「恢复自动匹配」Outline 小钮（busy 禁点）。
+ */
+@Composable
+private fun BoundLyricRow(
+    hit: ManualLyricHit,
+    busy: Boolean,
+    onUnbind: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelText(
+                    text = "当前手选",
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxText,
+                )
+                Spacer(Modifier.width(8.dp))
+                LyricSourceTag(hit.source)
+            }
+            hit.extId?.takeIf { it.isNotBlank() }?.let { extId ->
+                PixelText(
+                    text = extId,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        PixelButton(
+            label = "恢复自动匹配",
+            onClick = onUnbind,
+            size = PixelButtonSize.Small,
+            variant = PixelButtonVariant.Outline,
+            enabled = !busy,
+        )
+    }
+}
+
+/**
+ * 单条候选：`[源徽标] 标题 / 艺人·专辑 / 词稿预览` + 尾部右列
+ *（时长差 mono「±Xs」+ 词型标「滚动词/纯文本/未知」）。
+ * `preview` 是服务端剥戳词稿首行——同名异词曲的人眼比对料（kugou 恒空不挂）。
+ */
+@Composable
+private fun LyricCandidateRow(
+    candidate: LyricCandidate,
+    trackDurationMs: Long,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    val title = candidate.title?.takeIf { it.isNotBlank() } ?: "未知标题"
+    val diff = lyricDurationDiffLabel(trackDurationMs, candidate.durationSec)
+    val syncTag = lyricSyncTag(candidate.synced, candidate.source)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .alpha(if (busy) 0.5f else 1f)
+            .clickable(enabled = !busy, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = buildString {
+                    append(title).append('，').append(lyricSourceLabel(candidate.source))
+                    append('，').append(syncTag)
+                    diff?.let { append("，时长差 ").append(it) }
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LyricSourceTag(candidate.source)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            PixelText(
+                text = title,
+                style = PixelTypography.body,
+                color = PixelColors.pxText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOfNotNull(candidate.artist, candidate.album)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (meta.isNotEmpty()) {
+                PixelText(
+                    text = meta,
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            candidate.preview?.takeIf { it.isNotBlank() }?.let { preview ->
+                PixelText(
+                    text = preview,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            diff?.let {
+                PixelText(
+                    text = it,
+                    style = PixelTypography.mono,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                )
+            }
+            PixelText(
+                text = syncTag,
+                style = PixelTypography.caption,
+                color = if (candidate.synced) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * 词源徽标（ArchivesTab `ProvenanceTag`/TrackRow `SourceTag` 同像素框架：
+ * 1dp 同色描边 + color@12% 底 + `caption` 字）：三路外源分色——
+ * lrclib=pxInfo、kugou=pxWarn、ytm=pxPrimary，未知源灰。
+ */
+@Composable
+private fun LyricSourceTag(source: String?) {
+    val color = when (source?.lowercase()) {
+        "lrclib" -> PixelColors.pxInfo
+        "kugou" -> PixelColors.pxWarn
+        "ytm" -> PixelColors.pxPrimary
+        else -> PixelColors.pxTextDim
+    }
+    Box(
+        Modifier.pixelFrame(
+            shape = PixelCornerShape(steps = 2, step = 1.dp),
+            backgroundColor = color.copy(alpha = 0.12f),
+            borderColor = color,
+            borderWidth = 1.dp,
+        ),
+    ) {
+        PixelText(
+            text = lyricSourceLabel(source),
+            style = PixelTypography.caption,
+            color = color,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
 // ── 居中数学（纯函数，PlayerUiLogicTest 直测）─────────────────────────────
 // LazyListItemInfo.offset 原点 = 内容区起点：行顶视口 y = beforePad + offset；
 // scrollToItem(i, s) 落位后 info.offset = -s。居中目标 = 行中点贴视口中点，即
@@ -731,3 +1026,36 @@ internal fun nextFontScale(cur: Float, delta: Float): Float =
 internal fun lyricsTimeLabel(positionMs: Long, durationMs: Long): String =
     if (durationMs > 0L) "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}"
     else formatDurationMs(positionMs)
+
+// ── 手选候选展示（纯函数，LyricPickerUiLogicTest 直测）───────────────────────
+
+/**
+ * 候选时长差人读标：候选 `durationSec` − 曲目 `durationMs`，整秒归一
+ *「+3s / -12s / ±0s」。候选时长缺席/非正值或曲目时长缺席 → null（不挂标——
+ * ytm 候选恒无 durationSec；durationSec≤0 是上游缺省/异常值而非真实时长，
+ * 「-180s」类伪差标会误导终审；file_ 曲 durationMs 可为 0）。
+ */
+internal fun lyricDurationDiffLabel(trackDurationMs: Long, candidateSec: Double?): String? {
+    if (candidateSec == null || candidateSec <= 0.0 || trackDurationMs <= 0L) return null
+    val diff = (candidateSec - trackDurationMs / 1000.0).roundToInt()
+    return when {
+        diff > 0 -> "+${diff}s"
+        diff < 0 -> "${diff}s"      // 负号自带
+        else -> "±0s"
+    }
+}
+
+/**
+ * 词型标：`synced=true` →「滚动词」；`synced=false` 按源分诊——
+ * kugou 上游 search 回包无词型信息恒 false，是「未知」不是「纯文本」断言
+ *（LyricCandidate 模型注释/web syncTag 同口径）；其余源 →「纯文本」。
+ */
+internal fun lyricSyncTag(synced: Boolean, source: String?): String = when {
+    synced -> "滚动词"
+    source.equals("kugou", ignoreCase = true) -> "未知"
+    else -> "纯文本"
+}
+
+/** 词源徽标名：裸源名大写化（lrclib/kugou/ytm → LRCLIB/KUGOU/YTM）；缺席/空白 →「未知」 */
+internal fun lyricSourceLabel(source: String?): String =
+    source?.takeIf { it.isNotBlank() }?.uppercase() ?: "未知"
