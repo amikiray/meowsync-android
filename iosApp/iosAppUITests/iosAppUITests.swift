@@ -1320,6 +1320,562 @@ final class iosAppS5Tests: XCTestCase {
     }
 }
 
+/// S6 远端合并（11 提交 KMP 对拍批）烟测驱动：iOS 增量覆盖实跑取证。
+/// 截图命名 s6-NN-*，NSLog 前缀 S6TREE。矩阵映射见 docs/IOS-SMOKE-S6-EVIDENCE.md。
+final class iosAppS6Tests: XCTestCase {
+
+    private let serverURL = "<LAN_HOST>:<PORT>"
+    private let user = "spike"
+    private let pass = "<REDACTED_PASSWORD>"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                NSLog("S6TREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: e.frame), e.isHittable ? 1 : 0)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+        }
+    }
+
+    @MainActor
+    private func firstSongRow(_ app: XCUIApplication) -> XCUIElement? {
+        let skip = ["返回", "更多", "单曲", "歌单", "清空", "搜索"]
+        for i in 0..<min(app.buttons.count, 30) {
+            let b = app.buttons.element(boundBy: i)
+            let l = b.label
+            if hittableOnScreen(app, b) && b.frame.minY < 700
+                && !skip.contains(where: { l.hasPrefix($0) }) {
+                NSLog("S6TREE song row[%d]=%@", i, l)
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// MiniPlayer 曲名行：屏底槽带（无 tab 屏 y≈784，有 tab 屏 y≈748）的
+    /// 「曲名, 艺人」全宽行。**必须**用运输钮「下一首」的 y 锚定——结果页里
+    /// y∈640..780 的「曲名, VIP, 时长, 艺人」行会误中裸 band 判定（首轮
+    /// 误把「二十二」结果行当 MiniPlayer 点、切歌翻车）。
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        let next = btn(app, "下一首")
+        let anchorY: CGFloat = next.exists ? next.frame.midY : -1
+        var best: XCUIElement? = nil
+        var bestY: CGFloat = 0
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !hittableOnScreen(app, b) { continue }
+            let f = b.frame
+            guard f.minY > 720 && b.label.contains(", "),
+                  !b.label.hasPrefix("下一首"), !b.label.hasPrefix("暂停"),
+                  !b.label.hasPrefix("播放") else { continue }
+            // 锚定：行带须含「下一首」钮中点；无锚时取最底行
+            if anchorY > 0 && !((f.minY - 8)...(f.maxY + 8)).contains(anchorY) {
+                continue
+            }
+            if f.minY > bestY { best = b; bestY = f.minY }
+        }
+        return best
+    }
+
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.90)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    /// player 屏左下位置标签「M:SS」（frame.minX<60 圈左位；右端是全长）
+    @MainActor
+    private func posLabel(_ app: XCUIApplication) -> String? {
+        let q = app.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", "^[0-9]+:[0-9]{2}$"))
+        for i in 0..<min(q.count, 8) {
+            let e = q.element(boundBy: i)
+            if e.exists && e.frame.minX < 60 { return e.label }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func posSec(_ s: String?) -> Int {
+        guard let s = s else { return -1 }
+        let p = s.split(separator: ":")
+        guard p.count == 2 else { return -1 }
+        return (Int(p[0]) ?? 0) * 60 + (Int(p[1]) ?? 0)
+    }
+
+    /// 搜索→播首行（点播建队）通用链；返回是否已起播
+    @MainActor
+    @discardableResult
+    private func searchAndPlay(_ app: XCUIApplication, _ keyword: String) -> Bool {
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), keyword)
+        sleep(2)
+        let go = btn(app, "搜索「\(keyword)」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        guard let row = firstSongRow(app) else { return false }
+        row.tap()
+        sleep(8)   // resolve+起播余量（缓冲窗内位置仍应前进）
+        dismissKeyboard(app)
+        return true
+    }
+
+    /// 屏内且可点——先框交判定再 isHittable：横滚卡片的屏外项
+    /// （如「最近播放」x>402 的卡）取 isHittable 会抛
+    /// "Activation point invalid" XCTest 硬错（S6_03 首轮实踩）。
+    @MainActor
+    private func hittableOnScreen(_ app: XCUIApplication, _ e: XCUIElement) -> Bool {
+        guard e.exists else { return false }
+        let scr = app.windows.firstMatch.frame
+        guard e.frame.intersects(scr) else { return false }
+        return e.isHittable
+    }
+
+    @MainActor
+    private func openDownloads(_ app: XCUIApplication) {
+        let dl = btn(app, "下载")
+        if dl.exists { dl.tap(); sleep(2) } else { NSLog("S6TREE 下载 quick missing") }
+    }
+
+    // ── S6-01：冷启全链（fresh install）+ tab 图标取证 ──────────
+    /// 宿主前置 `simctl uninstall` → 真冷启：startIosKoin DI 图 +
+    /// StartServerUrlProbe + onboarding/login → home（d913b47 iOS 对拍——
+    /// android 侧循环修复，iOS 图独立，本测证 iosMain 图无同型环）。
+    /// 顺带钉底 tab 双钮（b94bc3a/ac275da 同批 78a63af/40d3ad3/3bd1400
+    /// tab 图标链最终态：我的歌单=Heart、已下载=Archive——字形由截图证）。
+    @MainActor
+    func testS6_01ColdBoot() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        shot("s6-01-boot")
+        dump(app, tag: "s6boot")
+
+        ensureLoggedIn(app)
+        sleep(2)
+        shot("s6-02-home")
+        dump(app, tag: "s6home")
+
+        let libTab = btn(app, "我的歌单")
+        let arcTab = btn(app, "已下载")
+        NSLog("S6TREE tab lib=%d y=%.0f | arc=%d y=%.0f",
+              libTab.exists ? 1 : 0, libTab.exists ? Double(libTab.frame.minY) : -1,
+              arcTab.exists ? 1 : 0, arcTab.exists ? Double(arcTab.frame.minY) : -1)
+        XCTAssertTrue(libTab.exists, "底 tab「我的歌单」缺失")
+        XCTAssertTrue(arcTab.exists, "底 tab「已下载」缺失")
+        shot("s6-03-tabbar-icons")
+
+        // archives tab 图标侧取证（Archive 字形）
+        if arcTab.exists {
+            arcTab.tap()
+            sleep(2)
+            shot("s6-04-archives-tab")
+            libTab.tap()
+            sleep(1)
+        }
+    }
+
+    // ── S6-02：点播 + 在播封面 + b420a23 同队同曲再点不重置 ─────
+    /// 搜索陶喆 → 播首行 → 展开 player（封面截图=hydrator 回归取证）→
+    /// 记 pos0 → 收回 → 结果行再点同曲 → 再展开读 pos1。
+    /// 守卫命中=纯续播：pos1 应 ≈pos0+经过秒（旧 bug 会回 ~0:0x）。
+    @MainActor
+    func testS6_02PlayCoverRetap() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        XCTAssertTrue(searchAndPlay(app, "陶喆"), "搜索首行缺失")
+        shot("s6-20-after-play")
+
+        // MiniPlayer 在场（点播链回归）
+        let mini = miniplayerRow(app)
+        NSLog("S6TREE miniplayer=%d", mini != nil ? 1 : 0)
+        shot("s6-21-miniplayer")
+
+        XCTAssertTrue(openPlayer(app), "player 未展开")
+        sleep(2)                      // 等封面/位置落定
+        shot("s6-22-player-cover")    // 在播封面（hydrator 链）取证帧
+        dump(app, tag: "player")
+        let p0 = posSec(posLabel(app))
+        NSLog("S6TREE pos0=%d", p0)
+
+        // 收回 player 回结果页 → 同曲再点
+        if btn(app, "关闭").exists { btn(app, "关闭").tap() } else { app.swipeDown() }
+        sleep(2)
+        let row = firstSongRow(app)
+        XCTAssertNotNil(row, "回退后结果行缺失")
+        row?.tap()
+        sleep(4)
+        shot("s6-23-after-retap")
+
+        XCTAssertTrue(openPlayer(app), "再点后 player 未展开")
+        sleep(1)
+        let p1 = posSec(posLabel(app))
+        NSLog("S6TREE pos1=%d (p0=%d)", p1, p0)
+        shot("s6-24-player-after-retap")
+
+        XCTAssertTrue(p0 > 0, "首段未起播（pos0=\(p0)）")
+        // b420a23：守卫命中纯续播——位置持续推进不重置；
+        // 旧症会 rebuild+seekTo(0) → p1 落 ~0:03
+        XCTAssertTrue(p1 >= p0, "位置被重置/回退：p0=\(p0) p1=\(p1)")
+    }
+
+    // ── S6-03：歌词屏 PixelStepper 双器（b94bc3a/ac275da）────────
+    /// player → 歌词：offset 校准器（synced 词才挂）+ 字号器（恒挂）。
+    /// 「增大歌词字号」tap → 「当前歌词字号 N%」+10%（步进 0.1）。
+    /// transport 行（上一首/暂停/下一首）同屏复核。
+    @MainActor
+    func testS6_03LyricsStepper() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        XCTAssertTrue(searchAndPlay(app, "陶喆"), "搜索首行缺失")
+        btn(app, "返回").tap()
+        sleep(2)
+        XCTAssertTrue(openPlayer(app), "player 未展开")
+        sleep(1)
+
+        let ly = btn(app, "歌词")
+        XCTAssertTrue(ly.exists, "「歌词」钮缺失")
+        ly.tap()
+        sleep(4)
+        shot("s6-30-lyrics")
+        dump(app, tag: "lyrics")
+
+        // 字号器（恒挂）
+        let fontDec = btn(app, "减小歌词字号")
+        let fontInc = btn(app, "增大歌词字号")
+        NSLog("S6TREE font-stepper dec=%d inc=%d",
+              fontDec.exists ? 1 : 0, fontInc.exists ? 1 : 0)
+        XCTAssertTrue(fontDec.exists && fontInc.exists, "字号 PixelStepper 缺失")
+
+        // 值格「当前歌词字号 N%」（valueDesc 落 a11y）
+        let valQ = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '当前歌词字号'"))
+        var scale0 = ""
+        if valQ.count > 0 { scale0 = valQ.firstMatch.label }
+        NSLog("S6TREE font-scale-before='%@' nodes=%d", scale0, valQ.count)
+
+        // offset 校准器（synced 词挂载；本曲 sync 态未知——取证不硬断言）
+        let offDec = btn(app, "减少歌词偏移 0.5 秒")
+        let offInc = btn(app, "增加歌词偏移 0.5 秒")
+        NSLog("S6TREE offset-stepper dec=%d inc=%d",
+              offDec.exists ? 1 : 0, offInc.exists ? 1 : 0)
+
+        // 步进动作：+ 一档 → 100%→110%
+        fontInc.tap()
+        usleep(800_000)
+        shot("s6-31-font-up")
+        let valQ2 = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '当前歌词字号'"))
+        var scale1 = ""
+        if valQ2.count > 0 { scale1 = valQ2.firstMatch.label }
+        NSLog("S6TREE font-scale-after='%@'", scale1)
+        XCTAssertTrue(scale1.contains("110") || scale1 != scale0,
+                      "字号步进未生效 before=\(scale0) after=\(scale1)")
+
+        // transport 行复核（回归项）
+        let prev = btn(app, "上一首")
+        let play = btn(app, "暂停").exists ? btn(app, "暂停") : btn(app, "播放")
+        let next = btn(app, "下一首")
+        NSLog("S6TREE lyrics-transport prev=%d play=%d next=%d",
+              prev.exists ? 1 : 0, play.exists ? 1 : 0, next.exists ? 1 : 0)
+        shot("s6-32-lyrics-transport")
+        XCTAssertTrue(prev.exists && next.exists, "歌词屏运输行缺失")
+    }
+
+    // ── S6-04：下载链（9bce64e 引擎/UI 对拍面）─────────────────
+    /// 搜索王菲 → 行 ⋮ → 下载到本机 → 下载屏进度/收口轮询 → COMPLETED 行。
+    /// DB/盘对账走宿主侧 sqlite3+ls（证据段）。
+    @MainActor
+    func testS6_04DownloadChain() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), "王菲")
+        sleep(2)
+        let go = btn(app, "搜索「王菲」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        shot("s6-40-results")
+
+        // 首行行尾「更多」→「下载到本机」
+        let more = app.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
+        var enq = false
+        if more.exists && more.isHittable {
+            more.tap()
+            usleep(500_000)
+            shot("s6-41-row-menu")
+            let item = app.descendants(matching: .any)
+                .matching(NSPredicate(format:
+                    "label BEGINSWITH '下载' OR label CONTAINS '下载到本机'"))
+                .firstMatch
+            if item.exists && item.isHittable {
+                item.tap()
+                enq = true
+                usleep(400_000)
+            } else {
+                NSLog("S6TREE row menu 下载项 missing"); dump(app, tag: "rowMenu")
+            }
+        }
+        NSLog("S6TREE enqueued=%d", enq ? 1 : 0)
+        XCTAssertTrue(enq, "下载入队失败")
+
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        shot("s6-42-downloads")
+
+        // 轮询 COMPLETED 收口（行 label 含「N.N MB」体量尾缀且无状态词）
+        let bad = ["排队中", "下载中", "已暂停", "失败"]
+        var doneLabel = ""
+        for i in 0..<40 {
+            let rows = app.buttons.matching(NSPredicate(format:
+                "label CONTAINS ' MB' OR label CONTAINS ' KB'"))
+            for j in 0..<min(rows.count, 12) {
+                let e = rows.element(boundBy: j)
+                if !e.exists { break }
+                if !bad.contains(where: { e.label.contains($0) }) {
+                    doneLabel = e.label
+                    break
+                }
+            }
+            if !doneLabel.isEmpty { break }
+            if i % 10 == 5 { shot("s6-43-dl-\(i)s") }
+            sleep(1)
+        }
+        shot("s6-44-downloads-settled")
+        NSLog("S6TREE dl-done='%@'", doneLabel)
+        dump(app, tag: "dlSettled")
+        XCTAssertTrue(!doneLabel.isEmpty, "下载未收口到 COMPLETED 行")
+    }
+
+    // ── S6-05：离线 banner + 本地播（主干回归；宿主前置 kill 服务端）──
+    @MainActor
+    func testS6_05Offline() throws {
+        let app = XCUIApplication()
+        app.launch()
+        var bannerUp = false
+        for _ in 0..<24 {
+            if app.staticTexts["网络已断开——展示本地缓存内容"].exists
+                || app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == '离线'")).count > 0 {
+                bannerUp = true
+                break
+            }
+            sleep(1)
+        }
+        NSLog("S6TREE offline-banner=%d", bannerUp ? 1 : 0)
+        shot("s6-50-offline-banner")
+        XCTAssertTrue(bannerUp, "离线 banner 未现")
+
+        openDownloads(app)
+        shot("s6-51-offline-downloads")
+        // 完成行播放（同 S5_07 行圈法）
+        let rows = app.buttons.matching(NSPredicate(format:
+            "label CONTAINS ' MB' OR label CONTAINS ' KB' OR label CONTAINS ' B'"))
+        let bad = ["排队中", "下载中", "已暂停", "失败", "返回", "删除",
+                   "取消", "播放", "下载", "全部", "设置", "搜索", "历史"]
+        var played = false
+        for i in 0..<min(rows.count, 12) {
+            let e = rows.element(boundBy: i)
+            if !hittableOnScreen(app, e) { continue }
+            if bad.contains(where: { e.label.contains($0) }) { continue }
+            e.tap()
+            sleep(1)
+            var play = app.buttons
+                .matching(NSPredicate(format: "label BEGINSWITH '播放,'")).firstMatch
+            if !play.exists {
+                play = app.buttons
+                    .matching(NSPredicate(format: "label BEGINSWITH '播放'")).firstMatch
+            }
+            if play.exists { play.tap(); played = true }
+            break
+        }
+        NSLog("S6TREE offline-play-tapped=%d", played ? 1 : 0)
+        sleep(4)
+        shot("s6-52-offline-playing")
+        let mini = btn(app, "下一首").exists || btn(app, "暂停").exists
+            || btn(app, "播放").exists
+        NSLog("S6TREE offline-miniplayer=%d", mini ? 1 : 0)
+        XCTAssertTrue(played && mini, "离线本地播失败")
+    }
+
+    // ── S6-06：媒体/会话 401 踢回（3ca1b43 端到端面）──────────
+    /// 播放中宿主删 sessions 行（UA LIKE 'MeowSync-iOS%'）→ 轮询期反复
+    /// 「下一首」触发流重解析（audio-proxy GET 401）→ SESSION_EXPIRED →
+    /// AppScaffold 收 LOGGED_OUT 沿 → navigate(Login)+「登录已过期」snackbar。
+    @MainActor
+    func testS6_06SessionKick401() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        XCTAssertTrue(searchAndPlay(app, "周杰伦"), "搜索首行缺失")
+        btn(app, "返回").tap()
+        sleep(2)
+        shot("s6-60-playing-before-kick")
+        NSLog("S6TREE ready-for-session-delete")
+
+        var kicked = false
+        var snackSeen = false
+        for _ in 0..<45 {
+            if app.staticTexts["使用服务器账号登录"].exists || btn(app, "登录").exists {
+                kicked = true
+                break
+            }
+            let snack = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS '登录已过期'"))
+            if snack.count > 0 { snackSeen = true }
+            // 反复 next 触发流重解析→401（媒体路径）；API 401 亦同时激活
+            let next = btn(app, "下一首")
+            if hittableOnScreen(app, next) { next.tap() }
+            sleep(2)
+        }
+        NSLog("S6TREE kick-login=%d snackbar=%d", kicked ? 1 : 0, snackSeen ? 1 : 0)
+        shot("s6-61-after-kick")
+        dump(app, tag: "afterKick")
+        XCTAssertTrue(kicked, "401 未踢回登录屏")
+    }
+
+    // ── S6-07：屏遍历缩写版（B5 回归）────────────────────────
+    @MainActor
+    func testS6_07ScreensSweep() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("s6-70-home")
+
+        let settings = btn(app, "设置")
+        if settings.exists { settings.tap(); sleep(2); shot("s6-71-settings")
+            btn(app, "返回").tap(); sleep(1) }
+        let his = btn(app, "历史")
+        if his.exists { his.tap(); sleep(2); shot("s6-72-history")
+            btn(app, "返回").tap(); sleep(1) }
+        let dl = btn(app, "下载")
+        if dl.exists { dl.tap(); sleep(2); shot("s6-73-downloads")
+            btn(app, "返回").tap(); sleep(1) }
+
+        // 已下载 tab → srv_ 歌单详情
+        let arcTab = btn(app, "已下载")
+        if arcTab.exists {
+            arcTab.tap()
+            sleep(2)
+            shot("s6-74-archives")
+            let skip = ["导入", "更多", "返回", "设置", "搜索", "我的歌单",
+                        "已下载", "下载", "历史", "播放", "暂停", "上一首", "下一首"]
+            for i in 0..<min(app.buttons.count, 30) {
+                let b = app.buttons.element(boundBy: i)
+                if !hittableOnScreen(app, b) { continue }
+                let l = b.label
+                if skip.contains(where: { l.hasPrefix($0) }) { continue }
+                if b.frame.minY > 140 && b.frame.minY < 700 {
+                    NSLog("S6TREE srv row[%d]=%@", i, l)
+                    b.tap()
+                    sleep(4)
+                    break
+                }
+            }
+            shot("s6-75-srv-detail")
+            dump(app, tag: "srvDetail")
+            let back = btn(app, "返回")
+            if back.exists { back.tap(); sleep(1) }
+        }
+        shot("s6-76-final")
+    }
+}
+
 // ── 封面缺失取证（临时）：队列快照恢复 current=如愿（无 al.picUrl）──
 // MiniPlayer 展开 player 屏截图 → 跳下一首（普通朋友，有 al）对比。
 final class CoverReproTests: XCTestCase {
