@@ -1,6 +1,8 @@
 package app.meowsync.core.playback
 
+import app.meowsync.core.network.ServerUrlProvider
 import app.meowsync.core.network.SessionManager
+import io.ktor.http.Url
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,7 +40,9 @@ internal data class IosPlaybackErrorClassification(
  * - `InvalidResponseCodeException.responseCode` ⇐ errorLog 事件
  *   `errorStatusCode`（末条有效事件；errorLog 不携带响应头）
  * - `x-ms-auth` 头检测 ⇐ [responseHeaders] 显式传入（AVAssetResourceLoader
- *   拦截面拿到 NSHTTPURLResponse 时喂入）
+ *   拦截面拿到 NSHTTPURLResponse 时喂入）——DI 侧当前无 headers 源恒 null；
+ *   I4 起媒体链 401 的 SESSION_EXPIRED 收口改由「失败终链 host==serverUrl」
+ *   判据兜底（errorLog 事件不携带响应头，原 android 判据在 iOS 无证物）
  * - cause 链 `UnplayableException`/`isTransientIoCause` 扫描 ⇐
  *   [resolveError] Throwable cause 链（同 actual）+ NSError underlying 链
  *   （[UNPLAYABLE_REASON_USER_INFO_KEY] / `unplayable:<reason>` 串协议）
@@ -50,6 +54,7 @@ class IosPlaybackErrorMapper(
     private val queueManager: QueueManager,
     private val sessionManager: SessionManager,
     private val scope: CoroutineScope,
+    private val serverUrlProvider: ServerUrlProvider,
 ) {
 
     /**
@@ -61,6 +66,9 @@ class IosPlaybackErrorMapper(
      * @param responseHeaders 媒体响应头（资源加载拦截面拿到 NSHTTPURLResponse
      *   时喂入，用于 `x-ms-auth` 检测；errorLog 事件不携带 headers）
      * @param unplayableReason 结构化不可播分类（首选通道）
+     * @param failedUri 失败物化项的终链 URL（`IosQueuePlayer` 从死 item 的
+     *   `AVURLAsset` 取证）——媒体链 401 的 host 判据输入；解析层失败
+     *   （resolveError 支）无终链 → null
      */
     fun onItemFailedToPlay(
         error: NSError?,
@@ -68,9 +76,12 @@ class IosPlaybackErrorMapper(
         resolveError: Throwable? = null,
         responseHeaders: Map<String, String>? = null,
         unplayableReason: UnplayableReason? = null,
+        failedUri: String? = null,
     ) {
         val c = classifyIosPlaybackError(
             error, errorLog, resolveError, responseHeaders, unplayableReason,
+            failedUri = failedUri,
+            serverBase = serverUrlProvider.currentHttpUrlString(),
         )
         when (c.action) {
             PlaybackErrorAction.SKIP_NEXT -> scope.launch(Dispatchers.Main.immediate) {
@@ -103,6 +114,8 @@ internal fun classifyIosPlaybackError(
     resolveError: Throwable?,
     responseHeaders: Map<String, String>?,
     unplayableReason: UnplayableReason?,
+    failedUri: String? = null,
+    serverBase: String? = null,
 ): IosPlaybackErrorClassification {
     val nsChain = error?.underlyingChain() ?: emptySequence()
     val throwableChain = generateSequence(resolveError) { it.cause }
@@ -124,9 +137,23 @@ internal fun classifyIosPlaybackError(
         ?.errorStatusCode?.toInt()
         ?: nsChain.mapNotNull { it.httpStatusFromUrlErrorCode() }.firstOrNull()
 
-    // authMarked：与 android 同判据（仅 key 命中、大小写不敏感）
-    val authMarked = responseHeaders?.keys
-        ?.any { it.equals("x-ms-auth", ignoreCase = true) } == true
+    // authMarked：android 判据为 `x-ms-auth` 响应头命中（仅 key、大小写不敏感）
+    // ——errorLog 事件不携带响应头，iOS 侧 headers 面恒空；I4 回退判据：
+    // 媒体链 401 且失败终链 host:port == 当前 serverUrl host:port——本服务端
+    // 媒体端点的 401 恒为鉴权拒（ms_session/x-download-token 失效），语义等价
+    // 「x-ms-auth: required」（该头本就只由本服务端签发）；外部 provider
+    // 终链（CDN/vault 直链）host 不匹配不误伤。解析层 401 不经此径（ktor 链
+    //  MeowSyncTransport 已按真响应头触发 onSessionExpired）——本判据只兜
+    // AVPlayer 直拉媒体数据这一路。host+port 双比：同 host 异 port 的邻居
+    // 服务 401 不应踢回 login
+    val failedUrl = failedUri?.let { runCatching { Url(it) }.getOrNull() }
+    val baseUrl = serverBase?.let { runCatching { Url(it) }.getOrNull() }
+    val serverMediaLink = failedUrl != null && baseUrl != null &&
+        failedUrl.host == baseUrl.host && failedUrl.port == baseUrl.port
+    val authMarked = (
+        responseHeaders?.keys
+            ?.any { it.equals("x-ms-auth", ignoreCase = true) } == true
+        ) || (httpStatus == 401 && serverMediaLink)
 
     // transientIo：NSError 链 NSURLError 可恢复族 ∪ Throwable 链 actual 判定
     val transientIo = nsChain.any { it.isTransientUrlError() } ||

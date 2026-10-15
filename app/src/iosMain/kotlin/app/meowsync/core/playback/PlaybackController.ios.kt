@@ -2,6 +2,7 @@ package app.meowsync.core.playback
 
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.model.Track
+import app.meowsync.core.util.platformLogWarn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,7 +56,9 @@ actual class PlaybackController(
 
     init {
         // P2：QueueManager 未挂接期命令的拉起钩——attach 须主线程而拉起钩同步
-        // 触发于命令线程，派主线程执行（幂等；命令记账已落，attach 后回放）
+        // 触发于命令线程，派主线程执行（幂等；命令记账已落，attach 后回放；
+        // 容错由 ensurePlayerAttached 内部 runCatching 收口，QM 调用点另有
+        // runCatching 兜底）
         queueManager.playerActivator = {
             scope.launch(Dispatchers.Main) { ensurePlayerAttached() }
         }
@@ -79,9 +82,16 @@ actual class PlaybackController(
      * `awaitController` 的 iOS 等价：`host.attachPlayer` 幂等拉起（重复 attach
      * 由 `host.player` 同例判定短路——QueueManager.attachPlayer 重放队列会
      * 打断在播，不可裸重入；host 生命周期钩子另有 teardown 场景时再 attach）。
+     *
+     * 容错口径对齐 android `ensureController`（buildAsync 失败 Log.w 后照常
+     * 返回——命令记账已落 QueueManager，服务后至回放）：attach 挂接链任一
+     * 步抛错只留日志，`host.player` 保持 null，下条命令自然重试——不穿出
+     * 打断调用方的命令语义，也不留半装登记面（attachPlayer 内部收尾才登记）。
      */
     private fun ensurePlayerAttached() {
-        if (host.player !== player) host.attachPlayer(player)
+        if (host.player === player) return
+        runCatching { host.attachPlayer(player) }
+            .onFailure { platformLogWarn(TAG, "attachPlayer 拉起失败", it) }
     }
 
     /**
@@ -169,5 +179,6 @@ actual class PlaybackController(
 
     companion object {
         const val POSITION_POLL_MS = 500L
+        private const val TAG = "IosPlaybackController"
     }
 }

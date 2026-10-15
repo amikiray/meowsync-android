@@ -348,6 +348,43 @@ class IosQueuePlayerTest {
         h.player.release()
     }
 
+    /**
+     * I3 钉测（本环境确定性路径）：物化失败槽（`slot.failed` → 派生 ENDED
+     * 死链，`ended` 位未置、currentItem 仍占位已死）上 `play()` 必须走
+     * `activate` 重激活重解析——原缺陷是直走 `currentItem != null` 支对死
+     * item `playImmediatelyAtRate` 静默不动（假恢复）。
+     * 断言点：play() 返回同步沿——死 item 卸下、粘性错误面清零、
+     * pendingResolve→BUFFERING（重解析已起）；泵后主队列落新物化项
+     * （与死 item 不同例）。
+     */
+    @Test
+    fun `play - 失败槽重激活重解析而非死链静默`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        assertTrue(
+            await { h.player.lastPlaybackError != null },
+            "失败面未记录（本环境 item 恒 Failed）",
+        )
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+
+        h.player.play()
+        // 同步沿断言（不经泵）：activate 已卸死 item + 清粘性错误面 +
+        // pendingResolve→BUFFERING——若误走 applyPlayWhenReady 支则全不满足
+        assertNull(h.player.lastPlaybackError, "重激活未清粘性错误面")
+        assertEquals(QueuePlayer.STATE_BUFFERING, h.player.playbackState)
+        assertTrue(h.av.currentItem == null, "死 item 未卸载")
+        // 泵主队列 → resolveSlot 重解析 → 新物化项落地
+        //（死 item 卸下已由上行同步沿断言覆盖；K/N 下 `!==` 对 ObjC
+        // 包装不可靠——每取 currentItem 产新 Kotlin 例，不比同例）
+        assertTrue(
+            await { h.av.currentItem != null },
+            "失败槽未重物化（重激活未走通）",
+        )
+        h.player.release()
+    }
+
     @Test
     fun `repeatMode - 簿记直存`() {
         val h = newHarness()
