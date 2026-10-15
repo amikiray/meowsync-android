@@ -109,6 +109,10 @@ object RequestPolicies {
             last == "song_detail" -> 60_000
             last == "song_url" || last == "song_url_v1" -> 90_000
             last == "external" && prev == "lyric" -> 80_000
+            // /lyric/candidates：web getLyricCandidates timeout 45s——三源宽检
+            // 扇出（每源 15s 伞时限并行）+ 排队余量；/lyric/manual 三路动词
+            // 沿用默认 30s（web pick 30s、GET/DELETE 为廉价库读）
+            last == "candidates" && prev == "lyric" -> 45_000
             last == "retry" && prev == "match" -> 60_000    // web retryMatch timeout 60s（服务端预算 ~55s）
             last == "lyric-translate" && prev == "ai" -> 240_000   // 服务端翻译 deadline ~150s
             last == "import" && prev == "playlists" -> 600_000
@@ -121,14 +125,16 @@ object RequestPolicies {
 
     /**
      * §4.9 写保护段：非 GET/HEAD 且路径含这些段时需 `x-download-token`。
-     * 对账服务端 protectedWrite 前缀集（netease-api-server.js）：downloads/
-     * playlists/ai/settings/song-meta/match/uploads/lyric-align/sync。
-     * 本端写面涉及的全列——"match"=POST /match/retry、"ai"=POST /ai/lyric-translate
-     * （DOWNLOAD_TOKEN+无会话部署下裸写恒 401 的同型缺口，连带收口）；
-     * settings/uploads/lyric-align 本端无写口端点暂不列，增端点时须同步补段。
+     * 对账服务端 PROTECTED_WRITE_PREFIXES（src/server/lib/protected-write.js——
+     * 源头文件自 netease-api-server.js 迁出）：downloads/playlists/ai/settings/
+     * song-meta/match/uploads/lyric-align/lyric/sync。
+     * 本端写面涉及的全列——"match"=POST /match/retry、"ai"=POST /ai/lyric-translate、
+     * "lyric"=POST/DELETE /lyric/manual（DOWNLOAD_TOKEN 旁路部署+无会话下裸写
+     * 恒 401 的同型缺口，连带收口）；settings/uploads/lyric-align 本端无写口
+     * 端点暂不列，增端点时须同步补段。
      */
     val PROTECTED_SEGMENTS = setOf(
-        "downloads", "playlists", "sync", "song-meta", "match", "ai",
+        "downloads", "playlists", "sync", "song-meta", "match", "ai", "lyric",
     )
 
     /** §4.9 `prefer=best` 档位：GET 也要求 token 的 stream 端点属主 */

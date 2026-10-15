@@ -95,7 +95,7 @@ class SessionExpiryInterceptor(
 
 /**
  * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时注入 `x-download-token`：
- * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta/match/ai 受护段；
+ * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta/match/ai/lyric 受护段；
  * - GET 且路径末段为 `qq/stream`、`bilibili/stream`（`prefer=best` 档位要求 GET 也带 token）。
  * token 只发给与当前 serverUrl 同 host 的请求（本拦截器在 BaseUrlInterceptor
  * 重写之后运行，request.url.host 已是真实 host；直链 host 不匹配即放行）。

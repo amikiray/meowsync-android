@@ -9,6 +9,9 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.LyricCandidatesResponse
+import app.meowsync.core.model.LyricManualHitResponse
+import app.meowsync.core.model.LyricManualPickBody
 import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
@@ -58,6 +61,16 @@ class StubMeowSyncApi : MeowSyncApi {
         artist: String,
         durationSec: Long,
     ): ExternalLyricResponse = error("unused")
+    override suspend fun lyricCandidates(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long?,
+    ): LyricCandidatesResponse = error("unused")
+    override suspend fun manualLyric(id: String): LyricManualHitResponse = error("unused")
+    override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse =
+        error("unused")
+    override suspend fun unbindManualLyric(id: String): OkResponse = error("unused")
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =
         error("unused")

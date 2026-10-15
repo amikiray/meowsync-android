@@ -9,6 +9,9 @@ import app.meowsync.core.model.AuthUserResponse
 import app.meowsync.core.model.CredentialsBody
 import app.meowsync.core.model.ExternalLyricResponse
 import app.meowsync.core.model.ImportPlaylistBody
+import app.meowsync.core.model.LyricCandidatesResponse
+import app.meowsync.core.model.LyricManualHitResponse
+import app.meowsync.core.model.LyricManualPickBody
 import app.meowsync.core.model.MatchStateResponse
 import app.meowsync.core.model.OkResponse
 import app.meowsync.core.model.QqStatusResponse
@@ -38,7 +41,7 @@ import io.ktor.http.contentType
 import kotlinx.serialization.json.JsonObject
 
 /**
- * [MeowSyncApi] 的 Ktor client 实现（23 端点，与原 Retrofit 接口一一对应）。
+ * [MeowSyncApi] 的 Ktor client 实现（27 端点，与原 Retrofit 接口一一对应）。
  * 请求一律发往占位 host `meowsync.invalid`——与 Retrofit 时代 `baseUrl` 约定
  * 一致，由 [meowSyncHttpClient] 装配的传输插件重写到当前 serverUrl。
  * 路径变量字面拼接（原接口 `@Path` 参数）：`neteaseApi` 原注解为
@@ -95,6 +98,30 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         parameter("artist", artist)
         parameter("duration", durationSec)
     }.body()
+
+    // ── 手选词源绑定 ──
+    override suspend fun lyricCandidates(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long?,
+    ): LyricCandidatesResponse = client.get(placeholder("/lyric/candidates")) {
+        parameter("id", id)
+        parameter("title", title)
+        parameter("artist", artist)
+        // duration 缺省不捎——web axios `params:{duration:undefined}` 丢键同口径；
+        // 服务端对非法/缺省归一 null（「不声明时长」是合法检索面）
+        durationSec?.let { parameter("duration", it) }
+    }.body()
+
+    override suspend fun manualLyric(id: String): LyricManualHitResponse =
+        client.get(placeholder("/lyric/manual")) { parameter("id", id) }.body()
+
+    override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse =
+        client.post(placeholder("/lyric/manual")) { jsonBody(body) }.body()
+
+    override suspend fun unbindManualLyric(id: String): OkResponse =
+        client.delete(placeholder("/lyric/manual")) { parameter("id", id) }.body()
 
     // ── AI 歌词翻译 ──
     override suspend fun aiStatus(): AiStatusResponse =

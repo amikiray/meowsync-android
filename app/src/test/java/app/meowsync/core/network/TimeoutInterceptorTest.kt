@@ -31,6 +31,14 @@ class TimeoutInterceptorTest {
     }
 
     @Test
+    fun `lyric candidates 45s - web 候选池扇出预算`() {
+        assertEquals(45_000, t("/lyric/candidates"))
+        assertEquals(45_000, t("/meowsync/lyric/candidates"))
+        // /lyric/manual 三路动词走默认 30s（web pick 30s、读/删为廉价库读）
+        assertNull(t("/lyric/manual"))
+    }
+
+    @Test
     fun `ai lyric-translate 240s - 服务端翻译 deadline ~150s`() {
         assertEquals(240_000, t("/ai/lyric-translate"))
         assertEquals(240_000, t("/meowsync/ai/lyric-translate"))
@@ -150,7 +158,7 @@ class TimeoutInterceptorTest {
         // §6.4 socket 档全表 → 不得同时命中 §6.4b requestTimeout 档
         for (p in listOf(
             "/playlist_detail", "/playlist_track_all", "/song_detail",
-            "/song_url", "/song_url_v1", "/lyric/external",
+            "/song_url", "/song_url_v1", "/lyric/external", "/lyric/candidates",
             "/match/retry", "/ai/lyric-translate",
             "/playlists/import", "/playlists/12/refresh",
             "/ping", "/sync/pull", "/sync/push",
