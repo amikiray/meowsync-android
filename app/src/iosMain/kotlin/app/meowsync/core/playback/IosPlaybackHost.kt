@@ -78,9 +78,16 @@ class IosPlaybackHost(
      * `service.onCreate` 等价。幂等面：重复 attach 时 `QueueManager.attachPlayer`
      * 按现有 state 续播/保持暂停，`restoreSnapshot` 活队列优先短路（QM.kt:461）
      * ——宿主重建播放器后直调即可。
+     *
+     * `this.player` 登记放在挂接链**末尾**：中途任一步失败时 `player` 保持
+     * null，`PlaybackController.ensurePlayerAttached`（`host.player !== player`
+     * 守卫）下条命令自然重试——若先登记再失败，守卫短路会让锁屏桥/会话
+     * 观察永久缺席（原缺陷）。
      */
     fun attachPlayer(player: QueuePlayer) {
-        this.player = player
+        // detach→release 过的 IosQueuePlayer 观测链（status 轮询/periodic
+        // observer）已停——attach 回放队列前先复活（幂等，未 release 零成本）
+        (player as? IosQueuePlayer)?.reviveAfterRelease()
         queueManager.attachPlayer(player)
         lockScreenBridge.attach(player)
         // AVAudioSession 不在 attach 即激活——冷启 setActive(true) 会抢占其他
@@ -103,6 +110,8 @@ class IosPlaybackHost(
             runCatching { queueManager.setSpeed(settings.playbackSpeed.first()) }
                 .onFailure { platformLogWarn(TAG, "倍速恢复失败", it) }
         }
+        // 登记收尾：全链挂接落定才可见——上方任一步抛错则保持 null 待重试
+        this.player = player
     }
 
     /** `service.onDestroy` 等价：桥/会话先撤，`detachPlayer` 内 QM 落末位置快照。 */
@@ -115,6 +124,7 @@ class IosPlaybackHost(
         // `QueuePlayer` 接口面无 release 口——`IosQueuePlayer.release` 摘
         // AVPlayer status 轮询 + periodic observer + item 通知观测；
         // 非 IosQueuePlayer 实现视为无资源面可摘，跳过（登记：接口无 release）。
+        // release 非不可逆：再 attach 同实例时由 `reviveAfterRelease` 复活观测链。
         (player as? IosQueuePlayer)?.release()
         player = null
     }

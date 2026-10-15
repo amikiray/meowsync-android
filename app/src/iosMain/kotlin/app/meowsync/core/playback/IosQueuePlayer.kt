@@ -27,6 +27,7 @@ import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.CMTimeRangeValue
+import platform.AVFoundation.asset
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
@@ -174,13 +175,17 @@ class IosQueuePlayer(
         private set
 
     /**
-     * 失败面上报钩——参数位 `(error, errorLog, resolveError)` 逐位对齐
-     * `IosPlaybackErrorMapper.onItemFailedToPlay` 前三参（responseHeaders/
-     * unplayableReason 由 mapper 侧从 NSError/Throwable 链自行提取）。
-     * DI 层接线（`iosPlaybackModule`），每次激活至多触发一次（同一 item 的
+     * 失败面上报钩——参数位 `(error, errorLog, resolveError, failedUri)` 逐位
+     * 对齐 `IosPlaybackErrorMapper.onItemFailedToPlay` 的对应参位
+     * （responseHeaders/unplayableReason 由 mapper 侧从 NSError/Throwable
+     * 链自行提取）。`failedUri` = 失败物化项的 `AVURLAsset` 终链 URL——
+     * 媒体链 401 归因的 host 证据面（iOS errorLog 不携带响应头，无法复刻
+     * android `x-ms-auth` 头检测；改由「401 + 终链 host==serverUrl host」
+     * 判据收口 SESSION_EXPIRED，见 mapper KDoc）。DI 层接线
+     * （`iosPlaybackModule`），每次激活至多触发一次（同一 item 的
      * status=Failed 轮询检出与 FailedToPlayToEndTime 通知可能双火）。
      */
-    var failureReporter: ((NSError?, AVPlayerItemErrorLog?, Throwable?) -> Unit)? = null
+    var failureReporter: ((NSError?, AVPlayerItemErrorLog?, Throwable?, String?) -> Unit)? = null
 
     /** 本激活世代内失败面已报——`activate`/`stop`/`clear` 重置 */
     private var failureReported = false
@@ -205,30 +210,59 @@ class IosQueuePlayer(
      */
     private var statusPollActive = false
 
+    /**
+     * 轮询链世代令牌——`dispatch_after` 已在途的块无法被 [release] 撤销，
+     * 捕获本世代的旧块到期时校验失配即不再续链（<100ms 窗内
+     * release→revive 不致叠出第二条永久轮询链）。
+     */
+    private var statusPollGen = 0
+
     private var timeObserverToken: Any? = null
 
+    /**
+     * `release()` 已摘观测链标记——`IosPlaybackHost.detachPlayer→release`
+     * 后宿主再 `attachPlayer` 同一实例时经 [reviveAfterRelease] 复活
+     * （detach 语义并非全量销毁——QueueManager 侧还可能在 attach 回放
+     * 记账意图，观测链缺席即死 player）。
+     */
+    private var released = false
+
     private fun scheduleStatusPoll() {
+        val gen = statusPollGen
         dispatch_after(
             dispatch_time(DISPATCH_TIME_NOW, STATUS_POLL_NS),
             dispatch_get_main_queue(),
         ) {
-            if (statusPollActive) {
+            if (statusPollActive && gen == statusPollGen) {
                 reconcileAndEmit()
                 scheduleStatusPoll()
             }
         }
     }
 
+    /**
+     * 观测链起步（100ms status 轮询 + 500ms 周期观测兜底）——init 与
+     * [reviveAfterRelease] 共用；幂等（已活的链不重复挂接）。
+     * 两条链都只到对账入口（`reconcileAndEmit` 边沿节流），不直发事件。
+     */
+    private fun ensureObserversRunning() {
+        if (!statusPollActive) {
+            statusPollActive = true
+            scheduleStatusPoll()
+        }
+        if (timeObserverToken == null) {
+            timeObserverToken = player.addPeriodicTimeObserverForInterval(
+                interval = CMTimeMakeWithSeconds(PERIODIC_OBSERVER_SEC, PERIODIC_TIMESCALE),
+                queue = dispatch_get_main_queue(),
+                usingBlock = { reconcileAndEmit() },
+            )
+        }
+    }
+
     init {
         // 100ms 状态轮询链 ＋ 500ms 周期观测兜底——都对账不直发
         //（edge 节流护住快照防抖语义）
-        statusPollActive = true
-        scheduleStatusPoll()
-        timeObserverToken = player.addPeriodicTimeObserverForInterval(
-            interval = CMTimeMakeWithSeconds(PERIODIC_OBSERVER_SEC, PERIODIC_TIMESCALE),
-            queue = dispatch_get_main_queue(),
-            usingBlock = { reconcileAndEmit() },
-        )
+        ensureObserversRunning()
     }
 
     // ── QueuePlayer 属性面 ──
@@ -415,6 +449,14 @@ class IosQueuePlayer(
         when {
             // ENDED 恢复：重激活当前（ExoPlayer play() 于 ENDED = 当前曲从头续播）
             ended && logicalIndex in slots.indices -> activate(logicalIndex, 0)
+            // 失败槽恢复：物化项 Failed/解析失败（`slot.failed` → 派生 ENDED，
+            // `ended` 位未置、currentItem 仍占位但已死）——若直走
+            // `player.currentItem != null` 支，`applyPlayWhenReady` 是对死
+            // item `playImmediatelyAtRate` 静默不动（死链假恢复缺陷）；
+            // 经 `activate` 重解析重建（失败支清 playerItem→resolveSlot）——
+            // 对齐 android ExoPlayer IDLE+prepare 的重试语义
+            logicalIndex in slots.indices && slots[logicalIndex].failed ->
+                activate(logicalIndex, 0)
             player.currentItem != null -> {
                 applyPlayWhenReady()
                 // P6② play() 恢复路径超龄终链刷新：签发龄过线的槽后台重解析
@@ -480,16 +522,33 @@ class IosQueuePlayer(
     /**
      * host 生命周期钩子（service/宿主 onDestroy 等价点调用；接口面无 release，
      * 与 ExoPlayer.release 同位语义）——摘观测/计时器/在途解析，AVPlayer 本体
-     * 由宿主释放。
+     * 由宿主释放。幂等；**非单向不可逆**——detach→release 后宿主再
+     * `attachPlayer` 同一实例时经 [reviveAfterRelease] 复活观测链
+     * （IosPlaybackHost.attachPlayer 起始步调用）。
      */
     fun release() {
+        if (released) return
+        released = true
         activationGen++
         cancelAllResolves()
         timeObserverToken?.let { player.removeTimeObserver(it) }
         timeObserverToken = null
         statusPollActive = false
+        statusPollGen++   // 在途 dispatch_after 旧块到期校验失配→不续链
         unloadCurrentItem()
         listener = null
+    }
+
+    /**
+     * release 复活口——归 `IosPlaybackHost.attachPlayer` 起始步调用：release
+     * 摘掉的两条后台观测链（status 轮询/periodic observer）复位重挂；
+     * 未 release 时幂等零成本。不复活 item 通知观测（per-item 随下次
+     * `loadSlot` 重建）与 listener（`QueueManager.attachPlayer` 内自重挂）。
+     */
+    internal fun reviveAfterRelease() {
+        if (!released) return
+        released = false
+        ensureObserversRunning()
     }
 
     // ── 激活/解析 ──
@@ -912,9 +971,12 @@ class IosQueuePlayer(
 
     /**
      * 失败面统一出口——每次激活至多上报一次（`activate`/`stop`/`clear` 重置）。
-     * [item] 非空时携其 `errorLog()`（httpStatus 提取面）；调用点均在主线程
-     *（resolve 物化段/轮询对账/通知 onMain），reporter 内部自行
-     * `Dispatchers.Main.immediate` 分发，线程语义双保险。
+     * [item] 非空时携其 `errorLog()`（httpStatus 提取面）与 `AVURLAsset` 终链
+     * URL（媒体链 401 的 host 证据面——取证钉失败 item 本体而非
+     * `slot.terminalUri`：P6 staged 换装会让 terminalUri 先行漂移指到新链，
+     * 失败链的 host 证物必须取自死 item；resolveError 路径未产终链 → null）。
+     * 调用点均在主线程（resolve 物化段/轮询对账/通知 onMain），reporter 内部
+     * 自行 `Dispatchers.Main.immediate` 分发，线程语义双保险。
      */
     private fun reportItemFailure(
         error: NSError?,
@@ -923,7 +985,8 @@ class IosQueuePlayer(
     ) {
         if (failureReported) return
         failureReported = true
-        failureReporter?.invoke(error, item?.errorLog(), resolveError)
+        val failedUri = (item?.asset as? AVURLAsset)?.URL?.absoluteString
+        failureReporter?.invoke(error, item?.errorLog(), resolveError, failedUri)
     }
 
     // ── 工具 ──

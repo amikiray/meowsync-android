@@ -359,11 +359,15 @@ val iosPlaybackModule: Module =
                 downloadToken = { get<KeyValueStore>().getString(KV_KEY_DOWNLOAD_TOKEN) },
                 scope = get(mainScopeQualifier),
             ).apply {
-                failureReporter = { error, errorLog, resolveError ->
+                // I4：failedUri = 失败物化项 AVURLAsset 终链——媒体链 401
+                // SESSION_EXPIRED 的 host 判据输入（errorLog 无响应头面，
+                // android `x-ms-auth` 检测的 iOS 替代证物）
+                failureReporter = { error, errorLog, resolveError, failedUri ->
                     get<IosPlaybackErrorMapper>().onItemFailedToPlay(
                         error = error,
                         errorLog = errorLog,
                         resolveError = resolveError,
+                        failedUri = failedUri,
                     )
                 }
             }
@@ -374,6 +378,8 @@ val iosPlaybackModule: Module =
                 queueManager = get(),
                 sessionManager = get(),
                 scope = get(applicationScopeQualifier),
+                // I4：媒体链 401 host 判据的当前 base 读口
+                serverUrlProvider = get(),
             )
         }
 

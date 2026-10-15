@@ -37,6 +37,7 @@ import app.meowsync.ui.components.LoadingBox
 import app.meowsync.ui.components.LocalDownloadedCovers
 import app.meowsync.ui.components.LocalServerUrlProvider
 import app.meowsync.ui.nav.Routes
+import app.meowsync.ui.nav.StartServerUrlProbe
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelPanel
 import app.meowsync.ui.pixel.PixelText
@@ -44,7 +45,6 @@ import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
@@ -194,16 +194,28 @@ private fun IosAppRoot(deps: IosShellDeps) {
  * 探针命中即 `applyStatus`（SessionManager.state 是 AppScaffold LOGGED_OUT
  * 收口与 PendingNavigation drain 门槛的真源）。
  *
+ * serverUrl 首值读取走 common `StartServerUrlProbe`（5s 上限 + 上游抛错同走
+ * null）——裸 `first()` 无超时无 catch 的原缺陷：DataStore 挂住即无界钉死
+ * LoadingBox、上游抛错（CorruptionException/IOException）直通 produceState
+ * 裸崩。null（探针失败）≠ 空串（未配置）：本地配置读不出时送 onboarding
+ * 也写不进新配置，按探针失败同口径跳过 authStatus 直落 home 兜底。
+ *
  * iOS 差异：无 `pendingNavigateTo` 起步改写——android 的通知 PI 冷启消费在
  * iOS 由 `PendingNavigation.dispatchTarget` 热路径一体覆盖（无 collector
  * → held 槽挂起，AppScaffold 订阅激活时过 `shouldDeliverPending` 会话门槛
  * drain 叠栈）；起步路由自身不做 PI 改写，无双导航。
  */
 private suspend fun decideStartDestination(deps: IosShellDeps): Any {
-    if (deps.settings.serverUrl.first().isBlank()) return Routes.Onboarding
+    val configuredUrl = StartServerUrlProbe.read(deps.settings.serverUrl, SERVER_URL_WAIT_MS)
+    if (configuredUrl != null && configuredUrl.isBlank()) return Routes.Onboarding
     val status = try {
-        withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-            apiCall(deps.json) { deps.api.authStatus() }.takeIf { it.code == 200 }?.data
+        if (configuredUrl == null) {
+            // 首值超时/上游抛错——跳过 authStatus 直落 home（android 同口径）
+            null
+        } else {
+            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                apiCall(deps.json) { deps.api.authStatus() }.takeIf { it.code == 200 }?.data
+            }
         }
     } catch (e: CancellationException) {
         throw e    // 协程取消不可吞——produceState 取消须传播
@@ -265,3 +277,6 @@ private fun IosBootErrorScreen(message: String?) {
 
 private const val PROBE_TIMEOUT_MS = 8_000L
 private const val PROBE_HINT_DELAY_MS = 2_500L
+
+/** serverUrl 首值读取上限——超时按探针失败同口径落 home（≠ 未配置 onboarding） */
+private const val SERVER_URL_WAIT_MS = 5_000L
