@@ -39,8 +39,9 @@ import app.meowsync.feature.playlist.PlaylistIdCodec
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredSideInset
 import app.meowsync.ui.components.CoverImage
+import app.meowsync.ui.components.ErrorState
+import app.meowsync.ui.components.LoadingBox
 import app.meowsync.ui.components.LocalServerUrlProvider
-import app.meowsync.ui.components.Render
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
@@ -123,46 +124,61 @@ fun ArchivesTab(
                     }
                 },
             ) {
-                state.Render(onRetry = onRetry) { list ->
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = side),
-                    ) {
-                        if (list.isEmpty()) {
-                            // 空态须作 item 落进 LazyColumn——PullToRefreshBox
-                            // 下拉手势依赖可滚子项（同 LibraryTab 口径）
-                            item(key = "empty") {
-                                PixelEmptyState(
-                                    icon = PixelIcons.Archive,
-                                    title = "还没有已下载歌单",
-                                    supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
-                                    actionLabel = "导入",
-                                    onAction = onImport,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillParentMaxHeight(0.5f),
-                                )
-                            }
-                        } else {
-                            items(list, key = { it.id }) { p ->
-                                ArchivesRow(
-                                    playlist = p,
-                                    downloaded = archivesDownloadedCount(
-                                        downloadedCounts,
-                                        p,
-                                    ),
-                                    busy = busy,
-                                    onClick = {
-                                        onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
-                                    },
-                                    onRefresh = { onRefreshRow(p) },
-                                    onDelete = { pendingDeleteId = p.id },
-                                    onDownloadAll = { onDownloadAll(p) },
-                                )
-                            }
+                // Loading/Error/空态一律作 item 落进 LazyColumn——PullToRefreshBox
+                // 下拉手势依赖可滚子项，异常态同样要可下拉触发重拉恢复
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = side),
+                ) {
+                    when (val s = state) {
+                        ScreenState.Loading -> item(key = "loading") {
+                            LoadingBox(Modifier.fillParentMaxSize())
                         }
-                        item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+                        is ScreenState.Error -> item(key = "error") {
+                            ErrorState(
+                                message = s.message,
+                                onRetry = if (s.retryable) onRetry else null,
+                                modifier = Modifier.fillParentMaxSize(),
+                            )
+                        }
+                        is ScreenState.Ready -> {
+                            val list = s.data
+                            if (list.isEmpty()) {
+                                // 空态须作 item 落进 LazyColumn——PullToRefreshBox
+                                // 下拉手势依赖可滚子项（同 LibraryTab 口径）
+                                item(key = "empty") {
+                                    PixelEmptyState(
+                                        icon = PixelIcons.Archive,
+                                        title = "还没有已下载歌单",
+                                        supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
+                                        actionLabel = "导入",
+                                        onAction = onImport,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .fillParentMaxHeight(0.5f),
+                                    )
+                                }
+                            } else {
+                                items(list, key = { it.id }) { p ->
+                                    ArchivesRow(
+                                        playlist = p,
+                                        downloaded = archivesDownloadedCount(
+                                            downloadedCounts,
+                                            p,
+                                        ),
+                                        busy = busy,
+                                        onClick = {
+                                            onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
+                                        },
+                                        onRefresh = { onRefreshRow(p) },
+                                        onDelete = { pendingDeleteId = p.id },
+                                        onDownloadAll = { onDownloadAll(p) },
+                                    )
+                                }
+                            }
+                            item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+                        }
                     }
                 }
             }

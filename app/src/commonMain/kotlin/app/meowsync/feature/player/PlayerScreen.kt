@@ -84,6 +84,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import app.meowsync.core.playback.LoopMode
 import app.meowsync.core.playback.PlaybackOrder
 import app.meowsync.core.playback.PlaybackUiState
+import app.meowsync.core.playback.buffering
+import app.meowsync.core.playback.playingIntent
 import app.meowsync.core.playback.QueueItem
 import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.SourceKind
@@ -109,6 +111,7 @@ import app.meowsync.ui.pixel.pixelFrame
 import app.meowsync.ui.pixel.pixelScanline
 import app.meowsync.ui.pixel.pixelShadow
 import app.meowsync.ui.pixel.rememberBayerBrush
+import app.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
@@ -700,7 +703,7 @@ private fun PlayerContent(
 
                             PlayerTransportRow(
                                 queue = queue,
-                                isPlaying = playback.isPlaying,
+                                playback = playback,
                                 onToggleShuffle = onToggleShuffle,
                                 onPrev = onPrev,
                                 onTogglePlayPause = onTogglePlayPause,
@@ -753,7 +756,7 @@ private fun PlayerContent(
 
                                 PlayerTransportRow(
                                     queue = queue,
-                                    isPlaying = playback.isPlaying,
+                                    playback = playback,
                                     onToggleShuffle = onToggleShuffle,
                                     onPrev = onPrev,
                                     onTogglePlayPause = onTogglePlayPause,
@@ -837,7 +840,7 @@ private fun PlayerContent(
 
                         PlayerTransportRow(
                             queue = queue,
-                            isPlaying = playback.isPlaying,
+                            playback = playback,
                             onToggleShuffle = onToggleShuffle,
                             onPrev = onPrev,
                             onTogglePlayPause = onTogglePlayPause,
@@ -923,7 +926,7 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
 @Composable
 private fun PlayerTransportRow(
     queue: QueueState,
-    isPlaying: Boolean,
+    playback: PlaybackUiState,
     onToggleShuffle: () -> Unit,
     onPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -951,7 +954,9 @@ private fun PlayerTransportRow(
             boxed = false,
         )
         PlayTransportButton(
-            isPlaying = isPlaying,
+            playingIntent = playback.playingIntent,
+            // 菊花仅在「缓冲中且有播放意图」才挂——pWR=false+BUFFERING 显钮
+            buffering = playback.buffering && playback.playingIntent,
             onClick = onTogglePlayPause,
         )
         PixelIconButton(
@@ -1205,9 +1210,19 @@ private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifie
     }
 }
 
-/** §5.2/§6.8 播放/暂停主键：72dp `pxPrimary` Filled 大切角块（2dp `pxOnPrimary` 描边 + 4dp 投影，按压落影）。 */
+/**
+ * §5.2/§6.8 播放/暂停主键：72dp `pxPrimary` Filled 大切角块（2dp `pxOnPrimary`
+ * 描边 + 4dp 投影，按压落影）。
+ * P1/P3：`playingIntent`（pWR 意图位）定 ⏸/▶——「显⏸点下必 pause」；
+ * `buffering`（调用方预筛 `buffering && playingIntent`——无播放意图的缓冲
+ * 不挂菊花）时图标换 8 向步进菊花（仍可点=pause），缓冲期不再沉默。
+ */
 @Composable
-private fun PlayTransportButton(isPlaying: Boolean, onClick: () -> Unit) {
+private fun PlayTransportButton(
+    playingIntent: Boolean,
+    buffering: Boolean,
+    onClick: () -> Unit,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val translatePx = with(LocalDensity.current) { 4.dp.toPx() }
@@ -1221,7 +1236,11 @@ private fun PlayTransportButton(isPlaying: Boolean, onClick: () -> Unit) {
                 onClick = onClick,
             )
             .semantics {
-                contentDescription = if (isPlaying) "暂停" else "播放"
+                contentDescription = when {
+                    buffering -> "缓冲中"
+                    playingIntent -> "暂停"
+                    else -> "播放"
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1243,12 +1262,25 @@ private fun PlayTransportButton(isPlaying: Boolean, onClick: () -> Unit) {
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (isPlaying) PixelIcons.Pause else PixelIcons.Play,
-                contentDescription = null,
-                tint = PixelColors.pxOnPrimary,
-                modifier = Modifier.size(32.dp),
-            )
+            if (buffering) {
+                // PixelLoaderStyle.Spin 同源的步进自旋——72dp 主键内行内菊花
+                val degrees = rememberSpinDegrees()
+                Icon(
+                    imageVector = PixelIcons.Loader,
+                    contentDescription = null,
+                    tint = PixelColors.pxOnPrimary,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .graphicsLayer { rotationZ = degrees },
+                )
+            } else {
+                Icon(
+                    imageVector = if (playingIntent) PixelIcons.Pause else PixelIcons.Play,
+                    contentDescription = null,
+                    tint = PixelColors.pxOnPrimary,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
         }
     }
 }

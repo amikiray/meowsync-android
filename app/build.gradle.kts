@@ -35,6 +35,12 @@ android {
         }
     }
     lint { baseline = rootProject.file("lint-baseline.xml"); abortOnError = true }
+    testOptions {
+        // 纯 JVM 钉测构造真 OkHttpClient/MockWebServer 会触达 android.jar
+        // stub（OkHttp Platform.isAndroid→Log.isLoggable）——不豁免即
+        // "not mocked" RuntimeException（StreamPrefetcherTest 等）。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {

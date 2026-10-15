@@ -196,6 +196,8 @@ fun PixelIconButton(
     active: Boolean = false,
     boxed: Boolean = true,
     enabled: Boolean = true,
+    /** 图标位附加修饰（缓冲态自旋等——`graphicsLayer` 旋转由调用方喂入） */
+    iconModifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -258,7 +260,9 @@ fun PixelIconButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(if (size >= 56.dp) 28.dp else 20.dp),
+                modifier = Modifier
+                    .size(if (size >= 56.dp) 28.dp else 20.dp)
+                    .then(iconModifier),
             )
         }
     }

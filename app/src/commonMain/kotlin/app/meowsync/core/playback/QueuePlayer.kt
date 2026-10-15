@@ -53,8 +53,13 @@ interface QueuePlayer {
  * 播放器→`QueueManager` 事件口：
  * - `onItemTransition`：currentMediaItemIndex 回写（外部拖动/自动连播都走此通道，§9.4）
  * - `onStateChanged`：timeline/playstate/isPlaying/seek 后——驱动 playback 流与快照防抖
+ * - `onPlayWhenReadyChanged`：播放意图边沿（含外部控制改 pWR——通知栏暂停/
+ *   音频焦点丢失/蓝牙断开）——`QueueManager` 据此回写 `shouldBePlaying` 记账，
+ *   消「detach 后 attach 按陈旧意图回放」漂移；实现侧仅边沿触发（默认 no-op
+ *   供无此事件的测试 listener 免改）。
  */
 interface QueuePlayerListener {
     fun onItemTransition(newIndex: Int)
     fun onStateChanged()
+    fun onPlayWhenReadyChanged(playWhenReady: Boolean) {}
 }

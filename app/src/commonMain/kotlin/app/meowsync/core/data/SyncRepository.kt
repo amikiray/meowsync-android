@@ -8,18 +8,24 @@ import app.meowsync.core.network.ApiException
 import app.meowsync.core.network.MeowSyncApi
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.min
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -55,8 +61,12 @@ class SyncRepository(
     // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean/@Volatile
     // 的公共对等型（CAS/load/store 同语义；JVM 即同源实现）
     private val started = AtomicBoolean(false)
-    private var pushJob: Job? = null
-    private var pullRetryJob: Job? = null
+    // 排程 job 引用原子化（S10）：requestPush/schedulePullRetry 可由多协程
+    // 并发触达（拉尾排推/写口防抖/退避链），`var job` 的 isActive 检查+
+    // 赋值是 check-then-set——并发下两趟都看到「无在途」双发。
+    // LAZY 起 job → CAS 占位 → start：未占到的取消不跑，天然单飞。
+    private val pushJob = AtomicReference<Job?>(null)
+    private val pullRetryJob = AtomicReference<Job?>(null)
     private val lastPullTry = AtomicLong(0L)
 
     /** 测试钩子：时钟 / 防抖窗 / 退避底数可替换；日志收集可断言 */
@@ -67,18 +77,24 @@ class SyncRepository(
     internal var pullRetryMs: Long = PULL_RETRY_MS
     internal var foregroundPullMs: Long = FOREGROUND_PULL_MS
     internal var pushBatchSize: Int = PUSH_BATCH_SIZE
+    internal var pullAllTimeoutMs: Long = PULL_ALL_TIMEOUT_MS
     internal var log: (String) -> Unit = {}
 
     /**
      * §3.6 应用启动挂接（MeowSyncApp.onCreate 调用）：首拉由 connectivity
      * 流初值驱动（在线即拉，离线在网回时补）——不再显式 launch 一发，
      * 避免与流初值重复拉取；网络恢复（false→true 沿）续拉。
+     * collect 体内**只 launch 不直跑**（S11）：直跑时 syncSafely 挂 syncMutex，
+     * 整个 collect 随之冻结——在途 sync 期间到达的 online 发射被 conflate 成
+     * 末值，且与 distinct 上帧比对后恢复沿被吞（true→false→true 收敛回 true
+     * = 无沿）；起子协程后 collect 即时返回，边沿逐帧入队等锁不丢
+     * （syncSafely 内部互斥防重入）。
      */
     fun start() {
         if (!started.compareAndSet(false, true)) return
         appScope.launch {
             connectivity.isOnline.distinctUntilChanged().collect { online ->
-                if (online) syncSafely()
+                if (online) launch { syncSafely() }
             }
         }
     }
@@ -166,29 +182,45 @@ class SyncRepository(
 
     // ── 内部实现（锁内变体）──
 
+    /**
+     * §12.2 拉取流程——seq 水位分页循环。
+     * 循环总体有总截止 [pullAllTimeoutMs]（S12）：每页请求已有 §6.4 socket 档
+     * 60s，但 PAGE_GUARD=100 页的合法上界 ≈100min——期间 syncMutex 一直被
+     * 占，syncNow 常转、updatePushableDoc/换服 migrate 全部排队；挂一页
+     * （服务端半死不答、socket 读超时迟迟不触发）同样拖死全部同步路径。
+     * TimeoutCancellationException 就地翻译成 IOException（业务超时而非
+     * 协程取消——不污染 CE 语义，syncSafely 按失败排退避补拉、syncNow
+     * 调用方按普通失败收口）；外层协程被取消仍是正常 CE 传播。
+     */
     private suspend fun pullAllLocked() {
         lastPullTry.store(clock())
         var since = store.since().coerceAtLeast(0L)   // 非法 since 防呆
         var guard = 0
-        while (true) {
-            val page = checkedPull { api.syncPull(since) }
-            // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
-            // 收口——清表与落项不分离，两半间不留残态
-            store.inTransaction {
-                if (page.reset == true) {
-                    store.clearSyncTables()
-                    since = 0
+        try {
+            withTimeout(pullAllTimeoutMs) {
+                while (true) {
+                    val page = checkedPull { api.syncPull(since) }
+                    // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
+                    // 收口——清表与落项不分离，两半间不留残态
+                    store.inTransaction {
+                        if (page.reset == true) {
+                            store.clearSyncTables()
+                            since = 0
+                        }
+                        for (item in page.items) applier.applyItem(store, item)
+                        // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
+                        page.items.maxOfOrNull { it.seq }
+                            ?.takeIf { it > since }
+                            ?.let { store.putSince(it) }
+                    }
+                    val after = store.since()
+                    val progressed = after > since
+                    since = after
+                    if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
                 }
-                for (item in page.items) applier.applyItem(store, item)
-                // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
-                page.items.maxOfOrNull { it.seq }
-                    ?.takeIf { it > since }
-                    ?.let { store.putSince(it) }
             }
-            val after = store.since()
-            val progressed = after > since
-            since = after
-            if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
+        } catch (_: TimeoutCancellationException) {
+            throw IOException("sync pull timed out after ${pullAllTimeoutMs}ms (since=$since)")
         }
         store.putMeta(SyncMetaDao.KEY_LAST_PULL_AT, clock().toString())
         // 远端应用可能带出本地赢回推（lib:index/白名单 doc 标脏、墓碑回推标记）——排一趟 push
@@ -346,18 +378,29 @@ class SyncRepository(
 
     private suspend fun syncSafely() {
         syncMutex.withLock {
-            runCatching { pullAllLocked() }
-                .onFailure { schedulePullRetry() }
+            try {
+                pullAllLocked()
+            } catch (e: CancellationException) {
+                throw e        // 协作取消不吞——与 pushJob 同口径
+            } catch (e: Throwable) {
+                schedulePullRetry()
+            }
             // push 失败走同一退避链（requestPush 的防抖+重试 job），与 pull 对称
-            runCatching { pushPendingLocked() }
-                .onFailure { requestPush() }
+            try {
+                pushPendingLocked()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                requestPush()
+            }
         }
     }
 
     /** 推送防抖 1.5s 汇聚 + 失败指数退避 2s→60s（§12.3） */
     internal fun requestPush() {
-        if (pushJob?.isActive == true) return
-        pushJob = appScope.launch {
+        // LAZY 起 + CAS 占位：并发 requestPush 只能一趟落地（check-then-set 原子化），
+        // 未占到的 job 从未 start 直接 cancel——不产生双发 push
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
             try {
                 delay(pushDebounceMs)
                 var fails = 0
@@ -374,23 +417,36 @@ class SyncRepository(
                 }
             } finally {
                 // 自摘后才收尾复查：本 job 在途窗内写入的 pending 无人续排——
-                // isActive 自己把自己压住会是死锁式漏推，先清引用再查再排
-                pushJob = null
+                // 占位不先清会自己把自己压住成死锁式漏推，先清引用再查再排
+                //（coroutineContext.job 即本协程 Job——与 launch 返回值同实例）
+                pushJob.compareAndSet(coroutineContext.job, null)
             }
             if (hasPendingPush()) requestPush()
         }
+        if (!pushJob.compareAndSet(null, job)) {
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     /** pull 失败的轻量补拉（60s 节流，已有排程不叠加——与 Web 同口径） */
     private fun schedulePullRetry() {
-        if (pullRetryJob?.isActive == true) return
-        pullRetryJob = appScope.launch {
-            delay(pullRetryMs)
-            // 先自摘再跑：本趟 syncSafely 内 pull 再失败时 schedulePullRetry
-            // 看到的 pullRetryJob 还是自己（isActive）→ 重试链断
-            pullRetryJob = null
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(pullRetryMs)
+            } finally {
+                // 先自摘再跑（正常/取消路径同口径）：本趟 syncSafely 内 pull
+                // 再失败时 schedulePullRetry 看到的还是自己 → 重试链断
+                pullRetryJob.compareAndSet(coroutineContext.job, null)
+            }
             syncSafely()
         }
+        if (!pullRetryJob.compareAndSet(null, job)) {
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     companion object {
@@ -399,6 +455,8 @@ class SyncRepository(
         const val RETRY_MAX_MS = 60_000L
         const val PULL_RETRY_MS = 60_000L
         const val FOREGROUND_PULL_MS = 60_000L
+        /** pull 分页循环总截止——PAGE_GUARD=100 页×60s socket 档的 ~100min 上界收紧到 5min */
+        const val PULL_ALL_TIMEOUT_MS = 300_000L
         /** §12.4 持久墓碑表有界上限（与 Web PL_TOMB_CAP 同口径） */
         const val PL_TOMB_CAP = 512
         /** 服务端单条 value 硬顶 256KB（routes/sync.js MAX_VALUE_BYTES 同源） */

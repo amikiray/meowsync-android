@@ -103,6 +103,26 @@ fun Modifier.pixelScanline(
     }
 }
 
+/**
+ * 8 向步进自旋角（每 100ms 转 45°、一圈 800ms）——`PixelLoaderStyle.Spin`
+ * 与运输键缓冲态行内菊花共用；reduced-motion 恒 0°（静止帧）。
+ */
+@Composable
+fun rememberSpinDegrees(): Float {
+    if (LocalPixelEffects.current.reducedMotion) return 0f
+    val transition = rememberInfiniteTransition(label = "pixelSpinLoader")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "phase",
+    )
+    return kotlin.math.floor(phase.coerceIn(0f, 7.999f)) * 45f
+}
+
 /** 530ms 方波闪烁（§8/9）——reduced-motion 时恒 `true`（常显）。 */
 @Composable
 fun rememberBlink(periodMs: Int = 530): Boolean {

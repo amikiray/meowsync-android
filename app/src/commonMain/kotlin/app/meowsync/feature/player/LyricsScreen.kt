@@ -37,6 +37,7 @@ import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +47,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.meowsync.core.data.SettingsRepository
 import app.meowsync.core.lyrics.LyricLine
+import app.meowsync.core.playback.buffering
+import app.meowsync.core.playback.playingIntent
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredMaxWidth
@@ -64,6 +67,7 @@ import app.meowsync.ui.pixel.PixelStepper
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 import app.meowsync.ui.pixel.rememberBlink
+import app.meowsync.ui.pixel.rememberSpinDegrees
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -169,10 +173,28 @@ fun LyricsScreen(
                                 contentDescription = "上一首",
                                 boxed = false,
                             )
+                            // P1/P3：意图位图标（缓冲期消死窗）+ 缓冲菊花——
+                            // 菊花仅在「缓冲中且有播放意图」才挂，pWR=false+
+                            // BUFFERING 按意图显钮不挂菊花
+                            val bufferingSpinner = playback.buffering && playback.playingIntent
                             PixelIconButton(
-                                icon = if (playback.isPlaying) PixelIcons.Pause else PixelIcons.Play,
+                                icon = when {
+                                    bufferingSpinner -> PixelIcons.Loader
+                                    playback.playingIntent -> PixelIcons.Pause
+                                    else -> PixelIcons.Play
+                                },
+                                iconModifier = if (bufferingSpinner) {
+                                    val degrees = rememberSpinDegrees()
+                                    Modifier.graphicsLayer { rotationZ = degrees }
+                                } else {
+                                    Modifier
+                                },
                                 onClick = { vm.togglePlayPause() },
-                                contentDescription = if (playback.isPlaying) "暂停" else "播放",
+                                contentDescription = when {
+                                    bufferingSpinner -> "缓冲中"
+                                    playback.playingIntent -> "暂停"
+                                    else -> "播放"
+                                },
                                 boxed = false,
                             )
                             PixelIconButton(

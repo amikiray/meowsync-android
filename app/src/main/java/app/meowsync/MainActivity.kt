@@ -35,11 +35,11 @@ import app.meowsync.ui.components.LocalServerUrlStore
 import app.meowsync.ui.nav.PendingNavigation
 import app.meowsync.ui.nav.Routes
 import app.meowsync.ui.nav.StartDestinationCodec
+import app.meowsync.ui.nav.StartServerUrlProbe
 import app.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -242,10 +242,21 @@ class MainActivity : ComponentActivity() {
      * 离线态本地已下载内容可用，各屏 ScreenState.Error 自带重试。
      */
     private suspend fun decideStartDestination(): Any {
-        if (settings.serverUrl.first().isBlank()) return Routes.Onboarding
+        // serverUrl 首值读取包 5s 上限 + 上游抛错兜底（StartServerUrlProbe，
+        // 同走 null）：DataStore 上游故障（无界等待钉死 LoadingBox /
+        // CorruptionException·IOException 直通 main 线程裸崩）统一降级——
+        // 超时·抛错（null）≠ 未配置（空串）：本地存储读不出时送 onboarding
+        // 也写不进配置，按探针失败同口径直落 home 兜底（离线已下载内容可用，
+        // 各屏 Error 自带重试），pending 消费走原 home 分支。
+        val configuredUrl = StartServerUrlProbe.read(settings.serverUrl, SERVER_URL_WAIT_MS)
+        if (configuredUrl != null && configuredUrl.isBlank()) return Routes.Onboarding
         val status = try {
-            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                apiCall(json) { api.authStatus() }.takeIf { it.code == 200 }?.data
+            if (configuredUrl == null) {
+                null
+            } else {
+                withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                    apiCall(json) { api.authStatus() }.takeIf { it.code == 200 }?.data
+                }
             }
         } catch (e: CancellationException) {
             throw e    // 协程取消不可吞——withTimeoutOrNull 之外的 scope 取消须传播
@@ -291,5 +302,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_START_DESTINATION = "meowsync_start_destination"
         const val PROBE_TIMEOUT_MS = 8_000L
         const val PROBE_HINT_DELAY_MS = 2_500L
+        /** serverUrl 首值读取上限——超时按探针失败同口径落 home（≠ 未配置 onboarding） */
+        const val SERVER_URL_WAIT_MS = 5_000L
     }
 }

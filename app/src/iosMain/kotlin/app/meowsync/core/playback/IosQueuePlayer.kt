@@ -411,7 +411,7 @@ class IosQueuePlayer(
     // ── 播放态 ──
 
     override fun play() {
-        playWhenReadyFlag = true
+        setPlayWhenReady(true)
         when {
             // ENDED 恢复：重激活当前（ExoPlayer play() 于 ENDED = 当前曲从头续播）
             ended && logicalIndex in slots.indices -> activate(logicalIndex, 0)
@@ -431,14 +431,14 @@ class IosQueuePlayer(
     }
 
     override fun pause() {
-        playWhenReadyFlag = false
+        setPlayWhenReady(false)
         player.pause()
         emitStateChanged()
     }
 
     override fun stop() {
         activationGen++
-        playWhenReadyFlag = false
+        setPlayWhenReady(false)
         pendingResolve = false
         pendingSeekMs = 0
         ended = false
@@ -672,6 +672,18 @@ class IosQueuePlayer(
         pendingSeekMs = 0
         applyPlayWhenReady()
         reconcileAndEmit()
+    }
+
+    /**
+     * playWhenReady 边沿写口——只在翻转时上报 `onPlayWhenReadyChanged`（iOS 外部
+     * 控制：锁屏/音频中断皆经 QueueManager→player.pause()，边沿由此回写
+     * shouldBePlaying 消漂移；同值写幂等不上报）。须先于 emitStateChanged
+     * 调用，让对账读到已落定的意图位。
+     */
+    private fun setPlayWhenReady(value: Boolean) {
+        if (playWhenReadyFlag == value) return
+        playWhenReadyFlag = value
+        listener?.onPlayWhenReadyChanged(value)
     }
 
     private fun applyPlayWhenReady() {

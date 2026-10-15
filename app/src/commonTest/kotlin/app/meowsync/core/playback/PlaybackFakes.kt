@@ -77,6 +77,8 @@ class FakeQueuePlayer : QueuePlayer {
     override fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long) {
         ops += "setQueue(${items.size},$startIndex,$startPositionMs)"
         rec("setQueue")
+        // ExoPlayer 同口径：setMediaItems 换 timeline 即出 ENDED（新队列新生命周期）
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_IDLE
         this.items = items
         val old = currentIndex
         currentIndex = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.size - 1)
@@ -121,6 +123,9 @@ class FakeQueuePlayer : QueuePlayer {
     override fun seekToIndex(index: Int, positionMs: Long) {
         ops += "seekToIndex($index,$positionMs)"
         rec("seekToIndex")
+        // ExoPlayer 同口径：ENDED 态下 seek 使播放态出 ENDED 回落 READY——
+        // 「先 seek 复位再播」的前置半拍（见 play() 的 ended-stuck 注）
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
         val old = currentIndex
         currentIndex = index
         this.positionMs = positionMs
@@ -130,6 +135,7 @@ class FakeQueuePlayer : QueuePlayer {
     override fun seekToPosition(positionMs: Long) {
         ops += "seekToPosition($positionMs)"
         rec("seekToPosition")
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
         this.positionMs = positionMs
     }
 
@@ -137,6 +143,11 @@ class FakeQueuePlayer : QueuePlayer {
         ops += "seekToEnd"
         rec("seekToEnd")
         positionMs = durationMs
+        // loop NONE 越界 hack = 自然播完等价物——ExoPlayer seek 至曲尾经
+        // DidPlayToEnd 落 ENDED；fake 同口径置位并经事件通道上报（钉
+        // QueueManager「ENDED 检出清 shouldBePlaying」回归）
+        playbackState = QueuePlayer.STATE_ENDED
+        listener?.onStateChanged()
     }
 
     override fun clear() {
@@ -152,24 +163,45 @@ class FakeQueuePlayer : QueuePlayer {
         _speed = speed
     }
 
+    /**
+     * pWR 边沿上报（对齐 ExoQueuePlayer.onPlayWhenReadyChanged /
+     * IosQueuePlayer.setPlayWhenReady——同值写不上抛）；测试可用本钩模拟
+     * 外部控制改意图（通知栏暂停/音频焦点）驱动 QueueManager 记账回写。
+     */
+    fun flipPlayWhenReady(value: Boolean) {
+        if (playWhenReady == value) return
+        playWhenReady = value
+        listener?.onPlayWhenReadyChanged(value)
+    }
+
     override fun play() {
+        // 平台 no-op 语义模拟（media3 play()≡setPlayWhenReady(true)，ENDED
+        // 态不出）：ENDED 且无前置 seek 出 ENDED → 记 `play-ended-stuck`
+        // 并留 ENDED——钉测据此验「先 seek 复位再播」，假绿无处遁形；
+        // pWR 仍置位（setPlayWhenReady 生效是真，事件边沿照常上报）
+        if (playbackState == QueuePlayer.STATE_ENDED) {
+            ops += "play-ended-stuck"
+            rec("play-ended-stuck")
+            flipPlayWhenReady(true)
+            return
+        }
         ops += "play"
         rec("play")
-        playWhenReady = true
+        flipPlayWhenReady(true)
         isPlaying = true
     }
 
     override fun pause() {
         ops += "pause"
         rec("pause")
-        playWhenReady = false
+        flipPlayWhenReady(false)
         isPlaying = false
     }
 
     override fun stop() {
         ops += "stop"
         rec("stop")
-        playWhenReady = false
+        flipPlayWhenReady(false)
         isPlaying = false
         playbackState = QueuePlayer.STATE_IDLE
     }

@@ -403,4 +403,63 @@ class StreamPrefetcherTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `200 全量响应 - 截断消费不整曲入内存 不写缓存`() = runTest {
+        val server = MockWebServer()
+        try {
+            server.start()
+            // 服务端不理 Range 回 200 全量（5MB——远大于 8KB 截断 cap）
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setBody(okio.Buffer().write(ByteArray(5 * 1024 * 1024))),
+            )
+            val pf = newPrefetcher(newManager())
+            pf.warmFirstByte("42", server.url("/s").toString())
+
+            assertEquals(1, server.requestCount)
+            // 无终链可捕获——resolve 仍走 song_url
+            assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+            assertEquals(listOf("42"), songUrlIds)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // ── drainBodyCapped 截断界（S3-4 记档）──
+
+    private fun countedBody(size: Int, declaredLength: Long = size.toLong()) =
+        object : okhttp3.ResponseBody() {
+            val backing = okio.Buffer().write(ByteArray(size))
+            override fun contentType(): okhttp3.MediaType? = null
+            override fun contentLength(): Long = declaredLength
+            override fun source(): okio.BufferedSource = backing
+        }
+
+    @Test
+    fun `drainBodyCapped - Content-Length 超 cap 只抽前缀不读尽`() {
+        val body = countedBody(1_000_000)
+        StreamPrefetcher.drainBodyCapped(body)
+        // 只抽了 ~cap(+缓冲预取余量)——远未读尽，剩余仍在 source 里
+        val consumed = 1_000_000L - body.backing.size
+        assertTrue("应截断消费而非读尽: consumed=$consumed", body.backing.size > 0)
+        assertTrue(
+            "消费应不超 cap+预取段余量: consumed=$consumed",
+            consumed <= StreamPrefetcher.WARM_DRAIN_CAP_BYTES + 64 * 1024,
+        )
+    }
+
+    @Test
+    fun `drainBodyCapped - 小响应读尽（短 body 保连接回池）`() {
+        val body = countedBody(1)
+        StreamPrefetcher.drainBodyCapped(body)
+        assertEquals(0L, body.backing.size)
+    }
+
+    @Test
+    fun `drainBodyCapped - 未知长度（chunked）按 cap 截断`() {
+        val body = countedBody(1_000_000, declaredLength = -1L)
+        StreamPrefetcher.drainBodyCapped(body)
+        assertTrue(body.backing.size > 0)
+    }
 }

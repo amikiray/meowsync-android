@@ -31,9 +31,10 @@ private const val BASE_RECHECK_MS = 1_000L
 /**
  * 服务器可达性——OfflineBanner「离线」语义真源：**本 app 的离线 = meowsync 服务器不可达**。
  *
- * 动机：`ConnectivityObserver.isOnline` 吃系统 `NET_CAPABILITY_VALIDATED`
- * （设备↔互联网验证），而本 app 服务器常在 LAN——VPN / captive-portal 校验失败 /
- * WiFi 切换使 VALIDATED 抖动或不置位时，播放正常但横幅常亮/卡住。本类把裁定权
+ * 动机：`ConnectivityObserver.isOnline` 只表「链路通不通」（INTERNET 能力，
+ * 非 VALIDATED 公网校验），而本 app 服务器常在 LAN——「有路可走」与
+ * 「服务器答话」是两回事：链路抖动/切换但服务器仍可达时横幅不该闪，反之
+ * 链路健在而服务器已死时横幅该亮。本类把裁定权
  * 收回「服务器是否答话」：
  * - 真流量证活：[ServerContactInterceptor] 对 server host:port 拿到任意 HTTP
  *   响应（含 4xx——服务器活着）即 [noteContact]——host/port 由拦截器传
@@ -52,7 +53,7 @@ private const val BASE_RECHECK_MS = 1_000L
  *   探测在途期间到来的 noteContact 证据不被写回覆盖（更新证据优先，防横幅
  *   闪 ~6s 才自愈）；
  * - OS 连通性边沿戳探测：[ConnectivityObserver.isOnline] 值翻转（双向）即
- *   poke 重估——VALIDATED≠server 可达（VALIDATED 抖动不该直接裁定），但边沿
+ *   poke 重估——链路在线≠server 可达（链路信号不该直接裁定），但边沿
  *   =「网络环境变了、旧证据作废，该重估了」的信号：离线沿快速坐实不可达、
  *   在线沿快速恢复（WiFi 起到 server 可达间 ~1s 延迟由 6s 重探兜底）；
  * - host 变更自然处理：contact 按 host:port 记账（同 host 换端口≈换了台
@@ -106,7 +107,7 @@ actual class ServerReachability(
                 }
             }
         }
-        // OS 连通性边沿戳探测：VALIDATED≠可达但边沿=该重估的信号——值翻转
+        // OS 连通性边沿戳探测：链路在线≠可达但边沿=该重估的信号——值翻转
         // （不管方向）即 poke。drop(1) 跳存量首帧：看门狗起步已探一轮，首帧
         // 再 poke 只多一次冗余探测（本无害，drop 让「只在翻转时触发」更直白）
         scope.launch {
