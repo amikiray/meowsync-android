@@ -9,10 +9,10 @@ plugins {
 }
 
 android {
-    namespace = "app.meowsync"
+    namespace = "io.github.aimkiray.meowsync"
     compileSdk = 35
     defaultConfig {
-        applicationId = "app.meowsync"
+        applicationId = "io.github.aimkiray.meowsync"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -145,9 +145,9 @@ kotlin {
 }
 
 // T6a：CMP Res 类包名钉住（对齐 spike 做法），生成物为
-// `app.meowsync.generated.resources.Res`，commonMain 以 `Res.font.*` 引用。
+// `io.github.aimkiray.meowsync.generated.resources.Res`，commonMain 以 `Res.font.*` 引用。
 compose.resources {
-    packageOfResClass = "app.meowsync.generated.resources"
+    packageOfResClass = "io.github.aimkiray.meowsync.generated.resources"
 }
 
 // Android 侧依赖保持原有 AGP 配置（implementation/debugImplementation/testImplementation

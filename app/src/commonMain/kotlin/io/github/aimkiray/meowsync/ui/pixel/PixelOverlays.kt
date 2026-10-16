@@ -1,0 +1,220 @@
+package io.github.aimkiray.meowsync.ui.pixel
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+
+/**
+ * DESIGN.md §4.3/5.10 弹层：BottomSheet（M3 行为壳 + 像素换皮）与
+ * DOS 标题栏 Dialog。
+ */
+
+/**
+ * §5.10 底弹层：顶部 `steps=3` 阶梯切角、`pxSurfaceHi` 底、
+ * 顶边 `2dp pxBorderHi` 亮线、拖柄=24×4 像素块、scrim 62%。
+ * drag/手势/焦点行为全继承 `ModalBottomSheet`。
+ * 默认全展开（skipPartiallyExpanded=true，长内容不再半屏截断）；
+ * 内容统一 `navigationBarsPadding()`，调用方不得再加。
+ *（事实：M3 1.4.0 `ModalBottomSheet` 默认 `contentWindowInsets =
+ * safeDrawing.only(Top+Bottom)` 已施加并消费底部 inset，本层
+ * `navigationBarsPadding` 在默认参数下为零增量兜底。）
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PixelBottomSheet(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val hiBorder = PixelColors.pxBorderHi
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = modifier,
+        sheetState = sheetState,
+        shape = PixelTopCornerShape(steps = 3, step = 2.dp),
+        containerColor = PixelColors.pxSurfaceHi,
+        scrimColor = PixelColors.pxScrim,
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp)) {
+                Spacer(
+                    Modifier
+                        .size(24.dp, 4.dp)
+                        .align(Alignment.Center)
+                        .drawBehind {
+                            drawRect(hiBorder, size = Size(size.width, size.height))
+                        },
+                )
+            }
+        },
+    ) {
+        // 顶边亮线（上边光）——贴内容区顶部
+        Spacer(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .drawBehind {
+                    drawRect(hiBorder, size = Size(size.width, size.height))
+                },
+        )
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) { content() }
+    }
+}
+
+/**
+ * §4.3/5.10 DOS 窗口对话框：`pxSurfaceHi` 底 `2dp pxBorder` + `4dp` 硬投影 +
+ * `pxPrimary` 底 `pxOnPrimary` 字标题条；按钮区右对齐 Filled 确认 + Ghost 取消。
+ * `confirmDestructive`（F-02）：确认钮换 `Danger` 变体（`pxError` 底）、
+ * 标题条 `pxError` 底——删除/清空/退出等不可逆确认用。
+ * `onDismiss` = 关闭请求（scrim 点击/返回键）；`onDismissClick` = Ghost 取消按钮
+ * 点击回调，缺省回落 `onDismiss`。
+ */
+@Composable
+fun PixelDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    text: String? = null,
+    icon: ImageVector? = null,
+    confirmLabel: String = "确定",
+    onConfirm: (() -> Unit)? = null,
+    dismissLabel: String? = null,
+    onDismissClick: (() -> Unit)? = null,
+    /** F-02：destructive 确认语义——确认钮 `PixelButtonVariant.Danger` + 标题条 `pxError` 底。 */
+    confirmDestructive: Boolean = false,
+    properties: DialogProperties = DialogProperties(),
+    content: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = properties) {
+        PixelDialogPanel(
+            title = title,
+            modifier = modifier,
+            icon = icon,
+            destructive = confirmDestructive,
+            actions = {
+                if (dismissLabel != null) {
+                    PixelButton(
+                        label = dismissLabel,
+                        onClick = { (onDismissClick ?: onDismiss).invoke() },
+                        size = PixelButtonSize.Medium,
+                        variant = PixelButtonVariant.Ghost,
+                    )
+                }
+                if (onConfirm != null) {
+                    Spacer(Modifier.width(8.dp))
+                    PixelButton(
+                        label = confirmLabel,
+                        onClick = onConfirm,
+                        size = PixelButtonSize.Medium,
+                        variant = if (confirmDestructive) {
+                            PixelButtonVariant.Danger
+                        } else {
+                            PixelButtonVariant.Filled
+                        },
+                    )
+                }
+            },
+        ) {
+            text?.let {
+                PixelText(
+                    text = it,
+                    style = PixelTypography.body,
+                    color = PixelColors.pxText,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+            content?.invoke(this)
+        }
+    }
+}
+
+/** Dialog 的可复用面板（gallery/preview 内联渲染也走它）。 */
+@Composable
+internal fun PixelDialogPanel(
+    title: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    /** F-02：destructive 标题条 `pxError` 底（标题字/图标 tint 仍 `pxOnPrimary`）。 */
+    destructive: Boolean = false,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    // F-01 切角/描边闭合现稿上移至 PixelPanel 内部（内容层 clip + 顶层描边
+    // 重描）——本函数零改动：标题栏贴边矩形由面板统一收角、闭合 2dp 边框
+    PixelPanel(
+        modifier = modifier.widthIn(min = 280.dp),
+        backgroundColor = PixelColors.pxSurfaceHi,
+        borderColor = PixelColors.pxBorder,
+        borderWidth = 2.dp,
+        steps = 2,
+        step = 2.dp,
+        elevated = true,
+    ) {
+        Column {
+            // DOS 标题栏：pxPrimary 底 + pxOnPrimary 字（destructive=pxError 底）
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (destructive) PixelColors.pxError else PixelColors.pxPrimary,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                icon?.let {
+                    Icon(
+                        imageVector = it,
+                        contentDescription = null,
+                        tint = PixelColors.pxOnPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                PixelText(
+                    text = title,
+                    style = PixelTypography.title,
+                    color = PixelColors.pxOnPrimary,
+                    maxLines = 1,
+                )
+            }
+            content()
+            if (actions != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    actions()
+                }
+            }
+        }
+    }
+}

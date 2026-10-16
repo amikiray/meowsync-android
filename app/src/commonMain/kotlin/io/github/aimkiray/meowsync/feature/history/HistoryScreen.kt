@@ -1,0 +1,195 @@
+package io.github.aimkiray.meowsync.feature.history
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
+import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
+import io.github.aimkiray.meowsync.ui.components.CoverImage
+import io.github.aimkiray.meowsync.ui.components.EmptyState
+import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
+import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
+import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
+import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
+import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
+import io.github.aimkiray.meowsync.ui.pixel.PixelText
+import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
+import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import org.koin.compose.viewmodel.koinViewModel
+
+/**
+ * §13.4/§6.15 history 屏：两个列表——「最近歌单」(`doc:meowsync-playlist-history`)
+ * + 「最近曲目」(`doc:meowsync-play-history`)，均来自 `synced_kv` 直通。
+ * 歌单行跳 `playlist/lib_<id>`；曲行点击 = 整条历史成队播放。
+ *
+ * W4 像素换皮：`PixelTopBar`（D-9 空 insets 内建）+ §6.11 同款 sticky caption
+ * 节头（`pxBg` 实底盖滚动内容）+ `PixelListItem` 歌单行 + `TrackRow` 曲行。
+ * ViewModel 调用与 LazyColumn key 零改动。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun HistoryScreen(
+    onBack: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    viewModel: HistoryViewModel = koinViewModel(),
+) {
+    val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
+    val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val currentId = queueState.current?.track?.id
+
+    LaunchedEffect(viewModel) {
+        viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.openPlaylist.collect { onOpenPlaylist(it) }
+    }
+
+    Scaffold(
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+        topBar = {
+            PixelTopBar(
+                title = "播放历史",
+                onNavigation = onBack,
+            )
+        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        if (tracks.isEmpty() && playlists.isEmpty()) {
+            EmptyState(
+                icon = PixelIcons.Clock,
+                title = "还没有播放历史",
+                subtitle = "在 Web 端或本端播放后同步到这里",
+                modifier = Modifier.fillMaxSize().padding(padding),
+            )
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+                ) {
+                    if (playlists.isNotEmpty()) {
+                        stickyHeader(key = "pl_header") {
+                            SectionHeader("最近歌单")
+                        }
+                        itemsIndexed(
+                            playlists,
+                            key = { i, p -> "pl_$i:${p.id}" },
+                        ) { _, entry ->
+                            PlaylistHistoryRow(
+                                entry = entry,
+                                onClick = { viewModel.openPlaylistEntry(entry.id) },
+                            )
+                        }
+                    }
+                    if (tracks.isNotEmpty()) {
+                        stickyHeader(key = "track_header") {
+                            SectionHeader("最近曲目")
+                        }
+                        itemsIndexed(
+                            tracks,
+                            key = { i, t -> "tr_$i:${t.id}" },
+                        ) { i, track ->
+                            TrackRow(
+                                track = track,
+                                isCurrent = track.id == currentId,
+                                isPlaying = isPlaying,
+                                onClick = { viewModel.playAt(i) },
+                                trailing = {
+                                    TrackMenuButton(
+                                        track = track,
+                                        onPlayNext = { viewModel.addNext(track) },
+                                        onAddToQueue = { viewModel.addToQueue(track) },
+                                        onDownload = { viewModel.downloadTrack(track) },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * §6.11/§6.15 节头：`caption` 档 `pxTextDim` + 全宽 `1dp` 下线；
+ * sticky 头需不透明 `pxBg` 实底——透明会透出滚动其下的行内容。
+ */
+@Composable
+private fun SectionHeader(text: String) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+        PixelText(
+            text = text,
+            style = PixelTypography.caption,
+            color = PixelColors.pxTextDim,
+            modifier = Modifier.padding(
+                start = 16.dp,
+                top = 10.dp,
+                end = 16.dp,
+                bottom = 6.dp,
+            ),
+        )
+        PixelDivider()
+    }
+}
+
+/** 「最近歌单」行：48 封面 + marquee 歌单名 + 曲数 + chevron（点击进详情） */
+@Composable
+private fun PlaylistHistoryRow(
+    entry: HistoryDocCodec.PlaylistEntry,
+    onClick: () -> Unit,
+) {
+    PixelListItem(
+        headline = entry.name.ifBlank { "(未命名歌单)" },
+        supporting = entry.trackCount?.let { "$it 首" } ?: "歌单",
+        leading = {
+            CoverImage(
+                // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
+                url = coverThumbUrl(
+                    entry.coverImgUrl,
+                    96,
+                    LocalServerUrlProvider.current,
+                ),
+                modifier = Modifier.size(48.dp),
+                contentDescription = null,
+            )
+        },
+        trailing = {
+            Icon(
+                imageVector = PixelIcons.ChevronRight,
+                contentDescription = null,
+                tint = PixelColors.pxTextDim,
+                modifier = Modifier.size(16.dp),
+            )
+        },
+        onClick = onClick,
+    )
+}

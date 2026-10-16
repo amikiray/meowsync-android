@@ -1,0 +1,332 @@
+package io.github.aimkiray.meowsync.core.download
+
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.model.BilibiliMeta
+import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
+import io.github.aimkiray.meowsync.core.model.FileMeta
+import io.github.aimkiray.meowsync.core.model.QqMeta
+import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.model.YoutubeMeta
+import io.github.aimkiray.meowsync.core.network.MusicRepository
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.core.playback.FakePrefsDataStore
+import io.github.aimkiray.meowsync.core.util.JsonUtil
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import platform.Foundation.NSUserDefaults
+
+/**
+ * `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移）矩阵测试——
+ * 五依赖全 fake（`FakeMeowSyncApi`/`MusicRepository` 真件/`SettingsRepository`
+ * （FakePrefsDataStore,KeyValueStore）/`object : ServerUrlProvider`），
+ * 钉死与 android `DownloadAdapters.kt` 的平移等价：
+ *
+ * - 五路 audioUrl：file_/bv_/yt_/qq_/网易数字 id（含 track 凭据覆盖 id 内嵌值）；
+ * - qq `prefer=best` 按 `audioQuality==QUALITY_HIGH` 门控；
+ * - 网易 `isPlayable` 判定链：provider 凭据回退 → 降档 192000 重试 →
+ *   `TRIAL_ONLY`/`UNLOCK_FAILED`/`NOT_FOUND` 异常型；
+ * - lyrics 级联：`lyric`→`lyric_new`→`external`，file_/qq_ 专属端点，
+ *   bv_/yt_ 仅 external；
+ * - cover：file_ `kind=cover` 端点 + 外部 `http→https` 混合内容规避。
+ *
+ * `runBlocking` 驱动 suspend（iosTest 无 coroutines-test——K/N test 二进制
+ * 同线程跑，resolver 内无 dispatcher 切换，确定性直跑）。
+ */
+class IosDownloadPlanResolverTest {
+
+    private class Harness(
+        val api: FakeMeowSyncApi,
+        val settings: SettingsRepository,
+        val resolver: IosDownloadPlanResolver,
+    )
+
+    private fun newHarness(base: String = "http://srv.local/"): Harness {
+        val api = FakeMeowSyncApi()
+        val defaults = checkNotNull(NSUserDefaults(suiteName = "IosDownloadPlanResolverTest")) {
+            "NSUserDefaults suite 不可用"
+        }
+        val settings = SettingsRepository(FakePrefsDataStore(), KeyValueStore(defaults))
+        val resolver = IosDownloadPlanResolver(
+            api = api,
+            music = MusicRepository(api, JsonUtil.json),
+            serverUrlProvider = object : ServerUrlProvider {
+                override fun currentHttpUrlString(): String = base
+            },
+            settings = settings,
+            json = JsonUtil.json,
+        )
+        return Harness(api, settings, resolver)
+    }
+
+    private fun json(text: String): JsonObject =
+        JsonUtil.json.parseToJsonElement(text) as JsonObject
+
+    // ── audioUrl 五路构建 ──
+
+    @Test
+    fun `audioUrl - file_ id 走 downloads-songs 工件端点`() = runBlocking {
+        val h = newHarness()
+        assertEquals(
+            "http://srv.local/downloads/songs/file_ab12/file?playlistId=local_uploads&kind=audio",
+            h.resolver.audioUrl("file_ab12", null),
+        )
+    }
+
+    @Test
+    fun `audioUrl - bv_ id 内嵌凭据与 track 凭据覆盖`() = runBlocking {
+        val h = newHarness()
+        // id 内嵌 bvid+page
+        assertEquals(
+            "http://srv.local/bilibili/stream?bvid=BV1ab&p=2&kind=audio",
+            h.resolver.audioUrl("bv_BV1ab_p2", null),
+        )
+        // track 凭据覆盖 id 内嵌值（进程恢复后凭据内存化口径）
+        val track = Track(id = "bv_X_p9", bilibili = BilibiliMeta(bvid = "BVreal", page = 3))
+        assertEquals(
+            "http://srv.local/bilibili/stream?bvid=BVreal&p=3&kind=audio",
+            h.resolver.audioUrl("bv_X_p9", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - yt_ id 走 youtube-stream 端点`() = runBlocking {
+        val h = newHarness()
+        assertEquals(
+            "http://srv.local/youtube/stream?v=abcdefghij&kind=audio",
+            h.resolver.audioUrl("yt_abcdefghij", null),
+        )
+        val track = Track(id = "yt_abcdefghij", youtube = YoutubeMeta(videoId = "vidReal"))
+        assertEquals(
+            "http://srv.local/youtube/stream?v=vidReal&kind=audio",
+            h.resolver.audioUrl("yt_abcdefghij", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - qq_ id 高音质带 prefer-best 与 mmid`() = runBlocking {
+        val h = newHarness()
+        // 默认 QUALITY_HIGH → prefer=best；无 track 时无 mmid
+        assertEquals(
+            "http://srv.local/qq/stream?mid=001abc&prefer=best",
+            h.resolver.audioUrl("qq_001abc", null),
+        )
+        val track = Track(id = "qq_001abc", qq = QqMeta(mid = "midX", mediaMid = "mmidY"))
+        assertEquals(
+            "http://srv.local/qq/stream?mid=midX&mmid=mmidY&prefer=best",
+            h.resolver.audioUrl("qq_001abc", track),
+        )
+        // 降档 QUALITY_STANDARD → 不带 prefer
+        h.settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        assertEquals(
+            "http://srv.local/qq/stream?mid=001abc",
+            h.resolver.audioUrl("qq_001abc", null),
+        )
+    }
+
+    @Test
+    fun `audioUrl - 网易数字 id 单曲懒请求并 absolutize`() = runBlocking {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, params ->
+            assertEquals("song_url", name)
+            assertEquals("12345", params["id"])
+            json("""{"code":200,"data":[{"id":"12345","url":"/proxy/x.mp3","br":320000}]}""")
+        }
+        assertEquals(
+            "http://srv.local/proxy/x.mp3",
+            h.resolver.audioUrl("12345", null),
+        )
+    }
+
+    @Test
+    fun `audioUrl - 未知前缀抛 UNSUPPORTED_ID`() = runBlocking {
+        val h = newHarness()
+        val e = assertFailsWith<DownloadUnplayableException> {
+            h.resolver.audioUrl("spotify_xyz", null)
+        }
+        assertEquals("UNSUPPORTED_ID", e.reason)
+    }
+
+    // ── 网易 isPlayable 判定链（§8.6 回退）──
+
+    @Test
+    fun `audioUrl - 网易不可播回退同曲 bilibili 凭据`() = runBlocking {
+        val h = newHarness()
+        h.api.neteaseHandler = { _, _ ->
+            json("""{"code":200,"data":[{"id":"12345","url":null,"unlockFailed":true}]}""")
+        }
+        val track = Track(id = "12345", bilibili = BilibiliMeta(bvid = "BVfb", page = 2))
+        assertEquals(
+            "http://srv.local/bilibili/stream?bvid=BVfb&p=2&kind=audio",
+            h.resolver.audioUrl("12345", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - 网易不可播降档 192000 重试`() = runBlocking {
+        val h = newHarness()
+        val brs = mutableListOf<String>()
+        h.api.neteaseHandler = { _, params ->
+            brs += params["br"] ?: "?"
+            if (params["br"] == "320000") {
+                json("""{"code":200,"data":[{"id":"12345","url":null,"unlockFailed":true}]}""")
+            } else {
+                json("""{"code":200,"data":[{"id":"12345","url":"/ok.mp3"}]}""")
+            }
+        }
+        assertEquals("http://srv.local/ok.mp3", h.resolver.audioUrl("12345", null))
+        assertEquals(listOf("320000", "192000"), brs)   // 降档一次到 QUALITY_STANDARD
+    }
+
+    @Test
+    fun `audioUrl - 试听片段 TRIAL_ONLY 与解锁失败 UNLOCK_FAILED`() = runBlocking {
+        val h = newHarness()
+        // freeTrialInfo 非空 → TRIAL_ONLY（降档重试后仍不可播）
+        h.api.neteaseHandler = { _, _ ->
+            json("""{"code":200,"data":[{"id":"10001","url":null,"freeTrialInfo":{"start":0,"end":30}}]}""")
+        }
+        // 标准档起步→降档分支不进（br==QUALITY_STANDARD 即不再重试）
+        h.settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        val e1 = assertFailsWith<DownloadUnplayableException> {
+            h.resolver.audioUrl("10001", null)
+        }
+        assertEquals("TRIAL_ONLY", e1.reason)
+
+        // 无凭据无可播 → UNLOCK_FAILED
+        h.api.neteaseHandler = { _, _ ->
+            json("""{"code":200,"data":[{"id":"10002","url":null,"unlockFailed":true}]}""")
+        }
+        val e2 = assertFailsWith<DownloadUnplayableException> {
+            h.resolver.audioUrl("10002", null)
+        }
+        assertEquals("UNLOCK_FAILED", e2.reason)
+    }
+
+    @Test
+    fun `audioUrl - 网易 id 查无结果 NOT_FOUND`() = runBlocking {
+        val h = newHarness()
+        h.api.neteaseHandler = { _, _ -> json("""{"code":200,"data":[]}""") }
+        val e = assertFailsWith<DownloadUnplayableException> {
+            h.resolver.audioUrl("99999", null)
+        }
+        assertEquals("NOT_FOUND", e.reason)
+    }
+
+    // ── lyricsArtifact 级联与端点 ──
+
+    @Test
+    fun `lyricsArtifact - file_ 走 kind-lyrics 工件端点`() = runBlocking {
+        val h = newHarness()
+        val a = h.resolver.lyricsArtifact("file_ab12", null) as RemoteArtifact.Url
+        assertEquals(
+            "http://srv.local/downloads/songs/file_ab12/file?playlistId=local_uploads&kind=lyrics",
+            a.url,
+        )
+    }
+
+    @Test
+    fun `lyricsArtifact - qq_ 走动态代理 qq-lyric 文本`() = runBlocking {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, params ->
+            assertEquals("qq/lyric", name)
+            assertEquals("001abc", params["mid"])
+            json("""{"code":200,"lyric":"[00:00] 词"}""")
+        }
+        val a = h.resolver.lyricsArtifact("qq_001abc", null)
+        assertEquals("[00:00] 词", (a as RemoteArtifact.Text).content)
+    }
+
+    @Test
+    fun `lyricsArtifact - 网易 lyric-lyric_new-external 级联`() = runBlocking {
+        val h = newHarness()
+        val track = Track(id = "12345", name = "歌名", dt = 200_000)
+        // 第一级命中即短路
+        h.api.neteaseHandler = { name, _ ->
+            when (name) {
+                "lyric" -> json("""{"code":200,"lrc":{"lyric":"primary"}}""")
+                else -> error("unexpected $name")
+            }
+        }
+        assertEquals("primary", (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content)
+
+        // 第一级空 → lyric_new 命中
+        h.api.neteaseHandler = { name, _ ->
+            when (name) {
+                "lyric" -> json("""{"code":200,"lrc":{"lyric":""}}""")
+                "lyric_new" -> json("""{"code":200,"lrc":{"lyric":"alt"}}""")
+                else -> error("unexpected $name")
+            }
+        }
+        assertEquals("alt", (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content)
+
+        // 两级皆空 → external
+        h.api.neteaseHandler = { name, _ ->
+            when (name) {
+                "lyric", "lyric_new" -> json("""{"code":200,"lrc":{"lyric":""}}""")
+                else -> error("unexpected $name")
+            }
+        }
+        h.api.externalLyricHandler = { id, title, _, dur ->
+            assertEquals("12345", id); assertEquals("歌名", title); assertEquals(200, dur)
+            ExternalLyricResponse(code = 200, lrc = "ext")
+        }
+        assertEquals("ext", (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content)
+
+        // 三级皆空 → null
+        h.api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(code = 200) }
+        assertNull(h.resolver.lyricsArtifact("12345", track))
+    }
+
+    @Test
+    fun `lyricsArtifact - bv_ 仅 external 链且 track 缺失跳过`() = runBlocking {
+        val h = newHarness()
+        assertNull(h.resolver.lyricsArtifact("bv_BV1ab", null))   // 无 track → null
+        h.api.externalLyricHandler = { _, _, _, _ ->
+            ExternalLyricResponse(code = 200, plain = "ext")
+        }
+        val track = Track(id = "bv_BV1ab", name = "b 曲")
+        assertEquals("ext", (h.resolver.lyricsArtifact("bv_BV1ab", track) as RemoteArtifact.Text).content)
+        // 名字空白 → external 也不打（与 android 同口径）
+        assertNull(h.resolver.lyricsArtifact("bv_BV1ab", track.copy(name = "")))
+    }
+
+    // ── coverArtifact ──
+
+    @Test
+    fun `coverArtifact - file_ kind-cover 端点与 hasCover 门`() = runBlocking {
+        val h = newHarness()
+        val track = Track(id = "file_ab12", file = FileMeta(hasCover = true, coverV = 7))
+        val a = h.resolver.coverArtifact(track) as RemoteArtifact.Url
+        assertEquals(
+            "http://srv.local/downloads/songs/file_ab12/file?playlistId=local_uploads&kind=cover&v=7",
+            a.url,
+        )
+        assertNull(h.resolver.coverArtifact(track.copy(file = FileMeta(hasCover = false))))
+        assertNull(h.resolver.coverArtifact(null))
+    }
+
+    @Test
+    fun `coverArtifact - 外部原图 http 升级 https 后过 img-proxy 白名单门`() = runBlocking {
+        val h = newHarness()
+        // 白名单图床（ytimg）：http→https 升级后走 <base>/img-proxy?url=<编码后原图>
+        // （proxiedCoverUrl 代取口径——直连白名单图床在客户端环境会裂图）
+        val a = h.resolver.coverArtifact(
+            Track(id = "12345", picUrl = "http://i.ytimg.com/vi/x/hqdefault.jpg"),
+        ) as RemoteArtifact.Url
+        assertEquals(
+            "http://srv.local/img-proxy?url=https%3A%2F%2Fi.ytimg.com%2Fvi%2Fx%2Fhqdefault.jpg",
+            a.url,
+        )
+        // 白名单外 host → fail-closed 归 null（封面侧车跳过，不放设备直连源站）
+        assertNull(
+            h.resolver.coverArtifact(Track(id = "12345", picUrl = "https://img.cdn/y.jpg")),
+        )
+        assertNull(h.resolver.coverArtifact(Track(id = "12345")))
+    }
+}

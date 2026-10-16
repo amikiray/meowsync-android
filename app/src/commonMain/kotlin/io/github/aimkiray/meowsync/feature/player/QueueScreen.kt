@@ -1,0 +1,861 @@
+package io.github.aimkiray.meowsync.feature.player
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.playback.QueueItem
+import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
+import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
+import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
+import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.TrackCover
+import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.pixel.PixelButton
+import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
+import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
+import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
+import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
+import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
+import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
+import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
+import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
+import io.github.aimkiray.meowsync.ui.pixel.PixelText
+import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
+import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
+import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.koin.compose.viewmodel.koinViewModel
+
+/**
+ * §13.4 queue 屏：「之前的播放 / 正在播放 / 待播 / 队列」四区段 + 长按拖动排序 +
+ * 左滑删除 + clearNextUp + 底部「共 n 首」。
+ *
+ * 四区段全部派生自 `QueueState`（§9.1 单一索引空间）：行内下标即 `items` 下标，
+ * 拖动/删除直接传下标给 `QueueManager.moveQueueItem/removeQueueItem`。
+ * 长按拖动仅未来区段可排（`index > currentIndex`，§9.4 moveInBounds 域；
+ * 行尾不再画柄图标，⋯ 菜单含上移/下移保底）。
+ *
+ * 路由："queue"。U5 NavHost 挂 `QueueScreen(navController)`。
+ *
+ * §6.11 像素换皮（Finamp `queue_list.dart` 对应）：
+ * - `PixelTopBar` + `stickyHeader` 节头 = `pxBg` 实底 caption `pxTextDim` + 全宽 `1dp` 下线；
+ * - 行 = 52dp 紧凑像素行：leading 40dp `TrackCover`，曲名 marquee，
+ *   trailing = mono 时长 + `MoreVertical` ghost；
+ * - current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `Waveform` 前置闪烁
+ *   （仅播放中闪，暂停恒暗）；
+ * - 拖拽中行 `pxSurfaceHi`，滑删底 `pxError@18%` + `Trash`
+ *   （当前行禁删且底衬空壳化——`pxPrimary@8%` 半透明行底会透出红色
+ *   底衬/Trash 像素级叠在同位置 ⋮ 上，删除走 ⋯ 菜单）；
+ * - 右下悬浮「跳回当前播放」钮——当前行滚出视口时出现（Finamp jumpToCurrent）。
+ */
+@OptIn(ExperimentalComposeUiApi::class)   // CMP BackHandler 实验面（原 androidx.activity BackHandler 平移）
+@Composable
+fun QueueScreen(
+    nav: NavController,
+    vm: QueueViewModel = koinViewModel(),
+) {
+    val queue by vm.queueState.collectAsStateWithLifecycle()
+    val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val snackbarHost = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(vm) {
+        vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
+    }
+
+    // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
+    //（防御性兜底：routeFor 不映射 queue，不会真作通知落地 startDestination）
+    BackHandler { nav.popOrHome() }
+
+    val listState = rememberLazyListState()
+    val rowHeightPx = with(LocalDensity.current) {
+        QUEUE_ROW_HEIGHT_DP.dp.toPx()
+    }
+    // scrollToItem 落点让位 sticky 节头：「正在播放」节头（pxBg 实底）钉在视口顶，
+    // 0 偏移会把当前行顶缘压进节头底——scrollOffset 取负节头高，行顶让到节头
+    // 下沿（语义：scrollToItem(i, s) 落位后行顶 = -s，LyricsScreen 居中同款）。
+    // 节头高按 SectionHeader 推导：top 8dp + caption 行高 + bottom 2dp + 1dp 下线
+    // （caption 行高走 sp 随用户字号缩放——读样式现值不沉常量；默认字号 ≈25dp）
+    val sectionHeaderHeightPx = with(LocalDensity.current) {
+        ((8.dp + 2.dp + 1.dp).toPx() + PixelTypography.caption.lineHeight.toPx()).roundToInt()
+    }
+    val dragState = remember(rowHeightPx) { QueueDragState(rowHeightPx) }
+    var menuFor by remember { mutableStateOf<Pair<Long, Track>?>(null) }   // queueId + track
+
+    // 拖动中指尖逼近视口边缘 → 列表自动滚动（滚动量补偿进 offsetY，行停在指下）
+    AutoScrollOnDrag(listState, dragState)
+
+    // §6.11「跳回当前播放」：当前行滚出视口时浮现；LazyColumn 绝对下标 =
+    // prev 区（节头+行数，若有）+ 当前节头 1
+    val currentRowLazyIndex = if (queue.current != null) {
+        (if (queue.previousCount > 0) 1 + queue.previousCount else 0) + 1
+    } else {
+        -1
+    }
+    // 键控 remember：队列变动使 currentRowLazyIndex 更新时重建 derived 闭包
+    val showJumpToCurrent by remember(currentRowLazyIndex) {
+        derivedStateOf {
+            currentRowLazyIndex >= 0 &&
+                listState.layoutInfo.totalItemsCount > 0 &&
+                listState.layoutInfo.visibleItemsInfo.none { it.index == currentRowLazyIndex }
+        }
+    }
+
+    // §6.11 进场定位：首个 items 非空帧直跳当前曲行（scrollToItem 瞬移——
+    // 动画滚动会闪首屏；LazyListState 在首布局前调用安全，直接记位）。
+    // rememberSaveable 保旋屏/重组只跳一次（用户手滚位不被抢回）；items 非空
+    // 但 current 未落地（currentRowLazyIndex=-1）时不跳也不置位——current
+    // 后到时经第二键重启补跳一次。直跳后 current 行在视口 → FAB 自隐
+    var autoPositioned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(queue.items.isNotEmpty(), currentRowLazyIndex >= 0) {
+        if (queue.items.isNotEmpty() && !autoPositioned && currentRowLazyIndex >= 0) {
+            // 负节头高让位——否则行顶被 pinned「正在播放」节头盖住
+            listState.scrollToItem(currentRowLazyIndex, scrollOffset = -sectionHeaderHeightPx)
+            autoPositioned = true
+        }
+    }
+
+    Scaffold(
+        containerColor = PixelColors.pxBg,
+        snackbarHost = { PixelSnackbarHost(snackbarHost) },
+        topBar = {
+            PixelTopBar(
+                title = "播放队列",
+                navigationIcon = PixelIcons.ArrowLeft,
+                // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
+                onNavigation = { nav.popOrHome() },
+                navigationContentDescription = "返回",
+            )
+        },
+        bottomBar = {
+            if (queue.items.isNotEmpty()) {
+                QueueFooter(queue)
+            }
+        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        if (queue.items.isEmpty()) {
+            PixelEmptyState(
+                icon = PixelIcons.BulletList,
+                title = "队列为空",
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+            ) {
+                QueueList(
+                    queue = queue,
+                    isPlaying = isPlaying,
+                    listState = listState,
+                    dragState = dragState,
+                    vm = vm,
+                    onMenu = { queueId, track -> menuFor = queueId to track },
+                    onClearNextUp = vm::clearNextUp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (showJumpToCurrent) {
+                    PixelIconButton(
+                        icon = PixelIcons.Waveform,
+                        onClick = {
+                            // 与进场直跳同口径——负节头高把行顶让到 pinned 节头下沿
+                            scope.launch {
+                                listState.scrollToItem(
+                                    currentRowLazyIndex,
+                                    scrollOffset = -sectionHeaderHeightPx,
+                                )
+                            }
+                        },
+                        contentDescription = "滚动到当前播放",
+                        size = 48.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 16.dp)
+                            .pixelShadow(
+                                offset = 4.dp,
+                                color = PixelColors.pxShadow,
+                                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                            ),
+                    )
+                }
+            }
+        }
+    }
+
+    menuFor?.let { (queueId, track) ->
+        // 拖拽的无障碍替代：可拖区段（index > currentIndex）提供上移/下移菜单项
+        val menuIndex = queue.items.indexOfFirst { it.queueId == queueId }
+        val movable = menuIndex > queue.currentIndex
+        TrackMenuSheet(
+            track = track,
+            isCurrent = queue.current?.queueId == queueId,
+            onPlayNext = { vm.addNext(track) },
+            onAddToQueue = { vm.addToQueue(track) },
+            onDownload = { vm.download(track) },
+            onMoveUp = if (movable && menuIndex > queue.currentIndex + 1) {
+                { vm.moveByQueueId(queueId, -1) }
+            } else {
+                null
+            },
+            onMoveDown = if (movable && menuIndex < queue.items.size - 1) {
+                { vm.moveByQueueId(queueId, +1) }
+            } else {
+                null
+            },
+            onRemove = { vm.removeByQueueId(queueId) },
+            onDismiss = { menuFor = null },
+        )
+    }
+}
+
+/** §6.11 紧凑行高（拖拽位移模型按本值参数化——改行高无需改拖动逻辑） */
+private const val QUEUE_ROW_HEIGHT_DP = 52
+private const val AUTO_SCROLL_ZONE_DP = 56
+private const val AUTO_SCROLL_MAX_PX = 18f
+
+/** 拖动松手后 click 抑制的兜底复位窗口（误触 click 在同一抬起毫秒级触发） */
+private const val CLICK_SUPPRESS_RESET_MS = 250L
+
+// ── 拖拽状态（自实现，不引第三方依赖）──
+
+/**
+ * 长按拖动状态机：等行高简化位移模型——`offsetY / rowHeight` 即跨行数。
+ * `startIndex` 记拖起时刻的 items 下标；落点下标在 `finish` 时按
+ * [currentIndex+1, size-1] 夹取（§9.4 moveInBounds 合法域）。
+ */
+internal class QueueDragState(val rowHeightPx: Float) {
+    var draggingQueueId by mutableStateOf<Long?>(null); private set
+    var startIndex by mutableIntStateOf(-1); private set
+    var offsetY by mutableFloatStateOf(0f); private set
+
+    val isDragging: Boolean get() = draggingQueueId != null
+
+    fun begin(queueId: Long, index: Int) {
+        draggingQueueId = queueId
+        startIndex = index
+        offsetY = 0f
+    }
+
+    fun dragBy(dy: Float) {
+        offsetY += dy
+    }
+
+    /** 预览落点（拖动中邻行位移的依据）；未在拖 → -1 */
+    fun previewTarget(minIndex: Int, maxIndex: Int): Int =
+        if (startIndex < 0 || maxIndex < minIndex) {
+            -1
+        } else {
+            dragTargetIndex(startIndex, offsetY, rowHeightPx, minIndex, maxIndex)
+        }
+
+    /**
+     * 松手结算：`from` 按 queueId 实时解析（拖动间隙自动连播/外部编辑可能
+     * 让捕获下标漂移），`to` = from + 整行位移后夹取合法域。
+     * 返回 (from, to) 或 null（原地/项消失/未在拖）。
+     */
+    fun finish(resolveIndex: (Long) -> Int, minIndex: Int, maxIndex: Int): Pair<Int, Int>? {
+        val id = draggingQueueId
+        val from = id?.let(resolveIndex) ?: -1
+        val shift = (offsetY / rowHeightPx).roundToInt()
+        reset()
+        if (from < 0 || maxIndex < minIndex) return null
+        val to = (from + shift).coerceIn(minIndex, maxIndex)
+        return if (from != to) from to to else null
+    }
+
+    fun reset() {
+        draggingQueueId = null
+        startIndex = -1
+        offsetY = 0f
+    }
+}
+
+/**
+ * 落点下标纯函数：`shift = round(offsetY/rowHeight)`，`[minIndex, maxIndex]` 夹取
+ *（minIndex = currentIndex+1——previous/current 禁拖，§9.4）。
+ */
+internal fun dragTargetIndex(
+    startIndex: Int,
+    offsetYPx: Float,
+    rowHeightPx: Float,
+    minIndex: Int,
+    maxIndex: Int,
+): Int = (startIndex + (offsetYPx / rowHeightPx).roundToInt()).coerceIn(minIndex, maxIndex)
+
+/** 邻行位移预览：from→to 之间的行整体反向让位一行高 */
+internal fun neighborDisplacement(index: Int, from: Int, to: Int, rowHeightPx: Float): Float = when {
+    from < 0 || to < 0 || index == from -> 0f
+    to > from && index in (from + 1)..to -> -rowHeightPx
+    to < from && index in to until from -> rowHeightPx
+    else -> 0f
+}
+
+@Composable
+private fun AutoScrollOnDrag(listState: LazyListState, dragState: QueueDragState) {
+    val zonePx = with(LocalDensity.current) {
+        AUTO_SCROLL_ZONE_DP.dp.toPx()
+    }
+    LaunchedEffect(dragState.draggingQueueId) {
+        if (dragState.draggingQueueId == null) return@LaunchedEffect
+        while (dragState.draggingQueueId != null) {
+            val info = listState.layoutInfo
+            val dragged = info.visibleItemsInfo.firstOrNull { it.key == dragState.draggingQueueId }
+            if (dragged != null) {
+                val fingerY = dragged.offset + dragged.size / 2f + dragState.offsetY
+                val delta = when {
+                    fingerY < info.viewportStartOffset + zonePx ->
+                        (fingerY - (info.viewportStartOffset + zonePx))
+                            .coerceIn(-AUTO_SCROLL_MAX_PX, 0f)
+                    fingerY > info.viewportEndOffset - zonePx ->
+                        (fingerY - (info.viewportEndOffset - zonePx))
+                            .coerceIn(0f, AUTO_SCROLL_MAX_PX)
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    listState.scroll { scrollBy(delta) }
+                    dragState.dragBy(delta)      // 行跟随列表滚动 → 补偿位移
+                }
+            }
+            delay(16)
+        }
+    }
+}
+
+// ── 四区段列表 ──
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QueueList(
+    queue: QueueState,
+    isPlaying: Boolean,
+    listState: LazyListState,
+    dragState: QueueDragState,
+    vm: QueueViewModel,
+    onMenu: (Long, Track) -> Unit,
+    onClearNextUp: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val size = queue.items.size
+    val nextUpStart = queue.currentIndex + 1
+    val mainStart = nextUpStart + queue.nextUpCount
+    val dragMin = (queue.currentIndex + 1).coerceAtMost(size - 1)
+
+    // 落点按 queueId 实时解析（拖动中自动连播可能让捕获下标漂移）；
+    // lambda remember 化——经 rememberUpdatedState 读最新 queue，本体恒定
+    val latestQueue by rememberUpdatedState(queue)
+    val resolveIndex: (Long) -> Int = remember {
+        { qid -> latestQueue.items.indexOfFirst { it.queueId == qid } }
+    }
+
+    // 列表本体保持 fillMaxSize（整屏可滚、拖拽/滑删手势区不缩）；
+    // 居中只走水平 contentPadding——不加 item（会打乱 currentRowLazyIndex 绝对下标）
+    BoxWithConstraints(modifier) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
+        ) {
+            // 区段 1：之前的播放（禁拖；可点回播/可删）
+            if (queue.previousCount > 0) {
+                stickyHeader(key = "header_prev") { SectionHeader("之前的播放") }
+                itemsIndexed(
+                    items = queue.items.subList(0, queue.previousCount),
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    QueueRow(
+                        index = rel,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = false,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
+            }
+
+            // 区段 2：当前播放（禁拖；点击 = 播放/暂停）
+            queue.current?.let { cur ->
+                stickyHeader(key = "header_current") { SectionHeader("正在播放") }
+                item(key = cur.queueId) {
+                    QueueRow(
+                        index = queue.currentIndex,
+                        item = cur,
+                        isCurrent = true,
+                        isPlaying = isPlaying,
+                        draggable = false,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.togglePlayPause() },
+                        onRemove = { vm.removeByQueueId(cur.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(cur.queueId, cur.track) },
+                    )
+                }
+            }
+
+            // 区段 3：待播（可拖可删；区头带 clearNextUp）
+            if (queue.nextUp.isNotEmpty()) {
+                stickyHeader(key = "header_nextup") {
+                    SectionHeader(
+                        title = "待播",
+                        trailing = {
+                            PixelButton(
+                                label = "清空",
+                                onClick = onClearNextUp,
+                                size = PixelButtonSize.Small,
+                                variant = PixelButtonVariant.Ghost,
+                            )
+                        },
+                    )
+                }
+                itemsIndexed(
+                    items = queue.nextUp,
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    val index = nextUpStart + rel
+                    QueueRow(
+                        index = index,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = true,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
+            }
+
+            // 区段 4：队列（可拖可删）
+            if (queue.mainQueue.isNotEmpty()) {
+                stickyHeader(key = "header_main") { SectionHeader("队列") }
+                itemsIndexed(
+                    items = queue.mainQueue,
+                    key = { _, it -> it.queueId },
+                ) { rel, qi ->
+                    val index = mainStart + rel
+                    QueueRow(
+                        index = index,
+                        item = qi,
+                        isCurrent = false,
+                        isPlaying = isPlaying,
+                        draggable = true,
+                        dragState = dragState,
+                        dragMin = dragMin,
+                        dragMax = size - 1,
+                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onRemove = { vm.removeByQueueId(qi.queueId) },
+                        onMove = vm::move,
+                        resolveIndex = resolveIndex,
+                        itemModifier = Modifier.animateItem(),
+                        onMenu = { onMenu(qi.queueId, qi.track) },
+                    )
+                }
+            }
+
+            item(key = "footer_spacer") { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+}
+
+private const val QUEUE_COVER_PX = 96
+
+/**
+ * §6.11 sticky 节头（~24dp）：不透明 `pxBg` 实底（透明会透出滚动其下的行内容）
+ * + caption `pxTextDim` + 全宽 `1dp` 下线。
+ */
+@Composable
+private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelText(
+                text = title,
+                style = PixelTypography.caption,
+                color = PixelColors.pxTextDim,
+            )
+            Spacer(Modifier.weight(1f))
+            trailing?.invoke()
+        }
+        PixelDivider(thickness = 1.dp)
+    }
+}
+
+/**
+ * 单行：前置 20dp 指示槽（current = `Waveform`，仅 `isPlaying` 时闪烁、暂停恒暗；
+ * 可拖行 = 淡 `DragDrop` 拖柄提示）+
+ * 40dp `TrackCover` + 曲名 marquee + 艺人行 +
+ * trailing（mono 时长 / `MoreVertical` 菜单）。
+ * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `pxPrimary@8%`
+ * 半透明行底；拖拽中 = `pxSurfaceHi` 底；左滑删（`SwipeToDismissBox`）——
+ * 当前行手势源头禁滑（`enableDismissFromEndToStart`）且 dismiss 底衬
+ * 空壳化：半透明行底会透出红色底衬/Trash 叠在同位置 ⋮ 上（真根因）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueRow(
+    index: Int,
+    item: QueueItem,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    draggable: Boolean,
+    dragState: QueueDragState,
+    dragMin: Int,
+    dragMax: Int,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onMenu: () -> Unit,
+    resolveIndex: (Long) -> Int,
+    /** LazyItemScope.animateItem 等 lazy 域修饰符由调用点注入（本函数无 LazyItemScope receiver） */
+    itemModifier: Modifier = Modifier,
+) {
+    // 当前播放行禁滑删且禁滑移、底衬空壳化（isCurrent 可随连播变化——
+    // rememberUpdatedState 读最新值）；移除入口保留在 ⋯ 菜单
+    val latestIsCurrent by rememberUpdatedState(isCurrent)
+    val dismissState = rememberSwipeToDismissBoxState(
+        // Settled 恒放行——否决归位 settle 会让行卡残偏移（防御性收口）；
+        // 仅拦当前行的 EndToStart 确认
+        confirmValueChange = {
+            it != SwipeToDismissBoxValue.EndToStart || !latestIsCurrent
+        },
+        positionalThreshold = { it * 0.35f },
+    )
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            onRemove()
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+    }
+    // isCurrent 翻转愈合（兜底）：行在滑移偏移态变成当前行时（连播推进）
+    // 强制回位——当前行底衬已空壳化，残偏移本不会再透出红底/Trash，此处双保险
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+    }
+
+    // 长按触发拖动后松手：clickable 会把同一抬起当点击误跳播——
+    // onDragStart 置标志，内层 onClick 消费并复位；onDragEnd/Cancel 延时自清
+    //（未触发 click 时防标志残留吃掉下一次正常点击）
+    var suppressClick by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val isDraggingThis = dragState.draggingQueueId == item.queueId
+    val previewTo = dragState.previewTarget(dragMin, dragMax)
+    // 被拖行跟随手指；处于 from→to 区间内的邻行让位一行高
+    val rowOffset = if (isDraggingThis) {
+        dragState.offsetY
+    } else {
+        neighborDisplacement(index, dragState.startIndex, previewTo, dragState.rowHeightPx)
+    }
+
+    // 最新 index/bounds 供 pointerInput 闭包读取（reorder 后重组再下发）
+    val latestIndex by rememberUpdatedState(index)
+    val latestBounds by rememberUpdatedState(dragMin to dragMax)
+    val latestResolve by rememberUpdatedState(resolveIndex)
+
+    val accent = PixelColors.pxPrimary
+    val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        // 当前行手势源头禁滑——confirmValueChange 只拦确认不拦滑移；
+        // 源头禁滑 + 下方底衬空壳化双保险（半透明行底透出红底才是真根因）
+        enableDismissFromEndToStart = !isCurrent,
+        modifier = itemModifier
+            .zIndex(if (isDraggingThis) 1f else 0f),
+        backgroundContent = {
+            // 当前行禁删（enableDismissFromEndToStart=false）——底衬按 isCurrent 空壳化，
+            // 否则半透明行底（pxPrimary@8%）会透出红色底衬/Trash 像素级叠在同位置 ⋮ 上
+            if (!isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PixelColors.pxError.copy(alpha = 0.18f))
+                        .padding(end = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(
+                        PixelIcons.Trash,
+                        contentDescription = "移除",
+                        tint = PixelColors.pxError,
+                    )
+                }
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(QUEUE_ROW_HEIGHT_DP.dp)
+                .graphicsLayer { this.translationY = rowOffset }
+                .background(
+                    when {
+                        isDraggingThis -> PixelColors.pxSurfaceHi
+                        isCurrent -> PixelColors.pxPrimary.copy(alpha = 0.08f)
+                        else -> PixelColors.pxSurface
+                    },
+                )
+                .drawBehind {
+                    if (isCurrent) {
+                        drawRect(accent, size = Size(3.dp.toPx(), size.height))
+                    }
+                }
+                .then(
+                    if (draggable) {
+                        Modifier.pointerInput(item.queueId) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    suppressClick = true
+                                    dragState.begin(item.queueId, latestIndex)
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragState.dragBy(amount.y)
+                                },
+                                onDragEnd = {
+                                    val (min, max) = latestBounds
+                                    dragState.finish(latestResolve, min, max)
+                                        ?.let { (f, t) -> onMove(f, t) }
+                                    scope.launch {
+                                        delay(CLICK_SUPPRESS_RESET_MS)
+                                        suppressClick = false
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragState.reset()
+                                    scope.launch {
+                                        delay(CLICK_SUPPRESS_RESET_MS)
+                                        suppressClick = false
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .clickable {
+                    if (suppressClick) {
+                        suppressClick = false      // 拖动松手的误触点击——吞掉并复位
+                    } else {
+                        onClick()
+                    }
+                }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 前置指示槽（current = Waveform 530ms 方波闪烁，暂停时恒暗不闪；
+            // 槽位恒占 20dp 保各行对齐；可拖行渲淡色拖柄提示——纯装饰无语义
+            // 节点，拖动仍走行级长按手势）
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                if (isCurrent) {
+                    Icon(
+                        PixelIcons.Waveform,
+                        contentDescription = "正在播放",
+                        tint = PixelColors.pxPrimary.copy(alpha = if (waveOn) 1f else 0.25f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                } else if (draggable) {
+                    Icon(
+                        PixelIcons.DragDrop,
+                        contentDescription = null,
+                        tint = PixelColors.pxTextDim.copy(alpha = 0.35f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            TrackCover(
+                track = item.track,
+                sizePx = QUEUE_COVER_PX,
+                modifier = Modifier.size(40.dp),
+                contentDescription = null,   // 行内标题紧随其后，封面仅装饰
+                steps = 2,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PixelMarquee(
+                        text = item.track.name,
+                        style = PixelTypography.body,
+                        color = if (isCurrent) {
+                            PixelColors.pxPrimary
+                        } else {
+                            PixelColors.pxText
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    item.failedReason?.let {
+                        Icon(
+                            PixelIcons.SquareAlert,
+                            // 裸枚举名不朗读——走 §8.8 文案映射（播放页错误带同源）
+                            contentDescription = "失败：${failedReasonLabel(it)}",
+                            tint = PixelColors.pxError,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(14.dp),
+                        )
+                    }
+                }
+                PixelText(
+                    text = item.track.artistsText,
+                    style = PixelTypography.bodySm,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (item.track.durationMs > 0) {
+                Spacer(Modifier.width(8.dp))
+                PixelText(
+                    text = formatDurationMs(item.track.durationMs),
+                    style = PixelTypography.mono,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                )
+            }
+            PixelIconButton(
+                icon = PixelIcons.MoreVertical,
+                onClick = onMenu,
+                contentDescription = "更多",
+                boxed = false,
+            )
+        }
+    }
+}
+
+// ── 底部统计 ──
+
+/** §6.11 底栏：`pxSurface` 底 + `2dp` 顶线；「共 n 首 · 总时长」bodySm。 */
+@Composable
+private fun QueueFooter(queue: QueueState) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+        PixelDivider(thickness = 2.dp)
+        Row(
+            modifier = Modifier
+                .centeredMaxWidth(AdaptiveWidths.List)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                PixelIcons.BulletList,
+                contentDescription = null,
+                tint = PixelColors.pxTextDim,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            PixelText(
+                text = queueSummaryText(queue.items.map { it.track.durationMs }),
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxTextDim,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 底栏统计：全部条目时长已知（>0）才拼总时长，否则只「共 N 首」（防「共 1 首 · 0 秒」） */
+internal fun queueSummaryText(durationsMs: List<Long>): String {
+    val head = "共 ${durationsMs.size} 首"
+    return if (durationsMs.isNotEmpty() && durationsMs.all { it > 0L }) {
+        "$head · ${formatTotalDuration(durationsMs.sum())}"
+    } else {
+        head
+    }
+}
+
+/** 总时长："3 小时 27 分" / "45 分钟" / "52 秒" */
+internal fun formatTotalDuration(ms: Long): String {
+    val totalSec = ms.coerceAtLeast(0L) / 1000
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    return when {
+        h > 0 -> "${h} 小时 ${m} 分"
+        m > 0 -> "${m} 分钟"
+        else -> "${totalSec} 秒"
+    }
+}

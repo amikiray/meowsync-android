@@ -1,0 +1,468 @@
+package io.github.aimkiray.meowsync.core.data
+
+import io.github.aimkiray.meowsync.core.model.SyncChange
+import io.github.aimkiray.meowsync.core.model.SyncPullResponse
+import io.github.aimkiray.meowsync.core.model.SyncPushRequest
+import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.math.min
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * §12 `SyncRepository`：seq 分页拉取 + 最小集推送（`playlist:<id>` 墓碑 +
+ * `lib:index` + 白名单 `doc:*`——§12.1 收窄为「两历史 doc 可推」，
+ * 见 `PlaylistCacheRepository.PUSHABLE_DOC_KEYS`）。
+ *
+ * 拉取（§12.2）：`since` 持久水位线（服务端 seq 域，只进不出）；`hasMore`
+ * 以页内最大 seq 续拉；`reset=true`（水位越顶自愈）清同步表后按全量应用——
+ * 清表与本页应用同一事务收口，墓碑表/localDirty 行跨 reset 留存；
+ * 零进展页断连防空转；`serverTime` 不回喂。
+ * 推送（§12.3）：未推墓碑 + dirty kv 行（`lib:index` 对象值 / 白名单 `doc:*`
+ * 原文串——doc wire 形是 JSON 字符串原语，打包走 `JsonPrimitive(valueJson)`；
+ * 推送戳=行存 `updatedAt` 写时刻，非发送时刻），
+ * 按 ≤450/批切块（服务端 MAX_CHANGES=500 硬顶）；`conflicts` 采纳服务端现值
+ * （外层 key 权威）；`applied` 标墓碑已推/清 kv 脏；`rejected` 记日志不静默重试。
+ * 触发（§12.3）：`start()` 由 connectivity 首值驱动首拉 + 网络恢复补拉；
+ * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
+ * `deleteSyncedPlaylist`/`updatePushableDoc` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
+ */
+@OptIn(ExperimentalAtomicApi::class)
+class SyncRepository(
+    private val api: MeowSyncApi,
+    private val store: SyncStore,
+    private val applier: SyncApplier,
+    private val json: Json,
+    private val connectivity: ConnectivityObserver,
+    private val appScope: CoroutineScope,
+) {
+    private val syncMutex = Mutex()
+    // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean/@Volatile
+    // 的公共对等型（CAS/load/store 同语义；JVM 即同源实现）
+    private val started = AtomicBoolean(false)
+    // 排程 job 引用原子化（S10）：requestPush/schedulePullRetry 可由多协程
+    // 并发触达（拉尾排推/写口防抖/退避链），`var job` 的 isActive 检查+
+    // 赋值是 check-then-set——并发下两趟都看到「无在途」双发。
+    // LAZY 起 job → CAS 占位 → start：未占到的取消不跑，天然单飞。
+    private val pushJob = AtomicReference<Job?>(null)
+    private val pullRetryJob = AtomicReference<Job?>(null)
+    private val lastPullTry = AtomicLong(0L)
+
+    /** 测试钩子：时钟 / 防抖窗 / 退避底数可替换；日志收集可断言 */
+    @OptIn(ExperimentalTime::class)
+    internal var clock: () -> Long = { Clock.System.now().toEpochMilliseconds() }
+    internal var pushDebounceMs: Long = DEBOUNCE_MS
+    internal var retryBaseMs: Long = RETRY_BASE_MS
+    internal var pullRetryMs: Long = PULL_RETRY_MS
+    internal var foregroundPullMs: Long = FOREGROUND_PULL_MS
+    internal var pushBatchSize: Int = PUSH_BATCH_SIZE
+    internal var pullAllTimeoutMs: Long = PULL_ALL_TIMEOUT_MS
+    internal var log: (String) -> Unit = {}
+
+    /**
+     * §3.6 应用启动挂接（MeowSyncApp.onCreate 调用）：首拉由 connectivity
+     * 流初值驱动（在线即拉，离线在网回时补）——不再显式 launch 一发，
+     * 避免与流初值重复拉取；网络恢复（false→true 沿）续拉。
+     * collect 体内**只 launch 不直跑**（S11）：直跑时 syncSafely 挂 syncMutex，
+     * 整个 collect 随之冻结——在途 sync 期间到达的 online 发射被 conflate 成
+     * 末值，且与 distinct 上帧比对后恢复沿被吞（true→false→true 收敛回 true
+     * = 无沿）；起子协程后 collect 即时返回，边沿逐帧入队等锁不丢
+     * （syncSafely 内部互斥防重入）。
+     */
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        appScope.launch {
+            connectivity.isOnline.distinctUntilChanged().collect { online ->
+                if (online) launch { syncSafely() }
+            }
+        }
+    }
+
+    /** §12.3 回前台补拉（距上次 pull 发起 >60s 才发——事件不刷请求） */
+    fun onForeground() {
+        if (clock() - lastPullTry.load() >= foregroundPullMs) requestSync()
+    }
+
+    /**
+     * §12.3 本地删除歌单：删行 + 持久墓碑（pushed=false）+ lib:index 读改写标脏，
+     * 防抖汇聚后推送。单事务收口。
+     *
+     * 锁纪律（S3）：写段进 `syncMutex`——锁外落笔可在换服 migrate 清表后留一条
+     * 未推墓碑，下一趟 push 打上 B 服。调用链实测：生产唯一调用点
+     * `PlaylistViewModel.deletePlaylist`（Scope.LIB 分支，`viewModelScope`
+     * 锁外发起）；SyncRepository 内部与测试均无锁内调用点——包锁安全
+     * （Mutex 非重入，若存在锁内调用方再套会死锁）。`requestPush` 留锁外：
+     * 防抖 job 自取锁，不占临界区。
+     */
+    suspend fun deleteSyncedPlaylist(playlistId: String) {
+        syncMutex.withLock {
+            store.inTransaction {
+                store.deletePlaylistRow(playlistId)
+                store.putTombstone(PlaylistTombstoneEntity(playlistId, clock(), pushed = false))
+                store.trimTombstones(PL_TOMB_CAP)
+                rebuildLibIndexLocked()
+            }
+        }
+        requestPush()
+    }
+
+    /** 手动同步口（下拉刷新等）：先拉后推，异常抛给调用方 */
+    suspend fun syncNow() = syncMutex.withLock {
+        pullAllLocked()
+        pushPendingLocked()
+    }
+
+    /**
+     * 换服迁移锁入口（`ServerSwitchJanitor.migrate`）：迁移全程与在途
+     * pull/push 互斥——否则换址瞬间的 push 仍会把旧墓碑/lib:index 打上 B 服。
+     */
+    internal suspend fun <T> withSyncLock(block: suspend () -> T): T =
+        syncMutex.withLock { block() }
+
+    /**
+     * §12.1 白名单 `doc:*` 整文档写口（`PlayHistoryWriter` 专用）：`syncMutex`
+     * 内读改写 upsert `synced_kv(localDirty=true, updatedAt=clock)`，锁外防抖推送。
+     * transform 在锁内跑——读旧值与落新值同一临界区（与 deleteSyncedPlaylist
+     * 同一条锁纪律：锁外落笔可在换服 migrate 清表后留残行）。
+     * 非白名单键硬拒（require）——白名单外的 doc 推送是契约违例。
+     * transform 结果与现值相同 → 不 upsert/不标脏/不 requestPush
+     *（Web `knownContent` 回声判据同口径：同值覆写不产生推送）。
+     */
+    internal suspend fun updatePushableDoc(key: String, transform: (current: String?) -> String) {
+        require(key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS) {
+            "doc 推送白名单外键: $key"
+        }
+        val changed = syncMutex.withLock {
+            val current = store.kv(key)?.takeUnless { it.deleted }?.valueJson
+            val next = transform(current)
+            if (next == current) {
+                false
+            } else {
+                store.upsertKv(
+                    SyncedKvEntity(
+                        key = key,
+                        valueJson = next,
+                        updatedAt = clock(),
+                        deleted = false,
+                        localDirty = true,
+                    ),
+                )
+                true
+            }
+        }
+        if (changed) requestPush()
+    }
+
+    /** §12.2 拉取流程——seq 水位分页循环 */
+    suspend fun pullAll() = syncMutex.withLock { pullAllLocked() }
+
+    /** §12.3 推送流程——最小集：playlist 墓碑 + lib:index + 白名单 doc:* */
+    suspend fun pushPending() = syncMutex.withLock { pushPendingLocked() }
+
+    // ── 内部实现（锁内变体）──
+
+    /**
+     * §12.2 拉取流程——seq 水位分页循环。
+     * 循环总体有总截止 [pullAllTimeoutMs]（S12）：每页请求已有 §6.4 socket 档
+     * 60s，但 PAGE_GUARD=100 页的合法上界 ≈100min——期间 syncMutex 一直被
+     * 占，syncNow 常转、updatePushableDoc/换服 migrate 全部排队；挂一页
+     * （服务端半死不答、socket 读超时迟迟不触发）同样拖死全部同步路径。
+     * TimeoutCancellationException 就地翻译成 IOException（业务超时而非
+     * 协程取消——不污染 CE 语义，syncSafely 按失败排退避补拉、syncNow
+     * 调用方按普通失败收口）；外层协程被取消仍是正常 CE 传播。
+     */
+    private suspend fun pullAllLocked() {
+        lastPullTry.store(clock())
+        var since = store.since().coerceAtLeast(0L)   // 非法 since 防呆
+        var guard = 0
+        try {
+            withTimeout(pullAllTimeoutMs) {
+                while (true) {
+                    val page = checkedPull { api.syncPull(since) }
+                    // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
+                    // 收口——清表与落项不分离，两半间不留残态
+                    store.inTransaction {
+                        if (page.reset == true) {
+                            store.clearSyncTables()
+                            since = 0
+                        }
+                        for (item in page.items) applier.applyItem(store, item)
+                        // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
+                        page.items.maxOfOrNull { it.seq }
+                            ?.takeIf { it > since }
+                            ?.let { store.putSince(it) }
+                    }
+                    val after = store.since()
+                    val progressed = after > since
+                    since = after
+                    if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw IOException("sync pull timed out after ${pullAllTimeoutMs}ms (since=$since)")
+        }
+        store.putMeta(SyncMetaDao.KEY_LAST_PULL_AT, clock().toString())
+        // 远端应用可能带出本地赢回推（lib:index/白名单 doc 标脏、墓碑回推标记）——排一趟 push
+        if (hasPendingPush()) requestPush()
+    }
+
+    private suspend fun pushPendingLocked() {
+        val tombs = store.unpushedTombstones()
+        // localDirty 行一份查询（§12.3）：lib:index 与白名单 doc:* 共用取数面
+        val dirtyKvs = store.dirtyKvs()
+        val changes = ArrayList<SyncChange>(tombs.size + dirtyKvs.size)
+        for (t in tombs) {
+            changes += SyncChange(
+                key = "${PlaylistCacheRepository.PLAYLIST_PREFIX}${t.playlistId}",
+                value = null,
+                updatedAt = t.deletedAt,
+                deleted = true,
+            )
+        }
+        for (kv in dirtyKvs) {
+            kvPushChange(kv)?.let { changes += it }
+        }
+        // 单条 value >256KB 会让服务端整批 400——剔出超限项保批次（留在表里下趟照剔）
+        val sendable = changes.filter { ch ->
+            // encodeToByteArray()=UTF-8 默认编码（Charsets.UTF_8 的公共对等）
+            val bytes = (ch.value?.toString() ?: "null").encodeToByteArray().size
+            if (bytes > MAX_VALUE_BYTES) {
+                log("[sync] 单条 value 超 256KB 上限，跳过推送: ${ch.key}")
+                false
+            } else {
+                true
+            }
+        }
+        if (sendable.isEmpty()) return
+        // 服务端 MAX_CHANGES=500 整批硬顶：按 ≤450/批切块续推——墓碑洪峰
+        // （如整库清歌单）不撞确定性 400 永败；批内 applied/conflicts 独立收口，
+        // 中途失败时未走到的块留着下趟续推
+        for (chunk in sendable.chunked(pushBatchSize)) {
+            val resp = checkedPush { api.syncPush(SyncPushRequest(chunk)) }
+            store.inTransaction {
+                // conflicts 回包=服务端现值：采纳对齐（外层 key 权威铺平 item，
+                // 同 pull 应用路径）
+                for (c in resp.conflicts) {
+                    applier.applyItem(store, c.item.copy(key = c.key))
+                }
+                for (key in resp.applied) {
+                    if (key.startsWith(PlaylistCacheRepository.PLAYLIST_PREFIX)) {
+                        store.markTombstonePushed(
+                            key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX),
+                        )
+                    } else {
+                        // kv applied（lib:index / 白名单 doc:*）统一清脏——
+                        // 未知键的 setKvDirty 是无害空 UPDATE
+                        store.setKvDirty(key, false)
+                    }
+                }
+                // rejected：invalid key/future-ts 是客户端 bug——记日志，不静默重试
+                for (r in resp.rejected) {
+                    log("[sync] 服务端拒绝变更: key=${r.key} reason=${r.reason}")
+                }
+            }
+        }
+        store.putMeta(SyncMetaDao.KEY_LAST_PUSH_AT, clock().toString())
+    }
+
+    /**
+     * dirty kv 行 → push 项；白名单外/坏行 → null（log 留痕不静默）。
+     * `doc:*` wire 形是 **JSON 字符串原语**（整文档原文包一层串）——打包走
+     * `JsonPrimitive(valueJson)`，禁 parse 成数组（SyncApplier.kvValueText 的
+     * 解包对称面；`lib:index` 才是对象值）。
+     * `updatedAt` 取**行存戳（写时刻）**——Web `sync.js` `metaTs(lsKey)` 同口径；
+     * 打发送时刻会让离线/长退避后的脏行拿新戳冒充写戳，LWW 误赢且不产 conflict。
+     */
+    private fun kvPushChange(kv: SyncedKvEntity): SyncChange? = when {
+        kv.key == PlaylistCacheRepository.KEY_LIB_INDEX -> {
+            val value = if (kv.deleted) {
+                null
+            } else {
+                kv.valueJson?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
+            }
+            if (!kv.deleted && value == null) {
+                log("[sync] lib:index 本地值解析失败，跳过本趟推送")
+                null
+            } else {
+                SyncChange(
+                    key = kv.key,
+                    value = value,
+                    updatedAt = kv.updatedAt,
+                    deleted = kv.deleted,
+                )
+            }
+        }
+        kv.key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS -> {
+            if (!kv.deleted && kv.valueJson == null) {
+                log("[sync] ${kv.key} 本地值缺失，跳过本趟推送")
+                null
+            } else {
+                SyncChange(
+                    key = kv.key,
+                    // 墓碑行 value 恒 null；活行 = JsonPrimitive(原文串)
+                    value = if (kv.deleted) null else kv.valueJson?.let { JsonPrimitive(it) },
+                    updatedAt = kv.updatedAt,
+                    deleted = kv.deleted,
+                )
+            }
+        }
+        else -> {
+            // 白名单外 doc:* 不该有脏行（写面只进 updatePushableDoc）——防御性剔出
+            log("[sync] 非推送白名单的脏 kv 行，跳过: ${kv.key}")
+            null
+        }
+    }
+
+    private suspend fun hasPendingPush(): Boolean =
+        store.unpushedTombstones().isNotEmpty() ||
+            // 只数「可推」键——非白名单脏行不致 requestPush 收尾复查空转
+            store.dirtyKvs().any { PlaylistCacheRepository.isPushableKvKey(it.key) }
+
+    /** lib:index 读改写（§12.3）：保留未知字段，覆写 order/playlists/updatedAt，标脏待推 */
+    private suspend fun rebuildLibIndexLocked() {
+        val live = store.alivePlaylists()
+        val existing = store.kv(PlaylistCacheRepository.KEY_LIB_INDEX)
+        val existingObj = existing?.valueJson
+            ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
+            as? JsonObject
+        val value = LibIndexCodec.rebuildValue(existingObj, live, clock())
+        store.upsertKv(
+            SyncedKvEntity(
+                key = PlaylistCacheRepository.KEY_LIB_INDEX,
+                valueJson = value.toString(),
+                updatedAt = clock(),
+                deleted = false,
+                localDirty = true,
+            ),
+        )
+    }
+
+    private suspend fun checkedPull(block: suspend () -> SyncPullResponse): SyncPullResponse {
+        val resp = block()
+        if (resp.code != 200) throw ApiException(resp.code, "sync pull failed", 200)
+        return resp
+    }
+
+    private suspend fun checkedPush(block: suspend () -> SyncPushResponse): SyncPushResponse {
+        val resp = block()
+        if (resp.code != 200) throw ApiException(resp.code, "sync push failed", 200)
+        return resp
+    }
+
+    // ── 排程 ──
+
+    private fun requestSync() {
+        appScope.launch { syncSafely() }
+    }
+
+    private suspend fun syncSafely() {
+        syncMutex.withLock {
+            try {
+                pullAllLocked()
+            } catch (e: CancellationException) {
+                throw e        // 协作取消不吞——与 pushJob 同口径
+            } catch (e: Throwable) {
+                schedulePullRetry()
+            }
+            // push 失败走同一退避链（requestPush 的防抖+重试 job），与 pull 对称
+            try {
+                pushPendingLocked()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                requestPush()
+            }
+        }
+    }
+
+    /** 推送防抖 1.5s 汇聚 + 失败指数退避 2s→60s（§12.3） */
+    internal fun requestPush() {
+        // LAZY 起 + CAS 占位：并发 requestPush 只能一趟落地（check-then-set 原子化），
+        // 未占到的 job 从未 start 直接 cancel——不产生双发 push
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(pushDebounceMs)
+                var fails = 0
+                while (true) {
+                    try {
+                        pushPending()
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        fails++
+                        delay(min(RETRY_MAX_MS, retryBaseMs shl min(fails - 1, 5)))
+                    }
+                }
+            } finally {
+                // 自摘后才收尾复查：本 job 在途窗内写入的 pending 无人续排——
+                // 占位不先清会自己把自己压住成死锁式漏推，先清引用再查再排
+                //（coroutineContext.job 即本协程 Job——与 launch 返回值同实例）
+                pushJob.compareAndSet(coroutineContext.job, null)
+            }
+            if (hasPendingPush()) requestPush()
+        }
+        if (!pushJob.compareAndSet(null, job)) {
+            job.cancel()
+            return
+        }
+        job.start()
+    }
+
+    /** pull 失败的轻量补拉（60s 节流，已有排程不叠加——与 Web 同口径） */
+    private fun schedulePullRetry() {
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(pullRetryMs)
+            } finally {
+                // 先自摘再跑（正常/取消路径同口径）：本趟 syncSafely 内 pull
+                // 再失败时 schedulePullRetry 看到的还是自己 → 重试链断
+                pullRetryJob.compareAndSet(coroutineContext.job, null)
+            }
+            syncSafely()
+        }
+        if (!pullRetryJob.compareAndSet(null, job)) {
+            job.cancel()
+            return
+        }
+        job.start()
+    }
+
+    companion object {
+        const val DEBOUNCE_MS = 1_500L
+        const val RETRY_BASE_MS = 2_000L
+        const val RETRY_MAX_MS = 60_000L
+        const val PULL_RETRY_MS = 60_000L
+        const val FOREGROUND_PULL_MS = 60_000L
+        /** pull 分页循环总截止——PAGE_GUARD=100 页×60s socket 档的 ~100min 上界收紧到 5min */
+        const val PULL_ALL_TIMEOUT_MS = 300_000L
+        /** §12.4 持久墓碑表有界上限（与 Web PL_TOMB_CAP 同口径） */
+        const val PL_TOMB_CAP = 512
+        /** 服务端单条 value 硬顶 256KB（routes/sync.js MAX_VALUE_BYTES 同源） */
+        const val MAX_VALUE_BYTES = 256 * 1024
+        /** 服务端整批 MAX_CHANGES=500，留 50 余量切块（routes/sync.js 同源） */
+        const val PUSH_BATCH_SIZE = 450
+        private const val PAGE_GUARD = 100
+    }
+}

@@ -12,7 +12,7 @@ StateFlow、仓库、播放/下载/网络代码、路由语义、通知链路。
 
 ## 1. 新建文件（全部新增，不与现有文件冲突）
 
-### 1.1 设计系统包 `app/src/main/java/app/meowsync/ui/pixel/`
+### 1.1 设计系统包 `app/src/main/java/io/github/aimkiray/meowsync/ui/pixel/`
 
 | 文件 | 内容 | DESIGN 依据 |
 |---|---|---|

@@ -3,7 +3,7 @@
 - **目标仓库**：`<repo-root>`（新建独立仓库，当前为空）
 - **产出物**：一份自包含实现规格。实现工程师**无需阅读** MeowSync 服务端源码即可施工。
 - **架构参照**：Finamp（自托管 Jellyfin 播放器）。队列语义、播放器分层、离线优先思想以 Finamp 为蓝本；代码形态为 Kotlin + Jetpack Compose + Media3，而非 Flutter 移植。
-- **固定技术栈（不可推翻）**：Kotlin、Jetpack Compose Material3、Media3 ExoPlayer + `MediaSessionService`、Hilt（KSP）、Room、DataStore、Retrofit + OkHttp + kotlinx.serialization、Coil、Navigation-Compose、单 `app` 模块、`minSdk 26`、`compileSdk 35`、`targetSdk 35`、包名 `app.meowsync`。
+- **固定技术栈（不可推翻）**：Kotlin、Jetpack Compose Material3、Media3 ExoPlayer + `MediaSessionService`、Hilt（KSP）、Room、DataStore、Retrofit + OkHttp + kotlinx.serialization、Coil、Navigation-Compose、单 `app` 模块、`minSdk 26`、`compileSdk 35`、`targetSdk 35`、包名 `io.github.aimkiray.meowsync`。
 - **语言约定**：本文档字段名/接口名/路径用英文原文；叙述用中文。
 
 ---
@@ -107,8 +107,8 @@ meowsync-android/
         │   ├── res/values/{strings.xml,colors.xml,themes.xml}
         │   ├── res/xml/network_security_config.xml
         │   ├── res/drawable/, res/mipmap-*/（应用图标占位）
-        │   └── java/app/meowsync/…      # 见 §17 文件权属表
-        └── test/java/app/meowsync/…     # JVM 单测，见 §15
+        │   └── java/io/github/aimkiray/meowsync/…      # 见 §17 文件权属表
+        └── test/java/io/github/aimkiray/meowsync/…     # JVM 单测，见 §15
 ```
 
 ### 3.2 `settings.gradle.kts`
@@ -208,10 +208,10 @@ plugins {
 }
 
 android {
-    namespace = "app.meowsync"
+    namespace = "io.github.aimkiray.meowsync"
     compileSdk = 35
     defaultConfig {
-        applicationId = "app.meowsync"
+        applicationId = "io.github.aimkiray.meowsync"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -1692,7 +1692,7 @@ sealed interface ScreenState<out T> {
 
 ## 15. 单元测试计划（JVM，`./gradlew testDebugUnitTest`）
 
-全部纯 JVM（不依赖 Android 框架类；`QueueManager` 测试用 fake `Player` 接口——`QueueManager` 依赖注入参数改为可替身接口 `QueuePlayer`（薄封装 ExoPlayer：`setMediaItems/addMediaItems/removeMediaItem/moveMediaItem/seekTo/repeatMode/…`），测试用 `FakePlayer` 记录调用序列）。文件放 `app/src/test/java/app/meowsync/`。
+全部纯 JVM（不依赖 Android 框架类；`QueueManager` 测试用 fake `Player` 接口——`QueueManager` 依赖注入参数改为可替身接口 `QueuePlayer`（薄封装 ExoPlayer：`setMediaItems/addMediaItems/removeMediaItem/moveMediaItem/seekTo/repeatMode/…`），测试用 `FakePlayer` 记录调用序列）。文件放 `app/src/test/java/io/github/aimkiray/meowsync/`。
 
 | 测试类 | 覆盖点 | 关键用例 |
 |---|---|---|

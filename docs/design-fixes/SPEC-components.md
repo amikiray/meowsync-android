@@ -371,7 +371,7 @@ Box(
 
 **契约或机制**：
 
-1. 文件平移：`feature/player/TrackMenuSheet.kt` → `ui/components/TrackMenuSheet.kt`；`package` 改 `app.meowsync.ui.components`；删 `import app.meowsync.ui.components.TrackCover`（同包）；`@OptIn(ExperimentalMaterial3Api::class)` 与全部实现逐字保留；KDoc 出处行补「行内 ⋮（TrackMenuButton）共用」。
+1. 文件平移：`feature/player/TrackMenuSheet.kt` → `ui/components/TrackMenuSheet.kt`；`package` 改 `io.github.aimkiray.meowsync.ui.components`；删 `import io.github.aimkiray.meowsync.ui.components.TrackCover`（同包）；`@OptIn(ExperimentalMaterial3Api::class)` 与全部实现逐字保留；KDoc 出处行补「行内 ⋮（TrackMenuButton）共用」。
 2. `TrackMenuButton` 重写（`TrackRow.kt:171-208`）：
 
 ```kotlin
@@ -415,7 +415,7 @@ fun TrackMenuButton(
 **调用方改动清单**：
 
 - `SearchScreen.kt:371-375`、`HistoryScreen.kt:120-124`、`PlaylistScreen.kt:634-638`：补首参 `track = track`，三回调原样。
-- `PlayerScreen.kt:363`、`MiniPlayer.kt:341`、`QueueScreen.kt:220`：同包调用→新增 `import app.meowsync.ui.components.TrackMenuSheet`（三文件均属 `app.meowsync.feature.player` 包，原同包免 import，迁移后须显式导入）。
+- `PlayerScreen.kt:363`、`MiniPlayer.kt:341`、`QueueScreen.kt:220`：同包调用→新增 `import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet`（三文件均属 `io.github.aimkiray.meowsync.feature.player` 包，原同包免 import，迁移后须显式导入）。
 - 文档同步：`DESIGN.md:620`（`§6.13` 文件路径）、`docs/SPEC.md:1843`（feature/player 文件清单）改为 `ui/components/TrackMenuSheet.kt`。
 
 **验收**：
@@ -468,7 +468,7 @@ fun EmptyState(
 **现状（file:line）**：
 
 - `iosApp/iosApp/iOSApp.swift:43-47` `WindowGroup { ContentView() }`——SwiftUI 默认把 `UIViewControllerRepresentable` 约束进 safeArea → Compose 视窗顶底白条（iOS 独有；Android `enableEdgeToEdge` 已全出血）。
-- `iosApp/iosApp/Theme.ios.kt` 等价物：`app/src/iosMain/kotlin/app/meowsync/ui/theme/Theme.ios.kt:11` `internal actual fun SystemBarAppearanceEffect(dark) = Unit`——no-op；`Theme.kt:124-129` 解析 `dark` 后调用；Android 对照 `Theme.android.kt:11-22`（`SideEffect`+`WindowCompat` 覆写 `isAppearanceLight*`）。
+- `iosApp/iosApp/Theme.ios.kt` 等价物：`app/src/iosMain/kotlin/io/github/aimkiray/meowsync/ui/theme/Theme.ios.kt:11` `internal actual fun SystemBarAppearanceEffect(dark) = Unit`——no-op；`Theme.kt:124-129` 解析 `dark` 后调用；Android 对照 `Theme.android.kt:11-22`（`SideEffect`+`WindowCompat` 覆写 `isAppearanceLight*`）。
 - `iosApp/iosApp/Info.plist`：无 `UIViewControllerBasedStatusBarAppearance`/`UIStatusBarStyle` 键。
 - `AppScaffold.kt:223-292`：`Scaffold(containerColor = Transparent)`（默认 `contentWindowInsets = systemBars` 已消费顶 inset）+ `Spacer(matchParentSize().background(pxBg).pixelScanline())` 底衬（194-199）+ `bottomBar` Column `background(…).navigationBarsPadding()`（248-253）——**inset 管线本身完好，白边纯因 SwiftUI 裁窗**；`IosAppRoot` 根部 `Box(fillMaxSize().background(pxBg))`（`MainViewController.kt:164`）已保证 Compose 首帧起铺底。
 
@@ -478,10 +478,10 @@ fun EmptyState(
 
 2. **状态栏前景——双通道同源**（状态桥 + Swift 容器覆盖 + SwiftUI 色板覆写）：
 
-   a. 新增 `app/src/iosMain/kotlin/app/meowsync/ui/theme/IosStatusBar.kt`：
+   a. 新增 `app/src/iosMain/kotlin/io/github/aimkiray/meowsync/ui/theme/IosStatusBar.kt`：
 
    ```kotlin
-   package app.meowsync.ui.theme
+   package io.github.aimkiray.meowsync.ui.theme
 
    /**
     * Compose 解析后主题 → iOS 系统栏外观桥（写入方：SystemBarAppearanceEffect；
@@ -627,7 +627,7 @@ fun EmptyState(
 **调用方改动清单**：
 
 - `iosApp/iosApp/iOSApp.swift`：`WindowGroup` body 改写（ignoresSafeArea + preferredColorScheme + onAppear 桥注册）+ 新增 `StatusBarTheme`/`HostingContainerViewController` 两类；`ContentView.makeUIViewController` 改返容器。
-- `app/src/iosMain/kotlin/app/meowsync/ui/theme/`：新增 `IosStatusBar.kt`；`Theme.ios.kt` actual 实装。
+- `app/src/iosMain/kotlin/io/github/aimkiray/meowsync/ui/theme/`：新增 `IosStatusBar.kt`；`Theme.ios.kt` actual 实装。
 - `Theme.kt:21/129`（commonMain）：expect 签名扩参 + 调用点计算 `schemeOverride`。
 - `Theme.android.kt:11`：actual 增形参（忽略）。
 - `MainViewController.kt`：**零改动**（容器包壳在 Swift 侧——宿主 VC 层级与 representable 同属 Swift 域，Kotlin 侧只出状态桥；避免 K/N 侧 `UIViewController` 子类化与子 VC 装配的 ObjC 语法面）。
@@ -664,10 +664,10 @@ fun EmptyState(
 | `PixelSlider` | `fun PixelSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, onValueChangeFinished: (() -> Unit)? = null, valueRange: ClosedFloatingPointRange<Float> = 0f..1f, enabled: Boolean = true)` | `PixelControls.kt:414`——签名不变，内部色值（F-04） |
 | `PixelSegmented` | `fun PixelSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier)` | `PixelButton.kt:379`——签名不变，几何重写（F-05） |
 | `TrackMenuButton` | `fun TrackMenuButton(track: Track, onPlayNext: () -> Unit, onAddToQueue: () -> Unit, onDownload: () -> Unit, modifier: Modifier = Modifier)` | `TrackRow.kt:172`——破坏性增首参 `track` + 实现换 sheet（F-06） |
-| `TrackMenuSheet` | `fun TrackMenuSheet(track: Track, isCurrent: Boolean, onPlayNext: () -> Unit, onAddToQueue: () -> Unit, onDownload: () -> Unit, onRemove: (() -> Unit)?, onDismiss: () -> Unit, onMoveUp: (() -> Unit)? = null, onMoveDown: (() -> Unit)? = null)` | `feature/player/TrackMenuSheet.kt:52` → 迁至 `ui/components/TrackMenuSheet.kt`，package 改 `app.meowsync.ui.components`（F-06） |
+| `TrackMenuSheet` | `fun TrackMenuSheet(track: Track, isCurrent: Boolean, onPlayNext: () -> Unit, onAddToQueue: () -> Unit, onDownload: () -> Unit, onRemove: (() -> Unit)?, onDismiss: () -> Unit, onMoveUp: (() -> Unit)? = null, onMoveDown: (() -> Unit)? = null)` | `feature/player/TrackMenuSheet.kt:52` → 迁至 `ui/components/TrackMenuSheet.kt`，package 改 `io.github.aimkiray.meowsync.ui.components`（F-06） |
 | `EmptyState` | `fun EmptyState(icon: ImageVector, title: String, subtitle: String? = null, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: (() -> Unit)? = null)` | `ui/components/EmptyState.kt:15`——末尾增参×2（F-07） |
 | `SystemBarAppearanceEffect` | `internal expect fun SystemBarAppearanceEffect(dark: Boolean, schemeOverride: Boolean?)` | `Theme.kt:21`——expect 扩参；android actual 忽略第二参（F-08） |
-| `IosStatusBarAppearance` | `object IosStatusBarAppearance { var darkTheme: Boolean; private set; var schemeOverride: Boolean?; private set; fun addListener(block: () -> Unit); internal fun update(dark: Boolean, schemeOverride: Boolean?) }` | 新文件 `app/src/iosMain/kotlin/app/meowsync/ui/theme/IosStatusBar.kt`（F-08） |
+| `IosStatusBarAppearance` | `object IosStatusBarAppearance { var darkTheme: Boolean; private set; var schemeOverride: Boolean?; private set; fun addListener(block: () -> Unit); internal fun update(dark: Boolean, schemeOverride: Boolean?) }` | 新文件 `app/src/iosMain/kotlin/io/github/aimkiray/meowsync/ui/theme/IosStatusBar.kt`（F-08） |
 
 ## 文档同步项（随实现一并落，仅文字修订）
 

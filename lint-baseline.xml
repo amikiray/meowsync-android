@@ -7,7 +7,7 @@
         errorLine1="                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,"
         errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/download/DownloadExecutorService.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/download/DownloadExecutorService.kt"
             line="98"
             column="17"/>
     </issue>
@@ -564,7 +564,7 @@
         errorLine1="        prefs.edit().apply {"
         errorLine2="        ~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/network/BaseUrl.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/network/BaseUrl.kt"
             line="31"
             column="9"/>
     </issue>
@@ -575,7 +575,7 @@
         errorLine1="        prefs.edit().apply {"
         errorLine2="        ~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/network/BaseUrl.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/network/BaseUrl.kt"
             line="43"
             column="9"/>
     </issue>
@@ -586,7 +586,7 @@
         errorLine1="        prefs.edit().apply {"
         errorLine2="        ~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/data/DataPlatform.android.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/data/DataPlatform.android.kt"
             line="20"
             column="9"/>
     </issue>
@@ -597,7 +597,7 @@
         errorLine1="        prefs.edit().apply {"
         errorLine2="        ~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/network/SessionCookieJar.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/network/SessionCookieJar.kt"
             line="19"
             column="9"/>
     </issue>
@@ -608,7 +608,7 @@
         errorLine1="                            var spec = dataSpec.withUri(Uri.parse(resolved.uri))"
         errorLine2="                                                        ~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="src/main/java/app/meowsync/core/playback/StreamResolvingDataSourceFactory.kt"
+            file="src/main/java/io/github/aimkiray/meowsync/core/playback/StreamResolvingDataSourceFactory.kt"
             line="38"
             column="57"/>
     </issue>
