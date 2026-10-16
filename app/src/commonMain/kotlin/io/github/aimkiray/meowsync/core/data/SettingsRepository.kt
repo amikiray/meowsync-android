@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import io.github.aimkiray.meowsync.core.themepack.PACK_ID_PATTERN
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -73,6 +74,14 @@ class SettingsRepository(
 
         /** §9.1 循环模式取值域 = `LoopMode.name` 串（data 层不引 playback 枚举——白名单形制同 LYRIC_DISPLAY_MODES） */
         val LOOP_MODES = setOf("NONE", "ALL", "ONE")
+
+        // ── 主题包维度 `theme_id`（themepack-candidate-A §5.3；与 theme_mode 三态正交） ──
+        val KEY_THEME_ID = stringPreferencesKey("theme_id")
+        const val THEME_ID_PIXEL = "pixel"                    // 内置色板
+        const val THEME_ID_PACK_PREFIX = "pack:"              // "pack:qq10006048" / "pack:p<12hex>"
+        const val DEFAULT_THEME_ID = THEME_ID_PIXEL
+        /** 钉形白名单（D8 严形——脏值更严自愈）；packId 取值域引 themepack 包单一事实源 */
+        val THEME_ID_PATTERN = Regex("^pack:(${PACK_ID_PATTERN.pattern})$")
     }
 
     /**
@@ -140,6 +149,17 @@ class SettingsRepository(
     }.distinctUntilChanged()
 
     /**
+     * `theme_id` 读口（§5.3）——`pixel`（内置）| `pack:<packId>`（白名单钉形，
+     * 脏值/残值回落 pixel，同 themeMode 自愈口径 + distinctUntilChanged）。
+     * 包删后残留 `pack:*` 由解析层 `load()==null → pixel` 二次自愈（双保险）。
+     */
+    val themeId: Flow<String> = dataStore.data.map {
+        it[KEY_THEME_ID]?.takeIf { v ->
+            v == THEME_ID_PIXEL || THEME_ID_PATTERN.matches(v)
+        } ?: DEFAULT_THEME_ID
+    }.distinctUntilChanged()
+
+    /**
      * 写 server_url：先写平台 KV（拦截器即刻可见），再落 DataStore。
      * 归一化与原口径同位：trim；非 http(s) URL 视为清除
      *（isHttpUrl Android actual 即 `toHttpUrlOrNull() != null` 原判据）。
@@ -204,5 +224,17 @@ class SettingsRepository(
     suspend fun setLoopMode(mode: String) {
         require(mode in LOOP_MODES) { "unsupported loopMode: $mode" }
         dataStore.edit { it[KEY_LOOP_MODE] = mode }
+    }
+
+    /**
+     * 写 `theme_id`（§5.3）——格式白名单 require（同 setThemeMode 形制）：
+     * `pixel` 或 `pack:<packId>`（`qq\d{5,10}`|`p[0-9a-f]{12}`）。
+     * 删激活包须先 `setThemeId(THEME_ID_PIXEL)` 再 `store.delete`（先切走再删）。
+     */
+    suspend fun setThemeId(id: String) {
+        require(id == THEME_ID_PIXEL || THEME_ID_PATTERN.matches(id)) {
+            "unsupported themeId: $id"
+        }
+        dataStore.edit { it[KEY_THEME_ID] = id }
     }
 }
