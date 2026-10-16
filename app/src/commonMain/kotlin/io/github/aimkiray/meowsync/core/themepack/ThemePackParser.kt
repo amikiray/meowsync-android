@@ -43,8 +43,15 @@ object ThemePackParser {
     private const val MAX_ENTRY_NAME = 240                      // entry 名长
     private const val MAX_CONFIG_BYTES = 64L * 1024             // config_rule.txt
     private const val MAX_DECOR_BYTES = 8L * 1024 * 1024        // 装饰图单件
-    private const val MAX_DECOR_FILES = 4                       // 装饰图总数
+    private const val MAX_DECOR_FILES = 16                      // 装饰图总数（v2 §9：满配 9 件留一倍余量）
     private const val COPY_CHUNK = 32 * 1024
+
+    /**
+     * 测试缝（commonTest 专用）：非 null 时顶替 [MAX_DECOR_FILES] 作发射件数帽——
+     * 满配 9 键天然够不到 16（§9 余量设计，生产路径帽恒不可及），成对原子帽
+     * 边界用例借此下调复现；用例须 try/finally 复位。生产路径恒 null。
+     */
+    internal var decorEmitCapOverride: Int? = null
 
     // zip 头签名（中央目录扫用）
     private const val EOCD_SIG = 0x06054b50
@@ -265,46 +272,86 @@ object ThemePackParser {
             fail(ThemePackError.NO_MAPPABLE_KEYS, "config 无可映射键")
         }
 
-        // ── §4.4 装饰资产白名单（同名多件取最高密度；跳过件记 skippedAssets） ──
+        // ── 装饰资产白名单 v2（decor-v2 §3 终表：单件槽直取链首命中；
+        //    成对槽要求 {stem}_normal+{stem}_selected 双态齐备才发出，孤件不
+        //    入成品照常记 skipped，槽位续探下一 stem——§3.4 成对门控） ──
         val skippedAssets = mutableListOf<String>()
-        val decor = LinkedHashMap<String, ByteString>()
+        val decor = LinkedHashMap<String, ThemePackDecorAsset>()
         run {
-            // 候选：res/drawable{,-hdpi,-xhdpi,-xxhdpi}/{main_bg|player_theme_bg}.{白名单 ext}
-            val candidates = entries
-                .filter { !it.isDirectory && it.normalized.startsWith("res/") }
-                .groupBy { decorKind(it.normalized) }
-            val picked = mutableListOf<RawEntry>()
-            for ((kind, list) in candidates) {
-                if (kind == null) {
-                    // drawable* 下的未列名件（含 *.9.png/*.pag/*.mp4/他密度）——记 skipped
-                    list.filter { it.normalized.startsWith("res/drawable") }
-                        .forEach { skippedAssets += it.normalized }
-                    continue
-                }
-                val best = list.maxByOrNull { densityRank(it.normalized) }!!
-                picked += best
-                list.filter { it !== best && it.normalized.startsWith("res/drawable") }
-                    .forEach { skippedAssets += it.normalized }
+            // stem 索引：res/drawable{,-hdpi,-xhdpi,-xxhdpi}/<stem>.<白名单 ext>
+            //（`.9.png` 视作一个扩展名单元参与 stem 匹配——§3 注）；`.9.png`
+            // 槽位准入（评审 L1 收口）：仅裁边槽（nav_bg/mini_player_bg）链内
+            // stem 收 `.9.png`——直出槽（AsyncImage/paint）渲染无裁边，raw .9
+            // 引导环会上屏；非准入 stem 的 `.9.png` 不索引 → 按未抽件落 skipped
+            val stemIndex = HashMap<String, MutableList<RawEntry>>()
+            for (e in entries) {
+                if (e.isDirectory) continue
+                val stem = decorStem(e.normalized) ?: continue
+                if (isNinePatchName(e.normalized) && stem !in NINE_PATCH_STEMS) continue
+                stemIndex.getOrPut(stem) { mutableListOf() } += e
             }
-            for (entry in picked.sortedBy { it.normalized }) {
-                if (decor.size >= MAX_DECOR_FILES) {
-                    skippedAssets += entry.normalized
-                    continue
+            // 槽位解算 → 发射单元（单件槽 1 键、成对槽 2 键——emit 序 = 槽表
+            // 序，确定性）；成对槽双态齐备才胜出（§3.4 成对门控）
+            val units = mutableListOf<List<Pair<String, RawEntry>>>()
+            for ((key, row) in DECOR_SLOT_SINGLE) {
+                for (stem in row.chain) {
+                    val hit = stemIndex[stem]
+                    if (!hit.isNullOrEmpty()) {
+                        units += listOf(
+                            key to hit.maxByOrNull { densityRank(it.normalized) }!!,
+                        )
+                        break                                   // 链首命中即取
+                    }
                 }
-                val path = "/".toPath() / entry.rawName
-                val size = runCatching { layerFs.metadataOrNull(path)?.size }.getOrNull()
-                if (size != null && size > MAX_DECOR_BYTES) {
-                    skippedAssets += entry.normalized       // 单件 >8MiB 跳过（非致命）
-                    continue
+            }
+            for ((slot, chain) in DECOR_SLOT_PAIRED) {
+                for (stem in chain) {
+                    val normal = stemIndex["${stem}_normal"]
+                    val selected = stemIndex["${stem}_selected"]
+                    if (!normal.isNullOrEmpty() && !selected.isNullOrEmpty()) {
+                        units += listOf(
+                            "${slot}_normal" to
+                                normal.maxByOrNull { densityRank(it.normalized) }!!,
+                            "${slot}_selected" to
+                                selected.maxByOrNull { densityRank(it.normalized) }!!,
+                        )
+                        break                                   // 双态齐备才胜出
+                    }
                 }
-                val bytes = try {
-                    readEntry(layerFs, entry, MAX_DECOR_BYTES, extracted,
-                        capFatal = false, capDetail = "")
-                } catch (e: PerCapExceeded) {
-                    skippedAssets += entry.normalized       // 流式超限同样跳过
-                    continue
+            }
+            // 抽取：单元内读齐再提交——成对原子发射（评审 M1：件数帽按整单
+            // 元判，任一员被帽/超件拦下整单元不发，杜绝 normal 发而 selected
+            // 被截的半对落盘）；skipped = res/drawable* 下一切未抽件（未命中
+            // 件/密度落选件/链落选件/成对孤件/成对弃件/超帽件同口径记账——§9）
+            val emitCap = decorEmitCapOverride ?: MAX_DECOR_FILES
+            val emitted = HashSet<RawEntry>()
+            unitLoop@ for (unit in units) {
+                if (decor.size + unit.size > emitCap) continue  // 成对槽 2 键共进退
+                val loaded = mutableListOf<Pair<String, ThemePackDecorAsset>>()
+                for ((key, entry) in unit) {
+                    val path = "/".toPath() / entry.rawName
+                    val size = runCatching { layerFs.metadataOrNull(path)?.size }.getOrNull()
+                    if (size != null && size > MAX_DECOR_BYTES) {
+                        continue@unitLoop                       // 单件 >8MiB → 整单元弃（非致命）
+                    }
+                    val bytes = try {
+                        readEntry(layerFs, entry, MAX_DECOR_BYTES, extracted,
+                            capFatal = false, capDetail = "")
+                    } catch (e: PerCapExceeded) {
+                        continue@unitLoop                       // 流式超限同口径整单元弃
+                    }
+                    loaded += key to
+                        ThemePackDecorAsset(decorFileName(key, entry.normalized), bytes)
                 }
-                decor[entry.normalized.substringAfterLast('/')] = bytes
+                for ((key, asset) in loaded) decor[key] = asset
+                emitted += unit.map { it.second }
+            }
+            for (e in entries) {
+                if (!e.isDirectory && e.normalized.startsWith("res/drawable") &&
+                    e !in emitted
+                ) {
+                    skippedAssets += e.normalized
+                }
             }
         }
 
@@ -658,20 +705,89 @@ object ThemePackParser {
         }
 
     /**
-     * §4.4 白名单命中判定——`res/drawable{,-密度}/{main_bg|player_theme_bg}.{ext}`，
-     * 返回逻辑名（"main_bg"/"player_theme_bg"）；未命中返回 null。
+     * 白名单终表（decor-v2 §3）——单件槽行：源 stem 候选链（首个命中即取，
+     * 未取件记 skippedAssets）+ `.9.png` 准入标记（评审 L1 收口：仅渲染侧
+     * 走 `paintDecorBackground` 裁边的槽可收 `.9.png`——nav_bg/mini_player_bg；
+     * 直出 AsyncImage/paint 槽收 .9 会带 1px 引导环上屏）。
      */
-    private fun decorKind(normalized: String): String? {
+    private class SingleSlotRow(val chain: List<String>, val allowNinePatch: Boolean)
+
+    private val DECOR_SLOT_SINGLE = linkedMapOf(
+        "main_bg" to SingleSlotRow(listOf("main_bg"), allowNinePatch = false),
+        "player_theme_bg" to SingleSlotRow(listOf("player_theme_bg"), allowNinePatch = false),
+        "nav_bg" to SingleSlotRow(
+            listOf("navigation_bg", "skin_minibar_bg", "skin_common_tab_img"),
+            allowNinePatch = true,
+        ),
+        "mini_player_bg" to SingleSlotRow(
+            listOf("skin_mini_player_bg", "minibar_bg"), allowNinePatch = true,
+        ),
+        "mini_cover" to SingleSlotRow(
+            listOf("minibar_album_default", "player_albumcover_default"),
+            allowNinePatch = false,
+        ),
+    )
+
+    /** `.9.png` 准入 stem 域——由槽表 [SingleSlotRow.allowNinePatch] 派生（单一事实源） */
+    private val NINE_PATCH_STEMS: Set<String> =
+        DECOR_SLOT_SINGLE.values.filter { it.allowNinePatch }
+            .flatMap { it.chain }.toSet()
+
+    /**
+     * 白名单终表（decor-v2 §3）——成对槽：槽名 → 源 stem 候选链。
+     * stem S 命中条件 = `{S}_normal` 与 `{S}_selected` 均存在（各自独立密度
+     * 择优，§3.4 成对门控）；胜出后发 `${slot}_normal`/`${slot}_selected` 两键。
+     * 两链互斥不重叠（library 用 mine/home/5/1，archive 用 2/3/4/…——§3.2）。
+     * 成对槽恒不收 `.9.png`（其 stem 不入 [NINE_PATCH_STEMS]——评审 L1）。
+     */
+    private val DECOR_SLOT_PAIRED = linkedMapOf(
+        "tab_library" to
+            listOf("skin_tab_mine", "skin_tab_home", "skin_tab_5", "skin_tab_1"),
+        "tab_archive" to
+            listOf(
+                "skin_tab_2", "skin_tab_3", "skin_tab_4", "skin_tab_putoo",
+                "skin_tab_live", "skin_tab_radio", "skin_tab_video",
+            ),
+    )
+
+    /**
+     * 白名单 stem 解析——`res/drawable{,-密度}/<stem>.<ext>` 返回 stem；
+     * 扩展名白名单 `png|jpg|jpeg|webp` + `9.png`（后者视作一个扩展名单元——
+     * `navigation_bg.9.png` 的 stem 是 `navigation_bg` 而非 `navigation_bg.9`）。
+     * 非 drawable 三层路径/非白名单扩展名 → null。
+     * `.9.png` 件能否入链由索引期 [NINE_PATCH_STEMS] 另判（L1），本函数只管形态。
+     */
+    private fun decorStem(normalized: String): String? {
         val segs = normalized.split('/')
         if (segs.size != 3 || segs[0] != "res") return null
         if (densityRank(normalized) < 0) return null
         val file = segs[2]
-        val name = file.substringBeforeLast('.', "")
-        val ext = file.substringAfterLast('.', "").lowercase()
-        val allowed = setOf("png", "jpg", "jpeg", "webp")
-        return if (name == "main_bg" && ext in allowed) "main_bg"
-        else if (name == "player_theme_bg" && ext in allowed) "player_theme_bg"
-        else null
+        val stem = if (file.lowercase().endsWith(".9.png")) {
+            file.dropLast(".9.png".length)
+        } else {
+            when (file.substringAfterLast('.', "").lowercase()) {
+                "png", "jpg", "jpeg", "webp" -> file.substringBeforeLast('.')
+                else -> return null
+            }
+        }
+        return stem.takeIf { it.isNotEmpty() }
+    }
+
+    /** `.9.png` 扩展名单元判定——与 [decorStem] 同口径（尾段小写后缀匹配） */
+    private fun isNinePatchName(normalized: String): Boolean =
+        normalized.lowercase().endsWith(".9.png")
+
+    /**
+     * 落盘名规范化 `<decor键>.<源扩展名>`（decor-v2 §4.1）——`.9.png` 双后缀
+     * 保留（渲染侧裁边信号，§6.3）；扩展名归一小写。
+     */
+    private fun decorFileName(key: String, normalized: String): String {
+        val file = normalized.substringAfterLast('/')
+        return if (file.lowercase().endsWith(".9.png")) {
+            "$key.9.png"
+        } else {
+            "$key.${file.substringAfterLast('.', "").lowercase()}"
+        }
     }
 
     /** §3.5 槽位解算结果（value=ARGB Long；keyHit=是否消费 config 键/派生自消费键槽） */

@@ -43,8 +43,31 @@ class RealPackSmokeTest {
             d.colorSlots.toSortedMap().forEach { (k, v) ->
                 println("REALPACK slot $k=#${v.toString(16).uppercase().padStart(8, '0')}")
             }
-            println("REALPACK decor=${d.decor.keys.sorted()} skipped=${d.skippedAssets}")
+            println("REALPACK decor=${d.decor.mapValues { it.value.fileName }.toSortedMap()}")
+            println("REALPACK skipped=${d.skippedAssets}")
             assertTrue(d.matchedKeyCount > 0)
+
+            // ── decor v2 验收锚（已对 zip 名录核对链命中面，缺席键不硬断言） ──
+            // tab_library → skin_tab_mine 对；tab_archive → skin_tab_2 对（链首命中）
+            assertEquals(
+                setOf(
+                    "main_bg", "player_theme_bg", "nav_bg", "mini_player_bg", "mini_cover",
+                    "tab_library_normal", "tab_library_selected",
+                    "tab_archive_normal", "tab_archive_selected",
+                ),
+                d.decor.keys,
+            )
+            // .9.png 双后缀落盘名保留（渲染侧裁边信号）
+            assertEquals("nav_bg.9.png", d.decor.getValue("nav_bg").fileName)
+            assertEquals("mini_player_bg.9.png", d.decor.getValue("mini_player_bg").fileName)
+            assertEquals("tab_library_normal.png", d.decor.getValue("tab_library_normal").fileName)
+            assertEquals("tab_archive_selected.png", d.decor.getValue("tab_archive_selected").fileName)
+            // 链落选件/非白名单件记账（库洛米包全链满供 → 败者皆入列）
+            assertTrue("res/drawable-xhdpi/skin_minibar_bg.9.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/skin_tab_home_normal.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/skin_tab_3_selected.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/my_music_downloaded.png" in d.skippedAssets)
+            assertTrue(d.skippedAssets.any { it.endsWith(".pag") })
         } finally {
             runCatching { fs.deleteRecursively(scratch) }
         }

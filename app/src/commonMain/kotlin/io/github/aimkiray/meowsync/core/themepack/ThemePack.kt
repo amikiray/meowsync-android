@@ -15,7 +15,12 @@ import okio.ByteString
  * （纯数据叶类型，规格 §5 例外条款成立）。
  */
 
-/** §5.1 解析产物（未持久化）——decor 为白名单内图字节，Store 负责写盘 */
+/**
+ * §5.1 解析产物（未持久化）——decor 为 decor 键 → 带名资产，Store 负责写盘。
+ * decor v2（themepack-decor-v2 §3/§4.3）：键 = MeowSync 槽位名
+ * （`main_bg`/`nav_bg`/`tab_library_normal`/…），与源文件名解耦——QQ 词表
+ * 差异只活在 Parser 候选链一处。
+ */
 class ThemePackDraft(
     val packId: String,                       // §4.1 规则在此派生（文件名+hash 均已知）
     val displayName: String,
@@ -24,7 +29,7 @@ class ThemePackDraft(
     val panelIsDark: Boolean,
     val colors: PixelColorScheme,             // 已解算完成的 15 槽
     val colorSlots: Map<String, Long>,        // 槽名 → ARGB Long（manifest 序列化用）
-    val decor: Map<String, ByteString>,       // "main_bg.png" → 图字节
+    val decor: Map<String, ThemePackDecorAsset>, // "tab_library_normal" → 带名资产
     val rawConfig: Map<String, String>,       // config_rule 全量原文键值
     val contentHashHex: String,               // 外层 zip sha1 hex（packId 派生输入）
     val matchedKeyCount: Int,
@@ -38,6 +43,16 @@ class ThemePackDraft(
     internal var rawConfigText: String = ""
 }
 
+/**
+ * decor v2 白名单抽件（themepack-decor-v2 §4.3）——`fileName` 为规范化落盘名
+ * `<decor键>.<源扩展名>`（`*.9.png` 双后缀保留，作渲染侧裁边信号与来源标记），
+ * 键名隔离源文件名漂移（`skin_tab_mine_normal.png` → `tab_library_normal.png`）。
+ */
+class ThemePackDecorAsset(
+    val fileName: String,        // "<decor键>.<ext>"
+    val bytes: ByteString,
+)
+
 /** §4.2 theme.json——manifest + 物化色板快照（权威件；复用 `JsonUtil.json`） */
 @Serializable
 class ThemePackManifest(
@@ -49,7 +64,10 @@ class ThemePackManifest(
     val isDark: Boolean,                      // §3.3 底景轴（冻结）
     val panelIsDark: Boolean,                 // §3.3 面板轴（冻结）
     val colors: Map<String, Long>,            // 15 槽名 → ARGB Long（权威快照）
-    val decor: Map<String, String> = emptyMap(), // "main_bg" → "decor/main_bg.png" 相对路径
+    // v2：开 Map 天然前向兼容（schemaVersion 不 bump，themepack-decor-v2 §4.2）——
+    // 键域扩为 9 键：main_bg/player_theme_bg/nav_bg/mini_player_bg/mini_cover/
+    // tab_{library,archive}_{normal,selected}
+    val decor: Map<String, String> = emptyMap(), // "tab_library_normal" → "decor/tab_library_normal.png" 相对路径
     val matchedKeyCount: Int,
     val skippedAssets: List<String> = emptyList(),
     val importedAtEpochMs: Long,
@@ -80,7 +98,7 @@ class ThemePack(
     val displayName: String,
     val isDark: Boolean,
     val colors: PixelColorScheme,
-    val decorPaths: Map<String, String>,      // "main_bg" → 绝对路径
+    val decorPaths: Map<String, String>,      // decor 键（9 键域）→ 绝对路径
     val source: ThemePackManifest,            // 全量 manifest（UI 徽标/提示用）
 )
 
