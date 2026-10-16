@@ -1173,7 +1173,7 @@ Coil 通过共享 OkHttpClient（带 CookieJar）取图——`/downloads/songs/*
 |---|---|
 | `IOException` 包裹 `UnplayableException` | 标记当前 `QueueItem.failedReason`；连续失败 ≥3 次 → 停播 + snackbar；否则 `skipByOffset(1)` 自动跳下一首（记跳过数防死循环；`QueueManager` 记录 `consecutiveFailures`，成功播放归零） |
 | `HttpDataSourceException` 403/404 | 同上（vault token/直链失效——重解析已自愈一次，仍失败即跳） |
-| `ERROR_CODE_IO_NETWORK_*` | 不重跳：提示「网络中断」，暂停等用户/网络恢复重试 |
+| `ERROR_CODE_IO_NETWORK_*` | 非终态：指数退避（1s/2s/4s，封顶 3 次；429 带 `Retry-After` 服从其延迟）重试当前项，耗尽按上行规则收口——不留 ERROR 壳 |
 | 401 + `x-ms-auth` | `SessionManager.onSessionExpired()`（拦截器已报，双保险） |
 | 其他 | 记录 + toast |
 
