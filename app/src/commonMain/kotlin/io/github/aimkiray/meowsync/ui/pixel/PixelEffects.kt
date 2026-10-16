@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -16,6 +17,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -28,9 +30,12 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.rememberAsyncImagePainter
+import okio.Path.Companion.toPath
 
 /**
  * DESIGN.md §5.15/8/9 像素效果：扫描线、Bayer 抖动、闪烁、reduced-motion 降级。
@@ -182,4 +187,41 @@ fun rememberBayerBrush(
             override fun createShader(size: Size) = shader
         }
     }
+}
+
+/**
+ * 主题包装饰资产句柄——绝对路径串，渲染层经 coil/平台解码
+ * （themepack-A §5.4）。`playerBgPath` 为播放器底衬槽——v1 消费点仅
+ * [pixelDecorBackdrop] 的 `mainBgPath`，播放器侧挂载留待后续单元。
+ */
+@Immutable
+class PixelDecor(
+    val mainBgPath: String? = null,
+    val playerBgPath: String? = null,
+) {
+    companion object { val None = PixelDecor() }
+}
+
+val LocalPixelDecor = staticCompositionLocalOf { PixelDecor.None }
+
+/**
+ * 主背景装饰底衬：读 [LocalPixelDecor]，`mainBgPath` 为空（含
+ * [PixelDecor.None]）时返回原 Modifier（零开销）。
+ * v1 实现：coil `rememberAsyncImagePainter` ——model 给 okio `Path`
+ *（commonMain 无 `java.io.File`；coil3 `PathMapper` → file Uri →
+ * `FileUriFetcher` 为双端默认注册链，与 DownloadedCoverIndex `file://`
+ * 封面同族）+ `Modifier.paint` ContentScale.Crop 画在底层 +
+ * `pxBg.copy(alpha=0.45)` 染层压暗保对比（与 QQ "图+染"同构）。
+ * 绘序：调用方链先绘的元素垫底——AppScaffold 用法是 opaque pxBg 基座 →
+ * 本修饰（图→染层）→ 扫描线盖顶；包图加载中/解码失败时透出 opaque pxBg。
+ * 挂点约束：v1 仅 AppScaffold 底层单点使用——每挂点一份全屏解码
+ *（painter 实例 + `paint` 全幅绘制），勿挂列表项等高频复用槽位。
+ */
+fun Modifier.pixelDecorBackdrop(): Modifier = composed {
+    val mainBgPath = LocalPixelDecor.current.mainBgPath ?: return@composed this
+    // Path 按值判等——重组不产生新模型请求（coil3 模型等值委托走 ==）
+    val model = remember(mainBgPath) { mainBgPath.toPath() }
+    val painter = rememberAsyncImagePainter(model)
+    paint(painter, contentScale = ContentScale.Crop)
+        .background(LocalPixelColors.current.pxBg.copy(alpha = 0.45f))
 }

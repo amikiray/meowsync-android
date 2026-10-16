@@ -62,6 +62,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import kotlinx.coroutines.flow.onSubscription
 
@@ -190,11 +191,15 @@ fun AppScaffold(
     ) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
-            // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）
+            // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
+            // themepack-A §5.4：LocalPixelDecor 非 None 时装饰图垫底 +
+            // pxBg@0.45 染层在上（opaque pxBg 仍垫底——图加载中/解码失败透出，
+            // None 态 pixelDecorBackdrop 原样透传零开销）
             Spacer(
                 Modifier
                     .matchParentSize()
                     .background(PixelColors.pxBg)
+                    .pixelDecorBackdrop()
                     .pixelScanline(),
             )
             // 差量 chrome（TabBar/NavRail）显隐仅在导航落定后应用：路由在

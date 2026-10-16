@@ -27,6 +27,7 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlStore
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
@@ -36,6 +37,7 @@ import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 import io.github.aimkiray.meowsync.ui.nav.Routes
 import io.github.aimkiray.meowsync.ui.nav.StartDestinationCodec
 import io.github.aimkiray.meowsync.ui.nav.StartServerUrlProbe
+import io.github.aimkiray.meowsync.ui.theme.LocalThemePackSource
 import io.github.aimkiray.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private val serverUrlStore: ServerUrlStore by inject()
     private val json: Json by inject()
     private val downloadedCovers: DownloadedCoverIndex by inject()
+    private val themePackStore: ThemePackStore by inject()
 
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)
@@ -146,44 +149,53 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by settings.themeMode
                 .collectAsState(initial = SettingsRepository.DEFAULT_THEME_MODE)
+            // 主题包维度 theme_id（themepack-A §5.3/§5.4；与 theme_mode 三态正交）
+            val themeId by settings.themeId
+                .collectAsState(initial = SettingsRepository.DEFAULT_THEME_ID)
             // 像素特效开关（§7.3 扫描线默认开/§8.3 抖动默认关）→ LocalPixelEffects
             val pixelScanlines by settings.pixelScanlines
                 .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
             val pixelDither by settings.pixelDither
                 .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
             val dest by startDestination.collectAsState()
-            MeowSyncTheme(
-                themeMode = themeMode,
-                scanlinesEnabled = pixelScanlines,
-                ditherEnabled = pixelDither,
-            ) {
-                CompositionLocalProvider(
-                    // common 读口（ServerUrlStore IS-A ServerUrlProvider 透传，
-                    // 与 MainViewController 注入同位）+ android HttpUrl 读口并存；
-                    // S8 本地封面索引同缝（trackCoverUrls 链首 file:// 源）
-                    LocalServerUrlProvider provides serverUrlStore,
-                    LocalServerUrlStore provides serverUrlStore,
-                    LocalDownloadedCovers provides downloadedCovers,
+            // LocalThemePackSource 的消费者是 MeowSyncTheme 本体——provider 须包到
+            // 其外侧（CompositionLocal 只向下游可见；挂进 content 块则主题层读到
+            // 默认 null，包永不激活）。规格 §5.4 示意块按此纠偏落地。
+            CompositionLocalProvider(LocalThemePackSource provides themePackStore) {
+                MeowSyncTheme(
+                    themeMode = themeMode,
+                    themeId = themeId,
+                    scanlinesEnabled = pixelScanlines,
+                    ditherEnabled = pixelDither,
                 ) {
-                    when (val d = dest) {
-                        null -> {
-                            // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
-                            // 白屏期不再零反馈（轻量版：不加快捷跳过）
-                            var showProbeHint by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) {
-                                delay(PROBE_HINT_DELAY_MS)
-                                showProbeHint = true
+                    CompositionLocalProvider(
+                        // common 读口（ServerUrlStore IS-A ServerUrlProvider 透传，
+                        // 与 MainViewController 注入同位）+ android HttpUrl 读口并存；
+                        // S8 本地封面索引同缝（trackCoverUrls 链首 file:// 源）
+                        LocalServerUrlProvider provides serverUrlStore,
+                        LocalServerUrlStore provides serverUrlStore,
+                        LocalDownloadedCovers provides downloadedCovers,
+                    ) {
+                        when (val d = dest) {
+                            null -> {
+                                // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
+                                // 白屏期不再零反馈（轻量版：不加快捷跳过）
+                                var showProbeHint by remember { mutableStateOf(false) }
+                                LaunchedEffect(Unit) {
+                                    delay(PROBE_HINT_DELAY_MS)
+                                    showProbeHint = true
+                                }
+                                LoadingBox(
+                                    hint = if (showProbeHint) "正在连接服务器…" else null,
+                                )
                             }
-                            LoadingBox(
-                                hint = if (showProbeHint) "正在连接服务器…" else null,
+                            else -> AppScaffold(
+                                startDestination = d,
+                                sessionManager = sessionManager,
+                                playbackController = playbackController,
+                                serverReachability = serverReachability,
                             )
                         }
-                        else -> AppScaffold(
-                            startDestination = d,
-                            sessionManager = sessionManager,
-                            playbackController = playbackController,
-                            serverReachability = serverReachability,
-                        )
                     }
                 }
             }
