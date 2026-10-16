@@ -71,6 +71,8 @@ class LyricsViewModel(
         val displayMode: String = SettingsRepository.DEFAULT_LYRIC_DISPLAY_MODE,
         /** §13.4 歌词字号缩放（lyric_font_scale 持久化，0.8–1.6） */
         val fontScale: Float = SettingsRepository.DEFAULT_LYRIC_FONT_SCALE,
+        /** 当前曲已手选绑定词源（顶栏「换词」钮 active 态依据） */
+        val manualBound: Boolean = false,
     )
 
     val queueState: StateFlow<QueueState> = controller.queueState
@@ -231,6 +233,10 @@ class LyricsViewModel(
             loading = true,
             displayMode = _ui.value.displayMode,
             fontScale = _ui.value.fontScale,
+            // 同曲热重载（pick/unbind/rematch 命中经 bindingEvents → load）保留
+            // 绑定态——重建默认 false 会让「换词」钮 active 闪 true→false→true；
+            // 换曲属主已易，旧曲绑定态对新曲无义不带入
+            manualBound = _ui.value.trackId == track.id && _ui.value.manualBound,
         )
         // meta 校准键（web lyricOwnerKey 口径）：file_/qq_/数字 id 曲词源可预知
         // （preOwnerKey）——取词与 song-meta 偏移并行不白等 RTT；UGC 曲词源经绑定
@@ -258,6 +264,8 @@ class LyricsViewModel(
                     source = result.source,
                     ownerId = ownerKey,
                     offsetMs = offset,
+                    // 同步探针——读点在 fetch 内部 manualHitOrNull/resolve 落账之后，键可靠
+                    manualBound = lyrics.hasManualBinding(track.id),
                 )
             } else it   // 取词返回时曲目已切换 → 丢弃
         }

@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -94,13 +96,24 @@ fun SearchScreen(
     val searched by viewModel.searched.collectAsStateWithLifecycle()
     val songs by viewModel.songs.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    // S-04 当前曲高亮：结果行 TrackRow 的 isCurrent/isPlaying 数据源
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
+    // 回退重返（query 非空/已搜过）不抢焦。LaunchedEffect 在首帧组合后执行，
+    // 输入框节点已挂载（Nav 转场延后帧 requestFocus 亦安全落在已组合节点）
+    LaunchedEffect(Unit) {
+        if (query.isEmpty() && !searched) focusRequester.requestFocus()
     }
 
     // 收层收口：收起钮/系统返回/提交共用——焦点态即展开态，收起必须清焦点；
@@ -132,6 +145,7 @@ fun SearchScreen(
                 onCollapse = collapseBar,
                 onBack = onBack,
                 onSubmit = submitAndCollapse,
+                fieldModifier = Modifier.focusRequester(focusRequester),
             )
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -147,7 +161,9 @@ fun SearchScreen(
             // Column 第二子节点须 weight——fillMaxSize 会量满整列高度裁掉底部
             Box(Modifier.weight(1f)) {
                 when {
-                    barExpanded -> SuggestList(
+                    // 空查询展开态回落热门区（S-04 连带守卫：自动聚焦弹 IME 后
+                    // 直输即可，不渲染无内容的 SuggestList 空白区）
+                    barExpanded && query.isNotBlank() -> SuggestList(
                         query = query,
                         suggestions = suggestions,
                         onPick = submitAndCollapse,
@@ -158,6 +174,8 @@ fun SearchScreen(
                         onTabChange = { tabIndex = it },
                         songs = songs,
                         playlists = playlists,
+                        currentTrackId = queueState.current?.track?.id,
+                        isPlaying = isPlaying,
                         onRetry = viewModel::retry,
                         onPlayAt = viewModel::playAt,
                         onPlayNext = viewModel::addNext,
@@ -185,6 +203,8 @@ private fun SearchBarRow(
     onCollapse: () -> Unit,
     onBack: () -> Unit,
     onSubmit: (String) -> Unit,
+    // 屏侧拼接输入框修饰（S-04 FocusRequester 首帧聚焦），并到字段链首
+    fieldModifier: Modifier = Modifier,
 ) {
     Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
         Row(
@@ -207,7 +227,7 @@ private fun SearchBarRow(
                     onQueryChange(it)
                     onExpandedChange(true)
                 },
-                modifier = Modifier
+                modifier = fieldModifier
                     .weight(1f)
                     .padding(vertical = 4.dp)
                     // 焦点态即展开态：聚焦展开、失焦收起
@@ -338,6 +358,8 @@ private fun SearchResults(
     onTabChange: (Int) -> Unit,
     songs: ScreenState<List<app.meowsync.core.model.Track>>,
     playlists: ScreenState<List<NeteasePlaylistBrief>>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
     onRetry: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onPlayNext: (app.meowsync.core.model.Track) -> Unit,
@@ -366,9 +388,14 @@ private fun SearchResults(
                             itemsIndexed(list, key = { i, t -> "$i:${t.id}" }) { i, track ->
                                 TrackRow(
                                     track = track,
+                                    // S-04：命中当前曲 → 左主色条+波形（非 current
+                                    // 行 isPlaying 不生效，TrackRow 内 && 门控）
+                                    isCurrent = track.id == currentTrackId,
+                                    isPlaying = isPlaying,
                                     onClick = { onPlayAt(i) },
                                     trailing = {
                                         TrackMenuButton(
+                                            track = track,
                                             onPlayNext = { onPlayNext(track) },
                                             onAddToQueue = { onAddToQueue(track) },
                                             onDownload = { onDownload(track) },

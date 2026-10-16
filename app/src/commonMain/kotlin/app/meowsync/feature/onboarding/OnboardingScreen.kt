@@ -41,8 +41,6 @@ import app.meowsync.ui.pixel.PixelButtonVariant
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
-import app.meowsync.ui.pixel.PixelLoader
-import app.meowsync.ui.pixel.PixelLoaderStyle
 import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTextField
 import app.meowsync.ui.pixel.PixelTypography
@@ -61,7 +59,8 @@ import org.koin.compose.viewmodel.koinViewModel
  *
  * W2 像素换皮（§6.1，参照 Finamp `login_screen.dart` 层级 hero→说明→表单
  * →状态→CTA）：`PixelTextField` + `PixelButton(Huge, Filled)` +
- * `PixelBadge` 状态徽标 + `PixelLoader`；`imePadding`/`verticalScroll`
+ * `PixelBadge` 状态徽标（busy 反馈=按钮内换文案——S-01）；
+ * `imePadding`/`verticalScroll`
  * 原样保留（D-7）。屏底色沿用 AppScaffold 的 `pxBg`+CRT 扫描线底衬
  * （本屏保持透明，不叠底色防遮掉扫描线层）。
  */
@@ -215,17 +214,13 @@ private fun OnboardingContent(
             modifier = Modifier.fillMaxWidth(),
             fillWidth = true,
         )
-        // §6.1 CTA 下方 bodySm 提示；checking 时补行内菊花
-        // （原按钮内 CircularProgressIndicator 语义平移至此）
+        // §6.1 CTA 下方 bodySm 提示恒渲染——busy 反馈收进按钮内（label 换
+        // 「正在连接…」），本槽不再插/换件（S-01 按钮外零插槽不变量）
         Spacer(Modifier.height(12.dp))
-        if (uiState.checking) {
-            PixelLoader(style = PixelLoaderStyle.Spin, label = null)
-        } else {
-            PixelText(
-                text = "连接成功后将保存地址并进入下一步",
-                style = PixelTypography.bodySm,
-                color = PixelColors.pxTextDim,
-            )
-        }
+        PixelText(
+            text = "连接成功后将保存地址并进入下一步",
+            style = PixelTypography.bodySm,
+            color = PixelColors.pxTextDim,
+        )
     }
 }

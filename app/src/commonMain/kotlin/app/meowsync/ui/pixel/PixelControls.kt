@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
@@ -58,6 +61,8 @@ import kotlin.math.floor
 /**
  * §5.5 输入框：`pxSurface` 底 `2dp` 描边（error=`pxError`、focused=`pxPrimary`）
  * + 上置 caption label + 下置 supporting。光标沿用系统 2dp（块光标为增强项）。
+ * F-03：`trailing` 框内右端附件槽（eye 显隐等）；`contentType` 透传 autofill
+ * 类型挂进输入语义节点。
  */
 @Composable
 fun PixelTextField(
@@ -75,6 +80,12 @@ fun PixelTextField(
     enabled: Boolean = true,
     /** 紧凑档：min 48→40dp、纵 padding 10→6dp（顶栏内嵌搜索框用）。 */
     dense: Boolean = false,
+    /** 框内右端附件槽（eye 显隐等）：BoxScope 型槽位——视觉在像素框内右端、
+     *  与输入行垂直居中；语义为字段兄弟节点、不入字段 merge 域。 */
+    trailing: (@Composable BoxScope.() -> Unit)? = null,
+    /** autofill 类型透传（ContentType.Username/Password/NewPassword…）——挂进
+     *  输入语义节点，调用方不再自套外层 mergeDescendants。 */
+    contentType: ContentType? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -83,57 +94,86 @@ fun PixelTextField(
         focused -> PixelColors.pxPrimary
         else -> PixelColors.pxBorder
     }
-    // mergeDescendants：label/输入框/supporting 并入同一语义节点——
-    // TalkBack 按「label + 值 + 提示」整体播报（label↔输入框关联）
-    Column(modifier.semantics(mergeDescendants = true) {}) {
+    // 参数名与 SemanticsPropertyReceiver.contentType 撞名——semantics 域内
+    // 裸名恒解析到接收域属性（读出为 null 的自赋值死码），出域捕获再写入
+    val autofillType = contentType
+    // F-03 merge 域收窄为输入行（「视觉在框内、结构在 merge 子树外」）：
+    // BasicTextField 内部语义节点恒 mergeDescendants——trailing 若挂进
+    // decorationBox 必被并入输入节点（TalkBack 失去独立焦点、误触显隐），
+    // 故 trailing 以 Box 锚定层作字段兄弟：视觉仍在框内右端；label/
+    // supporting 亦不再并入（外层 Column 不 merge）。
+    Column(modifier) {
         label?.let {
             PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
             Spacer(Modifier.height(4.dp))
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                // 错误态挂 error 语义——TalkBack 播报「输入有误」（merge 后入同节点）
-                .semantics { if (isError) error("输入有误") },
-            enabled = enabled,
-            textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            singleLine = singleLine,
-            visualTransformation = visualTransformation,
-            interactionSource = interactionSource,
-            cursorBrush = SolidColor(PixelColors.pxPrimary),
-            decorationBox = { inner ->
+        // 字段 + trailing 锚定层（仅包 BasicTextField，label/supporting 不计入）
+        Box {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                // merge 域=输入节点：placeholder/输入语义并入同节点；error 同入；
+                // contentType 落其上保住 autofill 关联
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        if (isError) error("输入有误")
+                        if (autofillType != null) this.contentType = autofillType
+                    },
+                enabled = enabled,
+                textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                singleLine = singleLine,
+                visualTransformation = visualTransformation,
+                interactionSource = interactionSource,
+                cursorBrush = SolidColor(PixelColors.pxPrimary),
+                decorationBox = { inner ->
+                    // 像素帧+内边距留在 decorationBox：end 让位 52dp（trailing
+                    // 4+40+8）——文本/光标不拖到图标底下
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = if (dense) 40.dp else 48.dp)
+                            .pixelFrame(
+                                shape = PixelCornerShape(steps = 2, step = 2.dp),
+                                backgroundColor = PixelColors.pxSurface,
+                                borderColor = borderColor,
+                                borderWidth = 2.dp,
+                            )
+                            .padding(
+                                start = 12.dp,
+                                end = if (trailing != null) 52.dp else 12.dp,
+                                top = if (dense) 6.dp else 10.dp,
+                                bottom = if (dense) 6.dp else 10.dp,
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (value.isEmpty() && placeholder != null) {
+                            PixelText(
+                                text = placeholder,
+                                style = PixelTypography.body,
+                                color = PixelColors.pxTextDim,
+                                maxLines = 1,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            if (trailing != null) {
+                // 字段兄弟节点——不被字段 merge 域吞入；≥40dp 命中区，end=4dp
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = if (dense) 40.dp else 48.dp)
-                        .pixelFrame(
-                            shape = PixelCornerShape(steps = 2, step = 2.dp),
-                            backgroundColor = PixelColors.pxSurface,
-                            borderColor = borderColor,
-                            borderWidth = 2.dp,
-                        )
-                        .padding(
-                            horizontal = 12.dp,
-                            vertical = if (dense) 6.dp else 10.dp,
-                        ),
-                    contentAlignment = Alignment.CenterStart,
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .sizeIn(minWidth = 40.dp, minHeight = 40.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (value.isEmpty() && placeholder != null) {
-                        PixelText(
-                            text = placeholder,
-                            style = PixelTypography.body,
-                            color = PixelColors.pxTextDim,
-                            maxLines = 1,
-                        )
-                    }
-                    inner()
+                    trailing()
                 }
-            },
-        )
+            }
+        }
         supporting?.let {
             Spacer(Modifier.height(4.dp))
             PixelText(
@@ -406,8 +446,8 @@ private inline fun DrawScope.drawSegments(
 
 /**
  * §5.8 块状滑杆：保留 M3 `Slider` 的 thumb/track 槽（手势+无障碍全继承）。
- * thumb=10×22 切角块（`pxPrimary` 底 `pxOnPrimary` 2dp 描边，拖动时
- * `pxBorderHi` 亮框）；track=分段轨道。
+ * thumb=10×22 切角块（`pxPrimary` 底 `pxShadow` 2dp 描边——F-04 消亮板白框，
+ * 拖动时 `pxBorderHi` 亮框）；track=分段轨道 `pxBorder`（亮板与 pxBg 可辨）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -421,9 +461,11 @@ fun PixelSlider(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val dragging by interactionSource.collectIsDraggedAsState()
-    val thumbBorder = if (dragging) PixelColors.pxBorderHi else PixelColors.pxOnPrimary
+    // F-04：非拖描边 pxOnPrimary（亮板近白→白框 bug）改 pxShadow，双板深色压边
+    val thumbBorder = if (dragging) PixelColors.pxBorderHi else PixelColors.pxShadow
     val thumbBg = if (enabled) PixelColors.pxPrimary else PixelColors.pxSurfaceHi
-    val trackColor = PixelColors.pxSurfaceHi
+    // F-04：未播轨道 pxSurfaceHi（亮板近 pxBg 隐形）改 pxBorder
+    val trackColor = PixelColors.pxBorder
     val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
     Slider(
         value = value,

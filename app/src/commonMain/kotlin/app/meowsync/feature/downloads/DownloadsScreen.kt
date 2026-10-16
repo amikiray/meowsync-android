@@ -46,6 +46,8 @@ import app.meowsync.core.data.DownloadStates
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredSideInset
+import app.meowsync.ui.components.CoverImage
+import app.meowsync.ui.components.LocalDownloadedCovers
 import app.meowsync.ui.pixel.PixelCard
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelCornerShape
@@ -70,12 +72,12 @@ import org.koin.compose.viewmodel.koinViewModel
  * §11.5/§6.14 下载管理屏（downloads 路由）：`downloads` Flow 驱动列表——
  * 曲名/艺人、状态徽标、分段进度条、大小；暂停/继续/删除单行；
  * 顶部「仅 Wi-Fi」开关、Finamp `downloads_overview.dart` 式汇总卡
- * （「重试失败」「全部取消」迁入卡内右下）；COMPLETED 行点击 → 询问播放（单曲队列）。
+ * （「重试失败」「全部取消」迁入卡内右下）；COMPLETED 行点击 → 即点即播（单曲队列）。
  *
  * 像素换皮（W6）：`PixelTopBar`（D-9 空 insets 约定内建于组件）、
  * `PixelSettingTile`+`PixelSwitch` 顶部开关、状态 = Spin loader/Check/
  * SquareAlert 徽标（§6.14 图标组）、`PixelProgressBar` 行底 6dp、
- * `PixelDialog` 三确认框。ViewModel 调用与导航契约零改动。
+ * `PixelDialog` 双确认框。ViewModel 调用与导航契约零改动。
  */
 @Composable
 fun DownloadsScreen(
@@ -85,7 +87,6 @@ fun DownloadsScreen(
     // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
-    var playCandidate by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -146,7 +147,7 @@ fun DownloadsScreen(
                                     .filter { it.state == DownloadStates.COMPLETED }
                                     .sumOf { it.bytes },
                                 inFlight = uiState.inFlightCount,
-                                retryEnabled = uiState.hasFailed,
+                                showRetry = uiState.hasFailed,
                                 cancelAllEnabled = uiState.rows.isNotEmpty(),
                                 onRetryFailed = viewModel::retryFailed,
                                 onCancelAll = { showClearAllDialog = true },
@@ -158,7 +159,8 @@ fun DownloadsScreen(
                                 onPause = { viewModel.pause(row.trackId) },
                                 onResume = { viewModel.resume(row.trackId) },
                                 onCancel = { deleteCandidate = row.trackId },
-                                onClick = { playCandidate = row.trackId },
+                                // 本地文件已落盘——即点即播，不再二次确认
+                                onClick = { viewModel.playDownloaded(row) },
                                 clickEnabled = row.state == DownloadStates.COMPLETED,
                             )
                             PixelDivider()
@@ -178,24 +180,9 @@ fun DownloadsScreen(
             icon = PixelIcons.WarningDiamond,
             confirmLabel = "全部取消",
             onConfirm = { viewModel.cancelAll(); showClearAllDialog = false },
+            confirmDestructive = true,
             dismissLabel = "返回",
             onDismiss = { showClearAllDialog = false },
-        )
-    }
-
-    playCandidate?.let { id ->
-        val row = uiState.rows.firstOrNull { it.trackId == id }
-        PixelDialog(
-            title = "播放已下载曲目",
-            text = row?.title ?: id,
-            icon = PixelIcons.Play,
-            confirmLabel = "播放",
-            onConfirm = {
-                row?.let(viewModel::playDownloaded)
-                playCandidate = null
-            },
-            dismissLabel = "取消",
-            onDismiss = { playCandidate = null },
         )
     }
 
@@ -208,6 +195,7 @@ fun DownloadsScreen(
             icon = PixelIcons.WarningDiamond,
             confirmLabel = "删除",
             onConfirm = { viewModel.cancel(id); deleteCandidate = null },
+            confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { deleteCandidate = null },
         )
@@ -224,7 +212,8 @@ private fun DownloadsSummary(
     completed: Int,
     completedBytes: Long,
     inFlight: Int,
-    retryEnabled: Boolean,
+    /** 有 FAILED 行才渲「重试失败」——无失败项时灰显占位是死入口，不挂 */
+    showRetry: Boolean,
     cancelAllEnabled: Boolean,
     onRetryFailed: () -> Unit,
     onCancelAll: () -> Unit,
@@ -272,11 +261,12 @@ private fun DownloadsSummary(
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GhostTextAction(
-                label = "重试失败",
-                onClick = onRetryFailed,
-                enabled = retryEnabled,
-            )
+            if (showRetry) {
+                GhostTextAction(
+                    label = "重试失败",
+                    onClick = onRetryFailed,
+                )
+            }
             GhostTextAction(
                 label = "全部取消",
                 onClick = onCancelAll,
@@ -317,24 +307,35 @@ private fun DownloadRow(
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // 封面槽：下载任务无封面 URL——§6.19 像素占位块（pxSurfaceHi + 图标）
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .pixelFrame(
-                        shape = PixelCornerShape(steps = 2, step = 2.dp),
-                        backgroundColor = PixelColors.pxSurfaceHi,
-                        borderColor = PixelColors.pxBorder,
-                        borderWidth = 1.dp,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = PixelIcons.Download,
+            // 封面槽：已下载 .cover 工件（LocalDownloadedCovers）优先；
+            // 无工件（含未注入环境）回退 §6.19 像素占位块（pxSurfaceHi + 图标）
+            val cover = LocalDownloadedCovers.current?.coverUri(row.trackId)
+            if (cover != null) {
+                CoverImage(
+                    url = cover,
+                    modifier = Modifier.size(48.dp),
+                    steps = 2,
                     contentDescription = null,
-                    tint = PixelColors.pxBorder.copy(alpha = 0.4f),
-                    modifier = Modifier.size(20.dp),
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pixelFrame(
+                            shape = PixelCornerShape(steps = 2, step = 2.dp),
+                            backgroundColor = PixelColors.pxSurfaceHi,
+                            borderColor = PixelColors.pxBorder,
+                            borderWidth = 1.dp,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = PixelIcons.Download,
+                        contentDescription = null,
+                        tint = PixelColors.pxBorder.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {

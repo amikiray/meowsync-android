@@ -90,6 +90,8 @@ fun PixelBottomSheet(
 /**
  * §4.3/5.10 DOS 窗口对话框：`pxSurfaceHi` 底 `2dp pxBorder` + `4dp` 硬投影 +
  * `pxPrimary` 底 `pxOnPrimary` 字标题条；按钮区右对齐 Filled 确认 + Ghost 取消。
+ * `confirmDestructive`（F-02）：确认钮换 `Danger` 变体（`pxError` 底）、
+ * 标题条 `pxError` 底——删除/清空/退出等不可逆确认用。
  * `onDismiss` = 关闭请求（scrim 点击/返回键）；`onDismissClick` = Ghost 取消按钮
  * 点击回调，缺省回落 `onDismiss`。
  */
@@ -104,6 +106,8 @@ fun PixelDialog(
     onConfirm: (() -> Unit)? = null,
     dismissLabel: String? = null,
     onDismissClick: (() -> Unit)? = null,
+    /** F-02：destructive 确认语义——确认钮 `PixelButtonVariant.Danger` + 标题条 `pxError` 底。 */
+    confirmDestructive: Boolean = false,
     properties: DialogProperties = DialogProperties(),
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -112,6 +116,7 @@ fun PixelDialog(
             title = title,
             modifier = modifier,
             icon = icon,
+            destructive = confirmDestructive,
             actions = {
                 if (dismissLabel != null) {
                     PixelButton(
@@ -127,7 +132,11 @@ fun PixelDialog(
                         label = confirmLabel,
                         onClick = onConfirm,
                         size = PixelButtonSize.Medium,
-                        variant = PixelButtonVariant.Filled,
+                        variant = if (confirmDestructive) {
+                            PixelButtonVariant.Danger
+                        } else {
+                            PixelButtonVariant.Filled
+                        },
                     )
                 }
             },
@@ -151,9 +160,13 @@ internal fun PixelDialogPanel(
     title: String,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    /** F-02：destructive 标题条 `pxError` 底（标题字/图标 tint 仍 `pxOnPrimary`）。 */
+    destructive: Boolean = false,
     actions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // F-01 切角/描边闭合现稿上移至 PixelPanel 内部（内容层 clip + 顶层描边
+    // 重描）——本函数零改动：标题栏贴边矩形由面板统一收角、闭合 2dp 边框
     PixelPanel(
         modifier = modifier.widthIn(min = 280.dp),
         backgroundColor = PixelColors.pxSurfaceHi,
@@ -164,11 +177,13 @@ internal fun PixelDialogPanel(
         elevated = true,
     ) {
         Column {
-            // DOS 标题栏：pxPrimary 底 + pxOnPrimary 字
+            // DOS 标题栏：pxPrimary 底 + pxOnPrimary 字（destructive=pxError 底）
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(PixelColors.pxPrimary)
+                    .background(
+                        if (destructive) PixelColors.pxError else PixelColors.pxPrimary,
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

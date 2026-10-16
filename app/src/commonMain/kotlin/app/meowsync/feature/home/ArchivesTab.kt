@@ -200,6 +200,7 @@ fun ArchivesTab(
                 onConfirm = { onDeleteRow(p); pendingDeleteId = null },
                 dismissLabel = "取消",
                 onDismiss = { pendingDeleteId = null },
+                confirmDestructive = true,
             )
         }
     }
@@ -316,6 +317,9 @@ private fun RowMenu(
     var menuOpen by remember { mutableStateOf(false) }
     // uploads 伪单：删除被服务端硬拒——不展示；「重新拉取」仅数字 nid 行（其余回 400）
     val isUploads = playlist.provenance() == ServerProvenance.Uploads
+    // 三项全空（uploads 伪单 + 0 首 + 不可重拉）→ 菜单本身是死入口，隐 ⋮（S-02；
+    // !isUploads 时「删除歌单」恒挂兜底，非 uploads 行不进本分支）
+    if (!playlist.refreshableByUpstream() && playlist.trackCount <= 0 && isUploads) return
     Box {
         PixelIconButton(
             icon = PixelIcons.MoreVertical,
@@ -339,11 +343,14 @@ private fun RowMenu(
                     enabled = !busy,
                 )
             }
-            DropdownMenuItem(
-                text = { PixelText("下载到本机", style = PixelTypography.body) },
-                onClick = { menuOpen = false; onDownloadAll() },
-                enabled = !busy,
-            )
+            // 0 首无可下载对象——隐藏而非禁用（对本行无意义，S-02）
+            if (playlist.trackCount > 0) {
+                DropdownMenuItem(
+                    text = { PixelText("下载到本机", style = PixelTypography.body) },
+                    onClick = { menuOpen = false; onDownloadAll() },
+                    enabled = !busy,
+                )
+            }
             if (!isUploads) {
                 DropdownMenuItem(
                     text = {

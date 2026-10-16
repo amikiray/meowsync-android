@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -59,6 +60,7 @@ import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelDialog
 import app.meowsync.ui.pixel.PixelDialogPanel
 import app.meowsync.ui.pixel.PixelDivider
+import app.meowsync.ui.pixel.PixelIconButton
 import app.meowsync.ui.pixel.PixelIcons
 import app.meowsync.ui.pixel.PixelRadio
 import app.meowsync.ui.pixel.PixelSettingTile
@@ -302,6 +304,7 @@ fun SettingsScreen(
             icon = PixelIcons.Logout,
             confirmLabel = "退出登录",
             onConfirm = { viewModel.logout(); showLogoutDialog = false },
+            confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { showLogoutDialog = false },
         )
@@ -314,6 +317,7 @@ fun SettingsScreen(
             icon = PixelIcons.Trash,
             confirmLabel = "清除",
             onConfirm = { viewModel.clearCaches(context); showClearCacheDialog = false },
+            confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { showClearCacheDialog = false },
         )
@@ -525,8 +529,9 @@ private fun <T> OptionDialog(
     PixelDialog(
         title = title,
         onDismiss = onDismiss,
-        confirmLabel = "关闭",
-        onConfirm = onDismiss,
+        // 选项即点即生效——出口只需 Ghost「取消」，不再挂 Filled「关闭」
+        dismissLabel = "取消",
+        onDismissClick = onDismiss,
     ) {
         options.forEach { (value, label) ->
             Row(
@@ -560,6 +565,7 @@ private fun TokenDialog(
     onDismiss: () -> Unit,
 ) {
     var value by rememberSaveable { mutableStateOf(current.orEmpty()) }
+    var tokenVisible by rememberSaveable { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
         PixelDialogPanel(
             title = "下载令牌",
@@ -600,7 +606,21 @@ private fun TokenDialog(
                     onValueChange = { value = it },
                     label = "令牌",
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (tokenVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    // 明文切换走 trailing 槽（LoginScreen 同口径）——独立
+                    // TalkBack 节点，不入输入字段 merge 域
+                    trailing = {
+                        PixelIconButton(
+                            icon = if (tokenVisible) PixelIcons.EyeOff else PixelIcons.Eye,
+                            onClick = { tokenVisible = !tokenVisible },
+                            contentDescription = if (tokenVisible) "隐藏令牌" else "显示令牌",
+                            boxed = false,
+                        )
+                    },
                     // IME Done 直交保存（复用「保存」钮 isNotBlank 门槛）
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(

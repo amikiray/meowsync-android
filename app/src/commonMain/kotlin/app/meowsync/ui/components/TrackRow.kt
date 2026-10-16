@@ -1,6 +1,5 @@
 package app.meowsync.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -8,8 +7,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -164,46 +161,37 @@ private fun SourceTag(label: String, color: Color) {
 }
 
 /**
- * 曲目行尾三点菜单（播放下一首 / 加入队列 / 下载到本机）。
+ * 曲目行尾三点菜单——锚点 ghost ⋮ + `TrackMenuSheet`（下一首播放/加入队列/
+ * 下载到本机）。行内上下文无队列语义：`isCurrent=false`、`onRemove=null`。
  * 回调由宿主屏 VM 提供（QueueManager.addNext/addToQueue、TrackDownloadManager.enqueue）。
- * ghost `PixelIconButton` + `DropdownMenu` 行为壳（形状/底色/描边注入像素壳）。
  */
 @Composable
 fun TrackMenuButton(
+    track: Track,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onDownload: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    Box(modifier) {
         PixelIconButton(
             icon = PixelIcons.MoreVertical,
             onClick = { expanded = true },
             contentDescription = "更多",
             boxed = false,
         )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = PixelCornerShape(steps = 2, step = 2.dp),
-            containerColor = PixelColors.pxSurfaceHi,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = BorderStroke(1.dp, PixelColors.pxBorder),
-        ) {
-            DropdownMenuItem(
-                text = { PixelText("下一首播放", style = PixelTypography.body) },
-                onClick = { expanded = false; onPlayNext() },
-            )
-            DropdownMenuItem(
-                text = { PixelText("加入队列", style = PixelTypography.body) },
-                onClick = { expanded = false; onAddToQueue() },
-            )
-            DropdownMenuItem(
-                text = { PixelText("下载到本机", style = PixelTypography.body) },
-                onClick = { expanded = false; onDownload() },
-            )
-        }
+    }
+    if (expanded) {
+        TrackMenuSheet(
+            track = track,
+            isCurrent = false,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onDownload = onDownload,
+            onRemove = null,
+            onDismiss = { expanded = false },
+        )
     }
 }
 

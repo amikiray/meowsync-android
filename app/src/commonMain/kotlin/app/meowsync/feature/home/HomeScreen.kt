@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.meowsync.ui.adaptive.AdaptiveWidths
@@ -53,7 +55,7 @@ import org.koin.compose.viewmodel.koinViewModel
 /**
  * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，搜索/设置 ghost 图标，
  * D-9 `WindowInsets(0)` 由 PixelTopBar 默认值承接）+ 固定 quick action 条
- * （下载/历史两卡，居中限宽 560）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
+ * （本机下载/播放历史两卡 40dp 条卡，居中限宽 560）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
  * （MiniPlayerSlot 之下），选中态由壳层 `homeTab` 持有并透传。
  *
  * §6.5：导入入口由 FAB 迁入 ArchivesTab 区块头「导入」`PixelButton(Small)`；
@@ -160,13 +162,15 @@ fun HomeScreen(
     }
 }
 
-/** 下载卡 caption：N>0 显示「下载 · N」，否则「下载」（JVM 直测） */
+/** 下载卡 label：N>0 显示「本机下载 · N」，否则「本机下载」（JVM 直测，S-02） */
 internal fun downloadsQuickLabel(downloadedTotal: Int): String =
-    if (downloadedTotal > 0) "下载 · $downloadedTotal" else "下载"
+    if (downloadedTotal > 0) "本机下载 · $downloadedTotal" else "本机下载"
 
 /**
  * §6.3 quick action 条（Finamp：搜索在 app bar，quick actions 为补充入口）：
- * 两卡 [下载 · N, 历史]，整行居中限宽 QuickActions(560)。
+ * 两卡 [本机下载 · N, 播放历史]，40dp 紧凑条卡，整行居中限宽 QuickActions(560)。
+ * 「本机下载」点明目的地=本机文件管理，与底栏「已下载」（服务端歌单）分域；
+ * 「播放历史」与 HistoryScreen 顶栏标题逐字一致（S-02）。
  */
 @Composable
 private fun QuickActionsRow(
@@ -188,7 +192,7 @@ private fun QuickActionsRow(
         )
         QuickActionCard(
             icon = PixelIcons.Clock,
-            label = "历史",
+            label = "播放历史",
             onClick = onOpenHistory,
             modifier = Modifier.weight(1f),
         )
@@ -203,22 +207,27 @@ private fun QuickActionCard(
     modifier: Modifier = Modifier,
 ) {
     PixelCard(onClick = onClick, modifier = modifier) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // 40dp 紧凑条卡（S-02）：左 18dp 图标 + 8dp + 单行 label（原 Column 大卡撤）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null, // 卡片合并朗读 label
                 tint = PixelColors.pxPrimary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.width(8.dp))
             PixelText(
                 text = label,
-                style = PixelTypography.caption,
-                color = PixelColors.pxTextDim,
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxText,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

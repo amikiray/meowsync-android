@@ -12,13 +12,20 @@ import app.meowsync.ui.pixel.PixelTheme
 
 /**
  * 系统栏（状态栏/导航栏）图标明暗跟随解析后主题，actual 分台：
- * - Android：`WindowCompat.getInsetsController` 覆写 `isAppearanceLight*`；
- * - iOS：no-op——statusBarStyle 归宿主 `UIViewController`/`Info.plist`
- *   管，ComposeUIViewController 包壳在 T6b 落地时再接线（common 无
- *   `LocalView` 等价物）。
+ * - Android：`WindowCompat.getInsetsController` 覆写 `isAppearanceLight*`
+ *   （`schemeOverride` 形参收下不用——WindowCompat 全权处理，色板无需覆写）；
+ * - iOS：经 `IosStatusBarAppearance` 桥校写 `darkTheme`+`schemeOverride`——
+ *   Swift 容器 `preferredStatusBarStyle` 读前者答字色、`preferredColorScheme`/
+ *   `overrideUserInterfaceStyle` 随后者覆写 trait（F-08 双通道同源，T6b 已
+ *   实装；common 无 `LocalView` 等价物）。
+ *
+ * @param dark 解析后暗色（含 system 跟随）。
+ * @param schemeOverride 应用强制色板：theme_mode=dark/light → true/false，
+ * system → null（iOS 只在强制模式覆写 trait，否则 `isSystemInDarkTheme()`
+ * 读覆写值而非系统值致 system 跟随自锁）。
  */
 @Composable
-internal expect fun SystemBarAppearanceEffect(dark: Boolean)
+internal expect fun SystemBarAppearanceEffect(dark: Boolean, schemeOverride: Boolean?)
 
 /**
  * W0 换肤：M3 `colorScheme` 同步映射像素色板（兜底未换皮控件不跑版）。
@@ -126,7 +133,12 @@ fun MeowSyncTheme(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    SystemBarAppearanceEffect(dark)
+    val schemeOverride = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> null
+    }
+    SystemBarAppearanceEffect(dark, schemeOverride)
     val pixelColors = if (dark) PixelDarkColors else PixelLightColors
     PixelTheme(
         darkTheme = dark,

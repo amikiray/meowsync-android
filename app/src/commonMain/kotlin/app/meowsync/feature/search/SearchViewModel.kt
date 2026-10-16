@@ -13,6 +13,7 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.core.playback.QueueState
 import app.meowsync.feature.downloads.enqueueResultNotice
 import app.meowsync.ui.components.ScreenState
 import app.meowsync.ui.components.userMessage
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -71,6 +73,14 @@ class SearchViewModel(
     /** 最近一次提交的关键词（重试沿用；QueueSource.name 记录） */
     private val _keyword = MutableStateFlow("")
     val keyword: StateFlow<String> = _keyword.asStateFlow()
+
+    /** 当前曲高亮数据源（S-04）：queueState 热流直传（PlayerViewModel 同式） */
+    val queueState: StateFlow<QueueState> = controller.queueState
+
+    /** 波形闪烁门控源：事件驱动 isPlaying（QueueViewModel 同式，Eagerly 起收防冷流丢首拍） */
+    val isPlaying: StateFlow<Boolean> = queueManager.playback
+        .map { it.isPlaying }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
