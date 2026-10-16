@@ -141,7 +141,7 @@ class SearchViewModelTest {
     ): SearchViewModel {
         val registry = TrackRegistry()
         val queueManager =
-            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, TestScope())
+            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, TestScope())
         val connectivity = FakeConnectivityObserver()
         val resolver = StreamUrlResolver(
             music = music,

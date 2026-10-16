@@ -44,7 +44,7 @@ class PlaybackErrorHandlerTest {
 
     private fun handler(
         queueManager: QueueManager = QueueManager(
-            FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(),
+            FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), testSettingsRepository(),
             CoroutineScope(Dispatchers.Unconfined),
         ),
         scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
@@ -175,7 +175,7 @@ class PlaybackErrorHandlerTest {
             // handler scope = Default——与生产 @ApplicationScope 一致；修复前协程体
             // 跑在 worker 线程上，下面的线程断言会失败
             val qm = QueueManager(
-                FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(),
+                FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), testSettingsRepository(),
                 CoroutineScope(Dispatchers.Default),
             )
             qm.attachPlayer(player)
@@ -224,7 +224,7 @@ class PlaybackErrorHandlerTest {
         try {
             val player = FakeQueuePlayer()
             val qm = QueueManager(
-                FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(),
+                FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), testSettingsRepository(),
                 CoroutineScope(Dispatchers.Default),
             )
             qm.attachPlayer(player)

@@ -91,7 +91,7 @@ class StreamPrefetcherTest {
         ).jsonObject
 
     private fun TestScope.newManager() =
-        QueueManager(dao, JsonUtil.json, registry, backgroundScope)
+        QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), backgroundScope)
 
     private fun TestScope.newPrefetcher(qm: QueueManager) =
         StreamPrefetcher(qm, resolver, OkHttpClient(), FakeServerUrlStore(base), backgroundScope)

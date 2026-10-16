@@ -1,10 +1,14 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import androidx.datastore.preferences.core.preferencesOf
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -34,8 +38,8 @@ class QueueManagerTest {
         registry = TrackRegistry()
     }
 
-    private fun CoroutineScope.newManager() =
-        QueueManager(dao, JsonUtil.json, registry, this).also { it.attachPlayer(player) }
+    private fun CoroutineScope.newManager(settings: SettingsRepository = testSettingsRepository()) =
+        QueueManager(dao, JsonUtil.json, registry, settings, this).also { it.attachPlayer(player) }
 
     private fun QueueState.ids() = items.map { it.track.id }
 
@@ -257,6 +261,122 @@ class QueueManagerTest {
         assertEquals(QueuePlayer.REPEAT_OFF, player.repeatMode)
     }
 
+    // ── F1：loopMode 真源 = SettingsRepository 用户偏好 ──
+
+    private fun prefsWithLoop(mode: String) =
+        preferencesOf(SettingsRepository.KEY_LOOP_MODE to mode)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `init - loopMode 从 settings 偏好恢复`() = runTest {
+        qm = QueueManager(
+            dao, JsonUtil.json, registry,
+            testSettingsRepository(prefsWithLoop("ALL")), this,
+        )
+        advanceUntilIdle()                                      // init 恢复读落定
+        assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
+        qm.attachPlayer(player)
+        assertEquals(QueuePlayer.REPEAT_ALL, player.repeatMode)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `init - 脏 loopMode 偏好自愈为 NONE`() = runTest {
+        qm = QueueManager(
+            dao, JsonUtil.json, registry,
+            testSettingsRepository(prefsWithLoop("BOGUS")), this,
+        )
+        advanceUntilIdle()
+        assertEquals(LoopMode.NONE, qm.queueState.value.loopMode)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `setLoopMode - 写穿 settings 偏好`() = runTest {
+        val settings = testSettingsRepository()
+        qm = newManager(settings)
+        qm.setLoopMode(LoopMode.ONE)
+        assertEquals(QueuePlayer.REPEAT_ONE, player.repeatMode) // 立即投影播放器
+        advanceUntilIdle()                                      // fire-and-forget 写落定
+        assertEquals("ONE", settings.loopMode.first())
+    }
+
+    @Test
+    fun `restoreSnapshot - settings 偏好 NONE 覆盖快照 ALL`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        qm.setLoopMode(LoopMode.ALL)
+        qm.writeSnapshot()                                      // 快照 loopMode=ALL（遗留字段照写）
+        val dao2 = FakeQueueSnapshotDao().also { it.stored = dao.stored }
+        val player2 = FakeQueuePlayer()
+        // 冷启新装：偏好 NONE → settings 覆盖快照 ALL 并校准 repeatMode
+        val qm2 = QueueManager(dao2, JsonUtil.json, TrackRegistry(),
+            testSettingsRepository(), this)
+        qm2.attachPlayer(player2)
+        assertTrue(qm2.restoreSnapshot())
+        assertEquals(LoopMode.NONE, qm2.queueState.value.loopMode)
+        assertEquals(QueuePlayer.REPEAT_OFF, player2.repeatMode)
+    }
+
+    // ── F3：自然播完回卷钉测（FakeQueuePlayer.simulateNaturalEnd） ──
+
+    @Test
+    fun `自然播完 - REPEAT_ALL 队尾回卷到 0 且不扰动 NextUp`() = runTest {
+        qm = newManager()
+        qm.setLoopMode(LoopMode.ALL)
+        qm.playQueue(tracks("n", 3), startIndex = 2, source = src) // 当前即队尾
+        val nextUpBefore = qm.queueState.value.nextUpCount
+        player.simulateNaturalEnd()
+        val s = qm.queueState.value
+        assertEquals(0, s.currentIndex)                           // 队尾自然完 → 回卷
+        assertEquals(nextUpBefore, s.nextUpCount)                 // NextUp 窗口不被回卷扰动
+        assertTrue(player.isPlaying)
+        assertTrue(player.playWhenReady)                          // 播放意图保留
+        assertTrue(qm.playback.value.playingIntent)               // 公开镜像同口径
+        assertTrue(player.playbackState != QueuePlayer.STATE_ENDED)
+    }
+
+    @Test
+    fun `自然播完 - REPEAT_ONE 原地重播不消费 NextUp`() = runTest {
+        qm = newManager()
+        qm.setLoopMode(LoopMode.ONE)
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.addNext(track("x1"))
+        player.positionMs = 5000
+        player.simulateNaturalEnd()
+        val s = qm.queueState.value
+        assertEquals(0, s.currentIndex)                           // 不移位
+        assertEquals(1, s.nextUpCount)                            // NextUp 不被消费
+        assertEquals(0, player.positionMs)                        // seek0 原地重播
+        assertTrue(player.isPlaying)
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test
+    fun `自然播完 - REPEAT_OFF 队尾落 ENDED 清播放意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
+        player.simulateNaturalEnd()
+        assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)
+        assertEquals(QueuePlayer.STATE_ENDED, qm.playback.value.playbackState)
+        assertFalse(qm.playback.value.playingIntent)              // ENDED 检出 → 意图清
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady)                           // 播完队列不回放锚
+    }
+
+    @Test
+    fun `removeQueueItem - 移除队尾当前项播放器落 ENDED`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 2, source = src)
+        qm.removeQueueItem(2)                                     // 队尾当前项 → ExoPlayer 契约 ENDED
+        val s = qm.queueState.value
+        assertEquals(1, s.currentIndex)                           // 夹到新末位
+        assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)
+        assertFalse(qm.playback.value.playingIntent)              // ENDED 检出 → 意图清
+    }
+
     @Test
     fun `MAX_QUEUE_SIZE - 超限抛 QueueFullException`() = runTest {
         qm = newManager()
@@ -298,7 +418,10 @@ class QueueManagerTest {
         dao2.stored = dao.stored
         val player2 = FakeQueuePlayer()
         val registry2 = TrackRegistry()
-        val qm2 = QueueManager(dao2, JsonUtil.json, registry2, this)
+        // F1：loopMode 真源在偏好——新装 settings 带 ALL 才保持原断言口径
+        val settings2 =
+            testSettingsRepository(preferencesOf(SettingsRepository.KEY_LOOP_MODE to "ALL"))
+        val qm2 = QueueManager(dao2, JsonUtil.json, registry2, settings2, this)
         qm2.attachPlayer(player2)
         assertTrue(qm2.restoreSnapshot())
 
@@ -307,6 +430,7 @@ class QueueManagerTest {
         assertEquals(2, s.currentIndex)
         assertEquals(1, s.nextUpCount)
         assertEquals(LoopMode.ALL, s.loopMode)
+        assertEquals(QueuePlayer.REPEAT_ALL, player2.repeatMode)
         assertEquals(src, s.source)
         assertEquals("n3", s.current?.track?.id)
         assertFalse(player2.isPlaying)                       // 恢复后不自动播（§9.6）
@@ -343,7 +467,7 @@ class QueueManagerTest {
 
     @Test
     fun `detach 期间建立队列 - attachPlayer 时同步给播放器并续播`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this)   // 不 attach 先建队
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this)   // 不 attach 先建队
         qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
         val late = FakeQueuePlayer()
         qm.attachPlayer(late)
@@ -410,7 +534,7 @@ class QueueManagerTest {
 
     @Test
     fun `playAt - 未挂接期落定 currentIndex 意图不丢`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this) // 不 attach
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this) // 不 attach
         qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
         qm.playAt(2)
         assertEquals(2, qm.queueState.value.currentIndex)
@@ -422,7 +546,7 @@ class QueueManagerTest {
 
     @Test
     fun `skipByOffset - 未挂接期推进 currentIndex`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this)
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this)
         qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
         qm.skipToNext()
         assertEquals(1, qm.queueState.value.currentIndex)
@@ -629,7 +753,7 @@ class QueueManagerTest {
 
     @Test
     fun `play - 空队列不记意图不拉起 后续 attach 不开播`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this)   // 不 attach
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this)   // 不 attach
         var activated = 0
         qm.playerActivator = { activated++ }
         qm.play()                                             // 空队 play → 纯 no-op
@@ -645,7 +769,7 @@ class QueueManagerTest {
 
     @Test
     fun `playQueue - 未挂接期建队回调拉起钩 attach 回放意图`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this)  // 不 attach
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this)  // 不 attach
         var activated = 0
         qm.playerActivator = { activated++ }
         qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
@@ -658,7 +782,7 @@ class QueueManagerTest {
 
     @Test
     fun `pause - 未挂接期回调拉起钩 暂停意图随 attach 落定`() = runTest {
-        qm = QueueManager(dao, JsonUtil.json, registry, this)
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), this)
         var activated = 0
         qm.playerActivator = { activated++ }
         // 暂停意图建队不拉起（无播放意图）；detach 期 pause 仍回调拉起钩——

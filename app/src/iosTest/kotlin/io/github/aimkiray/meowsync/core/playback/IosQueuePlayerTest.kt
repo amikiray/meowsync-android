@@ -23,6 +23,7 @@ import okio.Path.Companion.toPath
 import platform.AVFAudio.AVAudioPlayer
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
+import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVURLAsset
@@ -32,6 +33,7 @@ import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.CoreFoundation.CFRunLoopRunInMode
 import platform.CoreFoundation.kCFRunLoopDefaultMode
 import platform.Foundation.NSDate
+import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDefaults
@@ -381,6 +383,65 @@ class IosQueuePlayerTest {
         assertTrue(
             await { h.av.currentItem != null },
             "失败槽未重物化（重激活未走通）",
+        )
+        h.player.release()
+    }
+
+    /**
+     * F2 钉测：移除队尾当前项 → ENDED 不顶替（对齐 ExoPlayer removeMediaItem
+     * 当前队尾契约与 `onItemDidEnd` REPEAT_OFF 队尾分支）——旧行为是夹取
+     * 激活别项续播。确定性断言：无同下标后继→不激活（泵后 `currentItem`
+     * 仍 null——若走 activate 支 file_a 会物化落地）、簿记夹到新末位、
+     * ENDED 态经 `emitStateChanged` 上报。item 恒 Failed 的本环境不影响：
+     * 失败面对账也不顶替，与 ENDED 落点同态但断言点（不物化+夹位）正交。
+     */
+    @Test
+    fun `removeItems - 队尾当前项移除落 ENDED 不顶替`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 1, 0)
+        assertTrue(await { h.av.currentItem != null }, "队尾 item 未物化")
+        h.transitions.clear()
+
+        h.player.removeItems(1, 1)                     // 移除 current(file_b=队尾)
+        assertEquals(0, h.player.currentIndex)          // 簿记夹到新末位
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+        assertTrue(h.transitions.contains(0))
+        // 不顶替关键证据：泵后仍无物化项（若误走 activate 支 file_a 会落地）
+        pump(0.3)
+        assertTrue(h.av.currentItem == null, "队尾当前项移除不应顶替激活")
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+        h.player.release()
+    }
+
+    /**
+     * F3 iOS 侧钉测：REPEAT_ALL 队尾自然播完回卷 `activate(0, 0)`——经真
+     * `DidPlayToEnd` 通知投递驱动 `onItemDidEnd`（观测按 `object=item`
+     * 同例注册，投递 currentItem 即命中；本环境 item status 恒 Failed 不
+     * 影响——通知支只验 `item==loadedItem`+`idx==logicalIndex`，不看
+     * status；终链死信自愈门对本 WAV 不命中）。
+     */
+    @Test
+    fun `DidPlayToEnd - REPEAT_ALL 队尾自然完回卷激活 index0`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 1, 0)
+        assertTrue(await { h.av.currentItem != null }, "队尾 item 未物化")
+        val tailItem = h.av.currentItem
+        h.player.repeatMode = QueuePlayer.REPEAT_ALL
+        h.transitions.clear()
+
+        NSNotificationCenter.defaultCenter.postNotificationName(
+            AVPlayerItemDidPlayToEndTimeNotification, tailItem,
+        )
+        assertTrue(
+            await { h.player.currentIndex == 0 && h.transitions.contains(0) },
+            "REPEAT_ALL 队尾自然完未回卷: idx=${h.player.currentIndex} t=${h.transitions}",
+        )
+        // 回卷落地：slot0 未物化过 → activate(0,0) 解析物化 file_a
+        assertTrue(
+            await { h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true },
+            "回卷终链非 a.wav: ${h.av.currentItem.assetUrl()}",
         )
         h.player.release()
     }

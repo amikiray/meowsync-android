@@ -304,6 +304,7 @@ val iosPlaybackModule: Module =
                 snapshotDao = get(),
                 json = get(),
                 registry = get(),
+                settings = get(),
                 scope = get(applicationScopeQualifier),
             )
         }

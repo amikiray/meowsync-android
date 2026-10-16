@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.aimkiray.meowsync.core.network.DownloadTokenStore
 import io.github.aimkiray.meowsync.core.network.SharedPrefsServerUrlStore
 import java.io.File
@@ -113,6 +114,15 @@ class SettingsRepositoryTest {
         assertEquals("dual", repo.lyricDisplayMode.first())
         assertEquals(true, repo.pixelScanlines.first())
         assertEquals(false, repo.pixelDither.first())
+        assertEquals("NONE", repo.loopMode.first())
+    }
+
+    @Test
+    fun `setLoopMode 写读回 + 脏值自愈`() = runTest {
+        repo.setLoopMode("ALL")
+        assertEquals("ALL", repo.loopMode.first())
+        ds.edit { it[stringPreferencesKey("loop_mode")] = "bogus" }
+        assertEquals("NONE", repo.loopMode.first())
     }
 
     @Test

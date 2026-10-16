@@ -79,7 +79,9 @@ class PlaybackControllerTest {
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         builds = 0
-        qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), scope)
+        qm = QueueManager(
+            FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), testSettingsRepository(), scope,
+        )
         val app: Application = RuntimeEnvironment.getApplication()
         controller = PlaybackController(
             context = app,

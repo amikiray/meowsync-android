@@ -106,7 +106,7 @@ class HomeViewModelTest {
         val connectivity = FakeConnectivityObserver()
         val registry = TrackRegistry()
         val queueManager =
-            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, scope)
+            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         val manager = testTrackDownloadManager(
             dao = FakeDownloadDao(),
             // 随机唯一目录——各用例各调一次本工厂，同名目录会撞

@@ -96,7 +96,7 @@ class PlayingTrackCoverHydratorTest {
         scope = TestScope()
         registry = TrackRegistry()
         player = FakeQueuePlayer()
-        qm = QueueManager(FakeQueueSnapshotDao(), json, registry, scope)
+        qm = QueueManager(FakeQueueSnapshotDao(), json, registry, testSettingsRepository(), scope)
         qm.attachPlayer(player)
         coverLocator = FakeLocalFileLocator()
         coverRows = kotlinx.coroutines.flow.MutableStateFlow(emptyList())

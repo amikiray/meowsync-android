@@ -110,7 +110,7 @@ class DownloadsViewModelTest {
         val registry = TrackRegistry()
         val connectivity = FakeConnectivityObserver()
         val queueManager =
-            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, scope)
+            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         val manager = testTrackDownloadManager(
             dao = downloadDao,
             // 随机唯一目录——setUp 与 retryFailed 用例各调一次本工厂，同名目录会撞
