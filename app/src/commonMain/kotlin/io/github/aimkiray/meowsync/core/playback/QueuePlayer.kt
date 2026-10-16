@@ -44,8 +44,8 @@ interface QueuePlayer {
         const val STATE_READY = 3
         const val STATE_ENDED = 4
         const val REPEAT_OFF = 0
-        const val REPEAT_ALL = 1
-        const val REPEAT_ONE = 2
+        const val REPEAT_ONE = 1
+        const val REPEAT_ALL = 2
     }
 }
 
