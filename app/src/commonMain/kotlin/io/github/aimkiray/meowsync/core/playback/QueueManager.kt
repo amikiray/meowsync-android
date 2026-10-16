@@ -65,6 +65,19 @@ class QueueManager(
     private var lastPositionMs = 0L
 
     /**
+     * 「下一拍 ENDED 对账属失败派生」挂起标记——iOS `IosQueuePlayer` 失败面
+     *（`slot.failed` 派生 ENDED / 解析失败）经 `failureReporter`→
+     * `IosPlaybackErrorMapper` 上报，先于同帧末尾的 ENDED `onStateChanged`
+     * 发射调 [markEndedFromFailure] 置位；下方 ENDED 检出据此不清
+     * `shouldBePlaying`——失败≠播完，§8.8 退避重试链（`retryCurrent`
+     * 意图门）与失败跳曲后续播意图都靠记账位存活。
+     * 单次消费：置位后第一拍对账（无论观测何态）即作废——不跨帧滞留；
+     * 队列重建边界（playQueue/clearAll/restoreSnapshot）防御清零。
+     * android 恒 false（无调用方——media3 错误落 IDLE 不产 ENDED 派生）。
+     */
+    private var endedFromFailure = false
+
+    /**
      * P2：未挂接期（service 未起/已亡）播放命令的拉起钩——`player==null` 时
      * play/pause/playAt/skip 除 `shouldBePlaying` 记账外回调本钩，由
      * `PlaybackController` 侧注入（android=MediaController `buildAsync` 触发
@@ -153,8 +166,16 @@ class QueueManager(
             // §8.8 连续失败计数：成功进入 READY（媒体实际加载完成）才归零
             if (p.playbackState == QueuePlayer.STATE_READY) consecutiveFailures = 0
             // ENDED 检出即清播放意图——播完留 pWR=true 是平台事实而非意图，
-            // 防 detach→attach 对播完队列回放陈旧意图
-            if (p.playbackState == QueuePlayer.STATE_ENDED) shouldBePlaying = false
+            // 防 detach→attach 对播完队列回放陈旧意图。例外：失败派生 ENDED
+            //（iOS `IosQueuePlayer` 失败槽面，`endedFromFailure` 经
+            // `markEndedFromFailure` 先于本拍同帧置位）不清——失败≠播完，
+            // `retryCurrent` 退避重试的意图门须放行；标记单次消费——本拍
+            // 无论观测何态即作废，滞留位不得污染后续自然 ENDED 的清理。
+            if (endedFromFailure) {
+                endedFromFailure = false
+            } else if (p.playbackState == QueuePlayer.STATE_ENDED) {
+                shouldBePlaying = false
+            }
             refreshPlayback()
             schedulePersist()
         }
@@ -275,6 +296,7 @@ class QueueManager(
         )
         replaceRegistryTracks(ordered)
         consecutiveFailures = 0                        // 新队列清零连失败计数（§8.8）
+        endedFromFailure = false                       // 挂起标记不随新队列滞留
         lastPositionMs = startPositionMs
         shouldBePlaying = playWhenReady && idx >= 0
         player?.let { p ->
@@ -608,6 +630,9 @@ class QueueManager(
      * 用户意图门：退避窗内用户已 pause/意图改写（`shouldBePlaying` 落假）
      * → 不反夺——陈旧重试空放。未挂接期走 P2 拉起钩（attach 按意图回放，
      * 即等价重试）。与 play()/pause() 同约定：非挂起、主线程调用。
+     *
+     * iOS 失败槽派生的 ENDED 不再清记账位（`markEndedFromFailure` 同帧
+     * 先行登记）——否则本门恒拦、退避永不落地；自然播完 ENDED 照常清。
      */
     fun retryCurrent() {
         if (_queueState.value.items.isEmpty()) return
@@ -646,6 +671,20 @@ class QueueManager(
             skipByOffsetLocked(1)
             true
         }
+    }
+
+    /**
+     * 失败派生 ENDED 登记口——iOS `IosPlaybackErrorMapper`（经
+     * `IosQueuePlayer.failureReporter`，同帧先于失败 ENDED 的
+     * `onStateChanged` 发射）调用：置 `endedFromFailure`，让紧随的
+     * ENDED 检出保留 `shouldBePlaying`——失败≠播完，`retryCurrent`
+     * 退避重试的意图门与 detach→attach 回放裁定都靠记账存活。
+     * 与 `onStateChanged`/`play()` 同约定：非挂起、主线程调用。
+     * android `PlaybackErrorHandler` 不调——media3 错误落 IDLE 非
+     * ENDED，意图本就不被 ENDED 检出清（该位 Android 恒 false）。
+     */
+    internal fun markEndedFromFailure() {
+        endedFromFailure = true
     }
 
     /**
@@ -758,6 +797,7 @@ class QueueManager(
         replaceRegistryTracks(items)
         lastPositionMs = snap.positionMs
         shouldBePlaying = false                        // 恢复后不自动播（§9.6）
+        endedFromFailure = false                       // 挂起标记不随恢复滞留
         player?.let { p ->
             p.setQueue(items, idx, snap.positionMs)
             p.repeatMode = repeatModeFor(_queueState.value.loopMode)  // 随落定镜像
@@ -862,6 +902,7 @@ class QueueManager(
         shouldBePlaying = false
         lastPositionMs = 0
         consecutiveFailures = 0
+        endedFromFailure = false                       // 挂起标记不随清队滞留
         registry.clear()                               // §9.5 队列清空即全清
         player?.stop()
         player?.clear()
