@@ -17,6 +17,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Offset
@@ -244,32 +245,31 @@ fun rememberDecorPainter(path: String): AsyncImagePainter =
  * 判定）时绘制源内缩 1px——剥 raw 9patch 引导线 / compiled 9patch 边缘安全
  * 余量（themepack-decor-v2 §6.2）；npTc 拉伸区不还原（FillBounds 近似）。
  * `clipToBounds` 裁掉放大后的出界环。
+ *
+ * `drawBehind` 纯绘制、零测量贡献——`Modifier.paint` 对 Unspecified 内禀的
+ * painter 语义是「bounded 约束下撑满可用空间」（与 `sizeToIntrinsics` 无关：
+ * `useIntrinsicSize` 在该内禀下恒 false，走 `min=max` 撑满分支），真机实测
+ * wrap 高容器（底栏 Column）被钉成 1080×2340 整屏。`Painter.draw(size)` 按
+ * 元素尺寸自绘，等价原 FillBounds 路径。
  */
 fun Modifier.paintDecorBackground(
     painter: Painter,
     ninePatch: Boolean = false,
-): Modifier = this
-    .clipToBounds()
-    .paint(
-        if (ninePatch) NinePatchCropPainter(painter) else DecorFillPainter(painter),
-        contentScale = ContentScale.FillBounds,
-    )
-
-/**
- * 装饰底图通用包装：`intrinsicSize` 报 [Size.Unspecified]——`Modifier.paint`
- * 对 wrap 高容器会把图像内禀尺寸抬成 min 约束（底图只铺底、不得参与布局）；
- * 绘制态经 paint 的 FillBounds 路径整幅填充（内禀未指定时 srcSize=dstSize）。
- */
-private class DecorFillPainter(private val delegate: Painter) : Painter() {
-    override val intrinsicSize: Size get() = Size.Unspecified
-    override fun DrawScope.onDraw() {
-        with(delegate) { draw(size) }
+): Modifier {
+    // wrapper 在 modifier 应用时创建一次（非每帧 draw 内 new），挂点是
+    // Success 门控后的重组粒度，成本可忽略。
+    val wrapped = if (ninePatch) NinePatchCropPainter(painter) else painter
+    return this.clipToBounds().drawBehind {
+        with(wrapped) { draw(size) }
     }
 }
 
 /**
  * `*.9.png` 裁边包装（§6.2）：居中放大 `iw/(iw-2)`/`ih/(ih-2)`——源四周 1px
  * 环被推至裁界外（外层 `clipToBounds` 收口）。内禀未指定/边长 ≤2 时直接放行。
+ * 仅供 [paintDecorBackground] 的 `drawBehind` 自绘路径使用——drawBehind 不读
+ * `intrinsicSize`（抽象成员必须覆盖，报 Unspecified 只是诚实声明无固有尺寸）；
+ * `onDraw` 里读 `delegate.intrinsicSize` 是裁边计算的输入，照旧保留。
  */
 private class NinePatchCropPainter(private val delegate: Painter) : Painter() {
     override val intrinsicSize: Size get() = Size.Unspecified
@@ -306,6 +306,11 @@ fun Modifier.pixelDecorBackdrop(): Modifier = composed {
     // Path 按值判等——重组不产生新模型请求（coil3 模型等值委托走 ==）
     val model = remember(mainBgPath) { mainBgPath.toPath() }
     val painter = rememberAsyncImagePainter(model)
+    // paint 在此安全：挂点是 matchParentSize Spacer（fixed 约束），对
+    // Unspecified 内禀走 hasFixedDimens 短路=恰好铺满，正是所需语义。
+    // sizeToIntrinsics 在此无效（Unspecified 下 useIntrinsicSize 恒 false），
+    // 不传以免误导。注意：挂点若迁到 wrap 容器必须改 drawBehind 自绘
+    //（机制见 paintDecorBackground）。
     paint(painter, contentScale = ContentScale.Crop)
         .background(LocalPixelColors.current.pxBg.copy(alpha = 0.45f))
 }
