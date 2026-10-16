@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -50,16 +51,29 @@ fun PixelPanel(
     shadowColor: Color = PixelColors.pxShadow,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Box(
-        modifier.pixelFrame(
-            shape = PixelCornerShape(steps = steps, step = step),
-            backgroundColor = backgroundColor,
-            borderColor = borderColor,
-            borderWidth = borderWidth,
-            shadowColor = if (elevated) shadowColor else null,
-        ),
-        content = content,
-    )
+    // F-01 三层兄弟结构：matchParentSize 子节点不参与测量，外层 Box
+    // 尺寸仍由内容决定——描边/切角被贴边内容（DOS 标题栏等直角矩形）
+    // 吞线的根因是 pixelFrame 单 drawBehind 全画在内容下层，分层补齐。
+    val shape = PixelCornerShape(steps = steps, step = step)
+    Box(modifier) {
+        // ① 底层：投影 + 主体填充（描边移交顶层——防贴边内容吞线）
+        Spacer(
+            Modifier.matchParentSize().pixelFrame(
+                shape = shape,
+                backgroundColor = backgroundColor,
+                borderColor = borderColor,
+                borderWidth = 0.dp, // pixelFrame 内 borderWidth>0 判定会跳过描边
+                shadowColor = if (elevated) shadowColor else null,
+            ),
+        )
+        // ② 内容：裁进阶梯轮廓（标题栏等贴边矩形自动收角）；
+        // clip 仅作用本层——① 的界外硬投影不被裁（禁止上移到外层 Box）
+        Box(Modifier.clip(shape), content = content)
+        // ③ 顶层：描边重描（与 pixelFrame 同一条内缩半幅路径——压过贴边填充，闭合边框）
+        if (borderWidth > 0.dp) {
+            Spacer(Modifier.matchParentSize().pixelBorder(borderWidth, borderColor, shape))
+        }
+    }
 }
 
 /** §5.4 卡片：`pxSurface` 底 `1dp pxBorder`，`elevated` 加 4dp 硬投影。 */

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -147,6 +148,7 @@ fun LyricsScreen(
                 showModeToggle = showModeToggle,
                 // 手选词源入口：暂无播放空态藏钮（面板依赖 queue.current 属主）
                 showPickerEntry = queue.current != null,
+                manualBound = ui.manualBound,
                 onCycleMode = vm::cycleDisplayMode,
                 onOpenPicker = vm::openPicker,
                 // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
@@ -156,7 +158,10 @@ fun LyricsScreen(
         bottomBar = {
             // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
             if (queue.current != null) {
-                Column(Modifier.fillMaxWidth()) {
+                // pxSurface 实底 + 2dp 顶线（QueueFooter 同口径）——调整条/迷你播放
+                // 条背后不再透出滚动歌词行
+                Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+                    PixelDivider(thickness = 2.dp)
                     // §4.10/§13.4 底部调整条：左 offset 校准组（仅 synced 词——
                     // 非同步词无时间轴可校）+ 右字号组（恒挂——纯文本词同样可调）
                     if (ui.lines.isNotEmpty()) {
@@ -302,7 +307,8 @@ fun LyricsScreen(
 /**
  * 像素顶栏：`pxSurface` 底 + `2dp` 底边线（同 `PixelTopBar` 外壳），
  * 标题区两行——曲名（title 档单行）+ 艺人（caption `pxTextDim`）。
- * 右端动作组 = 显示模式三态钮（可选挂载）+ 手选词源入口图标钮（有曲才挂）。
+ * 右端动作组 = 显示模式三态钮（可选挂载）+ 手选词源「换词」钮（有曲才挂，
+ * 已手选绑定时 `active` 着 `pxPrimary`）。
  */
 @Composable
 private fun LyricsTopBar(
@@ -311,6 +317,7 @@ private fun LyricsTopBar(
     displayMode: String,
     showModeToggle: Boolean,
     showPickerEntry: Boolean,
+    manualBound: Boolean,
     onCycleMode: () -> Unit,
     onOpenPicker: () -> Unit,
     onBack: () -> Unit,
@@ -356,13 +363,19 @@ private fun LyricsTopBar(
                         "歌词显示：${lyricDisplayModeLabel(displayMode)}，点击切换",
                 )
             }
-            // 手选词源入口（BadgeCaptions = 词/字幕语义图标，同「暂无歌词」空态件）
+            // 手选词源入口：「换词」Ghost Small 与同排模式钮同形（Small 档不渲
+            // icon）；已手选绑定时 active 着 pxPrimary + stateDescription 报绑定态
             if (showPickerEntry) {
-                PixelIconButton(
-                    icon = PixelIcons.BadgeCaptions,
+                PixelButton(
+                    label = "换词",
                     onClick = onOpenPicker,
-                    contentDescription = "手动选择歌词",
-                    boxed = false,
+                    size = PixelButtonSize.Small,
+                    variant = PixelButtonVariant.Ghost,
+                    active = manualBound,
+                    modifier = Modifier.semantics {
+                        stateDescription =
+                            if (manualBound) "已手动选定词源" else "自动匹配词源"
+                    },
                 )
             }
         }

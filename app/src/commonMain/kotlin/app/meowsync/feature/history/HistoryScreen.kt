@@ -59,7 +59,10 @@ fun HistoryScreen(
 ) {
     val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val currentId = queueState.current?.track?.id
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
@@ -115,9 +118,12 @@ fun HistoryScreen(
                         ) { i, track ->
                             TrackRow(
                                 track = track,
+                                isCurrent = track.id == currentId,
+                                isPlaying = isPlaying,
                                 onClick = { viewModel.playAt(i) },
                                 trailing = {
                                     TrackMenuButton(
+                                        track = track,
                                         onPlayNext = { viewModel.addNext(track) },
                                         onAddToQueue = { viewModel.addToQueue(track) },
                                         onDownload = { viewModel.downloadTrack(track) },

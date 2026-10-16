@@ -93,6 +93,7 @@ import app.meowsync.core.util.sourceKind
 import app.meowsync.feature.onboarding.popOrHome
 import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.components.SuppressSheetChrome
+import app.meowsync.ui.components.TrackMenuSheet
 import app.meowsync.ui.components.coverRequestPx
 import app.meowsync.ui.nav.routeBase
 import app.meowsync.ui.pixel.PixelChip
@@ -299,7 +300,10 @@ fun AnimatedContentScope.PlayerScreen(
             Scaffold(
                 snackbarHost = { PixelSnackbarHost(snackbarHost) },
                 topBar = {
-                    PlayerTopBar(onClose = { nav.popOrHome() })
+                    PlayerTopBar(
+                        onClose = { nav.popOrHome() },
+                        sourceName = queue.source?.name,
+                    )
                 },
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -336,6 +340,8 @@ fun AnimatedContentScope.PlayerScreen(
                         onQueueClick = { nav.navigate("queue") { launchSingleTop = true } },
                         onLyricsClick = { nav.navigate("lyrics") { launchSingleTop = true } },
                         onDownloadClick = { vm.download(item.track) },
+                        // 已下载为终态：点击跳下载管理页而非重走下载入队
+                        onDownloadedClick = { nav.navigate("downloads") },
                         onMoreClick = { showMenu = true },
                         modifier = Modifier.padding(padding),
                     )
@@ -502,9 +508,11 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
 /**
  * §6.8 顶栏（Finamp `player_screen_appbar_title.dart`）：透明条 + ghost
  * `chevron-down` 关闭（曲名不在顶栏重复，列内曲名升 title 档）。
+ * 中央 sheet 语义区：拖柄（`PixelBottomSheet` 同形 24×4 `pxBorderHi`）+
+ * 「正在播放」+ 队列来源副标（`QueueSource.name`，无来源不挂行）。
  */
 @Composable
-private fun PlayerTopBar(onClose: () -> Unit) {
+private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -519,6 +527,36 @@ private fun PlayerTopBar(onClose: () -> Unit) {
                 .align(Alignment.CenterStart)
                 .padding(start = 4.dp),
         )
+        // 三段垂直堆叠 ≈46dp 收进 56dp 条；水平垫 56 让开关闭钮热区且保持居中
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.Center)
+                .padding(horizontal = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(24.dp, 4.dp)
+                    .background(PixelColors.pxBorderHi),
+            )
+            Spacer(Modifier.height(10.dp))
+            PixelText(
+                text = "正在播放",
+                style = PixelTypography.bodySm,
+                color = PixelColors.pxText,
+                maxLines = 1,
+            )
+            if (sourceName != null) {
+                PixelText(
+                    text = sourceName,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -542,6 +580,7 @@ private fun PlayerContent(
     onQueueClick: () -> Unit,
     onLyricsClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    onDownloadedClick: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -674,6 +713,7 @@ private fun PlayerContent(
                                     onQueueClick = onQueueClick,
                                     onLyricsClick = onLyricsClick,
                                     onDownloadClick = onDownloadClick,
+                                    onDownloadedClick = onDownloadedClick,
                                     onMoreClick = onMoreClick,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -776,6 +816,7 @@ private fun PlayerContent(
                             onQueueClick = onQueueClick,
                             onLyricsClick = onLyricsClick,
                             onDownloadClick = onDownloadClick,
+                            onDownloadedClick = onDownloadedClick,
                             onMoreClick = onMoreClick,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -860,6 +901,7 @@ private fun PlayerContent(
                     onQueueClick = onQueueClick,
                     onLyricsClick = onLyricsClick,
                     onDownloadClick = onDownloadClick,
+                    onDownloadedClick = onDownloadedClick,
                     onMoreClick = onMoreClick,
                     modifier = Modifier
                         .widthIn(max = CONTENT_MAX_WIDTH_DP)
@@ -994,6 +1036,7 @@ private fun PlayerSecondaryActions(
     onQueueClick: () -> Unit,
     onLyricsClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    onDownloadedClick: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1024,8 +1067,9 @@ private fun PlayerSecondaryActions(
             isDownloaded(downloadState) -> PlayerAction(
                 icon = PixelIcons.Check,
                 label = "已下载",
-                onClick = onDownloadClick,
+                onClick = onDownloadedClick,
                 iconTint = PixelColors.pxPrimary,
+                contentDescription = "已下载，点击查看下载管理",
             )
             else -> PlayerAction(
                 icon = PixelIcons.Download,
@@ -1256,7 +1300,7 @@ private fun PlayTransportButton(
                 .pixelFrame(
                     shape = PixelCornerShape(steps = 3, step = 2.dp),
                     backgroundColor = PixelColors.pxPrimary,
-                    borderColor = PixelColors.pxOnPrimary,
+                    borderColor = PixelColors.pxShadow,
                     borderWidth = 2.dp,
                     shadowColor = if (pressed) null else PixelColors.pxShadow,
                 ),

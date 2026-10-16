@@ -193,10 +193,13 @@ fun LibraryTab(
                         }
                         if (list.isEmpty()) {
                             item(key = "empty") {
+                                // S-02：空态补动作出口——复用「同步我的歌单」同一路径
                                 EmptyState(
                                     icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    actionLabel = "立即同步",
+                                    onAction = onRefresh,
                                     modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
                                 )
                             }
@@ -276,6 +279,8 @@ fun LibraryTab(
                                     icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
                                     subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    actionLabel = "立即同步",
+                                    onAction = onRefresh,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                                 )
                             }

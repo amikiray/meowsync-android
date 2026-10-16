@@ -1840,7 +1840,8 @@ feature/history/HistoryScreen.kt HistoryViewModel.kt
 feature/player/PlayerScreen.kt PlayerViewModel.kt MiniPlayer.kt
 feature/player/QueueScreen.kt QueueViewModel.kt（三区段+拖拽+左滑删+clearNextUp）
 feature/player/LyricsScreen.kt LyricsViewModel.kt（滚动同步+翻译+offset 校准）
-feature/player/SpeedSheet.kt QualitySheet.kt TrackMenuSheet.kt
+feature/player/SpeedSheet.kt QualitySheet.kt
+ui/components/TrackMenuSheet.kt
 ```
 
 **依赖**：U3（`PlaybackController`/`QueueManager` StateFlow）、U1。**验收**：`skipToNext/Previous`/`skipByOffset` 按钮链路与 `QueueManager` 语义一致（loop ONE 下仍跳下一首）；三区段渲染 `previousCount/current/nextUp/mainQueue` 派生属性正确；歌词行高亮延迟 <200ms；`player`/`queue`/`lyrics` 三屏间导航往返不丢状态。

@@ -30,6 +30,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,7 +125,6 @@ fun PlaylistScreen(
     // 收口；lib_ Room 重演近即时，不翻指示（首载/错误重试不显示本指示器）
 
     val detail = (state as? ScreenState.Ready)?.data
-    val title = detail?.title ?: "歌单"
     val scope = detail?.scope
     // local_uploads 伪单：刷新/删除均被服务端硬拒——整组菜单直接不挂
     val isUploads = detail?.isUploadsPlaylist == true
@@ -138,6 +138,31 @@ fun PlaylistScreen(
         ?.takeIf { NETEASE_ID_RE.matches(it) }
     // rememberLazyListState = rememberSaveable 底座：保内容刷新/重组不丢滚动位置
     val listState = rememberLazyListState()
+    // 顶栏标题归属（S-03）：header 块在视口内时顶栏退居静态 scope 标题
+    // （与 PlaylistMeta 大标题不同屏双份），滚出后顶栏接管歌单名；
+    // twoPane 侧栏恒驻 meta → 恒静态；首帧预布局空窗（totalItemsCount==0）
+    // 视为 header 可见，防闪歌单名
+    val widthClass = LocalWindowWidthClass.current
+    val viewportHeight = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.height.toDp()
+    }
+    val headerSpec = playlistHeaderSpec(widthClass, viewportHeight)
+    val headerItemVisible by remember {
+        derivedStateOf {
+            listState.layoutInfo.totalItemsCount == 0 ||
+                listState.layoutInfo.visibleItemsInfo.any { it.key == "header" }
+        }
+    }
+    val title = if (headerSpec.twoPane || headerItemVisible) {
+        when (scope) {
+            PlaylistIdCodec.Scope.LIB -> "我的歌单"
+            PlaylistIdCodec.Scope.SRV -> "已下载歌单" // uploads 伪单同口径
+            PlaylistIdCodec.Scope.NC -> "网易云歌单"
+            null -> "歌单"
+        }
+    } else {
+        detail?.title ?: "歌单"
+    }
     // 「在网易云打开」外链出口：LocalUriHandler（CMP common 面——Android
     // 内部走 ACTION_VIEW，iOS 走 SFSafariViewController 系），无接收应用时
     // openUri 平台侧回落或抛错 → runCatching 屏内 snackbar
@@ -272,12 +297,8 @@ fun PlaylistScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
             state.Render(onRetry = viewModel::reload) { detail ->
                 // §6.6 PullToRefreshBox 仅包已加载曲目区——error/empty 由 Render 三态自持
+                // headerSpec 已上提屏顶（顶栏标题归属同消费，S-03）
                 val refreshState = rememberPullToRefreshState()
-                val widthClass = LocalWindowWidthClass.current
-                val viewportHeight = with(LocalDensity.current) {
-                    LocalWindowInfo.current.containerSize.height.toDp()
-                }
-                val headerSpec = playlistHeaderSpec(widthClass, viewportHeight)
                 PullToRefreshBox(
                     // srv_/nc_ 保内容刷新在途置位（「从网易云重新拉取」同路）；
                     // lib_ Room 重演近即时不置位，指示器随拉动距离自收不挂死
@@ -386,6 +407,7 @@ fun PlaylistScreen(
                 },
                 dismissLabel = "取消",
                 onDismiss = { confirmDelete = false },
+                confirmDestructive = true,
             )
             PlaylistIdCodec.Scope.LIB -> PixelDialog(
                 title = "从曲库移除",
@@ -401,6 +423,7 @@ fun PlaylistScreen(
                 },
                 dismissLabel = "取消",
                 onDismiss = { confirmDelete = false },
+                confirmDestructive = true,
             )
             else -> Unit
         }
@@ -510,10 +533,8 @@ private fun PlaylistMeta(
 
 /**
  * 三按钮横排操作行（播放 Filled flat / 乱序 Outline / 下载 Outline，各 weight(1f)）。
- * 下载钮文案恒为「下载到本机」（对齐 archives 菜单项消歧——下载目的地命名不丢）；
- * 图标 + 5 字需 ~120dp/钮（16×2 横垫 + 28 图标组 + 60 字宽，body 12sp），
- * 三钮行宽 < [DOWNLOAD_LABEL_MIN_ROW] 时仅弃图标保文案——无图标 ~92dp/钮
- * 可落 Compact 328 档 ~104dp 槽位（图标冗余：文案已点名目的地）。
+ * 下载钮 label 定死「下载」+ `PixelIcons.Download` 恒挂（S-03——「下载」2 字 +
+ * 18dp 图标 ~84dp/钮，361dp 行宽三钮等分 ~120dp/钮恒放得下，不再按行宽弃图标）。
  */
 @Composable
 private fun PlaylistActionRow(
@@ -522,40 +543,37 @@ private fun PlaylistActionRow(
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier) {
-        val showDownloadIcon = maxWidth >= DOWNLOAD_LABEL_MIN_ROW
-        Row(Modifier.fillMaxWidth()) {
-            PixelButton(
-                label = "播放",
-                onClick = onPlayAll,
-                modifier = Modifier.weight(1f),
-                size = PixelButtonSize.Medium,
-                variant = PixelButtonVariant.Filled,
-                icon = PixelIcons.Play,
-                flat = true,
-                fillWidth = true,
-            )
-            Spacer(Modifier.width(8.dp))
-            PixelButton(
-                label = "乱序",
-                onClick = onPlayShuffled,
-                modifier = Modifier.weight(1f),
-                size = PixelButtonSize.Medium,
-                variant = PixelButtonVariant.Outline,
-                icon = PixelIcons.Shuffle,
-                fillWidth = true,
-            )
-            Spacer(Modifier.width(8.dp))
-            PixelButton(
-                label = "下载到本机",
-                onClick = onDownloadAll,
-                modifier = Modifier.weight(1f),
-                size = PixelButtonSize.Medium,
-                variant = PixelButtonVariant.Outline,
-                icon = if (showDownloadIcon) PixelIcons.Download else null,
-                fillWidth = true,
-            )
-        }
+    Row(modifier.fillMaxWidth()) {
+        PixelButton(
+            label = "播放",
+            onClick = onPlayAll,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Filled,
+            icon = PixelIcons.Play,
+            flat = true,
+            fillWidth = true,
+        )
+        Spacer(Modifier.width(8.dp))
+        PixelButton(
+            label = "乱序",
+            onClick = onPlayShuffled,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Outline,
+            icon = PixelIcons.Shuffle,
+            fillWidth = true,
+        )
+        Spacer(Modifier.width(8.dp))
+        PixelButton(
+            label = "下载",
+            onClick = onDownloadAll,
+            modifier = Modifier.weight(1f),
+            size = PixelButtonSize.Medium,
+            variant = PixelButtonVariant.Outline,
+            icon = PixelIcons.Download,
+            fillWidth = true,
+        )
     }
 }
 
@@ -594,8 +612,8 @@ private fun PlaylistSidePane(
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
-        // 侧栏整行宽（308dp）充足——新文案无条件落位
-        label = "下载到本机",
+        // 与 PlaylistActionRow 同口径：label 定死「下载」+ 图标恒挂（S-03）
+        label = "下载",
         onClick = onDownloadAll,
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
@@ -632,6 +650,7 @@ private fun LazyListScope.playlistTrackItems(
                 onClick = { viewModel.playAt(i) },
                 trailing = {
                     TrackMenuButton(
+                        track = track,
                         onPlayNext = { viewModel.addNext(track) },
                         onAddToQueue = { viewModel.addToQueue(track) },
                         onDownload = { viewModel.downloadTrack(track) },
@@ -645,12 +664,6 @@ private fun LazyListScope.playlistTrackItems(
 
 /** Expanded 左栏固定宽（裁决稿 §C4） */
 internal val PLAYLIST_SIDE_PANE_WIDTH = 340.dp
-
-/**
- * 三钮行下载钮「图标+文案」落位下限：3×(~120dp/钮) + 2×8dp 间距 → 376dp；
- * 低于此值仅去图标，「下载到本机」文案不变（无图标 ~92dp/钮，328dp 档 ~104dp 槽位可落）。
- */
-internal val DOWNLOAD_LABEL_MIN_ROW = 376.dp
 
 /** srv_ 删除确认正文（JVM 直测）：镜像/非镜像两口径——与 ArchivesTab 删除确认同文案 */
 internal fun srvDeleteDialogText(mirror: Boolean): String =

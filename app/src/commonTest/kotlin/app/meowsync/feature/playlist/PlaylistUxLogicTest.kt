@@ -1,6 +1,5 @@
 package app.meowsync.feature.playlist
 
-import androidx.compose.ui.unit.dp
 import app.meowsync.core.data.DownloadStates
 import app.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
@@ -113,13 +112,5 @@ class PlaylistUxLogicTest {
             "https://music.163.com/#/playlist?id=33894312",
             neteasePlaylistUrl("33894312"),
         )
-    }
-
-    // ── 下载钮文案行宽下限 ──
-
-    @Test
-    fun `download label min row width`() {
-        // 3×120dp/钮 + 2×8dp 间距——Medium 480 居中档图标+文案，Compact 328 弃图标保「下载到本机」
-        assertEquals(376.dp, DOWNLOAD_LABEL_MIN_ROW)
     }
 }

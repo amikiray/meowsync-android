@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -60,6 +61,7 @@ import app.meowsync.ui.adaptive.AdaptiveWidths
 import app.meowsync.ui.adaptive.centeredContentPadding
 import app.meowsync.ui.adaptive.centeredMaxWidth
 import app.meowsync.ui.components.TrackCover
+import app.meowsync.ui.components.TrackMenuSheet
 import app.meowsync.ui.pixel.PixelButton
 import app.meowsync.ui.pixel.PixelButtonSize
 import app.meowsync.ui.pixel.PixelButtonVariant
@@ -82,7 +84,7 @@ import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
- * §13.4 queue 屏：「之前的播放 / 正在播放 / Next Up / 队列」四区段 + 长按拖动排序 +
+ * §13.4 queue 屏：「之前的播放 / 正在播放 / 待播 / 队列」四区段 + 长按拖动排序 +
  * 左滑删除 + clearNextUp + 底部「共 n 首」。
  *
  * 四区段全部派生自 `QueueState`（§9.1 单一索引空间）：行内下标即 `items` 下标，
@@ -126,6 +128,14 @@ fun QueueScreen(
     val rowHeightPx = with(LocalDensity.current) {
         QUEUE_ROW_HEIGHT_DP.dp.toPx()
     }
+    // scrollToItem 落点让位 sticky 节头：「正在播放」节头（pxBg 实底）钉在视口顶，
+    // 0 偏移会把当前行顶缘压进节头底——scrollOffset 取负节头高，行顶让到节头
+    // 下沿（语义：scrollToItem(i, s) 落位后行顶 = -s，LyricsScreen 居中同款）。
+    // 节头高按 SectionHeader 推导：top 8dp + caption 行高 + bottom 2dp + 1dp 下线
+    // （caption 行高走 sp 随用户字号缩放——读样式现值不沉常量；默认字号 ≈25dp）
+    val sectionHeaderHeightPx = with(LocalDensity.current) {
+        ((8.dp + 2.dp + 1.dp).toPx() + PixelTypography.caption.lineHeight.toPx()).roundToInt()
+    }
     val dragState = remember(rowHeightPx) { QueueDragState(rowHeightPx) }
     var menuFor by remember { mutableStateOf<Pair<Long, Track>?>(null) }   // queueId + track
 
@@ -145,6 +155,20 @@ fun QueueScreen(
             currentRowLazyIndex >= 0 &&
                 listState.layoutInfo.totalItemsCount > 0 &&
                 listState.layoutInfo.visibleItemsInfo.none { it.index == currentRowLazyIndex }
+        }
+    }
+
+    // §6.11 进场定位：首个 items 非空帧直跳当前曲行（scrollToItem 瞬移——
+    // 动画滚动会闪首屏；LazyListState 在首布局前调用安全，直接记位）。
+    // rememberSaveable 保旋屏/重组只跳一次（用户手滚位不被抢回）；items 非空
+    // 但 current 未落地（currentRowLazyIndex=-1）时不跳也不置位——current
+    // 后到时经第二键重启补跳一次。直跳后 current 行在视口 → FAB 自隐
+    var autoPositioned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(queue.items.isNotEmpty(), currentRowLazyIndex >= 0) {
+        if (queue.items.isNotEmpty() && !autoPositioned && currentRowLazyIndex >= 0) {
+            // 负节头高让位——否则行顶被 pinned「正在播放」节头盖住
+            listState.scrollToItem(currentRowLazyIndex, scrollOffset = -sectionHeaderHeightPx)
+            autoPositioned = true
         }
     }
 
@@ -195,7 +219,13 @@ fun QueueScreen(
                     PixelIconButton(
                         icon = PixelIcons.Waveform,
                         onClick = {
-                            scope.launch { listState.scrollToItem(currentRowLazyIndex) }
+                            // 与进场直跳同口径——负节头高把行顶让到 pinned 节头下沿
+                            scope.launch {
+                                listState.scrollToItem(
+                                    currentRowLazyIndex,
+                                    scrollOffset = -sectionHeaderHeightPx,
+                                )
+                            }
                         },
                         contentDescription = "滚动到当前播放",
                         size = 48.dp,
@@ -435,11 +465,11 @@ private fun QueueList(
                 }
             }
 
-            // 区段 3：Next Up（可拖可删；区头带 clearNextUp）
+            // 区段 3：待播（可拖可删；区头带 clearNextUp）
             if (queue.nextUp.isNotEmpty()) {
                 stickyHeader(key = "header_nextup") {
                     SectionHeader(
-                        title = "Next Up",
+                        title = "待播",
                         trailing = {
                             PixelButton(
                                 label = "清空",
@@ -535,7 +565,8 @@ private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = n
 }
 
 /**
- * 单行：前置 20dp 指示槽（current = `Waveform`，仅 `isPlaying` 时闪烁、暂停恒暗）+
+ * 单行：前置 20dp 指示槽（current = `Waveform`，仅 `isPlaying` 时闪烁、暂停恒暗；
+ * 可拖行 = 淡 `DragDrop` 拖柄提示）+
  * 40dp `TrackCover` + 曲名 marquee + 艺人行 +
  * trailing（mono 时长 / `MoreVertical` 菜单）。
  * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `pxPrimary@8%`
@@ -698,13 +729,21 @@ private fun QueueRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 前置指示槽（current = Waveform 530ms 方波闪烁，暂停时恒暗不闪；
-            // 槽位恒占 20dp 保各行对齐）
+            // 槽位恒占 20dp 保各行对齐；可拖行渲淡色拖柄提示——纯装饰无语义
+            // 节点，拖动仍走行级长按手势）
             Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
                 if (isCurrent) {
                     Icon(
                         PixelIcons.Waveform,
                         contentDescription = "正在播放",
                         tint = PixelColors.pxPrimary.copy(alpha = if (waveOn) 1f else 0.25f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                } else if (draggable) {
+                    Icon(
+                        PixelIcons.DragDrop,
+                        contentDescription = null,
+                        tint = PixelColors.pxTextDim.copy(alpha = 0.35f),
                         modifier = Modifier.size(14.dp),
                     )
                 }

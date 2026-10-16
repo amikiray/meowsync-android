@@ -10,6 +10,7 @@ import app.meowsync.core.playback.PlaybackController
 import app.meowsync.core.playback.QueueItemSourceType
 import app.meowsync.core.playback.QueueManager
 import app.meowsync.core.playback.QueueSource
+import app.meowsync.core.playback.QueueState
 import app.meowsync.core.util.NETEASE_ID_RE
 import app.meowsync.feature.downloads.enqueueResultNotice
 import app.meowsync.feature.playlist.PlaylistIdCodec
@@ -68,6 +69,14 @@ class HistoryViewModel(
     val openPlaylist: SharedFlow<String> = _openPlaylist.asSharedFlow()
 
     val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    // 当前曲高亮事实源：queueState 热流直传 + isPlaying Eagerly 起收
+    //（QueueViewModel 同式——屏侧 TrackRow isCurrent/isPlaying）
+    val queueState: StateFlow<QueueState> = controller.queueState
+
+    val isPlaying: StateFlow<Boolean> = queueManager.playback
+        .map { it.isPlaying }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun playAt(index: Int) = viewModelScope.launch {

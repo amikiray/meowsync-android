@@ -50,7 +50,7 @@ fun AboutSheet(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             PixelText(
-                text = "自托管 MeowSync 服务的 Android 客户端",
+                text = "自托管 MeowSync 音乐服务客户端",
                 style = PixelTypography.bodySm,
                 color = PixelColors.pxTextDim,
                 modifier = Modifier.padding(horizontal = 16.dp),

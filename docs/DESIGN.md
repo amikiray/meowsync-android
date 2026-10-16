@@ -318,6 +318,9 @@ boxed: `pxSurface` 底 `1dp pxBorder` 切角框；active = `pxPrimary` 描边+`p
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     enabled: Boolean = true,
+    dense: Boolean = false,             // 紧凑档：min 48→40dp、纵 padding 10→6dp
+    trailing: (@Composable BoxScope.() -> Unit)? = null,  // 框内右端附件槽（eye 显隐）
+    contentType: ContentType? = null,   // autofill 类型挂入输入语义节点
 )
 ```
 
@@ -368,8 +371,8 @@ focused=`pxPrimary`），内 padding `12dp×10dp`，光标 = `2dp×16dp` 实心�
 ```
 
 实现：**保留 M3 `Slider` 的 `thumb`/`track` 槽**（手势、无障碍、`sliderState` 全继承），
-thumb=`10dp×22dp` 切角块（`pxPrimary` 底 `pxOnPrimary` 2dp 描边），track=分段轨道——
-已播段 `pxPrimary` 实段，未播 `pxSurfaceHi` 段，段 `6dp+2dp` 隙。拖动时 thumb 变 `pxBorderHi`
+thumb=`10dp×22dp` 切角块（`pxPrimary` 底 `pxShadow` 2dp 描边），track=分段轨道——
+已播段 `pxPrimary` 实段，未播 `pxBorder` 段，段 `6dp+2dp` 隙。拖动时 thumb 变 `pxBorderHi`
 亮框。播放页进度条=它（`progressFraction` 值不变）。
 
 ### 5.9 PixelTopBar
@@ -401,8 +404,9 @@ Finamp `finamp_app_bar_back_button.dart`：返回图标方向感知——player 
 
 内部仍用 `ModalBottomSheet`（保留 drag/手势/焦点行为），注入：`shape=顶部 steps=3`
 切角、`containerColor=pxSurfaceHi`、自绘 dragHandle（24×4dp 像素块）、scrim 62%。
-`PixelDialog(title, text, confirmLabel, onConfirm, dismissLabel?, onDismiss, icon?)`：
-`Dialog` + §4.3 DOS 标题栏面板，按钮区右对齐 `PixelButton(Medium, Filled)` + `Ghost`。
+`PixelDialog(title, text, confirmLabel, onConfirm, dismissLabel?, onDismiss, icon?, confirmDestructive?)`：
+`Dialog` + §4.3 DOS 标题栏面板，按钮区右对齐 `PixelButton(Medium, Filled)` + `Ghost`
+（`confirmDestructive` → 确认钮 `Danger` + 标题条 `pxError` 底）。
 
 ### 5.11 PixelTab / PixelTabRow / PixelNavBar
 
@@ -444,8 +448,8 @@ delay, Int.MAX_VALUE)` + `maxLines=1`。长曲名/艺术家/歌单名全走它�
 
 - `PixelSnackbarHost(hostState)`：替换所有 `SnackbarHost`，§4.3 样式。
 - `PixelSegmented(options: List<String>, selected, onSelect)`：搜索结果 tab 备选——
-  一整条 `2dp` 框内填色块切换（更"游戏机"），与 `PixelTabRow` 二选一，推荐它用于
-  SearchScreen，TabRow 留给顶部。
+  一整条 `2dp` 框内填色块切换（更"游戏机"）：视觉带 36dp、`body` 字、触控壳 ≥48dp。
+  与 `PixelTabRow` 二选一，推荐它用于 SearchScreen，TabRow 留给顶部。
 
 ### 5.17 PixelStepper
 
@@ -617,7 +621,7 @@ pressed 字变 `pxPrimary`（同 Ghost 钮口径），值格不可点。触控 2
 - `PixelBottomSheet` 换皮：选项行 = `PixelListItem`（单选，选中 `PixelRadio` 方勾 +
   `pxPrimary` 主行），速度项可加 `PixelIcons.Speed*` 图标族；确认即关（行为不变）。
 
-### 6.13 TrackMenuSheet — `feature/player/TrackMenuSheet.kt`
+### 6.13 TrackMenuSheet — `ui/components/TrackMenuSheet.kt`
 
 - `PixelBottomSheet`；头部 `PixelListItem`（封面+曲名+艺术家，不可点）+ `PixelDivider`；
   动作行 = `PixelListItem` leading 20dp 图标（下载/队列/详情等），destructive 项

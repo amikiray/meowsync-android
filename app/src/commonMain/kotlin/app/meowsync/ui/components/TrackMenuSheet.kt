@@ -1,4 +1,4 @@
-package app.meowsync.feature.player
+package app.meowsync.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,7 +25,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.meowsync.core.model.Track
-import app.meowsync.ui.components.TrackCover
 import app.meowsync.ui.pixel.PixelBottomSheet
 import app.meowsync.ui.pixel.PixelColors
 import app.meowsync.ui.pixel.PixelDivider
@@ -35,7 +34,8 @@ import app.meowsync.ui.pixel.PixelText
 import app.meowsync.ui.pixel.PixelTypography
 
 /**
- * 曲目操作菜单（§13.2 MiniPlayer 长按 / §13.4 player more / queue 行菜单共用）。
+ * 曲目操作菜单（§13.2 MiniPlayer 长按 / §13.4 player more / queue 行菜单 /
+ * 行内 ⋮（TrackMenuButton）共用）。
  *
  * @param isCurrent 当前播放曲（「移除」语义仍允许——QueueManager 自动接下一项，§9.4）
  * @param onMoveUp/onMoveDown 队列上下文「上移/下移」——拖拽排序的无障碍替代，
