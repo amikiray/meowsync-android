@@ -113,7 +113,7 @@ class LyricsViewModelPickerTest {
         val settings = fakeSettingsRepository()
         val registry = TrackRegistry()
         val connectivity = FakeConnectivityObserver()
-        qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, scope)
+        qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         qm.attachPlayer(FakeQueuePlayer())
         repo = LyricsRepository(
             api, MusicRepository(api, JsonUtil.json), FakeLocalFileLocator(), JsonUtil.json,

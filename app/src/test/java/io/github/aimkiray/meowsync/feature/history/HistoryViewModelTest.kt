@@ -108,7 +108,7 @@ class HistoryViewModelTest {
         val registry = TrackRegistry()
         val connectivity = FakeConnectivityObserver()
         val queueManager =
-            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, scope)
+            QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         val api = FakeMeowSyncApi()
         val music = MusicRepository(api, JsonUtil.json)
         dlDir = tmp.newFolder("dl")

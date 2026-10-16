@@ -63,6 +63,7 @@ val playbackModule =
                 snapshotDao = get(),
                 json = get(),
                 registry = get(),
+                settings = get(),
                 scope = get(applicationScopeQualifier),
             )
         }

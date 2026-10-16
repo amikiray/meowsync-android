@@ -368,12 +368,23 @@ class IosQueuePlayer(
                 unloadCurrentItem()
             }
             removedCurrent -> {
-                // ExoPlayer 语义：移除当前项自动接同一格的新项（原下一项滑入，
-                // 位置归零续播；队尾移除则夹到末位）——在途解析世代作废重激活
+                // ExoPlayer 契约：被删当前项有同下标后继（原下一项滑入）→
+                // 顶替续播（位置归零）；原即队尾（移除后无同下标后继）→
+                // 不顶替，落 ENDED——对齐 DidPlayToEnd REPEAT_OFF 队尾分支
+                //（ended 位 + unload + onStateChanged，pWR 意图保留交
+                // QueueManager ENDED 检出清理）。在途解析世代作废。
                 activationGen++
                 pendingResolve = false
                 unloadCurrentItem()
-                activate(old.coerceAtMost(slots.size - 1), 0)
+                if (old >= slots.size) {
+                    // logicalIndex 夹到新末位——与 QueueManager.afterRemove
+                    //（min(currentIndex, newSize-1)）同口径
+                    logicalIndex = slots.size - 1
+                    pendingSeekMs = 0
+                    ended = true
+                } else {
+                    activate(old, 0)
+                }
             }
             end <= old -> logicalIndex = old - (end - from)
         }

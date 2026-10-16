@@ -8,6 +8,7 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.PlatformFile
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateResponse
@@ -114,6 +115,12 @@ class FakeQueuePlayer : QueuePlayer {
             fromIndex + count <= old -> old - count
             else -> old
         }
+        // ExoPlayer 契约（IosQueuePlayer 同口径）：被删当前即队尾、无同下标
+        // 后继 → ENDED 经事件通道上报（QueueManager ENDED 检出清意图）
+        if (removedCurrent && items.isNotEmpty() && old >= items.size) {
+            playbackState = QueuePlayer.STATE_ENDED
+            listener?.onStateChanged()
+        }
         if (removedCurrent || currentIndex != old) listener?.onItemTransition(currentIndex)
     }
 
@@ -151,6 +158,44 @@ class FakeQueuePlayer : QueuePlayer {
         // QueueManager「ENDED 检出清 shouldBePlaying」回归）
         playbackState = QueuePlayer.STATE_ENDED
         listener?.onStateChanged()
+    }
+
+    /**
+     * 自然播完模拟（平台 item-ended 等价物——ExoPlayer auto-advance /
+     * AVPlayer DidPlayToEnd 同通道）：
+     * - REPEAT_ONE → 同曲 seek0 重播（ExoPlayer 发 REASON_REPEAT
+     *   transition——同下标上报，QueueManager 侧天然 no-op）
+     * - 有后继 → transition(next)（两 repeat 模式同推进）
+     * - 无后继 → REPEAT_ALL 回卷 transition(0)；否则落
+     *   ENDED+onStateChanged（pWR 残留对齐 ExoPlayer——ENDED 检出
+     *   清 shouldBePlaying 回归锚）
+     */
+    fun simulateNaturalEnd() {
+        when (repeatMode) {
+            QueuePlayer.REPEAT_ONE -> {
+                positionMs = 0
+                listener?.onItemTransition(currentIndex)
+            }
+            else -> {
+                val next = currentIndex + 1
+                when {
+                    next < items.size -> {
+                        currentIndex = next
+                        positionMs = 0
+                        listener?.onItemTransition(next)
+                    }
+                    repeatMode == QueuePlayer.REPEAT_ALL && items.isNotEmpty() -> {
+                        currentIndex = 0
+                        positionMs = 0
+                        listener?.onItemTransition(0)
+                    }
+                    else -> {
+                        playbackState = QueuePlayer.STATE_ENDED
+                        listener?.onStateChanged()
+                    }
+                }
+            }
+        }
     }
 
     override fun clear() {
@@ -257,6 +302,14 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
         return next
     }
 }
+
+/**
+ * 内存载体 `SettingsRepository`——`KeyValueStore` expect 类构造面仅平台
+ * 可见，双端 actual 收口（androidUnitTest=`MapSharedPreferences`，
+ * iosTest=随机 NSUserDefaults suite）。QueueManager 等偏好链钉测用；
+ * 默认参数只在 expect 面声明。
+ */
+expect fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsRepository
 
 /**
  * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/

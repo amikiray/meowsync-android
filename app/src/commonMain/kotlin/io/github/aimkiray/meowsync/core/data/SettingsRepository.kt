@@ -41,6 +41,7 @@ class SettingsRepository(
         val KEY_LYRIC_DISPLAY_MODE = stringPreferencesKey("lyric_display_mode")
         val KEY_PIXEL_SCANLINES = booleanPreferencesKey("pixel_scanlines")
         val KEY_PIXEL_DITHER = booleanPreferencesKey("pixel_dither")
+        val KEY_LOOP_MODE = stringPreferencesKey("loop_mode")
 
         const val DEFAULT_AUDIO_QUALITY = 320000
         const val DEFAULT_THEME_MODE = "system"
@@ -49,6 +50,7 @@ class SettingsRepository(
         const val DEFAULT_LYRIC_DISPLAY_MODE = "dual"
         const val DEFAULT_PIXEL_SCANLINES = true
         const val DEFAULT_PIXEL_DITHER = false
+        const val DEFAULT_LOOP_MODE = "NONE"
 
         /** 平台 KV 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
         private const val SP_KEY_SERVER_URL = "server_url"
@@ -68,6 +70,9 @@ class SettingsRepository(
         const val LYRIC_MODE_TRANSLATION = "translation"
         val LYRIC_DISPLAY_MODES =
             setOf(LYRIC_MODE_DUAL, LYRIC_MODE_ORIGINAL, LYRIC_MODE_TRANSLATION)
+
+        /** §9.1 循环模式取值域 = `LoopMode.name` 串（data 层不引 playback 枚举——白名单形制同 LYRIC_DISPLAY_MODES） */
+        val LOOP_MODES = setOf("NONE", "ALL", "ONE")
     }
 
     /**
@@ -129,6 +134,11 @@ class SettingsRepository(
         it[KEY_PIXEL_DITHER] ?: DEFAULT_PIXEL_DITHER
     }
 
+    /** §9.1 队列循环模式偏好——存 `LoopMode.name`（NONE/ALL/ONE）；脏值兜底 NONE 自愈 */
+    val loopMode: Flow<String> = dataStore.data.map {
+        it[KEY_LOOP_MODE]?.takeIf(LOOP_MODES::contains) ?: DEFAULT_LOOP_MODE
+    }.distinctUntilChanged()
+
     /**
      * 写 server_url：先写平台 KV（拦截器即刻可见），再落 DataStore。
      * 归一化与原口径同位：trim；非 http(s) URL 视为清除
@@ -188,5 +198,11 @@ class SettingsRepository(
 
     suspend fun setPixelDither(enabled: Boolean) {
         dataStore.edit { it[KEY_PIXEL_DITHER] = enabled }
+    }
+
+    /** 写 loop_mode：`LoopMode.name` 串（白名单同 setLyricDisplayMode 口径） */
+    suspend fun setLoopMode(mode: String) {
+        require(mode in LOOP_MODES) { "unsupported loopMode: $mode" }
+        dataStore.edit { it[KEY_LOOP_MODE] = mode }
     }
 }

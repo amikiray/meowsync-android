@@ -7,6 +7,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
+import io.github.aimkiray.meowsync.core.playback.testSettingsRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
 import kotlinx.coroutines.test.TestScope
@@ -65,7 +66,7 @@ class PlayHistoryWriterTest {
         )
         repo.clock = { now }
         repo.log = { logs += it }
-        qm = QueueManager(FakeQueueSnapshotDao(), json, TrackRegistry(), scope)
+        qm = QueueManager(FakeQueueSnapshotDao(), json, TrackRegistry(), testSettingsRepository(), scope)
         player = FakeQueuePlayer()
         qm.attachPlayer(player)
         writer = PlayHistoryWriter(

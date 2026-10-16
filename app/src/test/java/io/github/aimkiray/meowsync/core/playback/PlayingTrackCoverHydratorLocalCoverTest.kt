@@ -86,7 +86,7 @@ class PlayingTrackCoverHydratorLocalCoverTest {
         conn = FakeConnectivityObserver()
         scope = TestScope()
         registry = TrackRegistry()
-        qm = QueueManager(FakeQueueSnapshotDao(), json, registry, scope)
+        qm = QueueManager(FakeQueueSnapshotDao(), json, registry, testSettingsRepository(), scope)
         qm.attachPlayer(FakeQueuePlayer())
         coverLocator = FakeLocalFileLocator()
         coverRows = MutableStateFlow(emptyList())

@@ -2,7 +2,7 @@ package io.github.aimkiray.meowsync.core.playback
 
 import android.content.SharedPreferences
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlStore
 import okhttp3.HttpUrl
@@ -19,8 +19,8 @@ class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
 }
 
 /** 真 `SettingsRepository` + 内存载体（`MapSharedPreferences` 兜 SP 双写路径） */
-fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsRepository =
-    SettingsRepository(FakePrefsDataStore(initial), MapSharedPreferences())
+actual fun testSettingsRepository(initial: Preferences): SettingsRepository =
+    SettingsRepository(FakePrefsDataStore(initial), KeyValueStore(MapSharedPreferences()))
 
 /** 极简 Map 版 SharedPreferences——SettingsRepository 双写路径使用 */
 class MapSharedPreferences : SharedPreferences {

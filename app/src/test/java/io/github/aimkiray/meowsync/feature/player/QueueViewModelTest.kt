@@ -100,9 +100,9 @@ class QueueViewModelTest {
         dao = FakeDownloadDao()
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         registry = TrackRegistry()
-        qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, scope)
-        qm.attachPlayer(FakeQueuePlayer())
         val settings = fakeSettingsRepository()
+        qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
+        qm.attachPlayer(FakeQueuePlayer())
         dlDir = tmp.newFolder("dl")
         val downloads = testTrackDownloadManager(
             dao = dao,

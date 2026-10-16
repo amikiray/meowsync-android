@@ -104,7 +104,7 @@ class ServerSwitchJanitorTest {
         metaDao = FakeSyncMetaDao()
         snapshotDao = FakeQueueSnapshotDao()
         registry = TrackRegistry()
-        queueManager = QueueManager(snapshotDao, JsonUtil.json, registry, TestScope())
+        queueManager = QueueManager(snapshotDao, JsonUtil.json, registry, settings, TestScope())
         downloadDao = FakeDownloadDao()
         layout = DownloadLayout(tmp.newFolder("files")) { Long.MAX_VALUE }
         downloadManager = testTrackDownloadManager(

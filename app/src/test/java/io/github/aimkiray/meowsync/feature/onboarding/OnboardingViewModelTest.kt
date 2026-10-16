@@ -114,7 +114,9 @@ class OnboardingViewModelTest {
             playlistTombstoneDao = tombstoneDao,
             syncMetaDao = FakeSyncMetaDao(),
             queueSnapshotDao = snapshotDao,
-            queueManager = QueueManager(snapshotDao, JsonUtil.json, TrackRegistry(), TestScope()),
+            queueManager = QueueManager(
+                snapshotDao, JsonUtil.json, TrackRegistry(), settings, TestScope(),
+            ),
             downloadManager = testTrackDownloadManager(
                 dao = downloadDao,
                 layout = DownloadLayout(tmp.newFolder("dl${dlCounter++}")) { Long.MAX_VALUE },
