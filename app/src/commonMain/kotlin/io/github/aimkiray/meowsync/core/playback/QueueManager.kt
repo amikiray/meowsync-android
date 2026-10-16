@@ -595,6 +595,34 @@ class QueueManager(
         if (playingIntent) pause() else play()
     }
 
+    /**
+     * §8.8 瞬时错误退避重试的当前项重激活——`PlaybackErrorHandler`/
+     * `IosPlaybackErrorMapper` 退避落点（`TransientRetryTracker` 簿记节奏）。
+     * 错误后播放器滞留「ERROR 壳」（ExoPlayer IDLE + pWR 残留 true / iOS
+     * 失败槽派生 ENDED）：两平台「重试当前项」统一收口在 `QueuePlayer.play()`——
+     * `ExoQueuePlayer.play()` IDLE 补 `prepare()` 重走 open→resolve；
+     * `IosQueuePlayer.play()` 失败槽 `activate` 重解析物化。不跳格、不计
+     * `consecutiveFailures`（耗尽收口由调用方走 `noteFailureAndSkip`，
+     * 与本方法互斥不同时，无重复跳两格）。
+     *
+     * 用户意图门：退避窗内用户已 pause/意图改写（`shouldBePlaying` 落假）
+     * → 不反夺——陈旧重试空放。未挂接期走 P2 拉起钩（attach 按意图回放，
+     * 即等价重试）。与 play()/pause() 同约定：非挂起、主线程调用。
+     */
+    fun retryCurrent() {
+        if (_queueState.value.items.isEmpty()) return
+        // pWR 残留是平台事实而非意图——只看记账位；退避窗内 pause 即作废
+        if (!shouldBePlaying) return
+        val p = player
+        if (p == null) {
+            requestPlayer()                    // P2：拉起后 attachPlayer 按意图回放
+            return
+        }
+        p.play()
+        refreshPlayback()
+        schedulePersist()
+    }
+
     // ── 播放错误面（PlaybackErrorHandler 调用，§8.8）──
 
     /**

@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.core.network
 import io.github.aimkiray.meowsync.core.model.ApiErrorBody
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 import kotlinx.io.IOException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -17,7 +18,19 @@ class ApiException(
     val code: Int,            // body.code ?: httpStatus
     override val message: String,
     val httpStatus: Int,
+    /**
+     * `Retry-After` 响应头（秒→ms 已换算；无头/非数字形 → null）——429/503
+     * 限流语义的消费面在 §8.8 播放错误退避链（`transientRetryDelayMs`）。
+     */
+    val retryAfterMs: Long? = null,
 ) : IOException(message)
+
+/**
+ * `Retry-After` 头 → ms：仅秒数形态（`toLongOrNull` 不解析 HTTP-date——
+ * 本仓服务端恒发秒数，外部罕见形落 null 由调用方回退指数退避）。
+ */
+internal fun parseRetryAfterMs(raw: String?): Long? =
+    raw?.trim()?.toLongOrNull()?.coerceAtLeast(0)?.times(1000L)
 
 /**
  * §6.6 各 repo 统一包装：HTTP 非 2xx → ApiException；IO/超时异常原样透传。
@@ -45,5 +58,6 @@ suspend fun ResponseException.toApiException(json: Json): ApiException {
         code = parsed?.code?.takeIf { it != 0 } ?: status,
         message = parsed?.message ?: "HTTP $status",
         httpStatus = status,
+        retryAfterMs = parseRetryAfterMs(response.headers[HttpHeaders.RetryAfter]),
     )
 }

@@ -220,6 +220,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                     code = error?.code?.takeIf { it != 0 } ?: status.value,
                     message = error?.message ?: "HTTP ${status.value}",
                     httpStatus = status.value,
+                    retryAfterMs = parseRetryAfterMs(response.headers[HttpHeaders.RetryAfter]),
                 )
             }
         }

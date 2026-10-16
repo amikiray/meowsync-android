@@ -7,7 +7,7 @@ private val HTTP_REASON = Regex("HTTP_(\\d+)")
 
 /**
  * §8.8 播放页错误带 `failedReason` → 用户可读文案（纯函数，JVM 可测）。
- * 原值是 `UnplayableReason.name` 或 `HTTP_n`/`"UNKNOWN"`
+ * 原值是 `UnplayableReason.name` 或 `HTTP_n`/`"NETWORK"`/`"UNKNOWN"`
  * （`PlaybackErrorHandler.onPlayerError` SKIP_NEXT 分支）——裸枚举名不上屏：
  * 全族逐个映射（键用 `X.name` 与枚举编译期耦合，改名即编译报错而非静默透出）；
  * 枚举扩充/未知码落 else 原文透出（保守不臆造）。
@@ -23,6 +23,7 @@ internal fun failedReasonLabel(reason: String): String = when (reason) {
     UnplayableReason.SERVER_NOT_CONFIGURED.name -> "未配置服务器"
     UnplayableReason.MALFORMED_URL.name -> "音源地址异常"
     "UNKNOWN" -> "播放失败"
+    "NETWORK" -> "网络错误"      // §8.8 瞬时重试耗尽收口的标串（无 HTTP 层可归因）
     else -> HTTP_REASON.matchEntire(reason)
         ?.let { "服务器错误（${it.groupValues[1]}）" }
         ?: reason
