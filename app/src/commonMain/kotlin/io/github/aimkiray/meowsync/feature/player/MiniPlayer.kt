@@ -45,6 +45,7 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.nav.routeBase
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -193,6 +194,9 @@ private fun MiniPlayerBody(
                         modifier = Modifier.size(40.dp),
                         contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
                         steps = 2,
+                        // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
+                        // 不外溢列表/播放器封面位
+                        placeholderPath = LocalPixelDecor.current.miniCoverPath,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {

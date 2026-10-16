@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -60,6 +62,10 @@ val LocalDownloadedCovers = compositionLocalOf<DownloadedCoverIndex?> { null }
  * - 1dp `pxBorder` 描边框盖在图边之上；
  * - 加载中/失败/无 URL 统一落 [CoverPlaceholder]（`pxSurfaceHi` 底 +
  *   `PixelIcons.Music` 40% `pxBorder`）。
+ *
+ * @param placeholderPath themepack-decor-v2：主题包占位图本地路径——非空时
+ * 占位层 `Music` 图标之上叠装饰图（图加载中/失败透出图标；pxSurfaceHi 底与
+ * 描边不动）。仅 MiniPlayer 传 `mini_cover`，列表/播放器封面位不传。
  */
 @Composable
 fun CoverImage(
@@ -68,6 +74,7 @@ fun CoverImage(
     corner: Dp = 6.dp,
     contentDescription: String? = null,
     steps: Int = 0,
+    placeholderPath: String? = null,
 ) {
     CoverImage(
         urls = listOfNotNull(url),
@@ -75,6 +82,7 @@ fun CoverImage(
         corner = corner,
         contentDescription = contentDescription,
         steps = steps,
+        placeholderPath = placeholderPath,
     )
 }
 
@@ -90,6 +98,7 @@ fun CoverImage(
     corner: Dp = 6.dp,
     contentDescription: String? = null,
     steps: Int = 0,
+    placeholderPath: String? = null,
 ) {
     val shape = PixelCornerShape(
         steps = if (steps > 0) steps else if (corner >= 8.dp) 3 else 2,
@@ -102,7 +111,7 @@ fun CoverImage(
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
     Box(modifier.clip(shape)) {
-        CoverPlaceholder(Modifier.fillMaxSize())
+        CoverPlaceholder(Modifier.fillMaxSize(), path = placeholderPath)
         if (!url.isNullOrBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
@@ -134,6 +143,7 @@ fun TrackCover(
     corner: Dp = 6.dp,
     contentDescription: String? = track.name,
     steps: Int = 0,
+    placeholderPath: String? = null,
 ) {
     CoverImage(
         urls = trackCoverUrls(track, sizePx),
@@ -141,6 +151,7 @@ fun TrackCover(
         corner = corner,
         contentDescription = contentDescription,
         steps = steps,
+        placeholderPath = placeholderPath,
     )
 }
 
@@ -170,9 +181,15 @@ internal expect fun trackCoverUrls(track: Track, sizePx: Int): List<String>
 internal fun coverRequestPx(size: Dp): Int =
     with(LocalDensity.current) { size.roundToPx() }.coerceIn(320, 1600)
 
-/** §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。 */
+/**
+ * §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。
+ * themepack-decor-v2 §5.7：[path] 非空（主题包 `mini_cover`）时图标位叠
+ * 装饰图——沿用本文件「占位恒垫底、实图盖其上、加载中/失败透出」次序：
+ * Music 图标仍画在下层，装饰 AsyncImage 成功才遮之（立绘只换图标位，
+ * pxSurfaceHi 底与 1dp 描边仍是像素壳件）。
+ */
 @Composable
-private fun CoverPlaceholder(modifier: Modifier = Modifier) {
+private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
     Box(
         modifier = modifier.background(PixelColors.pxSurfaceHi),
         contentAlignment = Alignment.Center,
@@ -183,5 +200,15 @@ private fun CoverPlaceholder(modifier: Modifier = Modifier) {
             tint = PixelColors.pxBorder.copy(alpha = 0.4f),
             modifier = Modifier.size(20.dp),
         )
+        if (path != null) {
+            // v2 统一口径：okio Path 模型经 rememberDecorPainter 走 coil 链
+            //（加载中/失败画空——下层 Music 图标透出，与 AsyncImage 同语义）
+            Image(
+                painter = rememberDecorPainter(path),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
     }
 }

@@ -19,6 +19,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import io.github.aimkiray.meowsync.ui.pixel.PixelDarkColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelLightColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelTabIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelTheme
 import kotlinx.coroutines.CancellationException
 
@@ -178,10 +179,26 @@ fun MeowSyncTheme(
     SystemBarAppearanceEffect(dark, schemeOverride)
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
-    // 稳定实例，避免每次组合新值触发 staticCompositionLocal 全树失效
+    // 稳定实例，避免每次组合新值触发 staticCompositionLocal 全树失效。
+    // v2 新槽（nav_bg/mini_player_bg/mini_cover/tab_*）同键覆盖——全部 decor
+    // 字段取自同一 pack 快照，remember(pack) 键完备性不变。
     val decor = remember(pack) {
         pack?.let {
-            PixelDecor(it.decorPaths["main_bg"], it.decorPaths["player_theme_bg"])
+            PixelDecor(
+                mainBgPath = it.decorPaths["main_bg"],
+                playerBgPath = it.decorPaths["player_theme_bg"],
+                navBgPath = it.decorPaths["nav_bg"],
+                miniPlayerBgPath = it.decorPaths["mini_player_bg"],
+                miniCoverPath = it.decorPaths["mini_cover"],
+                tabIcons = buildMap {
+                    tabPairOf(it.decorPaths, PixelDecor.SLOT_TAB_LIBRARY)?.let { p ->
+                        put(PixelDecor.SLOT_TAB_LIBRARY, p)
+                    }
+                    tabPairOf(it.decorPaths, PixelDecor.SLOT_TAB_ARCHIVE)?.let { p ->
+                        put(PixelDecor.SLOT_TAB_ARCHIVE, p)
+                    }
+                },
+            )
         } ?: PixelDecor.None
     }
     val m3 = remember(pixelColors, dark) { pixelM3Colors(pixelColors, dark) }
@@ -206,3 +223,13 @@ fun MeowSyncTheme(
         }
     }
 }
+
+/**
+ * 双键齐才成对——manifest 缺 `<slot>_normal`/`<slot>_selected` 任一键即整槽
+ * 回落（themepack-decor-v2 §3.4 成对门控第二道闸：Parser 侧已单态不发，
+ * 此处兜手工改 manifest/半删 decor 文件）。`internal` 供 commonTest 直测。
+ */
+internal fun tabPairOf(paths: Map<String, String>, slot: String): PixelTabIcons? =
+    paths["${slot}_normal"]?.let { n ->
+        paths["${slot}_selected"]?.let { s -> PixelTabIcons(n, s) }
+    }
