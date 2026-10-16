@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.navigation.NavController
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.SessionManager
+import io.github.aimkiray.meowsync.core.themepack.themePackImportSupported
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
@@ -91,12 +92,19 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = koinViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val themePacks by viewModel.themePacks.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalPlatformContext.current
+
+    // themepack-A §5.5：SAF 文件选择缝——Android 返回 launcher，iOS 恒 null（入口不渲染）
+    val themePackPicker = rememberThemePackPicker { path, hint ->
+        viewModel.importThemePack(path, hint)
+    }
 
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     var showLoopDialog by rememberSaveable { mutableStateOf(false) }
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
+    var showThemePackSheet by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showClearCacheDialog by rememberSaveable { mutableStateOf(false) }
@@ -218,6 +226,15 @@ fun SettingsScreen(
                 leading = { TileIcon(PixelIcons.Sliders) },
                 onClick = { showThemeDialog = true },
             )
+            // themepack-A §5.5：主题包导入入口仅 Android 渲染（iOS themePackImportSupported=false）
+            if (themePackImportSupported) {
+                PixelSettingTile(
+                    headline = "主题包",
+                    value = themePackLabel(uiState.themeId, themePacks),
+                    leading = { TileIcon(PixelIcons.Archive) },
+                    onClick = { showThemePackSheet = true },
+                )
+            }
             // 像素特效（REDESIGN-SPEC §7.3：扫描线默认开、设置可关；
             // §8.3：Bayer 抖动默认关）。经 LocalPixelEffects 全局生效
             PixelSettingTile(
@@ -309,6 +326,17 @@ fun SettingsScreen(
             selected = uiState.themeMode,
             onSelect = { viewModel.setThemeMode(it); showThemeDialog = false },
             onDismiss = { showThemeDialog = false },
+        )
+    }
+    if (showThemePackSheet) {
+        ThemePackSheet(
+            packs = themePacks,
+            themeId = uiState.themeId,
+            importing = uiState.themePackImporting,
+            onPick = themePackPicker,
+            onSelect = viewModel::setThemeId,
+            onDelete = viewModel::deleteThemePack,
+            onDismiss = { showThemePackSheet = false },
         )
     }
     if (showTokenDialog) {

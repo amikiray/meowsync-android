@@ -8,6 +8,10 @@ import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.PingResult
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
+import io.github.aimkiray.meowsync.core.themepack.ThemePackError
+import io.github.aimkiray.meowsync.core.themepack.ThemePackImportResult
+import io.github.aimkiray.meowsync.core.themepack.ThemePackManifest
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.platformClearAppCacheDir
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
@@ -24,6 +28,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -32,6 +37,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okio.FileSystem
+import okio.Path
 
 /** §14 账号区展示态（authStatus + auth/me 聚合） */
 data class AccountInfo(
@@ -49,6 +56,9 @@ data class AccountInfo(
  * cacheDir 缝 `platformClearAppCacheDir`——`PlatformContext` 在 Android 即
  * `Context` typealias，Screen 侧调用面零变）——由 Screen 在点击时传入，
  * 保持本 VM 可 JVM 构造。
+ *
+ * `themePackStore` 可空（themepack-A §8.2）：iOS v1 不注册 Store/不渲染
+ * 导入入口——DI 侧零接线走默认 null，包相关口全部退化为空态 no-op。
  */
 @OptIn(ExperimentalAtomicApi::class)
 class SettingsViewModel(
@@ -58,6 +68,7 @@ class SettingsViewModel(
     private val pingRepository: PingRepository,
     private val json: Json,
     private val appScope: CoroutineScope,
+    private val themePackStore: ThemePackStore? = null,
 ) : ViewModel() {
 
     data class UiState(
@@ -82,6 +93,10 @@ class SettingsViewModel(
         val pixelDither: Boolean = SettingsRepository.DEFAULT_PIXEL_DITHER,
         /** §9.1 循环模式偏好（`LoopMode.name` 串——NONE/ALL/ONE） */
         val loopMode: String = SettingsRepository.DEFAULT_LOOP_MODE,
+        /** themepack-A §5.3 `theme_id`：`pixel`（内置）| `pack:<packId>`（脏值读口已自愈回落） */
+        val themeId: String = SettingsRepository.DEFAULT_THEME_ID,
+        /** 主题包导入在飞态——Sheet「导入主题包」钮据此禁用（AtomicBoolean 不入重组，镜像入 UiState） */
+        val themePackImporting: Boolean = false,
     )
 
     private data class Prefs(
@@ -92,8 +107,13 @@ class SettingsViewModel(
         val downloadToken: String?,
     )
 
-    /** 像素特效两开关（LocalPixelEffects 的数据侧）+ 循环模式偏好；独立于 Prefs——combine 类型化上限 5 流 */
-    private data class MiscPrefs(val scanlines: Boolean, val dither: Boolean, val loopMode: String)
+    /** 像素特效两开关（LocalPixelEffects 的数据侧）+ 循环模式偏好 + theme_id；独立于 Prefs——combine 类型化上限 5 流 */
+    private data class MiscPrefs(
+        val scanlines: Boolean,
+        val dither: Boolean,
+        val loopMode: String,
+        val themeId: String,
+    )
 
     private data class Ephemeral(
         val pingResult: String? = null,
@@ -101,6 +121,7 @@ class SettingsViewModel(
         val pingedUrl: String? = null,
         val notice: String? = null,
         val pingInFlight: Boolean = false,
+        val themePackImporting: Boolean = false,
     )
 
     private val _account = MutableStateFlow<AccountInfo?>(null)
@@ -122,6 +143,7 @@ class SettingsViewModel(
         settings.pixelScanlines,
         settings.pixelDither,
         settings.loopMode,
+        settings.themeId,
         ::MiscPrefs,
     )
 
@@ -147,11 +169,28 @@ class SettingsViewModel(
             pixelScanlines = misc.scanlines,
             pixelDither = misc.dither,
             loopMode = misc.loopMode,
+            themeId = misc.themeId,
+            themePackImporting = ep.themePackImporting,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
+    /**
+     * 已导主题包清单（§5.5）——独立流不入 UiState（包列表只有管理面板消费，
+     * 不与其余设置项同 churn）；store 缺位（iOS）恒空。导入/删除后 [refreshThemePacks]。
+     */
+    private val _themePacks = MutableStateFlow<List<ThemePackManifest>>(emptyList())
+    val themePacks: StateFlow<List<ThemePackManifest>> = _themePacks.asStateFlow()
+
     init {
         refreshAccount()
+        refreshThemePacks()
+    }
+
+    private fun refreshThemePacks() {
+        val store = themePackStore ?: return
+        viewModelScope.launch {
+            _themePacks.value = runCatching { store.list() }.getOrDefault(emptyList())
+        }
     }
 
     /** §14 账号信息：authStatus 定部署态；已登录时补 /auth/me 的 role */
@@ -220,6 +259,92 @@ class SettingsViewModel(
     /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */
     fun setDownloadToken(token: String?) {
         viewModelScope.launch { runCatching { settings.setDownloadToken(token) } }
+    }
+
+    // ── 主题包（themepack-A §5.5）：导入/删除/切换 ──────────────
+
+    /**
+     * 写 `theme_id`：`pixel` 回内置色板 / `pack:<packId>` 激活包
+     * （格式白名单在 repo require——脏值 runCatching 吞错不崩，同其余写口）。
+     */
+    fun setThemeId(id: String) {
+        viewModelScope.launch { runCatching { settings.setThemeId(id) } }
+    }
+
+    /**
+     * 「导入主题包」防并发（评审 M1）：并发 import 互踩 store `.wip-*` 清扫
+     * （B 的 sweepWip 删 A 在飞目录→伪「读写错误」）且 PACK_LIMIT 读-改两拍
+     * 可双过——CAS 认领单飞；形制同 [pingInFlight]。
+     */
+    private val importInFlight = AtomicBoolean(false)
+
+    /**
+     * SAF 暂存件 → `store.import`（暂存→原子落盘在 store 内）→ 结果文案出口。
+     * 暂存件用后即焚（finally 回收）——store 只消费其字节，失败路径同样
+     * 不留半落盘；`themePacksScratch` 在 cacheDir 下另有系统回收兜底（§8.7）。
+     * 早退路径（store 缺位 / CAS 拒入）同样先回收暂存件——picker 回调前
+     * pick-*.zip 已落盘，不还原则残留（评审 L2）。
+     */
+    fun importThemePack(path: Path, fileNameHint: String?) {
+        val store = themePackStore
+        if (store == null) {
+            runCatching { FileSystem.SYSTEM.delete(path) }
+            return
+        }
+        if (!importInFlight.compareAndSet(false, true)) {
+            runCatching { FileSystem.SYSTEM.delete(path) }
+            return
+        }
+        _ephemeral.update { it.copy(themePackImporting = true) }
+        viewModelScope.launch {
+            // 旗标双写（原子 + uiState 镜像）必须 finally 归还——否则 launch 体内
+            // 任何非取消异常都会让「导入主题包」永久禁用（同 testConnection S2 注释）
+            try {
+                val r = runCatching { store.import(path, fileNameHint) }.getOrElse {
+                    if (it is CancellationException) throw it   // 协程取消不吞——全仓惯例
+                    ThemePackImportResult.Err(ThemePackError.IO, it.message ?: "import throw")
+                }
+                when (r) {
+                    is ThemePackImportResult.Ok -> {
+                        refreshThemePacks()
+                        _ephemeral.update {
+                            it.copy(notice = "已导入「${r.manifest.displayName}」")
+                        }
+                    }
+                    is ThemePackImportResult.Err -> _ephemeral.update {
+                        it.copy(notice = themePackErrorMessage(r.error))
+                    }
+                }
+            } finally {
+                runCatching { FileSystem.SYSTEM.delete(path) }
+                importInFlight.store(false)
+                _ephemeral.update { it.copy(themePackImporting = false) }
+            }
+        }
+    }
+
+    /**
+     * 删包（§5.3 写侧卫生）：激活包先 `setThemeId(pixel)` 再 `delete`——
+     * 先切走再删，渲染帧不读半删态；读侧 `load()==null→pixel` 自愈为双保险。
+     * 删除非激活包直接删，`theme_id` 不动。
+     */
+    fun deleteThemePack(packId: String) {
+        val store = themePackStore ?: return
+        viewModelScope.launch {
+            // 激活态读不出即中止——不探明就不删（避免激活包删后 theme_id 脏挂
+            // 「pack:已删包」；读侧虽有 load()==null→pixel 自愈，写侧卫生不破窗）
+            val activeThemeId = runCatching { settings.themeId.first() }.getOrElse {
+                if (it is CancellationException) throw it   // 协程取消不吞——全仓惯例
+                _ephemeral.update { s -> s.copy(notice = "删除主题包失败") }
+                return@launch
+            }
+            if (activeThemeId == SettingsRepository.THEME_ID_PACK_PREFIX + packId) {
+                runCatching { settings.setThemeId(SettingsRepository.THEME_ID_PIXEL) }
+            }
+            val ok = runCatching { store.delete(packId) }.getOrDefault(false)
+            refreshThemePacks()
+            if (!ok) _ephemeral.update { it.copy(notice = "删除主题包失败") }
+        }
     }
 
     // ── §14 服务器行：测试连接 + 更换（跳 onboarding） ──────────
@@ -310,4 +435,18 @@ class SettingsViewModel(
     fun consumeNotice() {
         _ephemeral.update { it.copy(notice = null) }
     }
+}
+
+/** §5.5/§6.8 导入失败 → 用户可读中文提示（snackbar 出口）；detail 不渲染（排查走 logcat/归档件） */
+private fun themePackErrorMessage(error: ThemePackError): String = when (error) {
+    ThemePackError.NOT_ZIP -> "不是皮肤包"
+    ThemePackError.MISSING_INNER_SKIN -> "不是皮肤包（缺少 skin.zip）"
+    ThemePackError.MISSING_CONFIG -> "皮肤包缺少 config_rule.txt"
+    ThemePackError.CONFIG_UNREADABLE -> "皮肤配置读不出有效行"
+    ThemePackError.NO_MAPPABLE_KEYS -> "皮肤配置没有可映射的颜色"
+    ThemePackError.OVERSIZE -> "主题包过大（超出容量上限）"
+    ThemePackError.ENTRY_OVERFLOW -> "主题包文件数超限"
+    ThemePackError.UNSAFE_ENTRY_PATH -> "主题包含不安全路径"
+    ThemePackError.PACK_LIMIT -> "主题包最多保留 ${ThemePackStore.MAX_PACKS} 个，请先删除旧包"
+    ThemePackError.IO -> "导入失败（读写错误）"
 }
