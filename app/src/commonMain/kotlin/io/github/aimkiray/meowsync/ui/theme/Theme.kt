@@ -5,10 +5,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.themepack.ThemePack
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelColors
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import io.github.aimkiray.meowsync.ui.pixel.PixelDarkColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelLightColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelTheme
+import kotlinx.coroutines.CancellationException
 
 /**
  * 系统栏（状态栏/导航栏）图标明暗跟随解析后主题，actual 分台：
@@ -107,12 +119,22 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
     )
 }
 
+/** ThemePackStore 的 CompositionLocal 面——null = 无包能力（iOS 默认态），theme_id 包值自动退化为 pixel */
+val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
+
 /**
  * §13.3 `theme_mode` 三态：`system`（默认）/ `dark` / `light`。
  * 取值域由 SettingsRepository.THEME_MODES 约束，未知值回落 system。
  *
  * W0：`PixelTheme` 提供 `LocalPixelColors`/`LocalPixelEffects`（CRT 扫描线
  * 默认开、reduced-motion 随系统），M3 壳继续兜未换皮控件。
+ *
+ * themepack-A §5.4：`themeId` = `pixel` | `pack:<packId>`（独立维度，与
+ * theme_mode 三态正交）。包激活时明暗轴 = 包自带 `isDark`（theme_mode
+ * 休眠——值留着，切回 pixel 即恢复）；色板/decor 经内层
+ * CompositionLocalProvider 覆写 `LocalPixelColors`/`LocalPixelDecor`
+ * （`PixelTheme` 签名零改动，D6）。`LocalThemePackSource` 未装配
+ * （iOS/预览壳）或 `load` 空/抛 → 恒 pixel（读侧防御自愈，§5.3）。
  *
  * 系统栏图标对比度：MainActivity 的裸 `enableEdgeToEdge()`（SystemBarStyle.auto）
  * 只在 onCreate 按系统 uiMode 打一次 isAppearance 标——in-app `theme_mode`
@@ -124,31 +146,63 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
 @Composable
 fun MeowSyncTheme(
     themeMode: String = "system",
+    themeId: String = "pixel",            // THEME_ID_PIXEL | "pack:<id>"
     scanlinesEnabled: Boolean = true,
     ditherEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (themeMode) {
+    val source = LocalThemePackSource.current
+    val packId = themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX)
+        .takeIf { themeId != SettingsRepository.THEME_ID_PIXEL }
+    // id 变化沿重载；source==null（iOS/未装配）→ 恒 null → pixel（D6 零接线降级）
+    val pack by produceState<ThemePack?>(null, packId, source) {
+        value = packId?.let { id ->
+            runCatching { source?.load(id) }.getOrElse {
+                if (it is CancellationException) throw it    // 协作取消不吞
+                null
+            }
+        }
+    }
+    // 包激活时明暗轴 = 包自带 isDark（theme_mode 休眠，值留着——切回 pixel 即恢复）；
+    // schemeOverride 非 null 等同强制模式（iOS trait 覆写语义正确）
+    val dark = pack?.isDark ?: when (themeMode) {
         "dark" -> true
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val schemeOverride = when (themeMode) {
+    val schemeOverride = pack?.isDark ?: when (themeMode) {
         "dark" -> true
         "light" -> false
         else -> null
     }
     SystemBarAppearanceEffect(dark, schemeOverride)
-    val pixelColors = if (dark) PixelDarkColors else PixelLightColors
+    val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
+    // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
+    // 稳定实例，避免每次组合新值触发 staticCompositionLocal 全树失效
+    val decor = remember(pack) {
+        pack?.let {
+            PixelDecor(it.decorPaths["main_bg"], it.decorPaths["player_theme_bg"])
+        } ?: PixelDecor.None
+    }
+    val m3 = remember(pixelColors, dark) { pixelM3Colors(pixelColors, dark) }
     PixelTheme(
         darkTheme = dark,
         scanlinesEnabled = scanlinesEnabled,
         ditherEnabled = ditherEnabled,
     ) {
-        MaterialTheme(
-            colorScheme = pixelM3Colors(pixelColors, dark),
-            typography = MeowTypography,
-            content = content,
-        )
+        // 包激活时内层覆写两 Local（PixelTheme 签名零改动的关键）；pixel 态下
+        // pixelColors/decor 恰为 PixelTheme 自供值与 LocalPixelDecor 默认值，
+        // provides 幂等零变——两 Local 恒挂、不随 pack 分支翻转，content 在组合
+        // 树锚点稳定（换肤不丢 rememberNavController/rememberSaveable）
+        CompositionLocalProvider(
+            LocalPixelColors provides pixelColors,
+            LocalPixelDecor provides decor,
+        ) {
+            MaterialTheme(
+                colorScheme = m3,
+                typography = MeowTypography,
+                content = content,
+            )
+        }
     }
 }
