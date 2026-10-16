@@ -306,10 +306,17 @@ class IosQueuePlayer(
     override val playWhenReady: Boolean get() = playWhenReadyFlag
     override val speed: Float get() = speedValue
 
+    /**
+     * ExoPlayer/FakeQueuePlayer 同口径：`repeatMode` 仅边沿上抛
+     * `onRepeatModeChanged`（B3 回写链入口）——同值写由守卫吸收，QM 事件沿
+     * 重断言（`refreshPlayback`/`attachPlayer`）幂等零成本、不成环。
+     */
     override var repeatMode: Int
         get() = repeatModeFlag
         set(value) {
+            if (repeatModeFlag == value) return
             repeatModeFlag = value
+            listener?.onRepeatModeChanged(value)
         }
 
     // ── 队列建立/结构编辑 ──
@@ -460,8 +467,11 @@ class IosQueuePlayer(
         when {
             // ENDED 恢复：B1 产品决策=回队首重播（整队从头，非重播尾曲；
             // QueueManager.playOrRestartEnded 的 seekToIndex(0,0) 与
-            // ExoQueuePlayer.play() ENDED 兜底同口径；单曲队列 index0=同曲语义不变）
-            ended && logicalIndex in slots.indices -> activate(0, 0)
+            // ExoQueuePlayer.play() ENDED 兜底同口径；单曲队列 index0=同曲语义不变）。
+            // 走 `activateAndReport`——index≠0 时上抛 onItemTransition，QM
+            // currentIndex 回写 + queueId 边沿（退避作废等）依此触发，
+            // 与 onItemDidEnd REPEAT_ALL 回卷支同口径（旧 activate 静默漏报）
+            ended && logicalIndex in slots.indices -> activateAndReport(0, 0)
             // 失败槽恢复：物化项 Failed/解析失败（`slot.failed` → 派生 ENDED，
             // `ended` 位未置、currentItem 仍占位但已死）——若直走
             // `player.currentItem != null` 支，`applyPlayWhenReady` 是对死

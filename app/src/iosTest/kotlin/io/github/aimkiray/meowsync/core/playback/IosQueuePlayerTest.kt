@@ -85,6 +85,7 @@ class IosQueuePlayerTest {
         val av: AVPlayer,
         val locator: FakeLocalFileLocator,
         val transitions: MutableList<Int>,
+        val repeatModes: MutableList<Int>,
         var stateChanges: Int,
     ) {
         fun listener() = object : QueuePlayerListener {
@@ -93,6 +94,9 @@ class IosQueuePlayerTest {
             }
             override fun onStateChanged() {
                 stateChanges++
+            }
+            override fun onRepeatModeChanged(mode: Int) {
+                repeatModes += mode
             }
         }
     }
@@ -131,7 +135,7 @@ class IosQueuePlayerTest {
             scope = CoroutineScope(Dispatchers.Main),
             player = av,
         )
-        val h = Harness(player, av, locator, mutableListOf(), 0)
+        val h = Harness(player, av, locator, mutableListOf(), mutableListOf(), 0)
         player.listener = h.listener()
         return h
     }
@@ -446,15 +450,71 @@ class IosQueuePlayerTest {
         h.player.release()
     }
 
+    /**
+     * B1 钉测（iOS 播放器层兜底支）：ENDED 态 `play()` 回队首
+     * `activate(0, 0)`——对照 `QueueManager.playOrRestartEnded`（commonTest
+     * QM 层钉测）与 `ExoQueuePlayer.play()` ENDED 分支（`seekTo(0,0)`）；
+     * 本支防 `QueuePlayer.play()` 直调漏网（双兜底同口径）。经真
+     * `DidPlayToEnd` 投递置 `ended` 位（REPEAT_OFF 队尾）；`ended` 为内部
+     * 位，以其落地必走的 `emitStateChanged→onStateChanged` 计数边沿作已
+     * 处理证据（本环境 item status 恒 Failed 会抢先把 `playbackState` 推到
+     * ENDED 派生面——只看派生态会把失败面误判成 `ended` 置位）。
+     * 断言点：play() 后逻辑索引归 0、`pendingResolve`→BUFFERING、泵后队首
+     * a.wav 物化（误走尾曲原位重播则终链为 b.wav）；回队首须经
+     * `activateAndReport` 上抛 `onItemTransition(0)`——QM `currentIndex`
+     * 回写与 queueId 边沿（退避作废检出等）依此触发（SHOULD 修复钉：
+     * 旧 `activate(0,0)` 静默漏报）。
+     */
     @Test
-    fun `repeatMode - 簿记直存`() {
+    fun `play - ENDED 态回队首激活 index0`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 1, 0)
+        assertTrue(await { h.av.currentItem != null }, "队尾 item 未物化")
+        val tailItem = h.av.currentItem
+
+        val stateChangesBefore = h.stateChanges
+        NSNotificationCenter.defaultCenter.postNotificationName(
+            AVPlayerItemDidPlayToEndTimeNotification, tailItem,
+        )
+        // `ended` 置位证据=onItemDidEnd 队尾分支的 emitStateChanged（计数边沿）
+        assertTrue(
+            await { h.stateChanges > stateChangesBefore },
+            "DidPlayToEnd 未对账落地",
+        )
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+        assertEquals(1, h.player.currentIndex)
+
+        h.player.play()
+        // 同步沿：activate(0,0) 已换逻辑索引 + 卸死 item 起解析→BUFFERING
+        assertEquals(0, h.player.currentIndex)
+        assertEquals(QueuePlayer.STATE_BUFFERING, h.player.playbackState)
+        // SHOULD 修复钉：回队首经 activateAndReport——index 变边上抛
+        // onItemTransition(0)（旧 activate(0,0) 静默漏报，QM currentIndex
+        // 回写与 queueId 边沿无触发面）
+        assertEquals(0, h.transitions.lastOrNull(), "ENDED play 回队首未上报 transition")
+        // 泵后队首物化落地（误走尾曲原位重播支则终链为 b.wav）
+        assertTrue(
+            await { h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true },
+            "ENDED play 未回队首物化 a.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    @Test
+    fun `repeatMode - 簿记直存与边沿上抛`() {
         val h = newHarness()
         h.localWav("file_a", "a")
         h.player.setQueue(items("file_a"), 0, 0)
         h.player.repeatMode = QueuePlayer.REPEAT_ONE
         assertEquals(QueuePlayer.REPEAT_ONE, h.player.repeatMode)
+        assertEquals(listOf(QueuePlayer.REPEAT_ONE), h.repeatModes)
+        // 同值写由 setter 守卫吸收——ExoPlayer/FakeQueuePlayer 同口径不上抛
+        h.player.repeatMode = QueuePlayer.REPEAT_ONE
+        assertEquals(listOf(QueuePlayer.REPEAT_ONE), h.repeatModes)
         h.player.repeatMode = QueuePlayer.REPEAT_OFF
         assertEquals(QueuePlayer.REPEAT_OFF, h.player.repeatMode)
+        assertEquals(listOf(QueuePlayer.REPEAT_ONE, QueuePlayer.REPEAT_OFF), h.repeatModes)
         h.player.release()
     }
 }

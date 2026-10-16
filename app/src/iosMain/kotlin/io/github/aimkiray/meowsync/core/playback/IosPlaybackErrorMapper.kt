@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import platform.AVFoundation.AVPlayerItemErrorLog
 import platform.AVFoundation.AVPlayerItemErrorLogEvent
@@ -62,7 +63,9 @@ internal data class IosPlaybackErrorClassification(
  * 429/5xx/瞬断按 1s/2s/4s 退避重激活当前项（`QueueManager.retryCurrent` →
  * `IosQueuePlayer.play()` 失败槽 `activate` 重解析），`Retry-After` 服从
  * 服务端延迟（`ApiException.retryAfterMs`）；耗尽收口 `noteFailureAndSkip`，
- * 不留 ERROR 壳。退避挂起 `delay` 协作取消——新错误到达即作废在途序列。
+ * 不留 ERROR 壳。退避挂起 `delay` 协作取消——新错误/换项到达即作废在途
+ * 序列（换项沿 `queueState.current.queueId` 边沿检出，见 init——android
+ * `onMediaItemTransition→retryJob.cancel()` 对等）。
  */
 class IosPlaybackErrorMapper(
     private val queueManager: QueueManager,
@@ -77,8 +80,24 @@ class IosPlaybackErrorMapper(
      */
     internal var retryTracker = TransientRetryTracker()
 
-    /** 在途退避任务——新错误到达即取消（退避序列随每个错误事件重算） */
+    /** 在途退避任务——新错误/换项到达即取消（退避序列随每个错误事件重算） */
     private var retryJob: Job? = null
+
+    init {
+        // 换项即作废在途退避——android `PlaybackErrorHandler.onMediaItemTransition`
+        // →`retryJob.cancel()` 对等：QM `current.queueId` 边沿（跳曲/换队/同位
+        // 顶替）= 媒体项转移，transition 后陈旧退避不得再 `retryCurrent` 反夺
+        // 新项；预算键位与 `TransientRetryTracker` 的 queueId 键控同口径
+        //（`lastQueueId` 基线吸收首发射——非边沿不触发）。
+        scope.launch(Dispatchers.Main.immediate) {
+            var lastQueueId = queueManager.queueState.value.current?.queueId
+            queueManager.queueState.collect { s ->
+                val qid = s.current?.queueId
+                if (qid != lastQueueId) retryJob?.cancel()
+                lastQueueId = qid
+            }
+        }
+    }
 
     /**
      * @param error `item.error()`（AVPlayerItemFailedToPlay 通知对应的 item 错误）
@@ -101,6 +120,14 @@ class IosPlaybackErrorMapper(
         unplayableReason: UnplayableReason? = null,
         failedUri: String? = null,
     ) {
+        // 失败面先发于 ENDED 发射——本钩经 `IosQueuePlayer.reportItemFailure`
+        // 同帧调用（随后的 reconcileAndEmit 才上抛 `slot.failed` 派生
+        // ENDED）：先行登记「ENDED 属失败派生」，QueueManager ENDED 检出
+        // 据此保留 shouldBePlaying（失败≠播完）——否则本帧的 ENDED 对账
+        // 会把意图清零，下方退避 `delay` 到点后 `retryCurrent` 意图门
+        // 恒拦，退避永不落地、耗尽收口永不触发。任何动作分发都一样：
+        // 经本入口的失败上报同帧必有失败派生 ENDED 跟随。
+        queueManager.markEndedFromFailure()
         val c = classifyIosPlaybackError(
             error, errorLog, resolveError, responseHeaders, unplayableReason,
             failedUri = failedUri,

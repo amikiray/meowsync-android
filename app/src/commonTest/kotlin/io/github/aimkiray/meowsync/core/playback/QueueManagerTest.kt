@@ -336,9 +336,9 @@ class QueueManagerTest {
         settings.setLoopMode("ALL")
         runCurrent()
         assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
-        // collect 侧不触 player（应用线程约定）——repeatMode 留待
-        // refreshPlayback 既有对账在下一事件沿校准重断言
-        assertEquals(QueuePlayer.REPEAT_OFF, player.repeatMode)
+        // collect 侧 repeatMode 校准时机按平台分派：JVM runTest 缺 Main 时
+        // withContext(Main.immediate) 降级、写延至下一事件沿对账；native 上
+        // Main.immediate 内联即落 player。殊途同归——事件沿后恒为 ALL。
         player.listener?.onStateChanged()                      // 模拟播放器事件沿
         assertEquals(QueuePlayer.REPEAT_ALL, player.repeatMode)
         // 显式 NONE 同样经热同步落地——setLoopMode 回声亦被同值短路吸收
