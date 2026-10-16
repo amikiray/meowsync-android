@@ -48,12 +48,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
@@ -182,6 +185,13 @@ fun QueueScreen(
                 // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
                 onNavigation = { nav.popOrHome() },
                 navigationContentDescription = "返回",
+                actions = {
+                    // 循环模式入口——与播放页运输行循环钮同形（§6.8）
+                    QueueLoopButton(
+                        loopMode = queue.loopMode,
+                        onClick = vm::toggleLoop,
+                    )
+                },
             )
         },
         bottomBar = {
@@ -537,6 +547,32 @@ private fun QueueList(
 }
 
 private const val QUEUE_COVER_PX = 96
+
+/**
+ * 顶栏循环钮——与播放页运输行循环钮同形同文案（§6.8 `PlayerTransportRow`）：
+ * `Repeat`/`RepeatOne` 图标随 mode 切换，`active` = 非 NONE；
+ * contentDescription/stateDescription 复用播放页三态文案。
+ */
+@Composable
+private fun QueueLoopButton(loopMode: LoopMode, onClick: () -> Unit) {
+    val desc = when (loopMode) {
+        LoopMode.NONE -> "循环：关"
+        LoopMode.ALL -> "循环：全部"
+        LoopMode.ONE -> "循环：单曲"
+    }
+    PixelIconButton(
+        icon = when (loopMode) {
+            LoopMode.ONE -> PixelIcons.RepeatOne
+            else -> PixelIcons.Repeat
+        },
+        onClick = onClick,
+        contentDescription = "循环模式",
+        size = 40.dp,
+        boxed = false,
+        active = loopMode != LoopMode.NONE,
+        modifier = Modifier.semantics { stateDescription = desc },
+    )
+}
 
 /**
  * §6.11 sticky 节头（~24dp）：不透明 `pxBg` 实底（透明会透出滚动其下的行内容）

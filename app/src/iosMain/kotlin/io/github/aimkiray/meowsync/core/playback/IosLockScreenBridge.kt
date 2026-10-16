@@ -29,8 +29,8 @@ import platform.UIKit.*
  *   续写 elapsed/rate（锁屏按 rate 本地插值，tick 仅纠漂——节拍对齐 Android
  *   `playback` 500ms 流渐进刷新语义，`POSITION_POLL_MS` 同源思想）。
  * - `MPRemoteCommandCenter`：play/pause/toggle/next/prev/changePlaybackPosition/
- *   skipForward(30s)/skipBackward(10s)——前进/回退秒数对齐 Android
- *   `PlaybackModule.setSeekBackIncrementMs(10_000)/setSeekForwardIncrementMs(30_000)`。
+ *   changeRepeatMode(B3)/skipForward(30s)/skipBackward(10s)——前进/回退秒数对齐
+ *   Android `PlaybackModule.setSeekBackIncrementMs(10_000)/setSeekForwardIncrementMs(30_000)`。
  * - `enabled` 按 `QueueState` 实时刷新（§7.4「按 QueuePlayer 状态刷新」落点）。
  *
  * 命令路由层选择：**直调 `QueueManager`**（唯一事实源）。Android
@@ -245,6 +245,13 @@ class IosLockScreenBridge(
         bind(cc.skipForwardCommand) { event -> skipByInterval(event, +1) }
         bind(cc.skipBackwardCommand) { event -> skipByInterval(event, -1) }
         bind(cc.changePlaybackPositionCommand) { event -> seekToEvent(event) }
+        // B3 锁屏循环钮——产品决策=无条件轮转（NONE→ALL→ONE，Finamp 次序，
+        // 与 UI/通知循环钮同口径），忽略事件自带的 repeatType 直定值；
+        // 命令仍走 QueueManager 唯一事实源（镜像+偏好写穿+repeatMode 重断言）
+        bind(cc.changeRepeatModeCommand) {
+            launch("toggleLoopMode") { queueManager.toggleLoopMode() }
+            MPRemoteCommandHandlerStatusSuccess
+        }
     }
 
     private fun bind(
@@ -323,6 +330,14 @@ class IosLockScreenBridge(
         cc.skipForwardCommand.enabled = seekable
         cc.skipBackwardCommand.enabled = seekable
         cc.changePlaybackPositionCommand.enabled = seekable
+        // B3 循环钮：队列非空即可切换（偏好级语义不依赖曲项 READY）；
+        // currentRepeatType 回映 loopMode 镜像让锁屏图标与实际状态同步
+        cc.changeRepeatModeCommand.enabled = s.items.isNotEmpty()
+        cc.changeRepeatModeCommand.currentRepeatType = when (s.loopMode) {
+            LoopMode.NONE -> MPRepeatType.MPRepeatTypeOff
+            LoopMode.ALL -> MPRepeatType.MPRepeatTypeAll
+            LoopMode.ONE -> MPRepeatType.MPRepeatTypeOne
+        }
     }
 
     // ── 内部 ──

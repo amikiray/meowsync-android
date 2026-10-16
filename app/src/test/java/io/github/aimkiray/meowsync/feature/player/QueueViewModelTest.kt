@@ -4,6 +4,7 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadStates
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
@@ -12,6 +13,7 @@ import io.github.aimkiray.meowsync.core.playback.FakeLocalFileLocator
 import io.github.aimkiray.meowsync.core.playback.FakeQueuePlayer
 import io.github.aimkiray.meowsync.core.playback.FakeQueueSnapshotDao
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlStore
+import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
@@ -60,6 +62,7 @@ class QueueViewModelTest {
     private lateinit var scheduler: TestCoroutineScheduler
     private lateinit var dao: FakeDownloadDao
     private lateinit var scope: CoroutineScope
+    private lateinit var settings: SettingsRepository
     private lateinit var qm: QueueManager
     private lateinit var registry: TrackRegistry
     private lateinit var coverLocator: FakeLocalFileLocator
@@ -100,7 +103,7 @@ class QueueViewModelTest {
         dao = FakeDownloadDao()
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         registry = TrackRegistry()
-        val settings = fakeSettingsRepository()
+        settings = fakeSettingsRepository()
         qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         qm.attachPlayer(FakeQueuePlayer())
         dlDir = tmp.newFolder("dl")
@@ -243,6 +246,28 @@ class QueueViewModelTest {
         scheduler.advanceUntilIdle()
         assertEquals("已在下载队列中", vm.notice.first())
         assertEquals(DownloadStates.RUNNING, dao.rows["t1"]?.state)
+    }
+
+    @Test
+    fun `toggleLoop cycles NONE-ALL-ONE and writes through to settings`() = runTest(scheduler) {
+        // §9.3 Finamp 次序 NONE→ALL→ONE→NONE；F1：镜像落 queueState.loopMode 且
+        // 写穿 SettingsRepository 真源（顶栏循环钮链路 = vm.toggleLoop → QueueManager）
+        assertEquals(LoopMode.NONE, vm.queueState.value.loopMode)
+
+        vm.toggleLoop()
+        scheduler.advanceUntilIdle()
+        assertEquals(LoopMode.ALL, vm.queueState.value.loopMode)
+        assertEquals("ALL", settings.loopMode.first())
+
+        vm.toggleLoop()
+        scheduler.advanceUntilIdle()
+        assertEquals(LoopMode.ONE, vm.queueState.value.loopMode)
+        assertEquals("ONE", settings.loopMode.first())
+
+        vm.toggleLoop()
+        scheduler.advanceUntilIdle()
+        assertEquals(LoopMode.NONE, vm.queueState.value.loopMode)
+        assertEquals("NONE", settings.loopMode.first())
     }
 
     @Test

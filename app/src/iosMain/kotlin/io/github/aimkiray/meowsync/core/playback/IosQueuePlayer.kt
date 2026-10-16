@@ -429,7 +429,7 @@ class IosQueuePlayer(
         val ms = positionMs.coerceAtLeast(0)
         if (player.currentItem != null && !pendingResolve) {
             // ENDED 态真 seek 转 READY（ExoPlayer 同口径）——否则 play() 走 ended
-            // 分支 activate(logicalIndex, 0) 把位置吞回 0
+            // 分支 activate(0, 0) 把位置吞回 0
             ended = false
             player.seekToTime(msToCm(ms), zeroCm(), zeroCm())
         } else {
@@ -458,8 +458,10 @@ class IosQueuePlayer(
     override fun play() {
         setPlayWhenReady(true)
         when {
-            // ENDED 恢复：重激活当前（ExoPlayer play() 于 ENDED = 当前曲从头续播）
-            ended && logicalIndex in slots.indices -> activate(logicalIndex, 0)
+            // ENDED 恢复：B1 产品决策=回队首重播（整队从头，非重播尾曲；
+            // QueueManager.playOrRestartEnded 的 seekToIndex(0,0) 与
+            // ExoQueuePlayer.play() ENDED 兜底同口径；单曲队列 index0=同曲语义不变）
+            ended && logicalIndex in slots.indices -> activate(0, 0)
             // 失败槽恢复：物化项 Failed/解析失败（`slot.failed` → 派生 ENDED，
             // `ended` 位未置、currentItem 仍占位但已死）——若直走
             // `player.currentItem != null` 支，`applyPlayWhenReady` 是对死

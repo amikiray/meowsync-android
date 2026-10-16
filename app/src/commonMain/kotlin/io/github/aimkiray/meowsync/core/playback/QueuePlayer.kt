@@ -57,9 +57,14 @@ interface QueuePlayer {
  *   音频焦点丢失/蓝牙断开）——`QueueManager` 据此回写 `shouldBePlaying` 记账，
  *   消「detach 后 attach 按陈旧意图回放」漂移；实现侧仅边沿触发（默认 no-op
  *   供无此事件的测试 listener 免改）。
+ * - `onRepeatModeChanged`：repeatMode 边沿（B3 回写链——通知循环钮/其他
+ *   控制器直写 `player.repeatMode` 不经 QM 镜像）——`QueueManager` 据此回写
+ *   `queueState.loopMode` 镜像 + 偏好写穿；QM 命令路径写出的同值变更经
+ *   镜像同值守卫幂等吸收。实现侧仅边沿触发（默认 no-op 免破旧 listener）。
  */
 interface QueuePlayerListener {
     fun onItemTransition(newIndex: Int)
     fun onStateChanged()
     fun onPlayWhenReadyChanged(playWhenReady: Boolean) {}
+    fun onRepeatModeChanged(mode: Int) {}
 }

@@ -42,6 +42,14 @@ class ExoQueuePlayer(
             listener?.onStateChanged()
         }
 
+        // B3 回写链：外部控制器（含循环钮/Automotive/Wear 直调 setRepeatMode）
+        // 改 repeatMode → 上抛 QueueManager 回写 loopMode 镜像+偏好写穿；
+        // QM 命令路径（setLoopMode/attach/refreshPlayback 重断言）写出的
+        // 同值变更经镜像同值守卫幂等吸收——零成本无环
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            listener?.onRepeatModeChanged(repeatMode)
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -127,9 +135,12 @@ class ExoQueuePlayer(
         // IDLE 兜备：items 经 insertItems 进未备播放器（清后追加/挂接期插队）时补备，已备则短路
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
         // ENDED 复活：media3 `play()` ≡ setPlayWhenReady(true)，ENDED 态不出——
-        // 先回当前曲默认位（iOS `activate(logicalIndex,0)` 同语义）再播；
-        // QueueManager 命令路径另有 seekToIndex 前置，本支防直调漏网（双兜底同口径）
-        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+        // B1 产品决策=回队首重播（非 media3 默认的当前项重播；iOS
+        // `activate(0,0)` 同语义）；QueueManager 命令路径另有
+        // seekToIndex(0,0) 前置，本支防直调漏网（双兜底同口径）
+        if (player.playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
+            player.seekTo(0, 0)
+        }
         player.play()
     }
     override fun pause() = player.pause()

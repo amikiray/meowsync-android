@@ -95,6 +95,7 @@ fun SettingsScreen(
     val context = LocalPlatformContext.current
 
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
+    var showLoopDialog by rememberSaveable { mutableStateOf(false) }
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
@@ -172,6 +173,14 @@ fun SettingsScreen(
                 value = qualityLabel(uiState.audioQuality),
                 leading = { TileIcon(PixelIcons.BadgeHd) },
                 onClick = { showQualityDialog = true },
+            )
+            // §9.1 循环模式三选项——写 SettingsRepository 真源，
+            // QueueManager 收流镜像跟进（F1 单向数据流，屏侧不直触队列）
+            PixelSettingTile(
+                headline = "循环模式",
+                value = loopModeLabel(uiState.loopMode),
+                leading = { TileIcon(PixelIcons.Repeat) },
+                onClick = { showLoopDialog = true },
             )
             PixelDivider()
 
@@ -277,6 +286,19 @@ fun SettingsScreen(
             selected = uiState.audioQuality,
             onSelect = { viewModel.setAudioQuality(it); showQualityDialog = false },
             onDismiss = { showQualityDialog = false },
+        )
+    }
+    if (showLoopDialog) {
+        OptionDialog(
+            title = "循环模式",
+            options = listOf(
+                "NONE" to loopModeLabel("NONE"),
+                "ALL" to loopModeLabel("ALL"),
+                "ONE" to loopModeLabel("ONE"),
+            ),
+            selected = uiState.loopMode,
+            onSelect = { viewModel.setLoopMode(it); showLoopDialog = false },
+            onDismiss = { showLoopDialog = false },
         )
     }
     if (showThemeDialog) {
@@ -636,6 +658,13 @@ private fun TokenDialog(
 private fun qualityLabel(br: Int): String = when (br) {
     SettingsRepository.QUALITY_STANDARD -> "标准（192 kbps）"
     else -> "高音质（320 kbps）"
+}
+
+/** §9.1 循环模式选项文案（NONE/ALL/ONE，Finamp 语义） */
+private fun loopModeLabel(mode: String): String = when (mode) {
+    "ALL" -> "列表循环"
+    "ONE" -> "单曲循环"
+    else -> "关闭"
 }
 
 private val THEME_ORDER = listOf("system", "light", "dark")
