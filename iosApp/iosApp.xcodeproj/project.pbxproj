@@ -269,7 +269,7 @@
 					"-framework",
 					MeowSync,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.aimkiray.meowsync.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -302,7 +302,7 @@
 					"-framework",
 					MeowSync,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.aimkiray.meowsync.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -427,7 +427,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.aimkiray.meowsync.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -444,7 +444,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.meowsync.ios.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.aimkiray.meowsync.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

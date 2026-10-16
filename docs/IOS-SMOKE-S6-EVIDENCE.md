@@ -9,7 +9,7 @@ iOS 缺口」，并回归主线矩阵（冷启/点播/MiniPlayer/进度/封面�
 
 - 模拟器：iPhone 17（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26.3.1，
   arm64，booted）
-- 应用包：`app.meowsync.ios`（Debug，Kotlin framework 经
+- 应用包：`io.github.aimkiray.meowsync.ios`（Debug，Kotlin framework 经
   `./gradlew :app:linkDebugFrameworkIosSimulatorArm64` 构建后重链）
 - 服务端：`/Users/meow/Code/meowsync` `node server.js`，
   `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://192.168.31.95:32105`，
@@ -35,7 +35,7 @@ iOS 缺口」，并回归主线矩阵（冷启/点播/MiniPlayer/进度/封面�
 
 | 文件 | 性质 | 改动 |
 |---|---|---|
-| `app/src/iosTest/kotlin/app/meowsync/core/playback/StreamPrefetcherIosTest.kt` | **测试修复（非产品缺陷）** | 截断支断言由 `channel.isClosedForRead` 改为 `closedCause != null` + 续读 `awaitContent(1)` 抛——`ByteReadChannel(ByteArray)` 在 Ktor 3.6 落 `SourceByteReadChannel`，其 `isClosedForRead` 只反映 source 耗尽，残留缓冲下恒 false、不随 `cancel()` 翻转，首轮两例恒挂（见「三」） |
+| `app/src/iosTest/kotlin/io/github/aimkiray/meowsync/core/playback/StreamPrefetcherIosTest.kt` | **测试修复（非产品缺陷）** | 截断支断言由 `channel.isClosedForRead` 改为 `closedCause != null` + 续读 `awaitContent(1)` 抛——`ByteReadChannel(ByteArray)` 在 Ktor 3.6 落 `SourceByteReadChannel`，其 `isClosedForRead` 只反映 source 耗尽，残留缓冲下恒 false、不随 `cancel()` 翻转，首轮两例恒挂（见「三」） |
 | `iosApp/iosAppUITests/iosAppUITests.swift` | 测试基建 | +`iosAppS6Tests` 7 例 ~556 行：冷启 tab/点播+封面+再点/歌词 stepper/下载链/离线/401 踢回/屏遍历，截图统一挂 `s6-NN-*` 名，NSLog 前缀 `S6TREE` |
 | `docs/spikes/assets/s6/*.png` | 证据 | 28 张 s6-NN-* 截图（xcresult attachments 导出按 suggested name 去 UUID 尾缀） |
 | 产品代码 | — | **本轮零改动**（S5 期 `img-proxy` 凭据修复仍在树内并经 .cover 侧车复验） |

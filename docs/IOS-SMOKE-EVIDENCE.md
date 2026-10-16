@@ -8,7 +8,7 @@
 **环境**：
 
 - 模拟器：iPhone 17（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26.3，arm64，booted）
-- 应用包：`app.meowsync.ios`（注意：任务简报中的 `app.meowsync.iosapp` 有误）
+- 应用包：`io.github.aimkiray.meowsync.ios`（注意：任务简报中的 `io.github.aimkiray.meowsync.iosapp` 有误）
 - 构建：`./gradlew :app:linkDebugFrameworkIosSimulatorArm64` →
   `xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug
   -destination 'platform=iOS Simulator,id=562FDC9E-…' -only-testing:iosAppUITests/iosAppS5Tests/… test`

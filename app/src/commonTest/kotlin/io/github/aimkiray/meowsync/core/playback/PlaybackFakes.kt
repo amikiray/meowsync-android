@@ -1,0 +1,388 @@
+package io.github.aimkiray.meowsync.core.playback
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
+import io.github.aimkiray.meowsync.core.data.DownloadEntity
+import io.github.aimkiray.meowsync.core.data.LocalFileLocator
+import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
+import io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity
+import io.github.aimkiray.meowsync.core.download.PlatformFile
+import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
+import io.github.aimkiray.meowsync.core.model.AiLyricTranslateResponse
+import io.github.aimkiray.meowsync.core.model.AiStatusResponse
+import io.github.aimkiray.meowsync.core.model.AuthMeResponse
+import io.github.aimkiray.meowsync.core.model.AuthStatusResponse
+import io.github.aimkiray.meowsync.core.model.AuthUserResponse
+import io.github.aimkiray.meowsync.core.model.CredentialsBody
+import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
+import io.github.aimkiray.meowsync.core.model.ImportPlaylistBody
+import io.github.aimkiray.meowsync.core.model.LyricCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.LyricManualHitResponse
+import io.github.aimkiray.meowsync.core.model.LyricManualPickBody
+import io.github.aimkiray.meowsync.core.model.MatchStateResponse
+import io.github.aimkiray.meowsync.core.model.OkResponse
+import io.github.aimkiray.meowsync.core.model.QqStatusResponse
+import io.github.aimkiray.meowsync.core.model.RetryMatchBody
+import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
+import io.github.aimkiray.meowsync.core.model.ServerPlaylistResponse
+import io.github.aimkiray.meowsync.core.model.ServerPlaylistsResponse
+import io.github.aimkiray.meowsync.core.model.SongMetaBody
+import io.github.aimkiray.meowsync.core.model.SongMetaResponse
+import io.github.aimkiray.meowsync.core.model.SyncPullResponse
+import io.github.aimkiray.meowsync.core.model.SyncPushRequest
+import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.JsonObject
+
+/** `QueuePlayer` fake——记录调用序列 + 镜像 items/currentIndex 供断言 */
+class FakeQueuePlayer : QueuePlayer {
+    val ops = mutableListOf<String>()
+    var items: List<QueueItem> = emptyList()
+
+    /**
+     * 调用线程归属探针（common 无线程/闩表达，expect/actual 收口——
+     * androidUnitTest=JUC 原实现，iosTest=NSLock 等价面）。
+     */
+    private val threadProbe = ThreadProbe()
+
+    /** 调用线程记录（`<op>@<线程名>` 快照）——QueuePlayer 应用-looper 违归回归断言用 */
+    val opThreads: List<String> get() = threadProbe.opThreads
+
+    /**
+     * 与 [opThreads] 等长对齐的调用线程引用——线程名不可用于归属断言：协程调试
+     * 探针（`kotlinx-coroutines-debug`，全量跑时由 runTest 链路装入）会把执行中
+     * 线程名改写成 `fake-main @coroutine#N`，归属只能比 `Thread` 引用同一性。
+     */
+    val opThreadRefs: List<Any> get() = threadProbe.opThreadRefs
+
+    /** 断言辅助：等指定前缀的 player 调用出现（跨线程事件通道，await 须带超时防挂死） */
+    fun expect(opPrefix: String): OpLatch = threadProbe.expect(opPrefix)
+
+    private fun rec(op: String) = threadProbe.record(op)
+
+    override var listener: QueuePlayerListener? = null
+    override var currentIndex: Int = -1
+    override var positionMs: Long = 0
+    override var durationMs: Long = 180_000
+    override var bufferedPositionMs: Long = 0
+    override var playbackState: Int = QueuePlayer.STATE_IDLE
+    override var isPlaying: Boolean = false
+    override var playWhenReady: Boolean = false
+    private var _speed: Float = 1f
+    override val speed: Float get() = _speed
+    override var repeatMode: Int = QueuePlayer.REPEAT_OFF
+
+    override fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long) {
+        ops += "setQueue(${items.size},$startIndex,$startPositionMs)"
+        rec("setQueue")
+        // ExoPlayer 同口径：setMediaItems 换 timeline 即出 ENDED（新队列新生命周期）
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_IDLE
+        this.items = items
+        val old = currentIndex
+        currentIndex = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.size - 1)
+        positionMs = startPositionMs
+        if (currentIndex != old && currentIndex >= 0) listener?.onItemTransition(currentIndex)
+        listener?.onStateChanged()
+    }
+
+    override fun insertItems(index: Int, items: List<QueueItem>) {
+        ops += "insertItems($index,${items.size})"
+        rec("insertItems")
+        this.items = this.items.toMutableList().apply { addAll(index, items) }
+        if (currentIndex < 0 && this.items.isNotEmpty()) {
+            currentIndex = 0
+            listener?.onItemTransition(0)
+        }
+    }
+
+    override fun removeItems(fromIndex: Int, count: Int) {
+        ops += "removeItems($fromIndex,$count)"
+        rec("removeItems")
+        val old = currentIndex
+        val removedCurrent = currentIndex in fromIndex until (fromIndex + count)
+        items = items.toMutableList().apply {
+            repeat(count) { if (fromIndex < size) removeAt(fromIndex) }
+        }
+        currentIndex = when {
+            items.isEmpty() -> -1
+            removedCurrent -> old.coerceAtMost(items.size - 1)
+            fromIndex + count <= old -> old - count
+            else -> old
+        }
+        if (removedCurrent || currentIndex != old) listener?.onItemTransition(currentIndex)
+    }
+
+    override fun moveItem(fromIndex: Int, toIndex: Int) {
+        ops += "moveItem($fromIndex,$toIndex)"
+        rec("moveItem")
+        items = items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+    }
+
+    override fun seekToIndex(index: Int, positionMs: Long) {
+        ops += "seekToIndex($index,$positionMs)"
+        rec("seekToIndex")
+        // ExoPlayer 同口径：ENDED 态下 seek 使播放态出 ENDED 回落 READY——
+        // 「先 seek 复位再播」的前置半拍（见 play() 的 ended-stuck 注）
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
+        val old = currentIndex
+        currentIndex = index
+        this.positionMs = positionMs
+        if (index != old) listener?.onItemTransition(index)
+    }
+
+    override fun seekToPosition(positionMs: Long) {
+        ops += "seekToPosition($positionMs)"
+        rec("seekToPosition")
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
+        this.positionMs = positionMs
+    }
+
+    override fun seekCurrentToEnd() {
+        ops += "seekToEnd"
+        rec("seekToEnd")
+        positionMs = durationMs
+        // loop NONE 越界 hack = 自然播完等价物——ExoPlayer seek 至曲尾经
+        // DidPlayToEnd 落 ENDED；fake 同口径置位并经事件通道上报（钉
+        // QueueManager「ENDED 检出清 shouldBePlaying」回归）
+        playbackState = QueuePlayer.STATE_ENDED
+        listener?.onStateChanged()
+    }
+
+    override fun clear() {
+        ops += "clear"
+        rec("clear")
+        items = emptyList()
+        currentIndex = -1
+    }
+
+    override fun setSpeed(speed: Float) {
+        ops += "setSpeed($speed)"
+        rec("setSpeed")
+        _speed = speed
+    }
+
+    /**
+     * pWR 边沿上报（对齐 ExoQueuePlayer.onPlayWhenReadyChanged /
+     * IosQueuePlayer.setPlayWhenReady——同值写不上抛）；测试可用本钩模拟
+     * 外部控制改意图（通知栏暂停/音频焦点）驱动 QueueManager 记账回写。
+     */
+    fun flipPlayWhenReady(value: Boolean) {
+        if (playWhenReady == value) return
+        playWhenReady = value
+        listener?.onPlayWhenReadyChanged(value)
+    }
+
+    override fun play() {
+        // 平台 no-op 语义模拟（media3 play()≡setPlayWhenReady(true)，ENDED
+        // 态不出）：ENDED 且无前置 seek 出 ENDED → 记 `play-ended-stuck`
+        // 并留 ENDED——钉测据此验「先 seek 复位再播」，假绿无处遁形；
+        // pWR 仍置位（setPlayWhenReady 生效是真，事件边沿照常上报）
+        if (playbackState == QueuePlayer.STATE_ENDED) {
+            ops += "play-ended-stuck"
+            rec("play-ended-stuck")
+            flipPlayWhenReady(true)
+            return
+        }
+        ops += "play"
+        rec("play")
+        flipPlayWhenReady(true)
+        isPlaying = true
+    }
+
+    override fun pause() {
+        ops += "pause"
+        rec("pause")
+        flipPlayWhenReady(false)
+        isPlaying = false
+    }
+
+    override fun stop() {
+        ops += "stop"
+        rec("stop")
+        flipPlayWhenReady(false)
+        isPlaying = false
+        playbackState = QueuePlayer.STATE_IDLE
+    }
+}
+
+/** `QueueSnapshotDao` fake——`save()` 走接口默认实现（经 `upsert` 收口） */
+class FakeQueueSnapshotDao : QueueSnapshotDao {
+    var stored: QueueSnapshotEntity? = null
+    var saveCount = 0
+
+    override suspend fun upsert(entity: QueueSnapshotEntity) {
+        stored = entity
+        saveCount++
+    }
+
+    override suspend fun get(): QueueSnapshotEntity? = stored
+    override suspend fun clear() {
+        stored = null
+    }
+}
+
+/** `LocalFileLocator` fake——audio/cover/lyrics 工件表驱动（`PlatformFile` 于 Android=java.io.File） */
+class FakeLocalFileLocator : LocalFileLocator {
+    val audioFiles = mutableMapOf<String, PlatformFile>()
+    val coverFiles = mutableMapOf<String, PlatformFile>()
+    val lyricFiles = mutableMapOf<String, PlatformFile>()
+
+    override suspend fun audioFile(trackId: String): PlatformFile? = audioFiles[trackId]
+    override suspend fun coverFile(trackId: String): PlatformFile? = coverFiles[trackId]
+    override suspend fun lyricsFile(trackId: String): PlatformFile? = lyricFiles[trackId]
+    override suspend fun entry(trackId: String): DownloadEntity? = null
+    override fun observeDownloads(): Flow<List<DownloadEntity>> = flowOf(emptyList())
+    override suspend fun markComplete(trackId: String) {}
+}
+
+/** `ConnectivityObserver` fake——`isOnlineNow` 为唯一被测面 */
+class FakeConnectivityObserver(var online: Boolean = true) : ConnectivityObserver {
+    override val isOnline: Flow<Boolean> get() = MutableStateFlow(online)
+    override fun isOnlineNow(): Boolean = online
+    override fun isUnmeteredNow(): Boolean = true
+}
+
+/** 内存 `DataStore<Preferences>`——真 `SettingsRepository` 的读口载体 */
+class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<Preferences> {
+    private val state = MutableStateFlow(initial)
+    override val data: Flow<Preferences> = state
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+        val next = transform(state.value)
+        state.value = next
+        return next
+    }
+}
+
+/**
+ * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/
+ * `matchState`/`retryMatch`/`qqStatus`/手选词源四口 可编程；其余方法
+ * error("unused") 防误用。
+ */
+class FakeMeowSyncApi : MeowSyncApi {
+    val calls = mutableListOf<String>()
+
+    var neteaseHandler: (String, Map<String, String>) -> JsonObject = { name, _ ->
+        error("unexpected neteaseApi call: $name")
+    }
+    var externalLyricHandler: (String, String, String, Long) -> ExternalLyricResponse =
+        { _, _, _, _ -> error("unexpected externalLyric call") }
+    var fileArtifactHandler: (String, String, String) -> String =
+        { id, _, _ -> error("unexpected fileSongArtifact call: $id") }
+    var songMetaHandler: (String) -> SongMetaResponse = { SongMetaResponse(200, it, 0) }
+    var putSongMetaHandler: (String, SongMetaBody) -> SongMetaResponse =
+        { id, body -> SongMetaResponse(200, id, body.offsetMs) }
+    var qqStatusHandler: () -> QqStatusResponse = { QqStatusResponse(200, false) }
+    var aiStatusHandler: () -> AiStatusResponse = { AiStatusResponse(200, enabled = false) }
+    var aiLyricTranslateHandler: (AiLyricTranslateBody) -> AiLyricTranslateResponse =
+        { error("unexpected aiLyricTranslate call") }
+    // suspend 类型以便测例模拟在途请求挂起（CE 取消释槽路径）；非挂起 lambda 照旧可赋
+    var matchStateHandler: suspend (String) -> MatchStateResponse = { MatchStateResponse(200) }
+    var retryMatchHandler: suspend (RetryMatchBody) -> RetryMatchResponse =
+        { error("unexpected retryMatch call") }
+    // 手选词源四口：manualLyric 默认 error——覆盖层闸吞非 CE 异常归「无绑」落
+    // 自动链，未显式编程的测例走默认安全态；calls 仍记账供断言
+    var lyricCandidatesHandler: (String, String, String, Long?) -> LyricCandidatesResponse =
+        { _, _, _, _ -> error("unexpected lyricCandidates call") }
+    var manualLyricHandler: suspend (String) -> LyricManualHitResponse =
+        { error("unexpected manualLyric call") }
+    var bindManualLyricHandler: (LyricManualPickBody) -> LyricManualHitResponse =
+        { error("unexpected bindManualLyric call") }
+    var unbindManualLyricHandler: (String) -> OkResponse =
+        { error("unexpected unbindManualLyric call") }
+
+    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
+        calls += "neteaseApi($apiName, $params)"
+        return neteaseHandler(apiName, params)
+    }
+
+    override suspend fun externalLyric(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+    ): ExternalLyricResponse {
+        calls += "externalLyric($id)"
+        return externalLyricHandler(id, title, artist, durationSec)
+    }
+
+    override suspend fun fileSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String {
+        calls += "fileSongArtifact($id)"
+        return fileArtifactHandler(id, playlistId, kind)
+    }
+
+    override suspend fun matchState(trackId: String): MatchStateResponse {
+        calls += "matchState($trackId)"
+        return matchStateHandler(trackId)
+    }
+
+    override suspend fun lyricCandidates(
+        id: String,
+        title: String,
+        artist: String,
+        durationSec: Long?,
+    ): LyricCandidatesResponse {
+        calls += "lyricCandidates($id)"
+        return lyricCandidatesHandler(id, title, artist, durationSec)
+    }
+
+    override suspend fun manualLyric(id: String): LyricManualHitResponse {
+        calls += "manualLyric($id)"
+        return manualLyricHandler(id)
+    }
+
+    override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse {
+        calls += "bindManualLyric(${body.id},${body.extId})"
+        return bindManualLyricHandler(body)
+    }
+
+    override suspend fun unbindManualLyric(id: String): OkResponse {
+        calls += "unbindManualLyric($id)"
+        return unbindManualLyricHandler(id)
+    }
+
+    override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {
+        calls += "retryMatch(${body.trackId})"
+        return retryMatchHandler(body)
+    }
+
+    override suspend fun songMeta(songId: String): SongMetaResponse = songMetaHandler(songId)
+
+    override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
+        putSongMetaHandler(songId, body)
+
+    override suspend fun qqStatus(): QqStatusResponse = qqStatusHandler()
+
+    override suspend fun aiStatus(): AiStatusResponse {
+        calls += "aiStatus()"
+        return aiStatusHandler()
+    }
+
+    override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse {
+        calls += "aiLyricTranslate(${body.id})"
+        return aiLyricTranslateHandler(body)
+    }
+
+    override suspend fun authStatus(): AuthStatusResponse = error("unused")
+    override suspend fun authMe(): AuthMeResponse = error("unused")
+    override suspend fun authSetup(body: CredentialsBody): AuthUserResponse = error("unused")
+    override suspend fun authLogin(body: CredentialsBody): AuthUserResponse = error("unused")
+    override suspend fun authLogout(): OkResponse = error("unused")
+    override suspend fun serverPlaylists(): ServerPlaylistsResponse = error("unused")
+    override suspend fun serverPlaylistDetail(id: Long): ServerPlaylistResponse = error("unused")
+    override suspend fun importPlaylist(body: ImportPlaylistBody): ServerPlaylistResponse =
+        error("unused")
+    override suspend fun refreshPlaylist(id: Long): ServerPlaylistResponse = error("unused")
+    override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
+    override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
+    override suspend fun syncPull(since: Long): SyncPullResponse = error("unused")
+    override suspend fun syncPush(body: SyncPushRequest): SyncPushResponse = error("unused")
+}

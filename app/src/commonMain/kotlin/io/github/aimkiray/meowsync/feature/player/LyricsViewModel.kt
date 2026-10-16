@@ -1,0 +1,530 @@
+package io.github.aimkiray.meowsync.feature.player
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.lyrics.LrcParser
+import io.github.aimkiray.meowsync.core.lyrics.LyricLine
+import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
+import io.github.aimkiray.meowsync.core.lyrics.LyricsResult
+import io.github.aimkiray.meowsync.core.lyrics.attachTranslations
+import io.github.aimkiray.meowsync.core.lyrics.isUgcTrack
+import io.github.aimkiray.meowsync.core.model.LyricCandidate
+import io.github.aimkiray.meowsync.core.model.ManualLyricHit
+import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
+import io.github.aimkiray.meowsync.core.util.coverUrl
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * §13.4 lyrics 屏 VM：监听 `queueState.current` 换曲 → `LyricsRepository.fetch`
+ * 取词链；行高亮由 `playback.positionMs` 驱动（UI 侧算 `currentLyricIndex`）。
+ * ±0.5s 校准写 `PUT /song-meta/<id>`（§4.10/§10.3 可选挂载——本屏已挂）。
+ */
+@OptIn(ExperimentalAtomicApi::class)
+class LyricsViewModel(
+    private val controller: PlaybackController,
+    private val lyrics: LyricsRepository,
+    private val serverUrlStore: ServerUrlProvider,
+    private val settings: SettingsRepository,
+    private val appScope: CoroutineScope,
+    private val localCovers: DownloadedCoverIndex,
+) : ViewModel() {
+
+    /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
+    data class LyricsUiState(
+        val trackId: String? = null,
+        val trackName: String = "",
+        val artistText: String = "",
+        val loading: Boolean = false,
+        val lines: List<LyricLine> = emptyList(),
+        val synced: Boolean = false,
+        val source: String? = null,
+        /** 词属主键（web lyricOwnerKey 口径）：song-meta 读写挂载 id；null 回退 trackId */
+        val ownerId: String? = null,
+        /** §4.10 song-meta 偏移（正值=歌词提前显示：displayTime = positionMs + offsetMs） */
+        val offsetMs: Int = 0,
+        val savingOffset: Boolean = false,
+        val offsetSaveFailed: Boolean = false,
+        /** §13.4 显示模式：dual 双语 / original 仅原文 / translation 仅译文（持久化） */
+        val displayMode: String = SettingsRepository.DEFAULT_LYRIC_DISPLAY_MODE,
+        /** §13.4 歌词字号缩放（lyric_font_scale 持久化，0.8–1.6） */
+        val fontScale: Float = SettingsRepository.DEFAULT_LYRIC_FONT_SCALE,
+        /** 当前曲已手选绑定词源（顶栏「换词」钮 active 态依据） */
+        val manualBound: Boolean = false,
+    )
+
+    val queueState: StateFlow<QueueState> = controller.queueState
+    val playback: StateFlow<PlaybackUiState> = controller.playback
+
+    private val _ui = MutableStateFlow(LyricsUiState())
+    val ui: StateFlow<LyricsUiState> = _ui.asStateFlow()
+
+    /**
+     * 手选词源面板态（lyric-manual.js UI 层——「级联是系统判官，错配时用户是终审」）：
+     * - `Closed`：面板关（初态/关屏/换曲清态归宿）；
+     * - `Loading`：开屏在途——候选池与当前绑定态并发取；
+     * - `Ready`：落地态——候选列 + `bound` 当前手选行 + `busy` 写在途防连点。
+     * 读口失败语义在 repo 侧已归一（候选故障→空池、绑定读故障→null——「没挑过」
+     * 是常态结局），UI 不再单设 Error 态；写口失败经 [notice] toast。
+     */
+    sealed interface LyricPickerState {
+        data object Closed : LyricPickerState
+        data object Loading : LyricPickerState
+
+        data class Ready(
+            val candidates: List<LyricCandidate>,
+            /** 当前手选绑定（未绑/读故障 → null——不挂「恢复自动匹配」钮） */
+            val bound: ManualLyricHit?,
+            /** pick/unbind 在途——行与解绑钮禁点防连点 */
+            val busy: Boolean = false,
+        ) : LyricPickerState
+    }
+
+    private val _candidateState = MutableStateFlow<LyricPickerState>(LyricPickerState.Closed)
+    val candidateState: StateFlow<LyricPickerState> = _candidateState.asStateFlow()
+
+    /**
+     * 一次性提示（QueueViewModel.notice 同款收口）：pick/unbind 成败 toast，
+     * 由歌词屏 Scaffold 的 PixelSnackbarHost 消费。
+     */
+    private val _notice = Channel<String>(Channel.BUFFERED)
+    val notice: Flow<String> = _notice.receiveAsFlow()
+
+    /**
+     * §17.6 歌词高亮 <200ms：`playback` 上游为 500ms 轮询（§8.3），
+     * 播放中按发射时刻内插推进显示位置；暂停/seek 跳变随新发射重置基准。
+     */
+    private val _lyricPositionMs = MutableStateFlow(0L)
+    val lyricPositionMs: StateFlow<Long> = _lyricPositionMs.asStateFlow()
+
+    /**
+     * 最近一次 playback 发射的单调钟时刻（流逝测量用单调钟，不随校时跳变）。
+     * `TimeSource.Monotonic`/`AtomicReference` 承载原 `System.nanoTime`/`@Volatile`
+     * 同义（kotlin.time 单调钟与 JVM nanoTime 同源；null=尚未收到首发射，
+     * 与 `lastEmitAt=0` 哨兵同判据）。
+     */
+    private val lastEmitAt = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
+
+    /**
+     * §13.4 显示模式乐观写在途标记：cycleDisplayMode 置位后，DS 对首笔写的延迟
+     * 回射会先携带旧值到达——仅当回射值 == 本标记（落笔值）才采信并清位，
+     * 其余发射一律丢弃，防快速连点时 _ui 被打回过期间值。写读均在
+     * viewModelScope 主线程 + AtomicReference load/store 序足够，不引锁。
+     */
+    private val pendingModeWrite = AtomicReference<String?>(null)
+
+    /**
+     * §13.4 字号乐观写在途标记（pendingModeWrite 同款对账）：adjustFontScale
+     * 置位后，DS 对首笔写的延迟回射会先携带旧值到达——仅当回射值 == 本标记
+     *（落笔值）才采信并清位，其余发射一律丢弃，防快速连点时 _ui 被打回
+     * 过期间值。落笔值经 `nextFontScale` 十分位归一，DS Float 往返位级
+     * 保真，`==` 判等成立。
+     */
+    private val pendingScaleWrite = AtomicReference<Float?>(null)
+
+    init {
+        viewModelScope.launch {
+            playback.collect { p ->
+                lastEmitAt.store(TimeSource.Monotonic.markNow())
+                _lyricPositionMs.value = p.positionMs
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(LYRIC_TICK_MS)
+                val p = playback.value
+                // 首个 emission 前 lastEmitAt=null：退化透传（守卫防天文偏移）；
+                // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
+                val elapsed = lastEmitAt.load()
+                    ?.elapsedNow()?.inWholeMilliseconds
+                    ?.coerceIn(0L, MAX_INTERP_MS)
+                    ?: 0L
+                _lyricPositionMs.value = if (p.isPlaying) {
+                    p.positionMs + (elapsed * p.speed).toLong()
+                } else {
+                    p.positionMs
+                }
+            }
+        }
+
+        // 显示模式持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）
+        viewModelScope.launch {
+            settings.lyricDisplayMode.collect { mode ->
+                val pending = pendingModeWrite.load()
+                if (pending == null) {
+                    _ui.update { it.copy(displayMode = mode) }
+                } else if (mode == pending) {
+                    // 在途写落盘回射到达：采信并解除守卫；pending 期间其余
+                    // 发射皆为乐观期的过期回射（连点时 DS 先回旧值），丢弃
+                    pendingModeWrite.store(null)
+                    _ui.update { it.copy(displayMode = mode) }
+                }
+            }
+        }
+
+        // 歌词字号持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）；
+        // pendingScaleWrite 对账口径与 lyricDisplayMode 收集块全同
+        viewModelScope.launch {
+            settings.lyricFontScale.collect { scale ->
+                val pending = pendingScaleWrite.load()
+                if (pending == null) {
+                    _ui.update { it.copy(fontScale = scale) }
+                } else if (scale == pending) {
+                    pendingScaleWrite.store(null)
+                    _ui.update { it.copy(fontScale = scale) }
+                }
+            }
+        }
+
+        // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）
+        viewModelScope.launch {
+            lyrics.bindingEvents.collect { id ->
+                if (_ui.value.trackId == id) queueState.value.current?.track?.let { load(it) }
+            }
+        }
+
+        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）；
+        // 手选面板同清——残留候选池跨曲挂载即污染（候选/绑定态全是旧曲的）
+        viewModelScope.launch {
+            queueState
+                .map { it.current?.track }
+                .distinctUntilChanged { old, new -> old?.id == new?.id }
+                .collectLatest { track ->
+                    _candidateState.value = LyricPickerState.Closed
+                    load(track)
+                }
+        }
+    }
+
+    private suspend fun load(track: Track?) {
+        if (track == null) {
+            _ui.value = LyricsUiState(
+                displayMode = _ui.value.displayMode,
+                fontScale = _ui.value.fontScale,
+            )
+            return
+        }
+        _ui.value = LyricsUiState(
+            trackId = track.id,
+            trackName = track.name,
+            artistText = track.artistsText,
+            loading = true,
+            displayMode = _ui.value.displayMode,
+            fontScale = _ui.value.fontScale,
+            // 同曲热重载（pick/unbind/rematch 命中经 bindingEvents → load）保留
+            // 绑定态——重建默认 false 会让「换词」钮 active 闪 true→false→true；
+            // 换曲属主已易，旧曲绑定态对新曲无义不带入
+            manualBound = _ui.value.trackId == track.id && _ui.value.manualBound,
+        )
+        // meta 校准键（web lyricOwnerKey 口径）：file_/qq_/数字 id 曲词源可预知
+        // （preOwnerKey）——取词与 song-meta 偏移并行不白等 RTT；UGC 曲词源经绑定
+        // 水合/首配才知，延到取词完成后按 result.ownerId ?: track.id 查
+        val preKey = lyrics.preOwnerKey(track)
+        val (result, ownerKey, offset) = coroutineScope {
+            val resultDeferred = async {
+                runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
+            }
+            val offsetDeferred = preKey?.let { key ->
+                async { runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0) }
+            }
+            val r = resultDeferred.await()
+            val key = preKey ?: (r.ownerId ?: track.id)
+            val off = offsetDeferred?.await()
+                ?: runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0)
+            Triple(r, key, off)
+        }
+        _ui.update {
+            if (it.trackId == track.id) {
+                it.copy(
+                    loading = false,
+                    lines = result.lines,
+                    synced = result.synced,
+                    source = result.source,
+                    ownerId = ownerKey,
+                    offsetMs = offset,
+                    // 同步探针——读点在 fetch 内部 manualHitOrNull/resolve 落账之后，键可靠
+                    manualBound = lyrics.hasManualBinding(track.id),
+                )
+            } else it   // 取词返回时曲目已切换 → 丢弃
+        }
+        postProcessTranslation(track, result)
+        // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
+        // 「有字」不算「有词」）→ 未绑定 UGC 曲后台自动首配一次（web
+        // rematchUnbound：绑上网易词源换滚动词是严格升级）。非阻塞后台链——
+        // 命中经 bindingEvents 热重载；每曲每会话一次，闸/释槽语义在 repo。
+        // 手选绑定曲除外（hasManualBinding——此窗 manual 读口已落账，键可靠）：
+        // 用户点名的纯文本词是终态而非「外源全灭」，误触会非自愿打
+        // /match/retry 写口 + 烧本会话唯一 rematch 槽
+        if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L } &&
+            !lyrics.hasManualBinding(track.id)
+        ) {
+            appScope.launch { lyrics.rematchUnbound(track) }
+        }
+    }
+
+    /**
+     * §10.3 AI 译文后贴（A3，对齐 web postProcessLyrics ②号步）：主词落屏后后台取
+     * `/ai/lyric-translate` 译文 LRC，按时间窗附着回写 `lines`。译文是增强不是门禁——
+     * 全链 runCatching 静默。
+     *
+     * 跑在注入的 ApplicationScope（非 viewModelScope）：切歌不中止在途翻译，
+     * 服务端完成即落库、下次命中零成本（web 同策略）；回写前查 trackId 属主。
+     */
+    private fun postProcessTranslation(track: Track, result: LyricsResult) {
+        if (!result.synced ||
+            result.lines.none { it.timeMs >= 0L } ||
+            result.lines.any { it.translation != null }
+        ) {
+            return
+        }
+        val lyricId = lyrics.translatableLyricId(track, result) ?: return
+        appScope.launch {
+            runCatching {
+                if (!lyrics.aiEnabled()) return@runCatching
+                val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runCatching
+                // 服务端某路径漏发 [offset:] 时用主词 offset 兜底——否则译文整体失窗
+                // 静默不附着。rawLrc 走 bundleCached 零成本复用在途 bundle；
+                // file_ 词源虽携 raw 原文，但 file_ 曲不可达此路径——
+                // translatableLyricId 对 file_ id 恒归 null
+                val fb = LrcParser.offsetMs(lyrics.rawLrc(track))
+                val trans = LrcParser.parse(tlyric, fallbackOffsetMs = fb)
+                if (trans.isEmpty()) return@runCatching
+                // 用结果里的 result.lines（已含 romaji/原译文态）原地补译——不重抓主词
+                val merged = attachTranslations(result.lines, trans)
+                _ui.update {
+                    if (it.trackId == track.id) it.copy(lines = merged) else it
+                }
+            }
+        }
+    }
+
+    /** 点行跳播：显示时刻 - 用户偏移 = 媒体位置（仅 synced 行可调） */
+    fun seekToLine(line: LyricLine) = launch {
+        if (line.timeMs < 0) return@launch
+        controller.seekTo((line.timeMs - _ui.value.offsetMs).coerceAtLeast(0L))
+    }
+
+    fun togglePlayPause() = launch { controller.togglePlayPause() }
+
+    fun previous() = launch { controller.previous() }
+
+    /** = `QueueManager.skipToNext`（不走 player.seekToNext——loop ONE 下语义漂移，§9.4） */
+    fun next() = launch { controller.next() }
+
+    /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
+    fun cycleDisplayMode() {
+        val next = nextLyricDisplayMode(_ui.value.displayMode)
+        pendingModeWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
+        _ui.update { it.copy(displayMode = next) }
+        viewModelScope.launch { settings.setLyricDisplayMode(next) }
+    }
+
+    /** ±0.5s 校准：乐观更新 + PUT /song-meta/<ownerId>；失败回滚并标 offsetSaveFailed */
+    fun adjustOffset(deltaMs: Int) {
+        val cur = _ui.value
+        val trackId = cur.trackId ?: return
+        val ownerKey = cur.ownerId ?: trackId    // 校准随词源走（web lyricOwnerKey 同键）
+        val next = (cur.offsetMs + deltaMs).coerceIn(OFFSET_RANGE)
+        if (next == cur.offsetMs) return
+        _ui.update { it.copy(offsetMs = next, savingOffset = true, offsetSaveFailed = false) }
+        viewModelScope.launch {
+            val ok = lyrics.setLyricOffsetMs(ownerKey, next)
+            _ui.update {
+                if (it.trackId != trackId) it else it.copy(
+                    offsetMs = if (ok) it.offsetMs else cur.offsetMs,   // 失败回滚
+                    savingOffset = false,
+                    offsetSaveFailed = !ok,
+                )
+            }
+        }
+    }
+
+    /** 复位到 0（§10.3：PUT 0 = 复位） */
+    fun resetOffset() {
+        val cur = _ui.value
+        if (cur.offsetMs == 0) return
+        adjustOffset(-cur.offsetMs)
+    }
+
+    /**
+     * §13.4 歌词字号 ±0.1 步进（0.8–1.6，写 `lyric_font_scale` 持久化）：
+     * 乐观落 _ui 即时生效；`nextFontScale` 十分位归一消 Float 累加尾差——
+     * 连点回读对账 `==` 判等成立（pendingScaleWrite 语义同 pendingModeWrite）。
+     */
+    fun adjustFontScale(delta: Float) {
+        val cur = _ui.value.fontScale
+        val next = nextFontScale(cur, delta)
+        if (next == cur) return
+        pendingScaleWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
+        _ui.update { it.copy(fontScale = next) }
+        viewModelScope.launch { settings.setLyricFontScale(next) }
+    }
+
+    // ── 手选词源（lyric-manual.js UI 层，数据面四读写在 LyricsRepository）──
+
+    /**
+     * 开手选面板：候选池与当前绑定态并发取（互不阻塞——绑定读口本就是
+     * `bundle()` 链顶同一份 `manualHitOrNull`）。竞关/换曲丢弃落屏：
+     * 仅当态仍 `Loading` 且属主曲未易才写 `Ready`。
+     */
+    fun openPicker() {
+        val track = queueState.value.current?.track ?: return
+        // 重入闸：非 Closed 态（Loading 在装 / Ready 已开）的入口连点直接拒——
+        // 再发一遍候选池+绑定读口是纯双发，Ready 重进也无刷新语义只会盖现态
+        if (_candidateState.value != LyricPickerState.Closed) return
+        _candidateState.value = LyricPickerState.Loading
+        viewModelScope.launch {
+            val (list, bound) = coroutineScope {
+                val candidates = async { lyrics.manualLyricCandidates(track) }
+                val binding = async { lyrics.manualLyricBinding(track) }
+                candidates.await() to binding.await()
+            }
+            _candidateState.update {
+                if (it is LyricPickerState.Loading &&
+                    queueState.value.current?.track?.id == track.id
+                ) {
+                    LyricPickerState.Ready(list, bound)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun dismissPicker() {
+        _candidateState.value = LyricPickerState.Closed
+    }
+
+    /**
+     * 点名候选绑定（`POST /lyric/manual`）：busy 闸防连点；成功发 notice +
+     * 关面板。词面热重载不在此刷——repo 侧 `bindingEvents.emit` 由上方
+     * 既有 collect 收口（与 rematchUnbound 命中同链路）。
+     */
+    fun pick(candidate: LyricCandidate) {
+        val track = queueState.value.current?.track ?: return
+        val ready = _candidateState.value as? LyricPickerState.Ready ?: return
+        if (ready.busy) return
+        _candidateState.value = ready.copy(busy = true)
+        viewModelScope.launch {
+            val ok = lyrics.pickManualLyric(track, candidate)
+            if (ok) {
+                _notice.trySend("已切换为 ${lyricSourceLabel(candidate.source)} 词源")
+                _candidateState.value = LyricPickerState.Closed
+            } else {
+                _notice.trySend("切换词源失败，请稍后再试")
+                _candidateState.update { st ->
+                    if (st is LyricPickerState.Ready &&
+                        queueState.value.current?.track?.id == track.id
+                    ) {
+                        st.copy(busy = false)
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 解绑恢复自动级联（`DELETE /lyric/manual`，服务端幂等）：成功留面板并把
+     * 绑定态清 null（用户可续挑别源/直接收面板）；失败绑态原样保留。
+     * 词面热重载同 pick——`bindingEvents` 收口。
+     */
+    fun unbind() {
+        val track = queueState.value.current?.track ?: return
+        val ready = _candidateState.value as? LyricPickerState.Ready ?: return
+        if (ready.busy) return
+        _candidateState.value = ready.copy(busy = true)
+        viewModelScope.launch {
+            val ok = lyrics.unbindManualLyric(track)
+            _notice.trySend(if (ok) "已恢复自动匹配" else "操作失败，请稍后再试")
+            _candidateState.update { st ->
+                if (st is LyricPickerState.Ready &&
+                    queueState.value.current?.track?.id == track.id
+                ) {
+                    st.copy(bound = if (ok) null else st.bound, busy = false)
+                } else {
+                    st
+                }
+            }
+        }
+    }
+
+    /** N-g：本地 `.cover` 工件优先——与 Player/Queue 同构（远端链兜底） */
+    fun coverUrl(track: Track, sizePx: Int = 96): String? =
+        localCovers.coverUri(track.id) ?: coverUrl(track, serverUrlStore, sizePx)
+
+    private fun launch(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
+    }
+
+    companion object {
+        /** ±0.5s 步进 */
+        const val OFFSET_STEP_MS = 500
+
+        /** §13.4 歌词字号步进（取值域 = SettingsRepository.LYRIC_FONT_SCALE_RANGE） */
+        const val FONT_SCALE_STEP = 0.1f
+
+        /** song-meta 取值域（LyricsRepository 同口径 ±300s） */
+        val OFFSET_RANGE = -300_000..300_000
+
+        /** 歌词位置内插节拍（高亮延迟 <200ms 达标余量） */
+        const val LYRIC_TICK_MS = 120L
+
+        /** 内插上限：发射间隔 500ms，超界视为发射异常不外推 */
+        private const val MAX_INTERP_MS = 1_500L
+    }
+}
+
+// ── 纯逻辑 helpers（JVM 可测，§15）──
+
+/**
+ * §13.4 高亮行：`lines.lastIndexWhere { timeMs <= positionMs + offsetMs }`。
+ * `timeMs=-1` 哨兵行（synced=false 纯文本）不参与高亮 → 加 `timeMs >= 0` 守卫
+ *（与 spec 公式等价：synced 行 timeMs 恒 ≥0）。
+ * 全部行都晚于 pos → -1（无高亮，首行前间奏段）。
+ */
+internal fun currentLyricIndex(
+    lines: List<LyricLine>,
+    positionMs: Long,
+    offsetMs: Long,
+): Int = lines.indexOfLast { it.timeMs >= 0L && it.timeMs <= positionMs + offsetMs }
+
+/** 偏移展示：+500→"+0.5s"、-1500→"-1.5s"、0→"0.0s" */
+internal fun formatOffsetMs(offsetMs: Int): String {
+    val sign = if (offsetMs < 0) "-" else "+"
+    val absMs = kotlin.math.abs(offsetMs)
+    return "$sign${absMs / 1000}.${absMs % 1000 / 100}s"
+}
+
+/**
+ * §13.4 显示模式下一态：dual→original→translation→dual。
+ * 未知值回 dual——与 `SettingsRepository.lyricDisplayMode` 读口兜底同口径。
+ */
+internal fun nextLyricDisplayMode(mode: String): String = when (mode) {
+    SettingsRepository.LYRIC_MODE_DUAL -> SettingsRepository.LYRIC_MODE_ORIGINAL
+    SettingsRepository.LYRIC_MODE_ORIGINAL -> SettingsRepository.LYRIC_MODE_TRANSLATION
+    else -> SettingsRepository.LYRIC_MODE_DUAL
+}

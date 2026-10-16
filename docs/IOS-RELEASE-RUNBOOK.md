@@ -9,7 +9,7 @@ CI 只做编译检查（`.github/workflows/ios.yml`），签名/archive/上传�
 | 项 | 状态/位置 |
 |---|---|
 | Apple Developer Program 账号 | **$99/年个人账号**（Finamp 实证可上架 id1574922594）；TestFlight 内部测试与真机调试也依赖付费账号的 1 年期描述文件 |
-| Bundle ID | `app.meowsync.ios`（pbxproj `PRODUCT_BUNDLE_IDENTIFIER`，Debug/Release 同值）；App Store Connect 建档时保持一致 |
+| Bundle ID | `io.github.aimkiray.meowsync.ios`（pbxproj `PRODUCT_BUNDLE_IDENTIFIER`，Debug/Release 同值）；App Store Connect 建档时保持一致 |
 | DEVELOPMENT_TEAM | **现值：未设置**（pbxproj 两处 buildSettings 无此键）。填位三选一：①Xcode → Signing & Capabilities → Team 下拉（自动写回 pbxproj）；②命令行 `xcodebuild ... DEVELOPMENT_TEAM=TEAM_ID -allowProvisioningUpdates`；③手动在 `A1B2C3D4E5F60718293A4B10`/`A1B2C3D4E5F60718293A4B11`（Debug/Release）buildSettings 加 `DEVELOPMENT_TEAM = <TEAM_ID>;` |
 | exportOptions.plist | `iosApp/exportOptions.plist` 模板已落，`teamID` 为 `TEAM_ID` 占位（裸串待替换） |
 | 版本号 | `MARKETING_VERSION=1.0` + `CURRENT_PROJECT_VERSION=1`（pbxproj），Info.plist `CFBundleShortVersionString=1.0`/`CFBundleVersion=1`；发版手工双升，`manageAppVersionAndBuildNumber=false` 已防 Xcode 改写 |

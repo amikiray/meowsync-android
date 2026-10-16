@@ -11,7 +11,7 @@
 | iosApp.xcodeproj 可用 | **过** | `xcodebuild -list` 解析出 target/scheme `iosApp`、Debug/Release 双配置 |
 | MeowSync.framework 产出 | **过** | `:app:linkDebugFrameworkIosSimulatorArm64` BUILD SUCCESSFUL（1m31s），`app/build/xcode-frameworks/Debug/<sdk>/MeowSync.framework` 落盘 |
 | xcodebuild 全链构建 | **过** | `xcodebuild ... build` → `** BUILD SUCCEEDED **`；shell 构建相成功调起 `:app:embedAndSignAppleFrameworkForXcode`；app 内嵌 `compose-resources/` |
-| 模拟器安装/启动 | **过** | `simctl install` + `simctl launch` 返回 pid 91721，进程存活（`UIKitApplication:app.meowsync.ios`），无崩溃 |
+| 模拟器安装/启动 | **过** | `simctl install` + `simctl launch` 返回 pid 91721，进程存活（`UIKitApplication:io.github.aimkiray.meowsync.ios`），无崩溃 |
 | 像素主题空屏非黑屏 | **过** | `docs/spikes/assets/t6e-g1-ios-shell.png`：暗底 + PixelPanel 切角面板 + 绿色像素体「MEOWSYNC」+ CJK 正文/说明行 + Scan loader（像素分析见 §3） |
 | 总判定 | **过** | G1 门达成；Android 四门回归全绿（§4） |
 
@@ -35,7 +35,7 @@
 | shellScript（Compile Kotlin Framework 构建相） | `./gradlew :composeApp:embedAndSignAppleFrameworkForXcode` | `./gradlew :app:embedAndSignAppleFrameworkForXcode`；另加 `export PATH=/opt/homebrew/bin:$PATH`（xcodebuild 最小环境下兜底工具链解析，spike 未加） |
 | `FRAMEWORK_SEARCH_PATHS` | `$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)` | `$(SRCROOT)/../app/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)` |
 | `OTHER_LDFLAGS` | `-framework ComposeApp` | `-framework MeowSync`（对齐 `:app` `baseName="MeowSync" isStatic=true`） |
-| `PRODUCT_BUNDLE_IDENTIFIER` | `meow.meowsync.spike.cmpsmoke` | `app.meowsync.ios` |
+| `PRODUCT_BUNDLE_IDENTIFIER` | `meow.meowsync.spike.cmpsmoke` | `io.github.aimkiray.meowsync.ios` |
 | target / scheme | iosApp / iosApp | 同（照抄） |
 | `IPHONEOS_DEPLOYMENT_TARGET` | 15.0 | 同（照抄） |
 | UITests target | 有（S3 IME 探针专用） | **剔除**——其 swift 源引用 spike 专属 SPIKE_SCREEN/IME 界面，本仓无对应物；连带移除 proxy/targetDependency/两 build config/配置列表及 scheme TestableReference |
@@ -65,7 +65,7 @@ xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
 # (c) 安装 + 启动 + 截屏
 xcrun simctl boot  562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211
 xcrun simctl install 562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211 /tmp/t6e-dd/Build/Products/Debug-iphonesimulator/iosApp.app
-xcrun simctl launch  562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211 app.meowsync.ios   # → pid 91721
+xcrun simctl launch  562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211 io.github.aimkiray.meowsync.ios   # → pid 91721
 sleep 5
 xcrun simctl io 562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211 screenshot /tmp/t6e.png
 cp /tmp/t6e.png docs/spikes/assets/t6e-g1-ios-shell.png                     # 1206x2622，80KB

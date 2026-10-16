@@ -3,7 +3,7 @@
 
 Usage:
     python tools/gen_pixel_icons.py --svg-dir /path/to/pixelarticons/svg \
-        --out app/src/commonMain/kotlin/app/meowsync/ui/pixel/PixelIcons.kt
+        --out app/src/commonMain/kotlin/io/github/aimkiray/meowsync/ui/pixel/PixelIcons.kt
 
 - Every `<path d="…">` in each listed svg is transcribed verbatim (pixelarticons
   paths are axis-aligned M/h/v/H/V/z rect walks — Compose PathParser eats them
@@ -163,7 +163,7 @@ def main():
         "// Sources: pixelarticons@2.4.2 (MIT © Gerrit Halfmann). svg `d` strings",
         "// are transcribed verbatim; SkipNext/SkipPrevious are self-drawn",
         "// (play glyph + 2dp bar, mirrored) per DESIGN.md §7.2.",
-        "package app.meowsync.ui.pixel",
+        "package io.github.aimkiray.meowsync.ui.pixel",
         "",
         "import androidx.compose.ui.graphics.Color",
         "import androidx.compose.ui.graphics.SolidColor",

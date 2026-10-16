@@ -38,7 +38,7 @@ Compose 无障碍树的查询脆弱点（动态树边枚举边变 → `if !e.exi
 |---|---|---|
 | 17:20:4x | testD：登录→搜索「陶喆」→点首曲（建 50 项队列快照）→8 行「更多→下载」入队 | `G4TREE enqueued=8` |
 | 17:20:52–17:21:11 | 引擎开泵：`下载开始` ×8，全部 `GET resumeFrom=0` | CFNetwork `status 206` 记录系播放链 AVPlayer Range（下载 GET 为 `resumeFrom=0` 不带 Range→200） |
-| 17:21:2x | 宿主 `xcrun simctl terminate booted app.meowsync.ios` | 进程死；`.tmp/150633-f4ece9cf.part`=11,319,998B 留存 |
+| 17:21:2x | 宿主 `xcrun simctl terminate booted io.github.aimkiray.meowsync.ios` | 进程死；`.tmp/150633-f4ece9cf.part`=11,319,998B 留存 |
 | 杀后 | 直读容器库 | `150633 RUNNING p=0.380 bytes=11319998/29773078`；`150619 RUNNING`；`150560 QUEUED` |
 | 17:22:13 | testE：app.launch → | `TrackDownloadManager: 冷启动恢复：2 行 RUNNING→QUEUED` |
 | 17:22:15–17:22:21 | 队列续跑 150560→150619→150633 | — |
