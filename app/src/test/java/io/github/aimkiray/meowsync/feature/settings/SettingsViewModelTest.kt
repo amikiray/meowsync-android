@@ -5,8 +5,11 @@ import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
 import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
+import io.github.aimkiray.meowsync.core.themepack.TestZipBuilder
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.feature.awaitRealCondition
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,24 +25,49 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * §14 设置屏 `SettingsViewModel` 回归（纯 JVM——MapDataStore/MapSharedPreferences 装配）：
  * - §9.1 `uiState.loopMode` 透传 `SettingsRepository.loopMode` 真源流（脏值兜底 NONE），
  *   `setLoopMode` 写穿 DataStore——QueueManager 收流镜像不在本 VM 职责内（F1 单向）；
- * - 白名单外取值被 repo `require` 拒写，uiState 维持原值（runCatching 吞错不崩）。
+ * - 白名单外取值被 repo `require` 拒写，uiState 维持原值（runCatching 吞错不崩）；
+ * - themepack-A §5.5：`uiState.themeId` 透传 `theme_id` 流 + 写穿；
+ *   `themePacks` 清单随导入/删除刷新；导失败 `ThemePackError` → notice 文案；
+ *   删激活包先回 `pixel` 再删（写侧卫生），删非激活包不动 `theme_id`；
+ *   SAF 暂存件 import 后即焚。
+ * `packStore` 为真 `ThemePackStore`（FileSystem.SYSTEM + TemporaryFolder）——
+ * store 面本仓已有专用钉测（ThemePackStoreTest），这里只钉 VM 流转。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
 
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     private lateinit var scheduler: TestCoroutineScheduler
     private lateinit var scope: CoroutineScope
     private lateinit var settings: SettingsRepository
+    private lateinit var packStore: ThemePackStore
     private lateinit var vm: SettingsViewModel
+
+    private val fixtureConfig = TestZipBuilder.configTxt(
+        "back_color" to "#000000",
+        "skin_floor_color" to "#e9e4ef",
+        "skin_highlight_color" to "#c498e0",
+        "skin_text_main_color" to "#5b3e77",
+        "skin_mask_color" to "#1f5b3e77",
+    )
 
     @Before
     fun setUp() {
@@ -48,6 +76,11 @@ class SettingsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         settings = fakeSettingsRepository()
+        packStore = ThemePackStore(
+            FileSystem.SYSTEM,
+            tmp.newFolder("themes").toOkioPath(),
+            tmp.newFolder("scratch").toOkioPath(),
+        )
         vm = SettingsViewModel(
             settings = settings,
             api = FakeMeowSyncApi(),
@@ -55,6 +88,7 @@ class SettingsViewModelTest {
             pingRepository = PingRepository(OkHttpClient(), JsonUtil.json),
             json = JsonUtil.json,
             appScope = scope,
+            themePackStore = packStore,
         )
     }
 
@@ -100,4 +134,111 @@ class SettingsViewModelTest {
 
         job.cancel()
     }
+
+    // ── themepack-A §5.5：theme_id / 包列表流转 ─────────────────
+
+    @Test
+    fun `themeId mirrors settings flow and setter writes through`() = runTest(scheduler) {
+        val seen = mutableListOf<String>()
+        val job = launch { vm.uiState.collect { seen += it.themeId } }
+        advanceUntilIdle()
+        assertEquals(SettingsRepository.DEFAULT_THEME_ID, seen.last())
+
+        vm.setThemeId("pack:qq10006048")
+        advanceUntilIdle()
+        assertEquals("pack:qq10006048", seen.last())
+        assertEquals("pack:qq10006048", settings.themeId.first())
+
+        vm.setThemeId(SettingsRepository.THEME_ID_PIXEL)
+        advanceUntilIdle()
+        assertEquals(SettingsRepository.THEME_ID_PIXEL, seen.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `setThemeId rejects malformed pack id`() = runTest(scheduler) {
+        // 钉形白名单外（D8）→ repo require 拒写，真源保持默认 pixel
+        vm.setThemeId("pack:bogus!!")
+        advanceUntilIdle()
+        assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
+    }
+
+    @Test
+    fun `importThemePack ok lists pack, posts notice, consumes staged file`() =
+        runTest(scheduler) {
+            val zip = writeFixturePack("10006048.zip")
+            val notices = mutableListOf<String?>()
+            val job = launch { vm.uiState.collect { notices += it.notice } }
+            advanceUntilIdle()
+
+            vm.importThemePack(zip, "10006048.zip")
+            advanceUntilIdle()
+            // store.import 内部走 Dispatchers.IO（真实异步）——真实时钟轮询
+            awaitRealCondition { vm.themePacks.value.isNotEmpty() }
+            advanceUntilIdle()
+
+            val m = vm.themePacks.value.single()
+            assertEquals("qq10006048", m.packId)
+            assertEquals("QQ 皮肤 #10006048", m.displayName)
+            assertEquals("10006048", m.qqPackId)
+            assertTrue(notices.any { it?.contains("QQ 皮肤 #10006048") == true })
+            // SAF 暂存件用后即焚（import 路径 finally 回收）
+            assertFalse(FileSystem.SYSTEM.exists(zip))
+            job.cancel()
+        }
+
+    @Test
+    fun `importThemePack not-zip maps error to user notice`() = runTest(scheduler) {
+        val zip = tmp.newFile("junk.zip").toOkioPath()
+        FileSystem.SYSTEM.write(zip) { write("not a zip".encodeToByteArray()) }
+        val notices = mutableListOf<String?>()
+        val job = launch { vm.uiState.collect { notices += it.notice } }
+        advanceUntilIdle()
+
+        vm.importThemePack(zip, "junk.zip")
+        advanceUntilIdle()
+        awaitRealCondition { notices.any { it == "不是皮肤包" } }
+
+        assertTrue(vm.themePacks.value.isEmpty())
+        assertFalse(FileSystem.SYSTEM.exists(zip))
+        job.cancel()
+    }
+
+    @Test
+    fun `deleteThemePack active pack falls back to pixel first`() = runTest(scheduler) {
+        val zip = writeFixturePack("10006048.zip")
+        vm.importThemePack(zip, "10006048.zip")
+        advanceUntilIdle()
+        awaitRealCondition { vm.themePacks.value.isNotEmpty() }
+
+        vm.setThemeId("pack:qq10006048")
+        advanceUntilIdle()
+        assertEquals("pack:qq10006048", settings.themeId.first())
+
+        vm.deleteThemePack("qq10006048")
+        advanceUntilIdle()
+        awaitRealCondition { vm.themePacks.value.isEmpty() }
+        // 写侧卫生（§5.3）：先回 pixel 再删——终态 theme_id=pixel、包目录消失
+        assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
+        assertNull(packStore.load("qq10006048"))
+    }
+
+    @Test
+    fun `deleteThemePack inactive pack leaves themeId untouched`() = runTest(scheduler) {
+        val zip = writeFixturePack("10006048.zip")
+        vm.importThemePack(zip, "10006048.zip")
+        advanceUntilIdle()
+        awaitRealCondition { vm.themePacks.value.isNotEmpty() }
+        assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
+
+        vm.deleteThemePack("qq10006048")
+        advanceUntilIdle()
+        awaitRealCondition { vm.themePacks.value.isEmpty() }
+        assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
+    }
+
+    private fun writeFixturePack(name: String) =
+        tmp.newFile(name).toOkioPath().also {
+            FileSystem.SYSTEM.write(it) { write(TestZipBuilder.qqPack(fixtureConfig)) }
+        }
 }

@@ -1,5 +1,8 @@
 package io.github.aimkiray.meowsync.feature.settings
 
+import androidx.compose.runtime.Composable
+import okio.Path
+
 /**
  * `AboutSheet`「版本」行数据源——`BuildConfig` 仅 Android Gradle 生成：
  * - androidMain：`BuildConfig.VERSION_NAME`/`VERSION_CODE`；
@@ -10,3 +13,19 @@ package io.github.aimkiray.meowsync.feature.settings
  */
 internal expect val appVersionName: String
 internal expect val appVersionCode: String
+
+/**
+ * 主题包文件选择缝（themepack-A §5.5）：
+ * - Android：SAF `OpenDocument`（zip mime + 通配兜底）→ contentResolver 有界流拷到
+ *   `themePacksScratch` 暂存件后回调 Path + DISPLAY_NAME 文件名（取不到则 null）；
+ * - iOS：v1 无导入能力返回 null（导入入口受 `themePackImportSupported` 门控
+ *   不渲染，§8.2）。
+ *
+ * 返回值为「拉起系统选择器」的 launcher 闭包；选择器取消 → 静默不回调。
+ * 拷贝层只保证有界（64MiB 硬上限截断）——大小/格式护栏仍归 parser/store
+ * 统一判定（§4.3），错误文案经 `ThemePackError` 映射出口。
+ */
+@Composable
+internal expect fun rememberThemePackPicker(
+    onPicked: (path: Path, fileNameHint: String?) -> Unit,
+): (() -> Unit)?
