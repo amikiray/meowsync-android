@@ -80,6 +80,8 @@ class SettingsViewModel(
         val pixelScanlines: Boolean = SettingsRepository.DEFAULT_PIXEL_SCANLINES,
         /** §8.3 播放器底衬 Bayer 抖动开关 */
         val pixelDither: Boolean = SettingsRepository.DEFAULT_PIXEL_DITHER,
+        /** §9.1 循环模式偏好（`LoopMode.name` 串——NONE/ALL/ONE） */
+        val loopMode: String = SettingsRepository.DEFAULT_LOOP_MODE,
     )
 
     private data class Prefs(
@@ -90,8 +92,8 @@ class SettingsViewModel(
         val downloadToken: String?,
     )
 
-    /** 像素特效两开关（LocalPixelEffects 的数据侧）；独立于 Prefs——combine 类型化上限 5 流 */
-    private data class PixelPrefs(val scanlines: Boolean, val dither: Boolean)
+    /** 像素特效两开关（LocalPixelEffects 的数据侧）+ 循环模式偏好；独立于 Prefs——combine 类型化上限 5 流 */
+    private data class MiscPrefs(val scanlines: Boolean, val dither: Boolean, val loopMode: String)
 
     private data class Ephemeral(
         val pingResult: String? = null,
@@ -116,15 +118,16 @@ class SettingsViewModel(
         settings.downloadToken,
     ) { url, quality, wifi, theme, token -> Prefs(url, quality, wifi, theme, token) }
 
-    private val pixelPrefsFlow = combine(
+    private val miscPrefsFlow = combine(
         settings.pixelScanlines,
         settings.pixelDither,
-        ::PixelPrefs,
+        settings.loopMode,
+        ::MiscPrefs,
     )
 
     val uiState: StateFlow<UiState> = combine(
-        prefsFlow, sessionManager.state, _account, _ephemeral, pixelPrefsFlow,
-    ) { prefs, session, account, ep, pixel ->
+        prefsFlow, sessionManager.state, _account, _ephemeral, miscPrefsFlow,
+    ) { prefs, session, account, ep, misc ->
         UiState(
             serverUrl = prefs.serverUrl,
             audioQuality = prefs.audioQuality,
@@ -141,8 +144,9 @@ class SettingsViewModel(
             },
             pingInFlight = ep.pingInFlight,
             notice = ep.notice,
-            pixelScanlines = pixel.scanlines,
-            pixelDither = pixel.dither,
+            pixelScanlines = misc.scanlines,
+            pixelDither = misc.dither,
+            loopMode = misc.loopMode,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
@@ -202,6 +206,15 @@ class SettingsViewModel(
 
     fun setPixelDither(enabled: Boolean) {
         viewModelScope.launch { runCatching { settings.setPixelDither(enabled) } }
+    }
+
+    /**
+     * §9.1 循环模式偏好写口：`LoopMode.name` 串（NONE/ALL/ONE，repo 白名单收口）。
+     * 只写真源 SettingsRepository——QueueManager 端持续收流镜像自行跟进，
+     * VM 不引 playback 枚举/不持 QueueManager（F1 单向数据流）。
+     */
+    fun setLoopMode(mode: String) {
+        viewModelScope.launch { runCatching { settings.setLoopMode(mode) } }
     }
 
     /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */

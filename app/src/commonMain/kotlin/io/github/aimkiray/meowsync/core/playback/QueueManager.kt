@@ -3,15 +3,15 @@ package io.github.aimkiray.meowsync.core.playback
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
-import kotlin.concurrent.atomics.AtomicBoolean
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -36,10 +37,10 @@ class QueueFullException(message: String = "队列已满 ${QueueManager.MAX_QUEU
  *   dispatcher，调用方（service/UI/controller 链路）保证主线程进入；
  *   快照防抖写跑在注入的 ApplicationScope（只碰 state/dao，不碰 player）。
  * - loopMode 真源 = `SettingsRepository` 用户偏好（F1）：`_queueState.loopMode`
- *   是其内存镜像；`QueueSnapshot.loopMode` 退化为向后兼容载荷（仍写，
- *   恢复时被偏好覆盖）。`player.repeatMode` 是镜像的派生投影。
+ *   是其内存镜像——init `collect` 热同步（B2：外部写偏好即时生效）；
+ *   `QueueSnapshot.loopMode` 退化为向后兼容载荷（仍写，恢复时被偏好覆盖）。
+ *   `player.repeatMode` 是镜像的派生投影。
  */
-@OptIn(ExperimentalAtomicApi::class)
 class QueueManager(
     private val snapshotDao: QueueSnapshotDao,
     private val json: Json,
@@ -79,29 +80,45 @@ class QueueManager(
     private val _playback = MutableStateFlow(PlaybackUiState.IDLE)
     val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
 
-    /**
-     * loopMode 镜像已播种哨兵——`setLoopMode` 显式写置位；init/restoreSnapshot
-     * 的偏好 fill 仅在 `!seeded` 时补入。镜像 NONE 既是默认值又是合法显式
-     * 值（ONE→NONE 轮回），无哨兵则迟到的偏好读会把显式 NONE 回退成陈旧值。
-     */
-    private val loopModeSeeded = AtomicBoolean(false)
-
     init {
-        // F1：init 从 settings 偏好恢复 loopMode 进 state 镜像。
-        // scope=ApplicationScope（Default 线程）——只经 `update` CAS 写
-        // _queueState（跨线程写对与 updateTrack/playerListener 同约定），
-        // 不触 player（应用线程约定）；repeatMode 校准归
-        // attachPlayer/restoreSnapshot/refreshPlayback 主线程路径。
-        // fill-missing：只补未播种镜像——会话内已被 setLoopMode 写定的值
-        //（含显式 NONE）不被迟到读回退。
+        // F1/B2：loopMode 真源 = settings 偏好——`collect` 热同步进 state
+        // 镜像（非单次 fill）：设置页等外部写口直改偏好即镜像即生效；
+        // `setLoopMode` 自身写穿偏好的回声经 `s.loopMode != mode` 同值
+        // 短路幂等吸收（写落定后回流发射恒把镜像收敛回意图值，
+        // loopModeSeeded 哨兵由此退役）。
+        // scope=ApplicationScope（Default 线程）——镜像更走 mutex 锁内提交
+        //（mutex 内各算子是捕获式盲写，锁外 CAS 会被旧 s 覆盖丢更），
+        // player.repeatMode 经 Main.immediate 落主线程重断言（Main 缺失的
+        // 纯 JVM 宿主静默降级为 refreshPlayback 事件沿校准）。
+        // distinctUntilChanged 双保险（repo 读口已同构）。
         scope.launch {
-            val mode = runCatching { settings.loopMode.first() }
-                .getOrNull().toLoopModeOrNone()
-            _queueState.update { s ->
-                if (!loopModeSeeded.load() && s.loopMode != mode) {
-                    s.copy(loopMode = mode, revision = s.revision + 1)
-                } else {
-                    s
+            runCatching {
+                settings.loopMode.distinctUntilChanged().collect { raw ->
+                    val mode = raw.toLoopModeOrNone()
+                    // 锁内提交——mutex 内各算子是捕获式盲写（s.copy 整字段），
+                    // 锁外 CAS 会被并发算子用旧 s 的 loopMode 原样覆盖丢更。
+                    val changed = mutex.withLock {
+                        val s = _queueState.value
+                        if (s.loopMode != mode) {
+                            _queueState.value =
+                                s.copy(loopMode = mode, revision = s.revision + 1)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    // 外部写（设置页）也即时生效到 player——等下一事件沿太晚，
+                    // 队尾曲可能在断言前走完 ENDED。player 只在主线程读写；
+                    // repeatMode 变化沿 onRepeatModeChanged → setLoopMode
+                    // 同值早返，无环。Main 缺失的宿主（纯 JVM 测试）静默降级
+                    // 为 refreshPlayback 事件沿校准。
+                    if (changed) {
+                        runCatching {
+                            withContext(Dispatchers.Main.immediate) {
+                                player?.repeatMode = repeatModeFor(mode)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -148,6 +165,33 @@ class QueueManager(
             //（detach→attach 回放按 shouldBePlaying 裁定，漂移会被回放出旧态）。
             // 命令路径 play()/pause() 先落记账再触发本事件——回写同值，幂等无害。
             shouldBePlaying = playWhenReady
+            refreshPlayback()
+            schedulePersist()
+        }
+
+        /**
+         * B3 回写链：通知循环钮/外部控制器直改 `player.repeatMode`（不经
+         * `setLoopMode`）——此回调把变更回写进 loopMode 镜像 + 偏好写穿，
+         * 让 queueState/UI/设置页与播放器保持一致。QM 自身命令路径
+         *（setLoopMode/attach/refreshPlayback 重断言）触发的同值事件经
+         * `s.loopMode == loopMode` 短路零成本吸收——不成环。
+         * 不走 setLoopMode：本回调是播放器线程同步调用，suspend/mutex
+         * 不可用；且 `player.repeatMode` 已由事件发起方落定，镜像同值守卫
+         * 天然防回声。镜像异值时走既有事件沿（ui/playback 重算+防抖持久化）。
+         */
+        override fun onRepeatModeChanged(mode: Int) {
+            val loopMode = loopModeFor(mode)
+            var changed = false
+            _queueState.update { s ->
+                if (s.loopMode == loopMode) {
+                    s
+                } else {
+                    changed = true
+                    s.copy(loopMode = loopMode, revision = s.revision + 1)
+                }
+            }
+            if (!changed) return
+            scope.launch { runCatching { settings.setLoopMode(loopMode.name) } }
             refreshPlayback()
             schedulePersist()
         }
@@ -464,13 +508,15 @@ class QueueManager(
     suspend fun setLoopMode(mode: LoopMode) = mutex.withLock {
         val s = _queueState.value
         if (s.loopMode == mode) return@withLock
-        loopModeSeeded.store(true)
         _queueState.value = s.copy(loopMode = mode, revision = s.revision + 1)
         player?.repeatMode = repeatModeFor(mode)
-        // F1：写穿用户偏好真源（fire-and-forget；协程内读镜像末值——launch
-        // 分发序≠edit 到达序的交错下，后跑的协程写的恒为最新意图）
+        // F1：写穿用户偏好真源（fire-and-forget）。载荷须捕获本次意图
+        // `mode` 而非协程内读镜像末值——init collect 的消费序晚于本写
+        // 时，其先到的陈旧发射（如初始 NONE）会先把镜像打回原值，惰性
+        // 读到的就不是调用方意图（写丢）；捕获 `mode` 后写落定即回流
+        // 发射，镜像经 collect 同值短路收敛回正（回声零成本）。
         scope.launch {
-            runCatching { settings.setLoopMode(_queueState.value.loopMode.name) }
+            runCatching { settings.setLoopMode(mode.name) }
         }
         schedulePersist()
     }
@@ -513,13 +559,14 @@ class QueueManager(
     /**
      * ENDED 复活前置：平台 `play()` 于 ENDED 是 no-op（media3
      * play≡setPlayWhenReady(true) 不动 ENDED；FakeQueuePlayer 同语义记
-     * `play-ended-stuck`）——先 seek 回当前曲首再播（iOS
-     * `activate(logicalIndex,0)` 同语义；`ExoQueuePlayer.play()` 内部有
-     * 同口径分支作第二兜底防直调漏网）。
+     * `play-ended-stuck`）——先 seek 回**队首**再播（B1 产品决策：
+     * 队尾播完后按播放 = 整队从头重播，非 media3 默认的当前项/尾曲重播；
+     * iOS `activate(0,0)` 同语义；`ExoQueuePlayer.play()` 内部有
+     * 同口径分支作第二兜底防直调漏网。单曲队列 index0=同曲语义不变）。
      */
     private fun playOrRestartEnded(p: QueuePlayer) {
         if (p.playbackState == QueuePlayer.STATE_ENDED && p.currentIndex >= 0) {
-            p.seekToIndex(p.currentIndex, 0)
+            p.seekToIndex(0, 0)
         }
         p.play()
     }
@@ -648,10 +695,10 @@ class QueueManager(
         val preferred = runCatching { settings.loopMode.first() }
             .getOrNull().toLoopModeOrNone()
         return mutex.withLock {
-        // fill-missing 镜像校准：会话显式值（经 setLoopMode 已同步写 pref
-        // 且置 seeded）不被本读回退——含显式 NONE；player.repeatMode 随落定
+        // 锁内预读校准：init collect 可能未首发（冷启竞态窗口）——按偏好
+        // 补一次镜像；collect 到案后同值短路。player.repeatMode 随落定
         // 镜像重断言
-        if (!loopModeSeeded.load() && _queueState.value.loopMode != preferred) {
+        if (_queueState.value.loopMode != preferred) {
             _queueState.value = _queueState.value.copy(
                 loopMode = preferred,
                 revision = _queueState.value.revision + 1,
@@ -676,9 +723,9 @@ class QueueManager(
             // NextUp 上界 = current 之后的余量（currentIndex 本身占一格）
             nextUpCount = snap.nextUpCount.coerceIn(0, (items.size - 1 - idx).coerceAtLeast(0)),
             order = snap.order,
-            loopMode = _queueState.value.loopMode,   // F1：取填充后镜像——未播种
-            source = snap.source,                    // 时=偏好覆盖快照；已播种（会话
-            revision = _queueState.value.revision + 1, // 显式值）时不被陈旧偏好读回退
+            loopMode = _queueState.value.loopMode,   // F1：取填充后镜像——偏好
+            source = snap.source,                    // 覆盖快照载荷（B2 collect/
+            revision = _queueState.value.revision + 1, // 锁内预读已校准）
         )
         replaceRegistryTracks(items)
         lastPositionMs = snap.positionMs
@@ -813,6 +860,13 @@ class QueueManager(
         LoopMode.NONE -> QueuePlayer.REPEAT_OFF
         LoopMode.ALL -> QueuePlayer.REPEAT_ALL
         LoopMode.ONE -> QueuePlayer.REPEAT_ONE
+    }
+
+    /** `player.repeatMode` → loopMode 镜像（B3 回写链逆映射；未知值兜底 NONE） */
+    private fun loopModeFor(repeatMode: Int): LoopMode = when (repeatMode) {
+        QueuePlayer.REPEAT_ALL -> LoopMode.ALL
+        QueuePlayer.REPEAT_ONE -> LoopMode.ONE
+        else -> LoopMode.NONE
     }
 
     /** `settings.loopMode` 串（`LoopMode.name`；repo 读口已白名单自愈）→ 枚举——脏值/null 兜底 NONE */

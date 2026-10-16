@@ -2,11 +2,18 @@ package io.github.aimkiray.meowsync.core.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import io.github.aimkiray.meowsync.R
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
@@ -28,6 +35,9 @@ import org.koin.android.ext.android.inject
  * - `onTaskRemoved`：未播放划卡收服务；播放中保留（FGS `mediaPlayback` 系统托管）。
  * - 冷启：`attachPlayer` → `restoreSnapshot`（恢复后不自动播，§9.6）+ 持久化倍速恢复（§8.2）。
  */
+// DefaultMediaNotificationProvider/CommandButton/AcceptedResultBuilder 等
+// 多处 unstable 面散见于 callback/listener/方法体——类级一次 OptIn
+@OptIn(UnstableApi::class)
 class MeowSyncPlaybackService : MediaSessionService() {
 
     // `by inject()` 惰性解析——首访问即 onCreate（Koin 图已由 MeowSyncApp 建好）；
@@ -43,7 +53,83 @@ class MeowSyncPlaybackService : MediaSessionService() {
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    @OptIn(UnstableApi::class)    // DefaultMediaNotificationProvider/setSmallIcon 为 unstable
+    /**
+     * B3 通知循环钮：`CommandButton(sessionCommand)` 进
+     * `mediaButtonPreferences`，按压经 `onCustomCommand` 路由
+     * `queueManager.toggleLoopMode()`——真源口径与 UI 循环钮一致（镜像更新、
+     * 偏好写穿、`player.repeatMode` 重断言全走 QM 既有链路，零镜像漂移）。
+     * 不用 `setPlayerCommand(COMMAND_SET_REPEAT_MODE)`：media3 1.8 的
+     * `DefaultActionFactory.toKeyCode` 无 repeat 键码映射，该裸命令在
+     * app 侧通知按下是哑钮（session 命令则无此坑）。
+     * API33+ SystemUI 另有平台 `ACTION_SET_REPEAT_MODE` 自动渲染的系统循环钮
+     *（media3 以 `COMMAND_SET_REPEAT_MODE` 可用性自动映射，零代码），其直写
+     * `player.setRepeatMode` 经 `ExoQueuePlayer.onRepeatModeChanged` →
+     * `QueuePlayerListener.onRepeatModeChanged` 回写 QM 镜像——两路同源收口。
+     */
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult =
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                        .add(SESSION_COMMAND_LOOP_TOGGLE)
+                        .build(),
+                )
+                .build()
+
+        override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            // 按 DefaultMediaNotificationProvider 文档补发——晚于
+            // setMediaButtonPreferences 连接的控制器（SystemUI/通知内部
+            // controller）也需可用命令注册，否则钮被渲染成 disabled
+            session.setAvailableCommands(
+                controller,
+                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SESSION_COMMAND_LOOP_TOGGLE)
+                    .build(),
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+            )
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_TOGGLE_LOOP_MODE) {
+                // QM 公开 API 须主线程进入——serviceScope 即 Main
+                serviceScope.launch { queueManager.toggleLoopMode() }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
+
+    /** 通知循环钮图标跟随 repeatMode 现状（OFF/ALL/ONE 三态） */
+    private val repeatIconSyncListener = object : Player.Listener {
+        override fun onRepeatModeChanged(repeatMode: Int) = updateMediaButtonPreferences()
+    }
+
+    private fun updateMediaButtonPreferences() {
+        mediaSession?.setMediaButtonPreferences(
+            listOf(
+                CommandButton.Builder(iconForRepeatMode(exoPlayer.repeatMode))
+                    .setSessionCommand(SESSION_COMMAND_LOOP_TOGGLE)
+                    .setDisplayName(getString(R.string.loop_mode_toggle))
+                    .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
+                    .build(),
+            ),
+        )
+    }
+
+    private fun iconForRepeatMode(mode: Int): Int = when (mode) {
+        Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+        Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+        else -> CommandButton.ICON_REPEAT_OFF
+    }
+
     override fun onCreate() {
         super.onCreate()
         setMediaNotificationProvider(
@@ -71,8 +157,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            .setCallback(sessionCallback)
             .build()
         mediaSession = session
+        updateMediaButtonPreferences()
+        // repeatMode 边沿 → 通知循环钮图标换档（PlayerInfo 变更联动通知重建重读 prefs）
+        exoPlayer.addListener(repeatIconSyncListener)
         exoPlayer.addListener(playbackErrorHandler)
         queueManager.attachPlayer(ExoQueuePlayer(exoPlayer, mediaItemMapper))
         serviceScope.launch {
@@ -101,6 +191,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
         queueManager.detachPlayer()
         mediaSession?.release()
         mediaSession = null
+        exoPlayer.removeListener(repeatIconSyncListener)
         exoPlayer.removeListener(playbackErrorHandler)
         exoPlayer.release()
         serviceScope.cancel()
@@ -117,5 +208,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
         // 须与 DownloadNotifier 的 0 不同：PendingIntent 等价判定不含 extras，
         // 同 requestCode + FLAG_UPDATE_CURRENT 会覆写下载通知的 intent extras
         private const val REQUEST_CODE_SESSION_ACTIVITY = 1
+
+        // B3 通知循环钮的 session 命令动作——CommandButton.sessionCommand 与
+        // onCustomCommand 判据共用此串
+        private const val ACTION_TOGGLE_LOOP_MODE =
+            "io.github.aimkiray.meowsync.action.TOGGLE_LOOP_MODE"
+        private val SESSION_COMMAND_LOOP_TOGGLE =
+            SessionCommand(ACTION_TOGGLE_LOOP_MODE, Bundle.EMPTY)
     }
 }

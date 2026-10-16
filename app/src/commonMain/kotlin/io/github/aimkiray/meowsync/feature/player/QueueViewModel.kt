@@ -98,6 +98,14 @@ class QueueViewModel(
 
     fun togglePlayPause() = launch { queueManager.togglePlayPause() }
 
+    /**
+     * §9.3 顶栏循环钮：NONE→ALL→ONE→NONE。直驱 QueueManager（本 VM 惯例——
+     * 播放/编辑命令均不经 PlaybackController；controller 端 `toggleLoop`
+     * 亦只是 `queueManager.toggleLoopMode()` 的线程收口薄壳，viewModelScope
+     * 已在 Main 上）。状态读口 = `queueState.loopMode` 镜像。
+     */
+    fun toggleLoop() = launch { queueManager.toggleLoopMode() }
+
     /** TrackMenuSheet 行内动作 */
     fun addNext(track: Track) = launch {
         runCatching { queueManager.addNext(track) }

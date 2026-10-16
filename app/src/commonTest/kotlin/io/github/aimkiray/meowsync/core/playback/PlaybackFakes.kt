@@ -76,7 +76,20 @@ class FakeQueuePlayer : QueuePlayer {
     override var playWhenReady: Boolean = false
     private var _speed: Float = 1f
     override val speed: Float get() = _speed
-    override var repeatMode: Int = QueuePlayer.REPEAT_OFF
+
+    private var _repeatMode: Int = QueuePlayer.REPEAT_OFF
+    /**
+     * ExoPlayer 同语义：仅边沿上抛 `onRepeatModeChanged`（同值写空转）——
+     * 测试直写 `player.repeatMode` 即模拟通知循环钮/SystemUI 等外部控制器
+     * 径路，驱动 `QueueManager` B3 回写链（镜像+偏好写穿）可被钉测断言。
+     */
+    override var repeatMode: Int
+        get() = _repeatMode
+        set(value) {
+            if (_repeatMode == value) return
+            _repeatMode = value
+            listener?.onRepeatModeChanged(value)
+        }
 
     override fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long) {
         ops += "setQueue(${items.size},$startIndex,$startPositionMs)"
