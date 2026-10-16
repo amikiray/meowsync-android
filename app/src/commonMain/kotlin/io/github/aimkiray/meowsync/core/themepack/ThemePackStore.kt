@@ -79,13 +79,15 @@ class ThemePackStore(
                 }
 
                 try {
-                    // decor/ 白名单抽件
+                    // decor/ 白名单抽件（v2：键=decor 键，落盘名=asset.fileName
+                    // 规范化 <decor键>.<ext>——`.9.png` 双后缀件键名与文件名分离，
+                    // 不能再从文件名剥键）
                     if (draft.decor.isNotEmpty()) fs.createDirectories(wip / "decor")
                     val decorRel = LinkedHashMap<String, String>()
-                    for ((fileName, bytes) in draft.decor) {
-                        fs.write(wip / "decor" / fileName) { write(bytes) }
-                        noteBytes(bytes.size.toLong())
-                        decorRel[fileName.substringBeforeLast('.')] = "decor/$fileName"
+                    for ((key, asset) in draft.decor) {
+                        fs.write(wip / "decor" / asset.fileName) { write(asset.bytes) }
+                        noteBytes(asset.bytes.size.toLong())
+                        decorRel[key] = "decor/${asset.fileName}"
                     }
                     // config_rule.txt 归档件（非权威——§4 排查/迁移钩子）
                     noteBytes(writeUtf8(wip / "config_rule.txt", draft.rawConfigText))

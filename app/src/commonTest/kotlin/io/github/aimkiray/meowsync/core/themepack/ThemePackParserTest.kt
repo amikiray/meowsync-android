@@ -200,7 +200,319 @@ class ThemePackParserTest {
         assertEquals(Color(0xFFFF5D5D), d.colors.pxError)   // 暗系 builtin
     }
 
-    // ── §4.4 装饰白名单 ──
+    // ── 装饰白名单 v2（decor-v2 §3 终表） ──
+
+    /** 全键夹具源件（满配 9 键 + 各链落选件 + 非白名单件） */
+    private fun fullDecorEntries(): Map<String, ByteString> = mapOf(
+        "res/drawable-xhdpi/main_bg.png" to "MAIN".encodeUtf8(),
+        "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
+        "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+        "res/drawable-xhdpi/skin_minibar_bg.9.png" to "MINIBAR9".encodeUtf8(),
+        "res/drawable/skin_common_tab_img.png" to "COMMONTAB".encodeUtf8(),
+        "res/drawable-xhdpi/skin_mini_player_bg.9.png" to "MINI9".encodeUtf8(),
+        "res/drawable-xhdpi/minibar_bg.9.png" to "FLATBAR9".encodeUtf8(),
+        "res/drawable-hdpi/minibar_album_default.png" to "ALBUM".encodeUtf8(),
+        "res/drawable-xhdpi/player_albumcover_default.png" to "COVER".encodeUtf8(),
+        // tab_library 链全供（mine→home→5→1）：mine 胜，余为链落选件
+        "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_mine_selected.png" to "MINE-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_home_normal.png" to "HOME-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_home_selected.png" to "HOME-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_5_normal.png" to "T5-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_5_selected.png" to "T5-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_1_normal.png" to "T1-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_1_selected.png" to "T1-S".encodeUtf8(),
+        // tab_archive 链全供（2→3→4→putoo→live→radio→video）：tab_2 胜
+        "res/drawable-xhdpi/skin_tab_2_normal.png" to "T2-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_2_selected.png" to "T2-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_3_normal.png" to "T3-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_3_selected.png" to "T3-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_4_normal.png" to "T4-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_4_selected.png" to "T4-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_putoo_normal.png" to "PUTOO-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_putoo_selected.png" to "PUTOO-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_live_normal.png" to "LIVE-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_live_selected.png" to "LIVE-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_radio_normal.png" to "RADIO-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_radio_selected.png" to "RADIO-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_video_normal.png" to "VIDEO-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_video_selected.png" to "VIDEO-S".encodeUtf8(),
+        // 非白名单件（E8：扁平小图标不入链；pag/mp4 恒 skipped）
+        "res/drawable-xhdpi/skin_tab_2_click.pag" to "PAG".encodeUtf8(),
+        "res/drawable-xhdpi/main_bg_video.mp4" to "MP4".encodeUtf8(),
+        "res/drawable-xhdpi/my_music_downloaded.png" to "DOWNLOADED".encodeUtf8(),
+    )
+
+    @Test
+    fun `decor v2 全键夹具 - 9 键齐发-链首命中-落选件全记账`() {
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), fullDecorEntries())))
+
+        // 9 键齐备，逐键核源（链首命中证据 = 字节内容 + 规范化落盘名）
+        assertEquals(
+            setOf(
+                "main_bg", "player_theme_bg", "nav_bg", "mini_player_bg", "mini_cover",
+                "tab_library_normal", "tab_library_selected",
+                "tab_archive_normal", "tab_archive_selected",
+            ),
+            d.decor.keys,
+        )
+        assertEquals("MAIN", d.decor.getValue("main_bg").bytes.utf8())
+        assertEquals("PLAYER", d.decor.getValue("player_theme_bg").bytes.utf8())
+        assertEquals("NAV9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertEquals("MINI9", d.decor.getValue("mini_player_bg").bytes.utf8())
+        assertEquals("ALBUM", d.decor.getValue("mini_cover").bytes.utf8())
+        assertEquals("MINE-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertEquals("MINE-S", d.decor.getValue("tab_library_selected").bytes.utf8())
+        assertEquals("T2-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
+        assertEquals("T2-S", d.decor.getValue("tab_archive_selected").bytes.utf8())
+
+        // 落选件全记账：链落选 stem + 非白名单件；胜出件不在列
+        val skipped = d.skippedAssets.toSet()
+        for (loser in listOf(
+            "res/drawable-xhdpi/skin_minibar_bg.9.png",
+            "res/drawable/skin_common_tab_img.png",
+            "res/drawable-xhdpi/minibar_bg.9.png",
+            "res/drawable-xhdpi/player_albumcover_default.png",
+            "res/drawable-xhdpi/skin_tab_home_normal.png",
+            "res/drawable-xhdpi/skin_tab_home_selected.png",
+            "res/drawable-xhdpi/skin_tab_5_normal.png",
+            "res/drawable-xhdpi/skin_tab_5_selected.png",
+            "res/drawable-xhdpi/skin_tab_1_normal.png",
+            "res/drawable-xhdpi/skin_tab_1_selected.png",
+            "res/drawable-xhdpi/skin_tab_3_normal.png",
+            "res/drawable-xhdpi/skin_tab_3_selected.png",
+            "res/drawable-xhdpi/skin_tab_4_normal.png",
+            "res/drawable-xhdpi/skin_tab_4_selected.png",
+            "res/drawable-xhdpi/skin_tab_putoo_normal.png",
+            "res/drawable-xhdpi/skin_tab_putoo_selected.png",
+            "res/drawable-xhdpi/skin_tab_live_normal.png",
+            "res/drawable-xhdpi/skin_tab_live_selected.png",
+            "res/drawable-xhdpi/skin_tab_radio_normal.png",
+            "res/drawable-xhdpi/skin_tab_radio_selected.png",
+            "res/drawable-xhdpi/skin_tab_video_normal.png",
+            "res/drawable-xhdpi/skin_tab_video_selected.png",
+            "res/drawable-xhdpi/skin_tab_2_click.pag",
+            "res/drawable-xhdpi/main_bg_video.mp4",
+            "res/drawable-xhdpi/my_music_downloaded.png",
+        )) {
+            assertTrue(loser in skipped, "missing skipped: $loser")
+        }
+        assertTrue(skipped.none { it.contains("skin_tab_mine") || it.contains("skin_tab_2_") && it.endsWith(".png") })
+    }
+
+    @Test
+    fun `decor v2 链择优 - library 缺 mine 落 home-再缺落 tab_1-archive 缺 2 落 3`() {
+        // 缺 mine → home 胜出
+        var inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_home_normal.png" to "HOME-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_selected.png" to "HOME-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_5_normal.png" to "T5-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_5_selected.png" to "T5-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_3_normal.png" to "T3-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_3_selected.png" to "T3-S".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("HOME-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertEquals("T3-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
+        assertTrue("res/drawable-xhdpi/skin_tab_5_normal.png" in d.skippedAssets)
+
+        // 缺 mine/home/5 → tab_1 兜底胜出
+        inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_1_normal.png" to "T1-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_1_selected.png" to "T1-S".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertEquals("T1-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertEquals("T1-S", d.decor.getValue("tab_library_selected").bytes.utf8())
+        assertTrue("tab_archive_normal" !in d.decor)
+    }
+
+    @Test
+    fun `decor v2 成对门控 - 孤件不发出-槽位续探下一 stem`() {
+        // mine 仅 normal 孤件 → mine 不入成品；home 双态齐 → tab_library 落 home
+        var inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_normal.png" to "HOME-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_selected.png" to "HOME-S".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("HOME-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertEquals("HOME-S", d.decor.getValue("tab_library_selected").bytes.utf8())
+        assertTrue("res/drawable-xhdpi/skin_tab_mine_normal.png" in d.skippedAssets)
+
+        // 全链仅孤件 → 槽位整对不发，两键皆无
+        inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_selected.png" to "HOME-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_2_selected.png" to "T2-S".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertTrue("tab_library_normal" !in d.decor)
+        assertTrue("tab_library_selected" !in d.decor)
+        assertTrue("tab_archive_normal" !in d.decor)
+        assertTrue("tab_archive_selected" !in d.decor)
+        assertTrue("res/drawable-xhdpi/skin_tab_mine_normal.png" in d.skippedAssets)
+        assertTrue("res/drawable-xhdpi/skin_tab_home_selected.png" in d.skippedAssets)
+        assertTrue("res/drawable-xhdpi/skin_tab_2_selected.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v2 密度择优 - 成对双态各自独立取最高密度`() {
+        val inner = mapOf(
+            "res/drawable-hdpi/skin_tab_2_normal.png" to "T2-N-LO".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_2_normal.png" to "T2-N-HI".encodeUtf8(),
+            "res/drawable/skin_tab_2_selected.png" to "T2-S-LO".encodeUtf8(),
+            "res/drawable-xxhdpi/skin_tab_2_selected.png" to "T2-S-HI".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        assertEquals("T2-N-HI", d.decor.getValue("tab_archive_normal").bytes.utf8())
+        assertEquals("T2-S-HI", d.decor.getValue("tab_archive_selected").bytes.utf8())
+        assertTrue("res/drawable-hdpi/skin_tab_2_normal.png" in d.skippedAssets)
+        assertTrue("res/drawable/skin_tab_2_selected.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v2 -9-png 收取与落盘名 - 裁边槽收-未列名件仍 skipped`() {
+        val inner = mapOf(
+            "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+            "res/drawable-xhdpi/skin_mini_player_bg.9.png" to "MINI9".encodeUtf8(),
+            "res/drawable-xhdpi/foo.9.png" to "FOO9".encodeUtf8(),       // 未列名 .9.png
+            // 成对槽 .9 不收（L1）——mine 双态给平 png 才入成品
+            "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_mine_selected.png" to "MINE-S".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        // 键名↔文件名规范化双向钉死（§4.1：`.9.png` 双后缀保留）
+        assertEquals("nav_bg.9.png", d.decor.getValue("nav_bg").fileName)
+        assertEquals("mini_player_bg.9.png", d.decor.getValue("mini_player_bg").fileName)
+        assertEquals("tab_library_normal.png", d.decor.getValue("tab_library_normal").fileName)
+        assertEquals("MINE-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertTrue("res/drawable-xhdpi/foo.9.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v2 -9-png 槽位准入 - 非裁边槽拒收-成对槽混配续探`() {
+        // 直出槽 .9 拒收（评审 L1：AsyncImage/paint 无裁边，raw .9 引导环会上屏）；
+        // 裁边槽 nav_bg 照收作对照
+        var inner = mapOf(
+            "res/drawable-xhdpi/main_bg.9.png" to "BG9".encodeUtf8(),
+            "res/drawable-xhdpi/minibar_album_default.9.png" to "ALBUM9".encodeUtf8(),
+            "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("NAV9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertTrue("main_bg" !in d.decor)
+        assertTrue("mini_cover" !in d.decor)
+        assertTrue("res/drawable-xhdpi/main_bg.9.png" in d.skippedAssets)
+        assertTrue("res/drawable-xhdpi/minibar_album_default.9.png" in d.skippedAssets)
+
+        // 成对槽 .9 不收：mine 的 normal 为 .9（拒）+ selected 平 png → stem
+        // 不齐续探 → home 胜出；mine 两件按孤件/拒收件同口径记 skipped
+        inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_mine_normal.9.png" to "MINE-N9".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_mine_selected.png" to "MINE-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_normal.png" to "HOME-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_home_selected.png" to "HOME-S".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertEquals("HOME-N", d.decor.getValue("tab_library_normal").bytes.utf8())
+        assertEquals("HOME-S", d.decor.getValue("tab_library_selected").bytes.utf8())
+        assertTrue("res/drawable-xhdpi/skin_tab_mine_normal.9.png" in d.skippedAssets)
+        assertTrue("res/drawable-xhdpi/skin_tab_mine_selected.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v2 成对原子帽 - 剩 1 额度整槽不发-够 2 额度成对放行`() {
+        // 满配 9 键天然够不到 MAX_DECOR_FILES=16（§9 余量设计，帽生产路径恒
+        // 不可及）——借测试缝下调帽复现「已发 = 帽-1」边界（评审 M1）
+        val inner = mapOf(
+            "res/drawable-xhdpi/main_bg.png" to "MAIN".encodeUtf8(),
+            "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_2_normal.png" to "T2-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_2_selected.png" to "T2-S".encodeUtf8(),
+        )
+        val pack = TestZipBuilder.qqPack(config6048(), inner)
+        try {
+            // 帽=3：两单件发后恰剩 1 额度 → 成对槽需 2 → 整槽不发（旧码会
+            // 发 normal 截 selected 造半对）；两件同口径记 skipped
+            ThemePackParser.decorEmitCapOverride = 3
+            var d = parseOk(writeOuter(pack, "a.zip"))
+            assertEquals(2, d.decor.size)
+            assertTrue("tab_archive_normal" !in d.decor)
+            assertTrue("tab_archive_selected" !in d.decor)
+            assertTrue("res/drawable-xhdpi/skin_tab_2_normal.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/skin_tab_2_selected.png" in d.skippedAssets)
+            // 帽=4：恰够 2 额度 → 成对原子放行双键齐发
+            ThemePackParser.decorEmitCapOverride = 4
+            d = parseOk(writeOuter(pack, "b.zip"))
+            assertEquals(4, d.decor.size)
+            assertEquals("T2-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
+            assertEquals("T2-S", d.decor.getValue("tab_archive_selected").bytes.utf8())
+        } finally {
+            ThemePackParser.decorEmitCapOverride = null
+        }
+    }
+
+    @Test
+    fun `decor v2 archive 链深段 - video 链尾命中-putoo 越过尾部兜底胜出`() {
+        // 仅链尾 video 供 → tab_archive 落 video（深段命中证据——评审 L6）
+        var inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_video_normal.png" to "VIDEO-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_video_selected.png" to "VIDEO-S".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("VIDEO-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
+        assertEquals("VIDEO-S", d.decor.getValue("tab_archive_selected").bytes.utf8())
+
+        // 无 tab_{2,3,4}：putoo 先于 live/radio/video 胜出（链序证据）
+        inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_putoo_normal.png" to "PUTOO-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_putoo_selected.png" to "PUTOO-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_live_normal.png" to "LIVE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_live_selected.png" to "LIVE-S".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_video_normal.png" to "VIDEO-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_video_selected.png" to "VIDEO-S".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertEquals("PUTOO-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
+        assertEquals("PUTOO-S", d.decor.getValue("tab_archive_selected").bytes.utf8())
+        assertTrue("res/drawable-xhdpi/skin_tab_live_normal.png" in d.skippedAssets)
+        assertTrue("res/drawable-xhdpi/skin_tab_video_normal.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v2 落盘名规范化 - 源名漂移被吸收-键名稳定`() {
+        val inner = mapOf(
+            "res/drawable-xhdpi/skin_tab_mine_normal.PNG" to "MINE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_mine_selected.png" to "MINE-S".encodeUtf8(),
+            "res/drawable-xhdpi/minibar_album_default.webp" to "ALBUM".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        // skin_tab_mine_normal.PNG → tab_library_normal.png（扩展名归一小写）
+        assertEquals("tab_library_normal.png", d.decor.getValue("tab_library_normal").fileName)
+        assertEquals("tab_library_selected.png", d.decor.getValue("tab_library_selected").fileName)
+        assertEquals("mini_cover.webp", d.decor.getValue("mini_cover").fileName)
+    }
+
+    @Test
+    fun `decor v2 容量 - 超 16 件白名单候选全量记账不崩`() {
+        // §9：满配 9 键=9 件 < MAX_DECOR_FILES=16（余量抗未来扩槽，发射侧帽恒不可及）。
+        // 造 30+ 件白名单相关候选（胜 9 件 + 链落选/孤件 20+）验证记账口径不漂移。
+        val inner = fullDecorEntries() + mapOf(
+            "res/drawable-hdpi/skin_tab_mine_normal.png" to "MINE-N-LO".encodeUtf8(),
+            "res/drawable-hdpi/skin_tab_mine_selected.png" to "MINE-S-LO".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        assertEquals(9, d.decor.size)                          // 满配仍 9 件
+        assertEquals(9, d.decor.keys.intersect(
+            setOf("main_bg", "player_theme_bg", "nav_bg", "mini_player_bg", "mini_cover",
+                "tab_library_normal", "tab_library_selected",
+                "tab_archive_normal", "tab_archive_selected")).size)
+        // 全部非胜出 drawable 件（28 件候选 - 9 胜出 = 密度落选 2 + 链落选 22 + 非白名单 3…）入列
+        val drawableFiles = inner.keys.count { it.startsWith("res/drawable") }
+        assertEquals(drawableFiles - 9, d.skippedAssets.size)
+        assertTrue(d.skippedAssets.contains("res/drawable-hdpi/skin_tab_mine_normal.png"))
+    }
 
     @Test
     fun `decor - 密度择优与 skippedAssets 记账`() {
@@ -214,8 +526,8 @@ class ThemePackParserTest {
             "res/color/tab.xml" to "<x/>".encodeUtf8(),       // res/color 忽略不记
         )
         val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
-        assertEquals("BG-HI", d.decor["main_bg.png"]?.utf8())
-        assertEquals("PLAYER", d.decor["player_theme_bg.jpg"]?.utf8())
+        assertEquals("BG-HI", d.decor["main_bg"]?.bytes?.utf8())
+        assertEquals("PLAYER", d.decor["player_theme_bg"]?.bytes?.utf8())
         assertEquals(2, d.decor.size)
         // drawable 下未选中件全记账；res/color 不记
         assertTrue("res/drawable/main_bg.png" in d.skippedAssets)
@@ -244,7 +556,7 @@ class ThemePackParserTest {
         )
         val d = parseOk(writeOuter(flat, "flat.zip"), "flat.zip")
         assertEquals(Color(0xFF5B3E77), d.colors.pxText)
-        assertEquals("FLATBG", d.decor["main_bg.png"]?.utf8())
+        assertEquals("FLATBG", d.decor["main_bg"]?.bytes?.utf8())
         // 平铺无数字 stem → hash 型 packId
         assertTrue(d.packId.matches(Regex("p[0-9a-f]{12}")))
         assertEquals(null, d.qqPackId)

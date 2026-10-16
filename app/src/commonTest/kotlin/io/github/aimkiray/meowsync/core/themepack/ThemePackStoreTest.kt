@@ -19,6 +19,7 @@ import okio.ByteString
 import okio.ByteString.Companion.encodeUtf8
 import okio.FileSystem
 import okio.Path
+import okio.Path.Companion.toPath
 
 /**
  * §9.3 Store 钉测 + §9.4 `theme_id` 读写白名单（`testSettingsRepository`
@@ -210,6 +211,138 @@ class ThemePackStoreTest {
         assertNull(s.load("../etc"))
         assertEquals(false, s.delete("../etc"))
         assertEquals(true, s.delete("qq00000000"))   // 不在即删毕（幂等）
+    }
+
+    // ── decor v2：import→load 全链 / 缺件防御 / v1 manifest 兼容 / 覆盖导入 ──
+
+    /** 全键 v2 源件（9 键满配最小集） */
+    private fun v2DecorEntries(): Map<String, ByteString> = mapOf(
+        "res/drawable-xhdpi/main_bg.png" to "MAIN".encodeUtf8(),
+        "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
+        "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+        "res/drawable-xhdpi/skin_mini_player_bg.9.png" to "MINI9".encodeUtf8(),
+        "res/drawable-hdpi/minibar_album_default.png" to "ALBUM".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_mine_selected.png" to "MINE-S".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_2_normal.png" to "T2-N".encodeUtf8(),
+        "res/drawable-xhdpi/skin_tab_2_selected.png" to "T2-S".encodeUtf8(),
+    )
+
+    @Test
+    fun `decor v2 全链 - manifest 9 键-落盘规范化名-load 绝对路径`() = runTest {
+        val s = store()
+        val zipPath = writePack(
+            TestZipBuilder.qqPack(fixtureConfig, v2DecorEntries()),
+            "10006048.zip",
+        )
+        val ok = assertOk(s.import(zipPath, "10006048.zip"))
+
+        // manifest decor 键 = decor 键；值 = decor/<规范化文件名>
+        val expected = mapOf(
+            "main_bg" to "decor/main_bg.png",
+            "player_theme_bg" to "decor/player_theme_bg.jpg",
+            "nav_bg" to "decor/nav_bg.9.png",
+            "mini_player_bg" to "decor/mini_player_bg.9.png",
+            "mini_cover" to "decor/mini_cover.png",
+            "tab_library_normal" to "decor/tab_library_normal.png",
+            "tab_library_selected" to "decor/tab_library_selected.png",
+            "tab_archive_normal" to "decor/tab_archive_normal.png",
+            "tab_archive_selected" to "decor/tab_archive_selected.png",
+        )
+        assertEquals(expected, ok.manifest.decor)
+
+        // 落盘文件名逐键核对（.9.png 双后缀保留）
+        val packDir = themes / "qq10006048"
+        for ((_, rel) in expected) {
+            assertTrue(fs.exists(packDir / rel), "missing file: $rel")
+        }
+        assertEquals("NAV9", fs.read(packDir / "decor" / "nav_bg.9.png") { readUtf8() })
+
+        // load：decorPaths 全键转绝对路径
+        val pack = assertNotNull(s.load("qq10006048"))
+        assertEquals(expected.keys, pack.decorPaths.keys)
+        for ((key, abs) in pack.decorPaths) {
+            assertTrue(abs.endsWith(expected.getValue(key).substringAfter('/')))
+            assertTrue(fs.exists(abs.toPath()))
+        }
+    }
+
+    @Test
+    fun `decor v2 缺件防御 - 删 selected 键不暴露-normal 键仍在`() = runTest {
+        val s = store()
+        val zipPath = writePack(
+            TestZipBuilder.qqPack(fixtureConfig, v2DecorEntries()),
+            "10006048.zip",
+        )
+        assertOk(s.import(zipPath, "10006048.zip"))
+        // 半删：tab_archive_selected 落盘件缺失 → load 过滤不暴露该键
+        fs.delete(themes / "qq10006048" / "decor" / "tab_archive_selected.png")
+        val pack = assertNotNull(s.load("qq10006048"))
+        assertTrue("tab_archive_selected" !in pack.decorPaths)
+        assertTrue("tab_archive_normal" in pack.decorPaths)   // 单键在表（装配侧双查再兜）
+        assertEquals(8, pack.decorPaths.size)
+    }
+
+    @Test
+    fun `decor v1 形态 manifest 兼容 - 两键旧包 load 正常-新键缺席`() = runTest {
+        val s = store()
+        // 手写 v1 manifest（仅 main_bg/player_theme_bg 两键）+ 落盘件
+        val packDir = themes / "qq11111111"
+        fs.createDirectories(packDir / "decor")
+        fs.write(packDir / "decor" / "main_bg.png") { writeUtf8("BG") }
+        fs.write(packDir / "decor" / "player_theme_bg.jpg") { writeUtf8("PB") }
+        val colorsJson = THEME_PACK_SLOT_NAMES.joinToString(",") { "\"$it\":4278190080" }
+        fs.write(packDir / "theme.json") {
+            writeUtf8(
+                """{"schemaVersion":1,"packId":"qq11111111","displayName":"old",""" +
+                    """"isDark":true,"panelIsDark":false,"colors":{$colorsJson},""" +
+                    """"decor":{"main_bg":"decor/main_bg.png","player_theme_bg":"decor/player_theme_bg.jpg"},""" +
+                    """"matchedKeyCount":14,"skippedAssets":[],"importedAtEpochMs":1,"totalBytes":100}""",
+            )
+        }
+        val pack = assertNotNull(s.load("qq11111111"))
+        assertEquals(2, pack.decorPaths.size)
+        assertTrue(pack.decorPaths.getValue("main_bg").endsWith("main_bg.png"))
+        // 新键缺席 → decorPaths 无键（装配侧回落）；schemaVersion 仍 1
+        assertTrue(pack.decorPaths.keys.none { it.startsWith("tab_") || it == "nav_bg" })
+        assertEquals(1, pack.source.schemaVersion)
+        // list() 同路径兼容
+        assertEquals(listOf("qq11111111"), s.list().map { it.packId })
+    }
+
+    @Test
+    fun `decor 覆盖导入同 packId - 键集随新快照覆盖`() = runTest {
+        val s = store()
+        // 首导：仅 main_bg（v1 面貌）
+        assertOk(
+            s.import(
+                writePack(
+                    TestZipBuilder.qqPack(
+                        fixtureConfig,
+                        mapOf("res/drawable-xhdpi/main_bg.png" to "BG".encodeUtf8()),
+                    ),
+                    "a.zip",
+                ),
+                "10006048.zip",
+            ),
+        ).also { assertEquals(setOf("main_bg"), it.manifest.decor.keys) }
+        // 覆盖导：同 packId（文件名钉 qq10006048）全键 v2 → 快照整棵换
+        val ok = assertOk(
+            s.import(
+                writePack(TestZipBuilder.qqPack(fixtureConfig, v2DecorEntries()), "b.zip"),
+                "10006048.zip",
+            ),
+        )
+        assertEquals(9, ok.manifest.decor.size)
+        val pack = assertNotNull(s.load("qq10006048"))
+        assertEquals(9, pack.decorPaths.size)
+        assertTrue("tab_archive_selected" in pack.decorPaths)
+        // 旧 decor/main_bg.png 已被新快照同名覆盖；无残留 v1 件
+        assertTrue(fs.exists(themes / "qq10006048" / "decor" / "main_bg.png"))
+        assertTrue(
+            fs.list(themes / "qq10006048" / "decor").map { it.name }.toSet() ==
+                ok.manifest.decor.values.map { it.substringAfterLast('/') }.toSet(),
+        )
     }
 
     // ── §5.3/§9.4 theme_id 读写白名单 ──
