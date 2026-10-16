@@ -105,6 +105,32 @@ class MeowSyncPlaybackService : MediaSessionService() {
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
+
+        /**
+         * ENDED 回队首的 session 命令收口（路由判定见 `shouldRouteEndedPlay`）。
+         * 媒体键/蓝牙/通知播放钮/外部 `MediaController` 的播放类命令不经 app
+         * 命令路径（`QueuePlayer.play()`），由 session 直接派发到 `exoPlayer`——
+         * media3 默认 `Util.handlePlayButtonAction` 在 ENDED 下
+         * `seekToDefaultPosition()`+`play()` = 尾曲原地重播，与 app 内 B1
+         * 「回队首」语义（`QueueManager.playOrRestartEnded`）分叉。命中时改路由
+         * `queueManager.togglePlayPause()`（QM 真源全链：ENDED→`seekToIndex(0,0)`
+         * →play，意图记账/镜像/防抖快照同源），并回非零 `SessionResult` 码抑制
+         * 默认派发——media3 约定仅 `RESULT_SUCCESS`(0) 放行到 player；
+         * `RESULT_INFO_SKIPPED` 是「已收跳过」的正向 info 码（非错误），
+         * 控制器拿到的 `SessionResult` 即此码。非命中一律 `super` 默认派发
+         *（PAUSED 续播、seek、stop 等不受影响）。
+         */
+        override fun onPlayerCommandRequest(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommand: Int,
+        ): Int {
+            if (shouldRouteEndedPlay(exoPlayer.playbackState, playerCommand)) {
+                serviceScope.launch { queueManager.togglePlayPause() }
+                return SessionResult.RESULT_INFO_SKIPPED
+            }
+            return super.onPlayerCommandRequest(session, controller, playerCommand)
+        }
     }
 
     /** 通知循环钮图标跟随 repeatMode 现状（OFF/ALL/ONE 三态） */
@@ -217,3 +243,23 @@ class MeowSyncPlaybackService : MediaSessionService() {
             SessionCommand(ACTION_TOGGLE_LOOP_MODE, Bundle.EMPTY)
     }
 }
+
+/**
+ * B1 产品语义（非 media3 默认）——ENDED 态播放入口路由表：队尾播完后按任意
+ * 播放入口 = 回队首重播整队（`QueueManager.togglePlayPause()` →
+ * `playOrRestartEnded` → `seekToIndex(0,0)`），拦截 session 默认的
+ * `seekToDefaultPosition` 尾曲重播。ENDED 仅队尾 REPEAT_OFF 可达，
+ * REPEAT_ALL/ONE 下该态不出现，判定天然不误伤循环态。
+ *
+ * media3 1.8 `Player` 命令域**无独立 COMMAND_PLAY**——`play()`/`pause()`/
+ * play-pause toggle（通知钮、媒体键 PLAY/PAUSE/PLAY_PAUSE、蓝牙 AVRCP、
+ * 外部 `MediaController`）统一以 `COMMAND_PLAY_PAUSE` 入分发，回调粒度
+ * 无法细分三者：ENDED 态按「重新开听」全收（该态下若来离散 pause 亦被按
+ * 播放收——已知且接受的边角，占比可忽略）。
+ *
+ * 判序先 `STATE_ENDED` 再命令集——非 ENDED（含 PAUSED 正常续播）一律不拦。
+ * 顶层纯函数化供 JVM 单测钉路由表：放 service companion 会连带类加载——
+ * 其 `<clinit>` 触 `Bundle.EMPTY`，纯 JUnit（无 Robolectric mock）下即炸。
+ */
+internal fun shouldRouteEndedPlay(playbackState: Int, playerCommand: Int): Boolean =
+    playbackState == Player.STATE_ENDED && playerCommand == Player.COMMAND_PLAY_PAUSE
