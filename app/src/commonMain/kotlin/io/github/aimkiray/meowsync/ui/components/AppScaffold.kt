@@ -27,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,13 +58,17 @@ import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 import io.github.aimkiray.meowsync.ui.nav.Routes
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.nav.shouldDeliverPending
+import coil3.compose.AsyncImagePainter
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.paintDecorBackground
 import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import kotlinx.coroutines.flow.onSubscription
 
 /**
@@ -250,10 +255,38 @@ fun AppScaffold(
                             sheetActive,
                             appliedDeltaChrome.first,
                         )
+                    // themepack-decor-v2 §5.4：nav_bg 解码成功才激活——(path, painter)
+                    // 对经 collectAsState 订阅重组；Loading/Error → null → pxSurface
+                    // 回落（§8 逐格）。全透明图透出主背景壁纸即 QQ 观感（§3.1）。底图
+                    // 成败判定点只在本列（PixelNavBar 以 navBgPath!=null 透底随行）；
+                    // 皮肤底图延伸覆盖 navigationBarsPadding 手势条区（QQ 同款）。
+                    // 空壳期不建不订 painter——透底列不画底图，订阅纯白解码
+                    //（?.let 分支随 bottomBarEmpty 整体进出组合，remember 调用序
+                    // 稳定；摘组时 painter 取消订阅，回组时靠 coil 内存缓存瞬时回图）
+                    val navBg = LocalPixelDecor.current.navBgPath
+                        ?.takeIf { !bottomBarEmpty }
+                        ?.let { path ->
+                            rememberDecorPainter(path)
+                                .takeIf {
+                                    it.state.collectAsState().value is
+                                        AsyncImagePainter.State.Success
+                                }
+                                ?.let { path to it }
+                        }
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .background(if (bottomBarEmpty) Color.Transparent else PixelColors.pxSurface)
+                            .then(
+                                when {
+                                    // 空壳恒透底（现有语义不动，优先于 decor 分支）
+                                    bottomBarEmpty -> Modifier
+                                    navBg != null -> Modifier.paintDecorBackground(
+                                        navBg.second,
+                                        ninePatch = navBg.first.endsWith(".9.png"),
+                                    )
+                                    else -> Modifier.background(PixelColors.pxSurface)
+                                },
+                            )
                             .navigationBarsPadding(),
                     ) {
                         AnimatedVisibility(

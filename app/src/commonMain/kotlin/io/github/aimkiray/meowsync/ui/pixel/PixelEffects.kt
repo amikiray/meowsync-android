@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Offset
@@ -29,11 +30,15 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import okio.Path.Companion.toPath
 
@@ -191,18 +196,97 @@ fun rememberBayerBrush(
 
 /**
  * 主题包装饰资产句柄——绝对路径串，渲染层经 coil/平台解码
- * （themepack-A §5.4）。`playerBgPath` 为播放器底衬槽——v1 消费点仅
- * [pixelDecorBackdrop] 的 `mainBgPath`，播放器侧挂载留待后续单元。
+ * （themepack-A §5.4 → themepack-decor-v2 §5.1 扩容）。
+ * v1 消费点仅 [pixelDecorBackdrop] 的 `mainBgPath`；`playerBgPath` 为
+ * 播放器底衬槽（渲染挂载留后续单元）。v2 新槽：
+ * `navBgPath` 底栏带列底、`miniPlayerBgPath` MiniPlayer 胶囊底、
+ * `miniCoverPath` MiniPlayer 封面占位、`tabIcons` 底栏立绘双态图对。
  */
 @Immutable
 class PixelDecor(
     val mainBgPath: String? = null,
     val playerBgPath: String? = null,
+    /** 底栏带（MiniPlayer+TabBar 合带 Column）底图——`*.9.png` 走裁边绘制 */
+    val navBgPath: String? = null,
+    /** MiniPlayer 槽底图（胶囊）；present 且加载成功时槽不画 pxSurface 底与 2dp 顶光 */
+    val miniPlayerBgPath: String? = null,
+    /** MiniPlayer 封面占位图（TrackCover 无封面时） */
+    val miniCoverPath: String? = null,
+    /** 底栏 tab 装饰图对：槽名 → 双态路径对（[SLOT_TAB_LIBRARY]/[SLOT_TAB_ARCHIVE]） */
+    val tabIcons: Map<String, PixelTabIcons> = emptyMap(),
 ) {
-    companion object { val None = PixelDecor() }
+    companion object {
+        val None = PixelDecor()
+        const val SLOT_TAB_LIBRARY = "tab_library"
+        const val SLOT_TAB_ARCHIVE = "tab_archive"
+    }
 }
 
+/** tab 双态装饰图对——成对语义见 themepack-decor-v2 §3.4（单态不得入槽） */
+@Immutable
+class PixelTabIcons(val normalPath: String, val selectedPath: String)
+
 val LocalPixelDecor = staticCompositionLocalOf { PixelDecor.None }
+
+/**
+ * 装饰资产 Painter：okio Path 模型（与 [pixelDecorBackdrop] 同族 coil 链——
+ * coil3 `PathMapper` → file Uri → `FileUriFetcher` 双端默认注册）。
+ * 消费方拿 `painter.state`（StateFlow，`collectAsState` 订阅重组）做
+ * `Success` 门控回落——Loading/Error 一律给像素回落件，无半成品空帧。
+ */
+@Composable
+fun rememberDecorPainter(path: String): AsyncImagePainter =
+    // Path 按值判等——重组不产生新模型请求（coil3 模型等值委托走 ==）
+    rememberAsyncImagePainter(remember(path) { path.toPath() })
+
+/**
+ * 装饰底图绘制：FillBounds 拉伸铺底；`ninePatch=true`（按路径 `.9.png` 后缀
+ * 判定）时绘制源内缩 1px——剥 raw 9patch 引导线 / compiled 9patch 边缘安全
+ * 余量（themepack-decor-v2 §6.2）；npTc 拉伸区不还原（FillBounds 近似）。
+ * `clipToBounds` 裁掉放大后的出界环。
+ */
+fun Modifier.paintDecorBackground(
+    painter: Painter,
+    ninePatch: Boolean = false,
+): Modifier = this
+    .clipToBounds()
+    .paint(
+        if (ninePatch) NinePatchCropPainter(painter) else DecorFillPainter(painter),
+        contentScale = ContentScale.FillBounds,
+    )
+
+/**
+ * 装饰底图通用包装：`intrinsicSize` 报 [Size.Unspecified]——`Modifier.paint`
+ * 对 wrap 高容器会把图像内禀尺寸抬成 min 约束（底图只铺底、不得参与布局）；
+ * 绘制态经 paint 的 FillBounds 路径整幅填充（内禀未指定时 srcSize=dstSize）。
+ */
+private class DecorFillPainter(private val delegate: Painter) : Painter() {
+    override val intrinsicSize: Size get() = Size.Unspecified
+    override fun DrawScope.onDraw() {
+        with(delegate) { draw(size) }
+    }
+}
+
+/**
+ * `*.9.png` 裁边包装（§6.2）：居中放大 `iw/(iw-2)`/`ih/(ih-2)`——源四周 1px
+ * 环被推至裁界外（外层 `clipToBounds` 收口）。内禀未指定/边长 ≤2 时直接放行。
+ */
+private class NinePatchCropPainter(private val delegate: Painter) : Painter() {
+    override val intrinsicSize: Size get() = Size.Unspecified
+    override fun DrawScope.onDraw() {
+        val iw = delegate.intrinsicSize.width
+        val ih = delegate.intrinsicSize.height
+        if (iw.isFinite() && ih.isFinite() && iw > 2f && ih > 2f) {
+            withTransform({
+                scale(iw / (iw - 2f), ih / (ih - 2f), pivot = center)
+            }) {
+                with(delegate) { draw(size) }
+            }
+        } else {
+            with(delegate) { draw(size) }
+        }
+    }
+}
 
 /**
  * 主背景装饰底衬：读 [LocalPixelDecor]，`mainBgPath` 为空（含

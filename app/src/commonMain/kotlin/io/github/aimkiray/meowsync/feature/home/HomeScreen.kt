@@ -41,6 +41,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.PixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelNavBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelNavItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelNavRail
@@ -300,11 +301,14 @@ private val HomeNavItems = listOf(
         icon = PixelIcons.Heart,
         label = "我的歌单",
         contentDescription = "我的歌单，与 Web 端同步",
+        // themepack-decor-v2：槽名=manifest decor 键前缀，双态齐备才出立绘
+        decorSlot = PixelDecor.SLOT_TAB_LIBRARY,
     ),
     PixelNavItem(
         icon = PixelIcons.Archive,
         label = "已下载",
         contentDescription = "已下载，服务端歌单与下载镜像",
+        decorSlot = PixelDecor.SLOT_TAB_ARCHIVE,
     ),
 )
 

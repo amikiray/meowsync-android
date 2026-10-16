@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,18 +26,22 @@ import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 
@@ -150,11 +155,23 @@ data class PixelNavItem(
     val icon: ImageVector,
     val label: String,
     val contentDescription: String? = null,
+    /**
+     * v2 装饰槽名（themepack-decor-v2 §5.5）——非 null 且
+     * `LocalPixelDecor.tabIcons` 含此键时立绘替换像素图标（加载中/失败
+     * 回落像素图标，无空帧）。槽名是 manifest decor 键族前缀
+     * （`tab_library`/`tab_archive`），与 QQ 源文件名解耦。
+     */
+    val decorSlot: String? = null,
 )
 
 /**
  * §5.11 底导航（HomeTabBar 改造目标）：`pxSurface` 底 `2dp` 顶描边；
  * 每项 icon 20dp + caption 10sp，选中 `pxPrimary` + 图标上方 `8dp×3dp` 小色块。
+ *
+ * themepack-decor-v2 §5.5：`nav_bg` 在场（非 null）时本带底换
+ * [Color.Transparent]——皮肤图由外层 AppScaffold bottomBar Column 铺底，
+ * 本带再画 pxSurface 会盖住皮肤图；图加载中/失败时 Column 回落 pxSurface，
+ * 本带透底等效兜底（回落矩阵 §8 单一判定点留在 Column）。
  */
 @Composable
 fun PixelNavBar(
@@ -168,7 +185,13 @@ fun PixelNavBar(
     Column(
         modifier
             .fillMaxWidth()
-            .background(PixelColors.pxSurface),
+            .background(
+                if (LocalPixelDecor.current.navBgPath != null) {
+                    Color.Transparent
+                } else {
+                    PixelColors.pxSurface
+                },
+            ),
     ) {
         PixelDivider(thickness = 2.dp, color = borderColor)
         Row(Modifier.centeredMaxWidth(AdaptiveWidths.NavBarItems)) {
@@ -195,12 +218,7 @@ fun PixelNavBar(
                             .drawBehind { if (isSel) drawRect(marker, size = size) },
                     )
                     Spacer(Modifier.height(2.dp))
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = null,
-                        tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    NavItemIcon(item, isSel)
                     PixelText(
                         text = item.label,
                         style = PixelTypography.caption,
@@ -210,6 +228,41 @@ fun PixelNavBar(
                 }
             }
         }
+    }
+}
+
+/** tab 立绘装饰图显示尺寸——120×100 源在 28dp 可视下限（§5.5，可评审微调） */
+private val DECOR_TAB_ICON_SIZE = 28.dp
+
+/**
+ * NavBar/NavRail 共用 item 图标（§5.5 三态）：
+ * `decorSlot` 命中 `LocalPixelDecor.tabIcons` 且图解码成功 → 28dp 立绘
+ * （双态随 `isSel` 切 selected/normal 路径——切态重组换新模型请求，coil
+ * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/加载中/解码失败 → 20dp 像素
+ * 图标染 pxPrimary/pxTextDim，无空帧。
+ */
+@Composable
+private fun NavItemIcon(item: PixelNavItem, isSel: Boolean) {
+    val icons = item.decorSlot?.let { LocalPixelDecor.current.tabIcons[it] }
+    val painter = icons?.let {
+        rememberDecorPainter(if (isSel) it.selectedPath else it.normalPath)
+    }
+    if (painter != null &&
+        painter.state.collectAsState().value is AsyncImagePainter.State.Success
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            modifier = Modifier.size(DECOR_TAB_ICON_SIZE),
+            contentScale = ContentScale.Fit,
+        )
+    } else {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = null,
+            tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -262,12 +315,9 @@ fun PixelNavRail(
             ) {
                 Spacer(Modifier.size(8.dp, 3.dp).drawBehind { if (isSel) drawRect(marker, size = size) })
                 Spacer(Modifier.height(2.dp))
-                Icon(
-                    imageVector = item.icon,
-                    contentDescription = null,
-                    tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
-                    modifier = Modifier.size(20.dp),
-                )
+                // §5.5：侧栏几何与 QQ 横带底图不匹配——底图不换（恒 pxSurface），
+                // 仅 icon 立绘经同一 NavItemIcon 生效
+                NavItemIcon(item, isSel)
                 PixelText(
                     text = item.label,
                     style = PixelTypography.caption,
