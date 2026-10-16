@@ -23,7 +23,11 @@ import io.github.aimkiray.meowsync.core.data.SyncedKvDao
 import io.github.aimkiray.meowsync.core.data.SyncedPlaylistDao
 import io.github.aimkiray.meowsync.core.data.buildAppDatabase
 import io.github.aimkiray.meowsync.core.data.createSettingsDataStore
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
+import io.github.aimkiray.meowsync.core.themepack.themePacksRoot
+import io.github.aimkiray.meowsync.core.themepack.themePacksScratch
 import kotlinx.serialization.json.Json
+import okio.FileSystem
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -60,6 +64,15 @@ val databaseModule =
 
         single { SettingsRepository(get<DataStore<Preferences>>(), get<KeyValueStore>()) }
         single { SyncApplier() }
+
+        /** 主题包存取（themepack-A §5.2）：FileSystem.SYSTEM + filesDir/themes + cacheDir/themepack-scratch */
+        single {
+            ThemePackStore(
+                FileSystem.SYSTEM,
+                themePacksRoot(androidContext()),
+                themePacksScratch(androidContext()),
+            )
+        }
 
         single {
             PlaylistCacheRepository(
