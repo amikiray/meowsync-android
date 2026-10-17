@@ -202,105 +202,117 @@ private fun MiniPlayerBody(
         pendingSeekFromMs = null
     }
 
-    // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot
-    // 外层 Box：透明手势带叠最顶 z（hit-order 先天抢占行区），通栏 16dp 顶
-    // 对齐 = 覆盖进度线 + 行顶 ~13dp——带体透明，视觉零改动；挂件条为最末
-    // 子节点（纯视觉 Image 无 pointer 消费，seek 命中不被抢）
+    // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot。
+    // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56，
+    // 内容中心=胶囊中心=28dp（修流内 ~7dp 进度条下推内容 3.5dp）；进度条
+    // 原位顶锚（骑胶囊上缘语义不变）。外层 Box：透明手势带叠最顶 z
+    //（hit-order 先天抢占行区），通栏 16dp 顶对齐 = 覆盖进度线 + 行顶
+    // ~13dp——带体透明，视觉零改动；挂件条为最末子节点（纯视觉 Image 无
+    // pointer 消费，seek 命中不被抢）
     Box(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth()) {
-            // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
-            // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
-            // 线段骑在胶囊上缘=QQ 语义）+ 左内缩 38dp ≈ 8 槽边距 + ~30
-            // 帽半径，落在胶囊平顶区内不探出正圆帽；v4 §0#2 右内缩改
-            // pendantEnd——挂件在场时让开挂件骑跨区（右上 y=4..7 叠穿修复），
-            // 无挂件回落 38dp 对称不变；
-            // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）
-            PixelProgressBar(
-                progress = { progressFraction(effectivePosition, durationMs) },
-                height = 3.dp,
-                modifier = if (capsuleActive) {
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                        .padding(start = 38.dp, end = pendantEnd)
-                } else {
-                    Modifier.fillMaxWidth()
-                },
-            )
-            // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中
-            Box(
-                modifier = Modifier
+        // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
+        // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
+        // 线段骑在胶囊上缘=QQ 语义）+ 左内缩 38dp ≈ 8 槽边距 + ~30
+        // 帽半径，落在胶囊平顶区内不探出正圆帽；v4 §0#2 右内缩改
+        // pendantEnd——挂件在场时让开挂件骑跨区（右上 y=4..7 叠穿修复），
+        // 无挂件回落 38dp 对称不变；
+        // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）。
+        // v5 §0#1：叠加态原位顶锚不占流高——下层内容 Box 顶区 ~8dp 内无绘制
+        // 内容，线段视觉与点按（combinedClickable 行区）语义照旧
+        PixelProgressBar(
+            progress = { progressFraction(effectivePosition, durationMs) },
+            height = 3.dp,
+            modifier = if (capsuleActive) {
+                Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .combinedClickable(
-                        onClick = onExpand,
-                        onLongClick = { menuTrack = item.track },
-                    ),
-                contentAlignment = Alignment.Center,
+                    .padding(top = 4.dp)
+                    .padding(start = 38.dp, end = pendantEnd)
+            } else {
+                Modifier.fillMaxWidth()
+            },
+        )
+        // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中。
+        // v5 §0#1：align(Center) 叠层定中心=胶囊中心 28dp
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .height(56.dp)
+                .combinedClickable(
+                    onClick = onExpand,
+                    onLongClick = { menuTrack = item.track },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .centeredMaxWidth(AdaptiveWidths.List)
+                    // v5 §0#1：start 12→20——胶囊左帽弦约束 x_min≈18.73dp
+                    //（槽 56dp 内胶囊 y=4..52 → R=24、帽心 (32,28)；封面
+                    // y=8..48 → dy=20 → x_min=32−√(24²−20²)≈18.73——
+                    // 18 仍探出 ~0.73dp），封面左角不探出左半圆；宽屏下随
+                    // centeredMaxWidth 内列偏移自然失效
+                    .padding(start = 20.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .centeredMaxWidth(AdaptiveWidths.List)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TrackCover(
-                        track = item.track,
-                        sizePx = MINI_COVER_PX,
-                        modifier = Modifier.size(40.dp),
-                        contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
-                        // v4 §0#13：胶囊态封面改 steps=0（PixelCornerShape 退化
-                        // 矩形）——阶梯切角与圆胶囊轮廓冲突；非胶囊态保持 2
-                        steps = if (capsuleActive) 0 else 2,
-                        // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
-                        // 不外溢列表/播放器封面位
-                        placeholderPath = decor.miniCoverPath,
+                TrackCover(
+                    track = item.track,
+                    sizePx = MINI_COVER_PX,
+                    modifier = Modifier.size(40.dp),
+                    contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
+                    // v4 §0#13：胶囊态封面改 steps=0（PixelCornerShape 退化
+                    // 矩形）——阶梯切角与圆胶囊轮廓冲突；非胶囊态保持 2
+                    steps = if (capsuleActive) 0 else 2,
+                    // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
+                    // 不外溢列表/播放器封面位
+                    placeholderPath = decor.miniCoverPath,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    PixelMarquee(
+                        text = item.track.name,
+                        style = PixelTypography.body,
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        PixelMarquee(
-                            text = item.track.name,
-                            style = PixelTypography.body,
-                        )
-                        PixelText(
-                            text = item.track.artistsText,
-                            style = PixelTypography.caption,
-                            color = PixelColors.pxTextDim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    // P1/P3：图标口径 = 播放意图（pWR——缓冲期 isPlaying 假阴性
-                    // 消窗）；菊花仅在「缓冲中且有播放意图」才挂——
-                    // pWR=false+BUFFERING 按意图显钮不挂菊花（仍可点=pause）
-                    val bufferingSpinner = playback.buffering && playback.playingIntent
-                    PixelIconButton(
-                        icon = when {
-                            bufferingSpinner -> PixelIcons.Loader
-                            playback.playingIntent -> PixelIcons.Pause
-                            else -> PixelIcons.Play
-                        },
-                        iconModifier = if (bufferingSpinner) {
-                            val degrees = rememberSpinDegrees()
-                            Modifier.graphicsLayer { rotationZ = degrees }
-                        } else {
-                            Modifier
-                        },
-                        onClick = { vm.togglePlayPause() },
-                        contentDescription = when {
-                            bufferingSpinner -> "缓冲中"
-                            playback.playingIntent -> "暂停"
-                            else -> "播放"
-                        },
-                        boxed = false,
-                    )
-                    PixelIconButton(
-                        icon = PixelIcons.SkipNext,
-                        onClick = { vm.next() },
-                        contentDescription = "下一首",
-                        boxed = false,
+                    // v5 C-11：双行文本 2dp 呼吸行距
+                    Spacer(Modifier.height(2.dp))
+                    PixelText(
+                        text = item.track.artistsText,
+                        style = PixelTypography.caption,
+                        color = PixelColors.pxTextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // P1/P3：图标口径 = 播放意图（pWR——缓冲期 isPlaying 假阴性
+                // 消窗）；菊花仅在「缓冲中且有播放意图」才挂——
+                // pWR=false+BUFFERING 按意图显钮不挂菊花（仍可点=pause）
+                val bufferingSpinner = playback.buffering && playback.playingIntent
+                PixelIconButton(
+                    icon = when {
+                        bufferingSpinner -> PixelIcons.Loader
+                        playback.playingIntent -> PixelIcons.Pause
+                        else -> PixelIcons.Play
+                    },
+                    iconModifier = if (bufferingSpinner) {
+                        val degrees = rememberSpinDegrees()
+                        Modifier.graphicsLayer { rotationZ = degrees }
+                    } else {
+                        Modifier
+                    },
+                    onClick = { vm.togglePlayPause() },
+                    contentDescription = when {
+                        bufferingSpinner -> "缓冲中"
+                        playback.playingIntent -> "暂停"
+                        else -> "播放"
+                    },
+                    boxed = false,
+                )
+                PixelIconButton(
+                    icon = PixelIcons.SkipNext,
+                    onClick = { vm.next() },
+                    contentDescription = "下一首",
+                    boxed = false,
+                )
             }
         }
 

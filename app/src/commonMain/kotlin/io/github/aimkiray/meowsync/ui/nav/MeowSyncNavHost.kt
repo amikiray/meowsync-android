@@ -9,7 +9,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -65,22 +67,25 @@ fun MeowSyncNavHost(
         sizeTransform = {
             SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })
         },
-        // themepack-visual-v4 §0#5：全局 enter/exit/popExit 显式钉 240ms
-        // 短淡变——旧默认 700ms 双页文字叠影窗收敛（子页透明 Scaffold 后
-        // 叠影在壁纸层上更显）；queue/lyrics 另有目的地级 slide+fade 覆盖
-        enterTransition = { fadeIn(animationSpec = tween(240)) },
-        exitTransition = { fadeOut(animationSpec = tween(240)) },
+        // v5 C-13 滑入覆盖式：新页自右 1/4 屏幅滑入 + 160ms 淡入盖旧页、旧页
+        // 160ms 淡出——透明容器下不再有双页文字原地叠印（v4 纯淡变在壁纸层上
+        // 仍见叠影）；player/queue/lyrics 目的地级 slide+fade 覆盖不动
+        enterTransition = {
+            slideInHorizontally(tween(260, easing = LinearOutSlowInEasing)) { it / 4 } +
+                fadeIn(tween(160))
+        },
+        exitTransition = { fadeOut(tween(160)) },
         // §13.4 弹层语义：player sheet popExit 下滑消失（280ms）期间，下层目的地
         // 须原位全亮显露——被 pop 侧为 player 时给 EnterTransition.None 静止，避免
-        // sheet 走后内容仍半透明拖尾；其余 pop 随全局收敛到 240ms 淡入。
+        // sheet 走后内容仍半透明拖尾；其余 pop 随全局收敛到 160ms 淡入。
         popEnterTransition = {
-            if (routeBase(initialState.destination.route) == "player") {
-                EnterTransition.None
-            } else {
-                fadeIn(animationSpec = tween(240))
-            }
+            if (routeBase(initialState.destination.route) == "player") EnterTransition.None
+            else fadeIn(tween(160))
         },
-        popExitTransition = { fadeOut(animationSpec = tween(240)) },
+        popExitTransition = {
+            slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
+                fadeOut(tween(200))
+        },
     ) {
         composable<Routes.Onboarding> {
             OnboardingScreen(navController = navController)

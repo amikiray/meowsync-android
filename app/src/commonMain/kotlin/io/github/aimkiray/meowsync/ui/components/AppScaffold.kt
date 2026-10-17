@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,8 +80,12 @@ import kotlinx.coroutines.flow.onSubscription
  * 底部通栏；`LocalWindowWidthClass` 在此注入。
  *
  * 像素换皮：`pxBg` 底 + CRT 扫描线垫底（仅底衬层——内容含小字画在线层
- * 之上不糊，§5.15）；snackbar 宿主换 `PixelSnackbarHost`。insets 仍由
- * Scaffold 单层消费（D-9），底衬层不参与 inset 语义。
+ * 之上不糊，§5.15）；snackbar 宿主换 `PixelSnackbarHost`。
+ * themepack-visual-v5 C-1 常驻 edge-to-edge（D-9 反转）：Scaffold
+ * `contentWindowInsets` 永久置零，inset 所有权下放各条栏自持（顶栏
+ * statusBarsPadding / 底栏与各屏底条 navigationBarsPadding），底衬层不参与
+ * inset 语义——按路由门控 inset 会在转场首帧翻转两端页面上下跳变，常驻 0
+ * 无任何翻转点。
  *
  * 全局接线：
  * - `SessionManager.state` → LOGGED_OUT：`navigate(login) { popUpTo(0) }`
@@ -113,8 +119,8 @@ fun AppScaffold(
     val queue by playbackController.queueState.collectAsStateWithLifecycle()
     val widthClass = currentWindowWidthClass()
     // sheet（player/login/onboarding 等隐藏路由屏）在场信号 → bottomBar/NavRail
-    // 隐藏口径，见 LocalSheetChromeSuppressed（令牌所有权——值非 null 即抑制）
-    val sheetChromeSuppressed = remember { mutableStateOf<Any?>(null) }
+    // 隐藏口径，见 LocalSheetChromeSuppressed（v5 C-4 集合语义——非空即抑制）
+    val sheetChromeSuppressed = remember { mutableStateOf(emptySet<Any>()) }
 
     // §6.8 会话失效全局跳转（SessionGate 接线点在 NavHost 层）——state 派生：
     // 订阅即判存量态；StateFlow 自身 conflate+去重（等价 distinctUntilChanged——
@@ -221,14 +227,15 @@ fun AppScaffold(
                     )
                     .then(if (!mainBgActive) Modifier.pixelScanline() else Modifier),
             )
-            // 差量 chrome（TabBar/NavRail）显隐仅在导航落定后应用：路由在
-            // pop/push 开始帧即翻转，而转场尚在跑——此时挂载/卸载会骤变
-            // bottomBar 高度，把 MiniPlayer 顶起/沉下与转场同刻重叠（实测 pop
-            // 首段 MiniPlayer 单帧 -71px 弹起）。栈顶 entry 转场期间
-            // lifecycle 封顶 STARTED、落定（markTransitionComplete）后升
-            // RESUMED——currentStateAsState 观察该翻转，闸住
-            // appliedDeltaChrome 只在 RESUMED 时跟随 wantDelta，chrome 动效
-            // 与导航转场解耦。
+            // 差量 chrome（TabBar/NavRail）显隐按 v5 C-5 拆分语义应用：
+            // 挂载（want→true）仍闸栈顶 RESUMED——路由在 pop/push 开始帧即
+            // 翻转，而转场尚在跑，此时挂载会骤变 bottomBar 高度、把 MiniPlayer
+            // 顶起与转场同刻重叠（实测 pop 首段 MiniPlayer 单帧 -71px 弹起）。
+            // 栈顶 entry 转场期间 lifecycle 封顶 STARTED、落定
+            //（markTransitionComplete）后升 RESUMED——currentStateAsState
+            // 观察该翻转。卸载（want→false）当帧生效——chrome 150ms shrink
+            // 与导航滑入并行跑完不再等 RESUMED（v5 §0#13：子页底槽被迟退的
+            // TabBar 遮底）。
             val navIdle = backStackEntry
                 ?.lifecycle?.currentStateAsState()?.value == Lifecycle.State.RESUMED
             val routeBaseNow = routeBase(currentRoute)
@@ -237,15 +244,21 @@ fun AppScaffold(
             var appliedDeltaChrome by remember { mutableStateOf(wantDeltaChrome) }
             LaunchedEffect(wantDeltaChrome, navIdle) {
                 // 防御复检：navIdle 为组合期快照，协程内再读 currentState——
-                // 免疫未来库内 effect 发射序变更（快照→执行间状态可再翻转）
-                if (navIdle &&
+                // 免疫未来库内 effect 发射序变更（快照→执行间状态可再翻转）；
+                // resumed=false 时 want&&false=false 恰为「卸载当帧」语义
+                val resumed = navIdle &&
                     backStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
-                ) {
-                    appliedDeltaChrome = wantDeltaChrome
-                }
+                appliedDeltaChrome =
+                    (wantDeltaChrome.first && resumed) to
+                        (wantDeltaChrome.second && resumed)
             }
             Scaffold(
                 containerColor = Color.Transparent,
+                // v5 C-1 常驻 edge-to-edge（D-9 反转）：壳层 inset 永久置零、
+                // 所有权下放各条栏自持——顶栏 PixelTopBar 自持 statusBars、
+                // 底槽/各屏底条自持 navigationBars（见 C-2/C-3）；按路由门控
+                // inset 会在转场首帧翻转两端页面上下跳变，常驻 0 无翻转点
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { PixelSnackbarHost(snackbarHostState) },
                 bottomBar = {
                     // 底槽空壳 → 透底（与顶状态栏区同帧语言），否则画 pxSurface。空壳
@@ -255,12 +268,13 @@ fun AppScaffold(
                     // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
                     // Expanded home 无 TabBar，空队列同透底。
                     // 差量 chrome（TabBar/NavRail）显隐走 AnimatedVisibility 布局过渡
-                    // （DELTA_CHROME_*），且仅在栈顶 RESUMED 后应用（navIdle 闸，
-                    // 见上）——chrome 动效与导航转场解耦，不再互相顶出残差位移；
-                    // 空壳判定的 TabBar 项同取闸后挂载态，底衬随挂载同帧翻转。
+                    // （DELTA_CHROME_*）——挂载在栈顶 RESUMED 后应用、卸载当帧生效
+                    // （v5 C-5 拆分，navIdle 闸见上）：chrome 动效与导航转场解耦，
+                    // 不再互相顶出残差位移；空壳判定的 TabBar 项同取闸后挂载态，
+                    // 底衬随挂载同帧翻转。
                     // sheet 存活窗口（含退场动画）内维持隐藏路由口径：透底 + 无 chrome
                     // 占位，NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
-                    val sheetActive = sheetChromeSuppressed.value != null
+                    val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
                     val bottomBarEmpty =
                         isBottomBarEmpty(
                             routeBaseNow,
@@ -296,16 +310,29 @@ fun AppScaffold(
                                     bottomBarEmpty -> Modifier
                                     navBg != null -> Modifier.paintDecorBackground(
                                         navBg.second,
-                                        // v4 §0#3 Cover 锚 BottomCenter：下心形
-                                        // 波带锚定屏底缘（资产设计语义=合带底缘
-                                        // 波）；上蕾丝带保持胶囊下透出=QQ 原生观感
+                                        // v4 §0#3 锚 BottomCenter：下心形波带锚定
+                                        // 屏底缘（资产设计语义=合带底缘波）；v5 C-6
+                                        // fitWidth 按宽缩放（dstW/cw）——主页底槽
+                                        // 偏高时图顶部透明透壁纸，子页矮槽只裁图
+                                        // 顶缘、蕾丝底缘锚定屏底不腰斩
                                         anchor = Alignment.BottomCenter,
                                         ninePatch = navBg.first.endsWith(".9.png"),
+                                        fitWidth = true,
                                     )
                                     else -> Modifier.background(PixelColors.pxSurface)
                                 },
                             )
-                            .navigationBarsPadding(),
+                            // v5 C-1：sheet 在场时撤手势区垫——底槽裸高≈0，
+                            // NavHost 内容直通屏底（player/queue/lyrics 壁纸
+                            // 铺满手势区）；非 sheet 路由（含「子页+空队列」
+                            // 空壳底槽）保留原垫 = 现状不回归
+                            .then(
+                                if (!sheetActive) {
+                                    Modifier.navigationBarsPadding()
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         AnimatedVisibility(
                             visible = !sheetActive,
@@ -347,11 +374,15 @@ fun AppScaffold(
                     }
                 },
             ) { padding ->
-                val sheetActive = sheetChromeSuppressed.value != null
+                val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
                 Row(
                     Modifier
                         .fillMaxSize()
-                        .padding(padding),
+                        .padding(padding)
+                        // v5 §0#11-C：标记 padding 已消费的 inset 份额——下游
+                        // imePadding/navigationBarsPadding 只补真实差值
+                        //（否则 ime 顶起时与底槽 padding 双扣出空洞）
+                        .consumeWindowInsets(padding),
                 ) {
                     // 同差量 chrome 口径：Expanded 下 rail 挂载会把内容列整体右移
                     // ~88dp——appliedDeltaChrome 在栈顶 RESUMED 后翻转，横向
@@ -375,24 +406,30 @@ fun AppScaffold(
                             onSelect = { homeTabName = it.name },
                         )
                     }
-                    Column(
+                    // v5 C-1：内层 Column 改 Box——NavHost 通铺（常驻 0-inset
+                    // 下壳层不再垫状态栏，各屏顶栏自持 statusBarsPadding）；
+                    // OfflineBanner 作 TopCenter 兄弟叠层，不加 statusBarsPadding
+                    // ——28dp 细条盖在各屏顶栏自持垫上，全路由一致、无翻转点
+                    Box(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
-                        // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）时
-                        // content 顶部（Scaffold 已消费状态栏 inset）显示，恢复即隐
-                        if (!reachable) {
-                            OfflineBanner()
-                        }
                         MeowSyncNavHost(
                             navController = navController,
                             startDestination = startDestination,
                             homeTab = homeTab,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
+                            modifier = Modifier.fillMaxSize(),
                         )
+                        // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）
+                        // 时叠 content 顶部显示，恢复即隐
+                        if (!reachable) {
+                            OfflineBanner(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -406,24 +443,26 @@ fun AppScaffold(
  * chrome/NavRail 维持隐藏口径：NavHost 容器高不骤缩，退场层不被转场机制的居中
  * 残差位移、马赛克底衬不重采样闪变；转场结束后 chrome 以
  * expandVertically/expandHorizontally+fadeIn 优雅回归。
- * 令牌所有权：各屏写入私有 token，dispose 仅在自己仍是持有者时清空——退场旧层
- * 与推入新层交叠（PendingNavigation 窗口内压栈）时迟到清理不误伤新持有者。
- * 残余竞态（已接受）：最年轻持有者先于旧持有者 dispose（需 ~3 次导航事件挤进同一转场窗口，UI 不可达）时 flag 短暂回 null、旧层尾部复现原始闪变——自愈，不构成缺陷。
+ * v5 C-4 集合语义：各屏 DisposableEffect 挂载私有 token 入集、dispose 时摘出
+ * ——嵌套 sheet（player 上再压 queue/lyrics，且 queue/lyrics 退场时 player 已
+ * 重组回来）多持有者共存各持一枚，退场旧层迟到清理只摘自己 token，不误伤在场
+ * 持有者（v4 单持有者 Any? 会被新写入覆盖丢旧 holder）；集合回落空集当帧
+ * chrome 回归。
  */
 internal val LocalSheetChromeSuppressed =
-    compositionLocalOf<MutableState<Any?>?> { null }
+    compositionLocalOf<MutableState<Set<Any>>?> { null }
 
-/** sheet 屏在自身组合根部调用一次即可；null local（预览/测试）自动 no-op。 */
+/**
+ * sheet 屏在自身组合根部调用一次即可：token 入集即抑制、dispose 摘出；
+ * null local（预览/测试）自动 no-op。
+ */
 @Composable
 internal fun SuppressSheetChrome() {
     val chromeSuppressed = LocalSheetChromeSuppressed.current
     val token = remember { Any() }
     DisposableEffect(chromeSuppressed, token) {
-        chromeSuppressed?.value = token
-        onDispose {
-            // 条件为真即蕴含 chromeSuppressed != null（token 非 null），智能转换
-            if (chromeSuppressed?.value === token) chromeSuppressed.value = null
-        }
+        chromeSuppressed?.let { it.value = it.value + token }
+        onDispose { chromeSuppressed?.let { it.value = it.value - token } }
     }
 }
 
@@ -474,9 +513,9 @@ internal fun isBottomBarEmpty(
 
 /** 离线细条：同款 OnboardingScreen HTTP 明文警告行样式（PixelBadge + bodySm/pxWarn） */
 @Composable
-private fun OfflineBanner() {
+private fun OfflineBanner(modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(PixelColors.pxWarn.copy(alpha = 0.10f))
             .padding(horizontal = 12.dp, vertical = 4.dp),

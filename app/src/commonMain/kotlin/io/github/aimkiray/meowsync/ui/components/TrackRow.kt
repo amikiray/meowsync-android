@@ -64,27 +64,27 @@ fun TrackRow(
         onClick = onClick,
         leading = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 28dp 指示槽：播放中闪烁 Waveform（顶替序号），否则序号
-                if (isCurrent || index != null) {
-                    Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (isCurrent) {
-                            val on = rememberBlink()
-                            Icon(
-                                imageVector = PixelIcons.Waveform,
-                                contentDescription = null,
-                                tint = PixelColors.pxPrimary.copy(
-                                    alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
-                                ),
-                                modifier = Modifier.size(14.dp),
-                            )
-                        } else {
-                            PixelText(
-                                text = index.toString(),
-                                style = PixelTypography.mono,
-                                color = PixelColors.pxTextDim,
-                                maxLines = 1,
-                            )
-                        }
+                // 28dp 指示槽常设（v5 §0#9：仅当前行挂槽 → 当前行封面/标题
+                // 整体右突 28dp 与非当前行错位）：播放中闪烁 Waveform（顶替
+                // 序号），否则序号；两皆否 → 空槽占位保左缘对齐
+                Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                    if (isCurrent) {
+                        val on = rememberBlink()
+                        Icon(
+                            imageVector = PixelIcons.Waveform,
+                            contentDescription = null,
+                            tint = PixelColors.pxPrimary.copy(
+                                alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                            ),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else if (index != null) {
+                        PixelText(
+                            text = index.toString(),
+                            style = PixelTypography.mono,
+                            color = PixelColors.pxTextDim,
+                            maxLines = 1,
+                        )
                     }
                 }
                 // 封面不命名朗读：行文本已含曲名/艺人，重复朗读是纯噪音
