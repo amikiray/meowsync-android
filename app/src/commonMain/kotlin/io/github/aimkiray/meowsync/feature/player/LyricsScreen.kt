@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,7 +45,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +69,7 @@ import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -84,7 +90,9 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
+import coil3.compose.AsyncImagePainter
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -137,157 +145,189 @@ fun LyricsScreen(
     // 词内无译文/罗马音时三态无义可切 → 顶栏切换钮隐藏（§13.4）
     val showModeToggle = ui.lines.any { it.translation != null || it.romaji != null }
 
-    Scaffold(
-        containerColor = PixelColors.pxBg,
-        snackbarHost = { PixelSnackbarHost(snackbarHost) },
-        topBar = {
-            LyricsTopBar(
-                trackName = ui.trackName,
-                artistText = ui.artistText,
-                displayMode = ui.displayMode,
-                showModeToggle = showModeToggle,
-                // 手选词源入口：暂无播放空态藏钮（面板依赖 queue.current 属主）
-                showPickerEntry = queue.current != null,
-                manualBound = ui.manualBound,
-                onCycleMode = vm::cycleDisplayMode,
-                onOpenPicker = vm::openPicker,
-                // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
-                onBack = { nav.popOrHome() },
+    val pxBg = PixelColors.pxBg
+    // themepack-visual-v3 §0#11/§2：`lyrics_bg` 底图（链 player_theme_lyric_bg
+    // → player_theme_bg）——painter Success 才进树（无半成品空帧）
+    val lyricsBg = LocalPixelDecor.current.lyricsBgPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf {
+            it.state.collectAsState().value is AsyncImagePainter.State.Success
+        }
+
+    // §0#11 评审增补：镜像 PlayerScreen——壁纸满幅垫在 Scaffold 之下
+    //（顶栏/内容/底栏全部区域），透明 LyricsTopBar 透出的是壁纸而非
+    // pxBg 色带（旧法 Image 挂内容根 Box，顶栏区透出 containerColor
+    // 色带与壁纸成水平接缝）；非 Success → Box 空 + pxBg 实底回落
+    Box(Modifier.fillMaxSize()) {
+        if (lyricsBg != null) {
+            Image(
+                painter = lyricsBg,
+                contentDescription = null,   // 纯装饰底衬
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
-        },
-        bottomBar = {
-            // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
-            if (queue.current != null) {
-                // pxSurface 实底 + 2dp 顶线（QueueFooter 同口径）——调整条/迷你播放
-                // 条背后不再透出滚动歌词行
-                Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
-                    PixelDivider(thickness = 2.dp)
-                    // §4.10/§13.4 底部调整条：左 offset 校准组（仅 synced 词——
-                    // 非同步词无时间轴可校）+ 右字号组（恒挂——纯文本词同样可调）
-                    if (ui.lines.isNotEmpty()) {
-                        LyricAdjustBar(
-                            synced = ui.synced,
-                            offsetMs = ui.offsetMs,
-                            saving = ui.savingOffset,
-                            failed = ui.offsetSaveFailed,
-                            onAdjust = vm::adjustOffset,
-                            onReset = vm::resetOffset,
-                            fontScale = ui.fontScale,
-                            onAdjustFontScale = vm::adjustFontScale,
-                            modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
-                        )
-                    }
-                    PixelDivider(thickness = 1.dp)
-                    // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
-                    PixelProgressBar(
-                        progress = { progressFraction(playback.positionMs, playback.durationMs) },
-                        height = 3.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    // 迷你运输行：prev/play/next 三钮居中 + 右侧 mono「位置 / 总长」。
-                    // 右格等权镜像槽兜住时间标签预算——标签超宽椭圆化截断而非叠压
-                    // SkipNext（360dp+≥1h 时长场景）
-                    Row(
-                        modifier = Modifier
-                            .centeredMaxWidth(AdaptiveWidths.List)
-                            .padding(horizontal = 8.dp)
-                            .fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PixelIconButton(
-                                icon = PixelIcons.SkipPrevious,
-                                onClick = { vm.previous() },
-                                contentDescription = "上一首",
-                                boxed = false,
-                            )
-                            // P1/P3：意图位图标（缓冲期消死窗）+ 缓冲菊花——
-                            // 菊花仅在「缓冲中且有播放意图」才挂，pWR=false+
-                            // BUFFERING 按意图显钮不挂菊花
-                            val bufferingSpinner = playback.buffering && playback.playingIntent
-                            PixelIconButton(
-                                icon = when {
-                                    bufferingSpinner -> PixelIcons.Loader
-                                    playback.playingIntent -> PixelIcons.Pause
-                                    else -> PixelIcons.Play
-                                },
-                                iconModifier = if (bufferingSpinner) {
-                                    val degrees = rememberSpinDegrees()
-                                    Modifier.graphicsLayer { rotationZ = degrees }
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { vm.togglePlayPause() },
-                                contentDescription = when {
-                                    bufferingSpinner -> "缓冲中"
-                                    playback.playingIntent -> "暂停"
-                                    else -> "播放"
-                                },
-                                boxed = false,
-                            )
-                            PixelIconButton(
-                                icon = PixelIcons.SkipNext,
-                                onClick = { vm.next() },
-                                contentDescription = "下一首",
-                                boxed = false,
+            // 染层同 PlayerScreen luma 规则（§0#11）：暗包 0.55 / 亮包 0.72
+            Box(
+                Modifier.fillMaxSize().background(
+                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.72f),
+                ),
+            )
+        }
+        Scaffold(
+            // §0#11：壁纸在场才透明容器透出底图；非 Success/无槽 pxBg 兜底
+            containerColor = if (lyricsBg != null) Color.Transparent else PixelColors.pxBg,
+            snackbarHost = { PixelSnackbarHost(snackbarHost) },
+            topBar = {
+                LyricsTopBar(
+                    trackName = ui.trackName,
+                    artistText = ui.artistText,
+                    displayMode = ui.displayMode,
+                    showModeToggle = showModeToggle,
+                    // 手选词源入口：暂无播放空态藏钮（面板依赖 queue.current 属主）
+                    showPickerEntry = queue.current != null,
+                    manualBound = ui.manualBound,
+                    onCycleMode = vm::cycleDisplayMode,
+                    onOpenPicker = vm::openPicker,
+                    // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
+                    onBack = { nav.popOrHome() },
+                )
+            },
+            bottomBar = {
+                // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
+                if (queue.current != null) {
+                    // pxSurface 实底 + 2dp 顶线（QueueFooter 同口径）——调整条/迷你播放
+                    // 条背后不再透出滚动歌词行
+                    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+                        PixelDivider(thickness = 2.dp)
+                        // §4.10/§13.4 底部调整条：左 offset 校准组（仅 synced 词——
+                        // 非同步词无时间轴可校）+ 右字号组（恒挂——纯文本词同样可调）
+                        if (ui.lines.isNotEmpty()) {
+                            LyricAdjustBar(
+                                synced = ui.synced,
+                                offsetMs = ui.offsetMs,
+                                saving = ui.savingOffset,
+                                failed = ui.offsetSaveFailed,
+                                onAdjust = vm::adjustOffset,
+                                onReset = vm::resetOffset,
+                                fontScale = ui.fontScale,
+                                onAdjustFontScale = vm::adjustFontScale,
+                                modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
                             )
                         }
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                            PixelText(
-                                text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
-                                style = PixelTypography.mono,
-                                color = PixelColors.pxTextDim,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
+                        PixelDivider(thickness = 1.dp)
+                        // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
+                        PixelProgressBar(
+                            progress = { progressFraction(playback.positionMs, playback.durationMs) },
+                            height = 3.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        // 迷你运输行：prev/play/next 三钮居中 + 右侧 mono「位置 / 总长」。
+                        // 右格等权镜像槽兜住时间标签预算——标签超宽椭圆化截断而非叠压
+                        // SkipNext（360dp+≥1h 时长场景）
+                        Row(
+                            modifier = Modifier
+                                .centeredMaxWidth(AdaptiveWidths.List)
+                                .padding(horizontal = 8.dp)
+                                .fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spacer(Modifier.weight(1f))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PixelIconButton(
+                                    icon = PixelIcons.SkipPrevious,
+                                    onClick = { vm.previous() },
+                                    contentDescription = "上一首",
+                                    boxed = false,
+                                )
+                                // P1/P3：意图位图标（缓冲期消死窗）+ 缓冲菊花——
+                                // 菊花仅在「缓冲中且有播放意图」才挂，pWR=false+
+                                // BUFFERING 按意图显钮不挂菊花
+                                val bufferingSpinner = playback.buffering && playback.playingIntent
+                                PixelIconButton(
+                                    icon = when {
+                                        bufferingSpinner -> PixelIcons.Loader
+                                        playback.playingIntent -> PixelIcons.Pause
+                                        else -> PixelIcons.Play
+                                    },
+                                    iconModifier = if (bufferingSpinner) {
+                                        val degrees = rememberSpinDegrees()
+                                        Modifier.graphicsLayer { rotationZ = degrees }
+                                    } else {
+                                        Modifier
+                                    },
+                                    onClick = { vm.togglePlayPause() },
+                                    contentDescription = when {
+                                        bufferingSpinner -> "缓冲中"
+                                        playback.playingIntent -> "暂停"
+                                        else -> "播放"
+                                    },
+                                    boxed = false,
+                                )
+                                PixelIconButton(
+                                    icon = PixelIcons.SkipNext,
+                                    onClick = { vm.next() },
+                                    contentDescription = "下一首",
+                                    boxed = false,
+                                )
+                            }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                PixelText(
+                                    text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
+                                    style = PixelTypography.mono,
+                                    color = PixelColors.pxTextDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(end = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
+            },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+            // §13.4 显示模式过滤：行数恒不变（copy 保 timeMs/seek 语义）；行高变化
+            // 经 SyncedLyrics 的 lines 入键 effect 直跳重居中（同 AI 译文 attach 路径）
+            // §0#11 评审增补：壁纸 Image/染层已上移至 Scaffold 外层 Box 满幅
+            // 垫底（顶栏区透出壁纸而非色带），内容区只留词面/空态分支
+            val shownLines = remember(ui.lines, ui.displayMode) {
+                visibleLines(ui.lines, ui.displayMode)
             }
-        },
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    ) { padding ->
-        // §13.4 显示模式过滤：行数恒不变（copy 保 timeMs/seek 语义）；行高变化
-        // 经 SyncedLyrics 的 lines 入键 effect 直跳重居中（同 AI 译文 attach 路径）
-        val shownLines = remember(ui.lines, ui.displayMode) {
-            visibleLines(ui.lines, ui.displayMode)
-        }
-        when {
-            queue.current == null -> PixelEmptyState(
-                icon = PixelIcons.Music,
-                title = "暂无播放",
-                modifier = Modifier
-                    .padding(padding)
-                    .fillMaxSize(),
-            )
-            ui.loading -> Box(
-                modifier = Modifier
-                    .padding(padding)
-                    .fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) { PixelLoader(label = "加载歌词") }
-            ui.lines.isEmpty() -> PixelEmptyState(
-                icon = PixelIcons.BadgeCaptions,
-                title = "暂无歌词",
-                modifier = Modifier
-                    .padding(padding)
-                    .fillMaxSize(),
-            )
-            !ui.synced -> StaticLyrics(shownLines, ui.fontScale, Modifier.padding(padding))
-            else -> SyncedLyrics(
-                trackId = ui.trackId,
-                lines = shownLines,
-                positionFlow = vm.lyricPositionMs,
-                offsetMs = ui.offsetMs,
-                fontScale = ui.fontScale,
-                onLineClick = vm::seekToLine,
-                modifier = Modifier.padding(padding),
-            )
+            when {
+                queue.current == null -> PixelEmptyState(
+                    icon = PixelIcons.Music,
+                    title = "暂无播放",
+                    modifier = Modifier
+                        .padding(padding)
+                        .fillMaxSize(),
+                )
+                ui.loading -> Box(
+                    modifier = Modifier
+                        .padding(padding)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) { PixelLoader(label = "加载歌词") }
+                ui.lines.isEmpty() -> PixelEmptyState(
+                    icon = PixelIcons.BadgeCaptions,
+                    title = "暂无歌词",
+                    modifier = Modifier
+                        .padding(padding)
+                        .fillMaxSize(),
+                )
+                !ui.synced -> StaticLyrics(shownLines, ui.fontScale, Modifier.padding(padding))
+                else -> SyncedLyrics(
+                    trackId = ui.trackId,
+                    lines = shownLines,
+                    positionFlow = vm.lyricPositionMs,
+                    offsetMs = ui.offsetMs,
+                    fontScale = ui.fontScale,
+                    onLineClick = vm::seekToLine,
+                    modifier = Modifier.padding(padding),
+                )
+            }
         }
     }
 
@@ -309,6 +349,11 @@ fun LyricsScreen(
  * 标题区两行——曲名（title 档单行）+ 艺人（caption `pxTextDim`）。
  * 右端动作组 = 显示模式三态钮（可选挂载）+ 手选词源「换词」钮（有曲才挂，
  * 已手选绑定时 `active` 着 `pxPrimary`）。
+ *
+ * themepack-visual-v3 §0#10 同款/`§0#11`：`lyrics_bg` 槽在场（path 非 null）
+ * → 透明底 + 藏底线（PixelNavBar `nav_bg` 透底同口径——判定点=槽位存在性；
+ * 壁纸 Image 已垫在 Scaffold 之下满幅铺，图加载中/失败时 Scaffold 条件式
+ * `containerColor = pxBg` 实底兜底，透明栏透地板色不透黑缝）。
  */
 @Composable
 private fun LyricsTopBar(
@@ -322,7 +367,12 @@ private fun LyricsTopBar(
     onOpenPicker: () -> Unit,
     onBack: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+    val decorActive = LocalPixelDecor.current.lyricsBgPath != null
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(if (decorActive) Color.Transparent else PixelColors.pxSurface),
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -379,7 +429,10 @@ private fun LyricsTopBar(
                 )
             }
         }
-        PixelDivider(thickness = 2.dp)
+        // 装饰激活态藏底线——皮肤底图透到顶栏下缘，2dp 硬线会切成两段
+        if (!decorActive) {
+            PixelDivider(thickness = 2.dp)
+        }
     }
 }
 

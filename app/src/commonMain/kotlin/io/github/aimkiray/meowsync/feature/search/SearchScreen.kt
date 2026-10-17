@@ -43,6 +43,7 @@ import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -61,6 +62,7 @@ import io.github.aimkiray.meowsync.ui.components.Render
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -193,6 +195,11 @@ fun SearchScreen(
  * §6.7 顶栏内嵌搜索框：`pxSurface` 条带 + `2dp` 底边（PixelTopBar 同款骨架），
  * leading 收起/返回 ghost 键（收起态 = 收建议层 + 清焦点），trailing 清空键。
  * `PixelTextField` 无 label——placeholder 承载搜索提示；IME = Search 提交。
+ *
+ * themepack-visual-v3 §0#10 同款（评审增补收口）：`mainBgPath` 在场 →
+ * 透明底 + 藏 `2dp` 分割线——PixelTopBar 同口径判定（QQ
+ * `skin_topbar_bg_color=#00000000` 语义：搜索条直通地板色/壁纸，
+ * 实底 `pxSurface` 会成一条与透明顶栏族割裂的色带）；无壁纸原样。
  */
 @Composable
 private fun SearchBarRow(
@@ -206,7 +213,15 @@ private fun SearchBarRow(
     // 屏侧拼接输入框修饰（S-04 FocusRequester 首帧聚焦），并到字段链首
     fieldModifier: Modifier = Modifier,
 ) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+    // v3 §0#10/§1 评审增补：与 PixelTopBar 同款透明化判定（槽位存在性，
+    // 不取 painter Success——与 PixelTopBar 行为一致；底图失败时 Scaffold
+    // pxBg 兜底，透明栏透地板色可接受）
+    val transparentBar = LocalPixelDecor.current.mainBgPath != null
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface),
+    ) {
         Row(
             Modifier
                 .centeredMaxWidth(AdaptiveWidths.List)
@@ -247,7 +262,11 @@ private fun SearchBarRow(
                 )
             }
         }
-        PixelDivider(thickness = 2.dp)
+        // 装饰激活态藏底部分割线——同 PixelTopBar：壁纸直通搜索条下缘，
+        // 2dp 硬线会把地板色带切成两段
+        if (!transparentBar) {
+            PixelDivider(thickness = 2.dp)
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,6 +31,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -63,9 +65,10 @@ val LocalDownloadedCovers = compositionLocalOf<DownloadedCoverIndex?> { null }
  * - 加载中/失败/无 URL 统一落 [CoverPlaceholder]（`pxSurfaceHi` 底 +
  *   `PixelIcons.Music` 40% `pxBorder`）。
  *
- * @param placeholderPath themepack-decor-v2：主题包占位图本地路径——非空时
- * 占位层 `Music` 图标之上叠装饰图（图加载中/失败透出图标；pxSurfaceHi 底与
- * 描边不动）。仅 MiniPlayer 传 `mini_cover`，列表/播放器封面位不传。
+ * @param placeholderPath themepack-visual-v3 §0#12：主题包占位图本地路径——
+ * 非空且解码 Success 时占位层整格改铺装饰图（不再画 `Music` 图标——透明
+ * PNG 边缘透出底层图标即原缺陷）；加载中/失败回落原图标。pxSurfaceHi 底与
+ * 描边不动。仅 MiniPlayer 传 `mini_cover`，列表/播放器封面位不传。
  */
 @Composable
 fun CoverImage(
@@ -183,10 +186,11 @@ internal fun coverRequestPx(size: Dp): Int =
 
 /**
  * §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。
- * themepack-decor-v2 §5.7：[path] 非空（主题包 `mini_cover`）时图标位叠
- * 装饰图——沿用本文件「占位恒垫底、实图盖其上、加载中/失败透出」次序：
- * Music 图标仍画在下层，装饰 AsyncImage 成功才遮之（立绘只换图标位，
- * pxSurfaceHi 底与 1dp 描边仍是像素壳件）。
+ * themepack-visual-v3 §0#12（修 v2 无门控缺陷——图标透叠在装饰图透明
+ * 边缘下）：[path] 非空（主题包 `mini_cover`）时装饰 painter 走
+ * `rememberDecorPainter` coil 链，`state is Success` → `Image(Crop)` 整格
+ * **替** Music 图标；Loading/Error/无 path → 原状图标兜底，无中间态。
+ * pxSurfaceHi 底与外层 1dp 描边仍是像素壳件。
  */
 @Composable
 private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
@@ -194,20 +198,22 @@ private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null
         modifier = modifier.background(PixelColors.pxSurfaceHi),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = PixelIcons.Music,
-            contentDescription = null,
-            tint = PixelColors.pxBorder.copy(alpha = 0.4f),
-            modifier = Modifier.size(20.dp),
-        )
-        if (path != null) {
-            // v2 统一口径：okio Path 模型经 rememberDecorPainter 走 coil 链
-            //（加载中/失败画空——下层 Music 图标透出，与 AsyncImage 同语义）
+        val decorPainter = path?.let { rememberDecorPainter(it) }
+        if (decorPainter != null &&
+            decorPainter.state.collectAsState().value is AsyncImagePainter.State.Success
+        ) {
             Image(
-                painter = rememberDecorPainter(path),
+                painter = decorPainter,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+            )
+        } else {
+            Icon(
+                imageVector = PixelIcons.Music,
+                contentDescription = null,
+                tint = PixelColors.pxBorder.copy(alpha = 0.4f),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
