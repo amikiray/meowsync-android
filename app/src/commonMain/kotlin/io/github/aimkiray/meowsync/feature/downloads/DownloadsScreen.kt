@@ -90,6 +90,8 @@ fun DownloadsScreen(
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
+        containerColor = Color.Transparent,
         topBar = {
             PixelTopBar(
                 title = "下载管理",

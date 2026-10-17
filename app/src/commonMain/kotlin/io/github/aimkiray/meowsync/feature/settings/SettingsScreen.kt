@@ -121,6 +121,8 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
+        containerColor = Color.Transparent,
         topBar = {
             PixelTopBar(
                 title = "设置",

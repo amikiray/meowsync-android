@@ -78,7 +78,7 @@ class PlayerLayoutLogicTest {
 
     @Test
     fun `lyricsTimeLabel - 总长已知拼位置斜线总长`() {
-        assertEquals("1:05 / 4:20", lyricsTimeLabel(65_000L, 260_000L))
+        assertEquals("1:05/4:20", lyricsTimeLabel(65_000L, 260_000L))
     }
 
     @Test

@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -176,7 +177,9 @@ fun QueueScreen(
     }
 
     Scaffold(
-        containerColor = PixelColors.pxBg,
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底
+        // pxBg+扫描线；消状态栏/页体接缝与转场双页叠影
+        containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHost) },
         topBar = {
             PixelTopBar(

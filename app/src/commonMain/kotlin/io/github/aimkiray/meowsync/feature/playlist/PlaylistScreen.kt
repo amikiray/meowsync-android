@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -170,6 +171,8 @@ fun PlaylistScreen(
     var confirmDelete by remember { mutableStateOf(false) }
 
     Scaffold(
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
+        containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
         topBar = {
             PixelTopBar(

@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
@@ -72,6 +73,8 @@ fun HistoryScreen(
     }
 
     Scaffold(
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
+        containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
         topBar = {
             PixelTopBar(

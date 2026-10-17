@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -166,10 +167,12 @@ fun LyricsScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-            // 染层同 PlayerScreen luma 规则（§0#11）：暗包 0.55 / 亮包 0.72
+            // 染层同 PlayerScreen luma 规则：暗包 0.55 / 亮包 0.50
+            //（v4 §0#4 降档仅亮包生效——暗包 0.45 时壁纸 luma>0.28 即破
+            // pxText≥4.5 对比底线，回调 v3 值 0.55）
             Box(
                 Modifier.fillMaxSize().background(
-                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.72f),
+                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.50f),
                 ),
             )
         }
@@ -196,9 +199,19 @@ fun LyricsScreen(
                 // 空队列（queue.current == null → 暂无播放空态）不挂底部播放条——无曲可控
                 if (queue.current != null) {
                     // pxSurface 实底 + 2dp 顶线（QueueFooter 同口径）——调整条/迷你播放
-                    // 条背后不再透出滚动歌词行
-                    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
-                        PixelDivider(thickness = 2.dp)
+                    // 条背后不再透出滚动歌词行。
+                    // themepack-visual-v4 §0#9：壁纸在场（lyricsBg painter Success）
+                    // → 透明底 + 藏两条 PixelDivider——pxSurface 实块 + 硬线会切碎
+                    // 壁纸；控件浮于壁纸（染层保对比底线）。非壁纸态原样。
+                    val chromeless = lyricsBg != null
+                    Column(
+                        Modifier.fillMaxWidth().background(
+                            if (chromeless) Color.Transparent else PixelColors.pxSurface,
+                        ),
+                    ) {
+                        if (!chromeless) {
+                            PixelDivider(thickness = 2.dp)
+                        }
                         // §4.10/§13.4 底部调整条：左 offset 校准组（仅 synced 词——
                         // 非同步词无时间轴可校）+ 右字号组（恒挂——纯文本词同样可调）
                         if (ui.lines.isNotEmpty()) {
@@ -214,7 +227,9 @@ fun LyricsScreen(
                                 modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
                             )
                         }
-                        PixelDivider(thickness = 1.dp)
+                        if (!chromeless) {
+                            PixelDivider(thickness = 1.dp)
+                        }
                         // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
                         PixelProgressBar(
                             progress = { progressFraction(playback.positionMs, playback.durationMs) },
@@ -296,36 +311,64 @@ fun LyricsScreen(
             val shownLines = remember(ui.lines, ui.displayMode) {
                 visibleLines(ui.lines, ui.displayMode)
             }
-            when {
-                queue.current == null -> PixelEmptyState(
-                    icon = PixelIcons.Music,
-                    title = "暂无播放",
-                    modifier = Modifier
-                        .padding(padding)
-                        .fillMaxSize(),
+            // themepack-visual-v4 §0#8：内容区统一外框（padding 自各分支上收，
+            // 几何不变），顶 36dp / 底 24dp 渐隐带叠在同一坐标系——歌词滚进
+            // 顶/底缘前柔化湮灭（首行被透明顶栏下沿硬切 1/3 的修复）；pxBg
+            // 平底下渐变色=同色隐形。恒挂、不门控。
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                when {
+                    queue.current == null -> PixelEmptyState(
+                        icon = PixelIcons.Music,
+                        title = "暂无播放",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    ui.loading -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) { PixelLoader(label = "加载歌词") }
+                    ui.lines.isEmpty() -> PixelEmptyState(
+                        icon = PixelIcons.BadgeCaptions,
+                        title = "暂无歌词",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    !ui.synced -> StaticLyrics(shownLines, ui.fontScale)
+                    else -> SyncedLyrics(
+                        trackId = ui.trackId,
+                        lines = shownLines,
+                        positionFlow = vm.lyricPositionMs,
+                        offsetMs = ui.offsetMs,
+                        fontScale = ui.fontScale,
+                        onLineClick = vm::seekToLine,
+                    )
+                }
+                // §0#8 顶缘渐隐带：pxBg@85% → 透明（湮灭覆盖词行是刻意效果）。
+                // 评审收口：端点不透硬边在壁纸态与透明顶栏间留 pxBg|壁纸接缝，
+                // 0.85α 呈雾面湮灭相接；pxBg 平底下 85% 同色叠合仍隐形
+                Spacer(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to pxBg.copy(alpha = 0.85f),
+                                1f to Color.Transparent,
+                            ),
+                        ),
                 )
-                ui.loading -> Box(
-                    modifier = Modifier
-                        .padding(padding)
-                        .fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) { PixelLoader(label = "加载歌词") }
-                ui.lines.isEmpty() -> PixelEmptyState(
-                    icon = PixelIcons.BadgeCaptions,
-                    title = "暂无歌词",
-                    modifier = Modifier
-                        .padding(padding)
-                        .fillMaxSize(),
-                )
-                !ui.synced -> StaticLyrics(shownLines, ui.fontScale, Modifier.padding(padding))
-                else -> SyncedLyrics(
-                    trackId = ui.trackId,
-                    lines = shownLines,
-                    positionFlow = vm.lyricPositionMs,
-                    offsetMs = ui.offsetMs,
-                    fontScale = ui.fontScale,
-                    onLineClick = vm::seekToLine,
-                    modifier = Modifier.padding(padding),
+                // §0#8 底缘对称渐隐带：透明 → pxBg@85%（同顶带消缝口径——
+                // 壁纸态透明底栏上缘不留 pxBg 硬切线）
+                Spacer(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                1f to pxBg.copy(alpha = 0.85f),
+                            ),
+                        ),
                 )
             }
         }
@@ -445,7 +488,9 @@ private fun StaticLyrics(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(24.dp),
+        // 顶部 36dp = §0#8 顶渐隐带高——非同步词首行静置时上半不恒蒙纱；
+        // 其余向保 24dp
+        contentPadding = PaddingValues(start = 24.dp, top = 36.dp, end = 24.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         itemsIndexed(lines, key = { i, _ -> i }) { _, line ->
@@ -1088,9 +1133,9 @@ internal fun nextFontScale(cur: Float, delta: Float): Float =
 
 // ── 迷你运输行（纯函数，PlayerLayoutLogicTest 直测）────────────────────────
 
-/** 歌词页迷你运输行时间：总长已知→「m:ss / m:ss」，未知→仅位置 */
+/** 歌词页迷你运输行时间：总长已知→「m:ss/m:ss」（v4 §0#9 分隔符省宽），未知→仅位置 */
 internal fun lyricsTimeLabel(positionMs: Long, durationMs: Long): String =
-    if (durationMs > 0L) "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}"
+    if (durationMs > 0L) "${formatDurationMs(positionMs)}/${formatDurationMs(durationMs)}"
     else formatDurationMs(positionMs)
 
 // ── 手选候选展示（纯函数，LyricPickerUiLogicTest 直测）───────────────────────

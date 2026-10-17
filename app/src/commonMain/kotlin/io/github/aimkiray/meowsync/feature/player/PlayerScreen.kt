@@ -480,7 +480,9 @@ private fun rememberSettledViewport(exiting: Boolean, maxWidth: Dp, maxHeight: D
  * themepack-visual-v3 §0#11/§4：`player_theme_bg` 槽在场且 painter Success →
  * 主题图 `Crop` 全幅**替**封面马赛克（主题图=完成稿，**免** `pixelScanline` 与
  * Bayer 抖动）；染层按 pxBg 亮度分档——暗包 `luminance<0.35` 罩 0.55、亮包罩
- * 0.72（pxText 恒可读）。Loading/Error/无槽 → 下方像素底衬原状全量回落。
+ * 0.50（themepack-visual-v4 §0#4 降档仅亮包生效：完成稿插画透出；暗包 0.45
+ * 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线，回调 v3 值 0.55）。Loading/
+ * Error/无槽 → 下方像素底衬原状全量回落。
  */
 @Composable
 private fun PixelPlayerBackdrop(coverUrl: String?) {
@@ -501,10 +503,11 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-            // 染层：暗包暗纱 0.55 / 亮包亮纱 0.72
+            // 染层：暗包暗纱 0.55 / 亮包亮纱 0.50——v4 §0#4 降档仅亮包生效；
+            // 暗包 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线，回调 v3 值
             Box(
                 Modifier.fillMaxSize().background(
-                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.72f),
+                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.50f),
                 ),
             )
         } else {
@@ -996,6 +999,12 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
 /**
  * §6.8 运输键（Finamp player_buttons 五键序）：
  * [shuffle 40][prev 56][play/pause 72 Filled][next 56][repeat 40]。单列/双栏右栏共用。
+ *
+ * themepack-visual-v4 §0#10：prev/play/next 三键接皮肤件（decor 键
+ * `player_prev`/`player_play`/`player_pause`/`player_next`）——painter Success
+ * 时 `Image(Fit)` 替像素图标（prev/next 图 44dp/键区 56dp，play/pause 图 64dp/
+ * 键区 72dp，触控/语义不变，按压反馈改 α 0.65）；Loading/Error → 原
+ * PixelIconButton/像素主键回落。shuffle/repeat 无对应皮肤键，恒像素件。
  */
 @Composable
 private fun PlayerTransportRow(
@@ -1007,6 +1016,20 @@ private fun PlayerTransportRow(
     onNext: () -> Unit,
     onToggleLoop: () -> Unit,
 ) {
+    // v4 §0#10：与 playerBg 同口径 Success 门控——非 Success 不给 painter 进树
+    val decor = LocalPixelDecor.current
+    val prevPainter = decor.playerPrevPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf { it.state.collectAsState().value is AsyncImagePainter.State.Success }
+    val playPainter = decor.playerPlayPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf { it.state.collectAsState().value is AsyncImagePainter.State.Success }
+    val pausePainter = decor.playerPausePath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf { it.state.collectAsState().value is AsyncImagePainter.State.Success }
+    val nextPainter = decor.playerNextPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf { it.state.collectAsState().value is AsyncImagePainter.State.Success }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1020,26 +1043,48 @@ private fun PlayerTransportRow(
             boxed = false,
             active = queue.order == PlaybackOrder.SHUFFLED,
         )
-        PixelIconButton(
-            icon = PixelIcons.SkipPrevious,
-            onClick = onPrev,
-            contentDescription = "上一首",
-            size = 56.dp,
-            boxed = false,
-        )
+        if (prevPainter != null) {
+            DecorTransportButton(
+                painter = prevPainter,
+                imageSize = 44.dp,
+                boxSize = 56.dp,
+                onClick = onPrev,
+                contentDescription = "上一首",
+            )
+        } else {
+            PixelIconButton(
+                icon = PixelIcons.SkipPrevious,
+                onClick = onPrev,
+                contentDescription = "上一首",
+                size = 56.dp,
+                boxed = false,
+            )
+        }
         PlayTransportButton(
             playingIntent = playback.playingIntent,
             // 菊花仅在「缓冲中且有播放意图」才挂——pWR=false+BUFFERING 显钮
             buffering = playback.buffering && playback.playingIntent,
+            playPainter = playPainter,
+            pausePainter = pausePainter,
             onClick = onTogglePlayPause,
         )
-        PixelIconButton(
-            icon = PixelIcons.SkipNext,
-            onClick = onNext,
-            contentDescription = "下一首",
-            size = 56.dp,
-            boxed = false,
-        )
+        if (nextPainter != null) {
+            DecorTransportButton(
+                painter = nextPainter,
+                imageSize = 44.dp,
+                boxSize = 56.dp,
+                onClick = onNext,
+                contentDescription = "下一首",
+            )
+        } else {
+            PixelIconButton(
+                icon = PixelIcons.SkipNext,
+                onClick = onNext,
+                contentDescription = "下一首",
+                size = 56.dp,
+                boxed = false,
+            )
+        }
         PixelIconButton(
             icon = when (queue.loopMode) {
                 LoopMode.ONE -> PixelIcons.RepeatOne
@@ -1127,6 +1172,11 @@ private fun PlayerSecondaryActions(
 @Composable
 private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
     val shape = PixelCornerShape(steps = 3, step = 2.dp)
+    // themepack-visual-v4 §0#10：`player_cover_default`——占位/失败兜底处
+    // painter Success → Image(Crop) 满幅替 72dp Music 图标；非 Success 原样
+    val coverDefault = LocalPixelDecor.current.playerCoverDefaultPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf { it.state.collectAsState().value is AsyncImagePainter.State.Success }
     Box(
         modifier = Modifier
             .size(size)
@@ -1151,12 +1201,7 @@ private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
             ) {
                 val frameUrl = frameUrls.getOrNull(frameIndex)
                 if (frameUrl == null) {
-                    Icon(
-                        PixelIcons.Music,
-                        contentDescription = null,
-                        modifier = Modifier.size(72.dp),
-                        tint = PixelColors.pxBorder.copy(alpha = 0.4f),
-                    )
+                    PlayerCoverPlaceholder(coverDefault)
                 } else {
                     SubcomposeAsyncImage(
                         model = frameUrl,
@@ -1179,12 +1224,7 @@ private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
                         if (state is AsyncImagePainter.State.Success) {
                             SubcomposeAsyncImageContent()
                         } else {
-                            Icon(
-                                PixelIcons.Music,
-                                contentDescription = null,
-                                modifier = Modifier.size(72.dp),
-                                tint = PixelColors.pxBorder.copy(alpha = 0.4f),
-                            )
+                            PlayerCoverPlaceholder(coverDefault)
                         }
                     }
                 }
@@ -1195,6 +1235,30 @@ private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
             Modifier
                 .matchParentSize()
                 .pixelBorder(2.dp, PixelColors.pxBorder, shape),
+        )
+    }
+}
+
+/**
+ * themepack-visual-v4 §0#10 封面占位件：decor `player_cover_default` painter
+ * Success → `Image(Crop)` 满幅（外层 clip(shape) 已切角）；非 Success/无槽
+ * → 原 72dp `Music` 像素图标回落。
+ */
+@Composable
+private fun PlayerCoverPlaceholder(coverDefault: AsyncImagePainter?) {
+    if (coverDefault != null) {
+        Image(
+            painter = coverDefault,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        Icon(
+            PixelIcons.Music,
+            contentDescription = null,
+            modifier = Modifier.size(72.dp),
+            tint = PixelColors.pxBorder.copy(alpha = 0.4f),
         )
     }
 }
@@ -1292,16 +1356,39 @@ private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifie
  * P1/P3：`playingIntent`（pWR 意图位）定 ⏸/▶——「显⏸点下必 pause」；
  * `buffering`（调用方预筛 `buffering && playingIntent`——无播放意图的缓冲
  * 不挂菊花）时图标换 8 向步进菊花（仍可点=pause），缓冲期不再沉默。
+ *
+ * themepack-visual-v4 §0#10：对应态皮肤 painter（play/pause 按
+ * `playingIntent` 换图）Success → `Image(Fit)` 64dp/键区 72dp 替像素块；
+ * buffering 仍走既有菊花分支（皮肤件无缓冲图，回落像素菊花）——故皮肤态
+ * 永不与缓冲菊花同框。
  */
 @Composable
 private fun PlayTransportButton(
     playingIntent: Boolean,
     buffering: Boolean,
     onClick: () -> Unit,
+    playPainter: AsyncImagePainter? = null,
+    pausePainter: AsyncImagePainter? = null,
 ) {
+    // v4 §0#10：皮肤件激活（对应态 painter Success 由调用方预筛）且非缓冲 →
+    // 皮肤主键顶替；语义文案与像素分支全同（暂停/播放）
+    val decorPainter = if (playingIntent) pausePainter else playPainter
+    if (!buffering && decorPainter != null) {
+        DecorTransportButton(
+            painter = decorPainter,
+            imageSize = 64.dp,
+            boxSize = 72.dp,
+            onClick = onClick,
+            contentDescription = if (playingIntent) "暂停" else "播放",
+        )
+        return
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val translatePx = with(LocalDensity.current) { 4.dp.toPx() }
+    // v4 §0#11：按压平移与 pixelShadow/pixelFrame 影偏移同闸——softChrome
+    // 时收敛 2dp 保「落到影位」语义；无包/暗包原值零变化
+    val softChrome = LocalPixelDecor.current.softChrome
+    val translatePx = with(LocalDensity.current) { (if (softChrome) 2.dp else 4.dp).toPx() }
     Box(
         Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -1358,6 +1445,46 @@ private fun PlayTransportButton(
                 )
             }
         }
+    }
+}
+
+/**
+ * themepack-visual-v4 §0#10 皮肤运输键：decor painter（调用方已筛 Success）
+ * → `Image(Fit)` 替像素图标。触控盒 [boxSize] 沿用像素档（prev/next 56dp、
+ * play/pause 72dp，均 ≥48dp 达标），图件 [imageSize] 按规格 44/64dp；
+ * 按压反馈 = `graphicsLayer` α 0.65（皮肤件自带完成稿底衬，不再用像素
+ * 平移落影）。contentDescription/Role.Button 与 PixelIconButton 分支全同。
+ */
+@Composable
+private fun DecorTransportButton(
+    painter: AsyncImagePainter,
+    imageSize: Dp,
+    boxSize: Dp,
+    onClick: () -> Unit,
+    contentDescription: String,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    Box(
+        Modifier
+            .size(boxSize)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(imageSize)
+                .graphicsLayer { alpha = if (pressed) 0.65f else 1f },
+        )
     }
 }
 
