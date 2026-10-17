@@ -71,8 +71,10 @@ class ThemePackManifest(
     val panelIsDark: Boolean,                 // §3.3 面板轴（冻结）
     val colors: Map<String, Long>,            // 15 槽名 → ARGB Long（权威快照）
     // 开 Map 天然前向兼容（themepack-decor-v2 §4.2）——visual-v3 §2 键域扩为
-    // 11 键：main_bg/player_theme_bg/lyrics_bg/nav_bg/mini_player_bg/mini_cover/
-    // mini_pendant/tab_{library,archive}_{normal,selected}
+    // 11 键，v4 §0#10 再增 player 运输组 6 件至 17 键：main_bg/player_theme_bg/
+    // lyrics_bg/nav_bg/mini_player_bg/mini_cover/mini_pendant/
+    // tab_{library,archive}_{normal,selected}/player_play/player_pause/
+    // player_prev/player_next/seek_thumb/player_cover_default
     val decor: Map<String, String> = emptyMap(), // "tab_library_normal" → "decor/tab_library_normal.png" 相对路径
     val matchedKeyCount: Int,
     val skippedAssets: List<String> = emptyList(),
@@ -104,7 +106,7 @@ class ThemePack(
     val displayName: String,
     val isDark: Boolean,
     val colors: PixelColorScheme,
-    val decorPaths: Map<String, String>,      // decor 键（11 键域）→ 绝对路径
+    val decorPaths: Map<String, String>,      // decor 键（17 键域）→ 绝对路径
     val source: ThemePackManifest,            // 全量 manifest（UI 徽标/提示用）
 )
 

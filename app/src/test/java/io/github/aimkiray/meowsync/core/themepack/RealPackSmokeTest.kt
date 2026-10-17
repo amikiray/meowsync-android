@@ -47,13 +47,18 @@ class RealPackSmokeTest {
             println("REALPACK skipped=${d.skippedAssets}")
             assertTrue(d.matchedKeyCount > 0)
 
-            // ── decor v3 验收锚（已对 zip 名录核对链命中面，缺席键不硬断言） ──
+            // ── decor v3/v4 验收锚（已对 zip 名录核对链命中面，缺席键不硬断言） ──
             // tab_library → skin_tab_mine 对；tab_archive → skin_tab_2 对（链首命中）；
-            // v3：lyrics_bg 命中 player_theme_lyric_bg.jpg；6048 无 mini_pendant
+            // v3：lyrics_bg 命中 player_theme_lyric_bg.jpg；6048 无 mini_pendant。
+            // v4 §1 六槽实有（6048 名录已核）：play/pause/next 走 _normal 链尾、
+            // prev 走 pre_normal、seek_thumb 走 playback_thumb（xxhdpi 密度胜）、
+            // cover 走 player_albumcover_default 链首
             assertEquals(
                 setOf(
                     "main_bg", "player_theme_bg", "lyrics_bg", "nav_bg", "mini_player_bg",
                     "mini_cover",
+                    "player_play", "player_pause", "player_prev", "player_next",
+                    "seek_thumb", "player_cover_default",
                     "tab_library_normal", "tab_library_selected",
                     "tab_archive_normal", "tab_archive_selected",
                 ),
@@ -64,6 +69,9 @@ class RealPackSmokeTest {
             assertEquals("nav_bg.9.png", d.decor.getValue("nav_bg").fileName)
             assertEquals("lyrics_bg.jpg", d.decor.getValue("lyrics_bg").fileName)
             assertEquals("mini_player_bg.9.png", d.decor.getValue("mini_player_bg").fileName)
+            assertEquals("player_play.png", d.decor.getValue("player_play").fileName)
+            assertEquals("seek_thumb.png", d.decor.getValue("seek_thumb").fileName)
+            assertEquals("player_cover_default.png", d.decor.getValue("player_cover_default").fileName)
             assertEquals("tab_library_normal.png", d.decor.getValue("tab_library_normal").fileName)
             assertEquals("tab_archive_selected.png", d.decor.getValue("tab_archive_selected").fileName)
             // 链落选件/非白名单件记账（库洛米包全链满供 → 败者皆入列）
