@@ -29,11 +29,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -149,7 +151,8 @@ import org.koin.compose.viewmodel.koinViewModel
  *   换曲 150ms 线性交叉淡化（§9）；
  * - 特性 chips = `feature_chips.dart` 对应位：VIP/来源/音质/倍速
  *   （已下载态见下方操作行，不重复出 chip）；
- * - 运输键 = `player_buttons.dart` 五键序：[shuffle 40][prev 56][play 72][next 56][repeat 40]；
+ * - 运输键 = `player_buttons.dart` 五键序：[shuffle 40][prev 52][play 68][next 52][repeat 40]
+ *   （v5 §0#7：48+52+68+52+48=268 ≤ 276.3dp 窄机内容列，SpaceEvenly 回正值）；
  * - 次级行 = Finamp bottomActions：队列/歌词/下载/更多 ghost 钮 + caption 标签，
  *   移出滚动列钉于内容区底缘（超高内容时恒在屏、不参与滚动）；
  * - D-6 保留：内容列 `verticalScroll`（钉底行在列外），封面按视口高 42% 收顶（外屏 ~180dp）。
@@ -310,7 +313,9 @@ fun AnimatedContentScope.PlayerScreen(
                     )
                 },
                 containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                // v5 C-3：内层 Scaffold 自持 navigationBars——内容列坐上手势区上缘，
+                // 外层马赛克底衬仍全出血铺满手势区（壳层已常驻 0-inset，C-1）
+                contentWindowInsets = WindowInsets.navigationBars,
             ) { padding ->
                 val item = queue.current
                 if (item == null) {
@@ -396,8 +401,9 @@ private const val COVER_HEIGHT_FRACTION = 0.42f
  * Spacer 8+20+6+12+16+8+24=94；title 曲名行 24（`PixelTypography.title`
  * lineHeight 24sp）+ bodySm 艺人行 16（行高 16sp）；
  * chips 行 48（PixelChip 可点态 sizeIn minHeight=48）；SeekBar 62（M3 Slider
- * minInteractive≈48 + mono 时间行 14）；运输行 72（PlayTransportButton 72）；
- * 操作行 48（PlayerAction sizeIn minHeight=48）。合计 364 取 368（+4 余量：
+ * minInteractive≈48 + mono 时间行 14）；运输行 68（PlayTransportButton 68，
+ * v5 §0#7 收钮）；
+ * 操作行 48（PlayerAction sizeIn minHeight=48）。合计 360 取 368（+8 余量：
  * 宁封面略小也不溢出——溢出会回到滚动顶出底栏的旧症）。
  *
  * 钉底改版口径：操作行已移出滚动列（行 48 + 上垫 4 + 下垫 16 ≈ 68 改由屏底
@@ -431,9 +437,10 @@ internal fun isPlayerTwoPane(maxWidth: Dp, maxHeight: Dp): Boolean =
     maxWidth > maxHeight && maxWidth >= TWO_PANE_MIN_WIDTH
 
 /**
- * 双栏右栏紧凑阈值：常规布局装下全部滚动内容所需最小内容高 ≈ 滚内容 296
- * （8sp+info46+12sp+chips48+16sp+SeekBar62+8sp+运输72+24sp）+ 钉底次级行 68
- * + 错误带余量 20 = 384dp。低于此值必有控件被卷出滚窗（U-LAYOUT2：Flip 外屏
+ * 双栏右栏紧凑阈值：常规布局装下全部滚动内容所需最小内容高 ≈ 滚内容 292
+ * （8sp+info46+12sp+chips48+16sp+SeekBar62+8sp+运输68+24sp——v5 §0#7 收钮）
+ * + 钉底次级行 68 + 错误带余量 20 = 380，阈值仍取 384 作保守上界。
+ * 低于此值必有控件被卷出滚窗（U-LAYOUT2：Flip 外屏
  * 横屏 ~200dp 内容高 → 滚窗仅 ~131dp，SeekBar 裁剩 4px、运输行整组出窗），
  * 改紧凑布局把运输组钉底恒在屏。
  */
@@ -551,6 +558,9 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
     Box(
         Modifier
             .fillMaxWidth()
+            // v5 C-2：壳层常驻 0-inset，顶栏自持 statusBars（透明条垫到状态区，
+            // 壁纸/染层透到屏顶）
+            .statusBarsPadding()
             .height(56.dp),
     ) {
         PixelIconButton(
@@ -562,7 +572,16 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
                 .align(Alignment.CenterStart)
                 .padding(start = 4.dp),
         )
-        // 三段垂直堆叠 ≈46dp 收进 56dp 条；水平垫 56 让开关闭钮热区且保持居中
+        // v5 §0#5：拖柄移出居中 Column——独立 TopCenter 叠加不再把文字块
+        // 压偏中心；Column 只剩文字两行（bodySm 16 + 2 + caption 14 ≈ 32dp）
+        // 在 56dp 条内居中，与左关闭钮中线对齐；水平垫 56 让开关闭钮热区
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 5.dp)
+                .size(24.dp, 4.dp)
+                .background(PixelColors.pxBorderHi),
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -570,12 +589,6 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
                 .padding(horizontal = 56.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                Modifier
-                    .size(24.dp, 4.dp)
-                    .background(PixelColors.pxBorderHi),
-            )
-            Spacer(Modifier.height(10.dp))
             PixelText(
                 text = "正在播放",
                 style = PixelTypography.bodySm,
@@ -583,6 +596,7 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
                 maxLines = 1,
             )
             if (sourceName != null) {
+                Spacer(Modifier.height(2.dp))   // v5 C-11 双行 2dp 行距
                 PixelText(
                     text = sourceName,
                     style = PixelTypography.caption,
@@ -706,7 +720,7 @@ private fun PlayerContent(
                         .fillMaxHeight(),
                 ) {
                     // 短高视口（内容高 <384dp，如 Flip 外屏横屏实测 ~199dp）：滚内容
-                    // ~296dp + 钉底次级行 ~68dp 远超滚窗（~131dp），SeekBar/运输行
+                    // ~292dp + 钉底次级行 ~68dp 远超滚窗（~131dp），SeekBar/运输行
                     // 被卷出视口（U-LAYOUT2 缺陷——真机 SeekBar 裁剩 4px、运输行
                     // 整组出窗）。紧凑态改两段式：信息区+次级行入滚动列让位，
                     // SeekBar+运输行钉底恒在屏（钉组 ~150dp，199dp 视口也装得下）。
@@ -998,12 +1012,14 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
 
 /**
  * §6.8 运输键（Finamp player_buttons 五键序）：
- * [shuffle 40][prev 56][play/pause 72 Filled][next 56][repeat 40]。单列/双栏右栏共用。
+ * [shuffle 40][prev 52][play/pause 68 Filled][next 52][repeat 40]。单列/双栏右栏共用。
+ * （v5 §0#7 收钮：像素回落与 decor 两路同缩——原 56/72 五键合计 280 > 276.3dp
+ * 窄机内容列，SpaceEvenly 算出负间距重叠越界；新合计 268 ≤ 276.3 回正值）
  *
  * themepack-visual-v4 §0#10：prev/play/next 三键接皮肤件（decor 键
  * `player_prev`/`player_play`/`player_pause`/`player_next`）——painter Success
- * 时 `Image(Fit)` 替像素图标（prev/next 图 44dp/键区 56dp，play/pause 图 64dp/
- * 键区 72dp，触控/语义不变，按压反馈改 α 0.65）；Loading/Error → 原
+ * 时 `Image(Fit)` 替像素图标（prev/next 图 40dp/键区 52dp，play/pause 图 60dp/
+ * 键区 68dp，触控/语义不变，按压反馈改 α 0.65）；Loading/Error → 原
  * PixelIconButton/像素主键回落。shuffle/repeat 无对应皮肤键，恒像素件。
  */
 @Composable
@@ -1046,8 +1062,8 @@ private fun PlayerTransportRow(
         if (prevPainter != null) {
             DecorTransportButton(
                 painter = prevPainter,
-                imageSize = 44.dp,
-                boxSize = 56.dp,
+                imageSize = 40.dp,
+                boxSize = 52.dp,
                 onClick = onPrev,
                 contentDescription = "上一首",
             )
@@ -1056,7 +1072,7 @@ private fun PlayerTransportRow(
                 icon = PixelIcons.SkipPrevious,
                 onClick = onPrev,
                 contentDescription = "上一首",
-                size = 56.dp,
+                size = 52.dp,
                 boxed = false,
             )
         }
@@ -1071,8 +1087,8 @@ private fun PlayerTransportRow(
         if (nextPainter != null) {
             DecorTransportButton(
                 painter = nextPainter,
-                imageSize = 44.dp,
-                boxSize = 56.dp,
+                imageSize = 40.dp,
+                boxSize = 52.dp,
                 onClick = onNext,
                 contentDescription = "下一首",
             )
@@ -1081,7 +1097,7 @@ private fun PlayerTransportRow(
                 icon = PixelIcons.SkipNext,
                 onClick = onNext,
                 contentDescription = "下一首",
-                size = 56.dp,
+                size = 52.dp,
                 boxed = false,
             )
         }
@@ -1351,14 +1367,14 @@ private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifie
 }
 
 /**
- * §5.2/§6.8 播放/暂停主键：72dp `pxPrimary` Filled 大切角块（2dp `pxOnPrimary`
+ * §5.2/§6.8 播放/暂停主键：68dp `pxPrimary` Filled 大切角块（2dp `pxOnPrimary`
  * 描边 + 4dp 投影，按压落影）。
  * P1/P3：`playingIntent`（pWR 意图位）定 ⏸/▶——「显⏸点下必 pause」；
  * `buffering`（调用方预筛 `buffering && playingIntent`——无播放意图的缓冲
  * 不挂菊花）时图标换 8 向步进菊花（仍可点=pause），缓冲期不再沉默。
  *
  * themepack-visual-v4 §0#10：对应态皮肤 painter（play/pause 按
- * `playingIntent` 换图）Success → `Image(Fit)` 64dp/键区 72dp 替像素块；
+ * `playingIntent` 换图）Success → `Image(Fit)` 60dp/键区 68dp 替像素块；
  * buffering 仍走既有菊花分支（皮肤件无缓冲图，回落像素菊花）——故皮肤态
  * 永不与缓冲菊花同框。
  */
@@ -1376,8 +1392,8 @@ private fun PlayTransportButton(
     if (!buffering && decorPainter != null) {
         DecorTransportButton(
             painter = decorPainter,
-            imageSize = 64.dp,
-            boxSize = 72.dp,
+            imageSize = 60.dp,
+            boxSize = 68.dp,
             onClick = onClick,
             contentDescription = if (playingIntent) "暂停" else "播放",
         )
@@ -1415,7 +1431,7 @@ private fun PlayTransportButton(
                         translationY = translatePx
                     }
                 }
-                .size(72.dp)
+                .size(68.dp)
                 .pixelFrame(
                     shape = PixelCornerShape(steps = 3, step = 2.dp),
                     backgroundColor = PixelColors.pxPrimary,
@@ -1426,7 +1442,7 @@ private fun PlayTransportButton(
             contentAlignment = Alignment.Center,
         ) {
             if (buffering) {
-                // PixelLoaderStyle.Spin 同源的步进自旋——72dp 主键内行内菊花
+                // PixelLoaderStyle.Spin 同源的步进自旋——68dp 主键内行内菊花
                 val degrees = rememberSpinDegrees()
                 Icon(
                     imageVector = PixelIcons.Loader,
@@ -1450,8 +1466,8 @@ private fun PlayTransportButton(
 
 /**
  * themepack-visual-v4 §0#10 皮肤运输键：decor painter（调用方已筛 Success）
- * → `Image(Fit)` 替像素图标。触控盒 [boxSize] 沿用像素档（prev/next 56dp、
- * play/pause 72dp，均 ≥48dp 达标），图件 [imageSize] 按规格 44/64dp；
+ * → `Image(Fit)` 替像素图标。触控盒 [boxSize] 沿用像素档（prev/next 52dp、
+ * play/pause 68dp，均 ≥48dp 达标——v5 §0#7 收钮），图件 [imageSize] 按规格 40/60dp；
  * 按压反馈 = `graphicsLayer` α 0.65（皮肤件自带完成稿底衬，不再用像素
  * 平移落影）。contentDescription/Role.Button 与 PixelIconButton 分支全同。
  */
