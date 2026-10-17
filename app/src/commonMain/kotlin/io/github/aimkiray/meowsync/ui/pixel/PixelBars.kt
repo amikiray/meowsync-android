@@ -52,6 +52,11 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 /**
  * §5.9 顶栏：56dp `pxSurface` 底 + 底边 `2dp pxBorder`，title 档左对齐。
  * `windowInsets` 沿用 D-9 置空约定——默认空，调用方按需注入。
+ *
+ * themepack-visual-v3 §0#10：`mainBgPath` 在场（主题包壁纸已配置）→
+ * **透明底 + 藏底部分割线**（QQ `skin_topbar_bg_color=#00000000` 语义：
+ * 透明顶栏直通壁纸/地板色——子页地板色底上透明栏与主页壁纸同调）；
+ * 无壁纸维持 `pxSurface` 底 + 分割线原样。
  */
 @Composable
 fun PixelTopBar(
@@ -63,7 +68,12 @@ fun PixelTopBar(
     actions: (@Composable RowScope.() -> Unit)? = null,
     windowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
 ) {
-    Column(modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+    val transparentBar = LocalPixelDecor.current.mainBgPath != null
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface),
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -92,7 +102,9 @@ fun PixelTopBar(
             )
             actions?.invoke(this)
         }
-        PixelDivider(thickness = 2.dp)
+        if (!transparentBar) {
+            PixelDivider(thickness = 2.dp)
+        }
     }
 }
 
@@ -172,6 +184,15 @@ data class PixelNavItem(
  * [Color.Transparent]——皮肤图由外层 AppScaffold bottomBar Column 铺底，
  * 本带再画 pxSurface 会盖住皮肤图；图加载中/失败时 Column 回落 pxSurface，
  * 本带透底等效兜底（回落矩阵 §8 单一判定点留在 Column）。
+ *
+ * themepack-visual-v3 §0#9 装饰态修饰去重：`nav_bg` 在场 → 顶部 `2dp`
+ * 分割线不画（蕾丝带自带缘，硬线切带）；item 装饰槽命中（icons!=null）
+ * → `8×3` 选中 marker 与其下 `2dp` 间隔不挂（立绘双态已表选中态），
+ * 标签色换深紫族 `pxText`/`pxTextDim`（pxPrimary 浅紫在浅蕾丝上对比不足）。
+ * item 级门控取 `icons != null && painter.state !is Error`——Loading/Empty
+ * 仍按装饰态（藏 marker 不抖高）；Error（永久解码失败）→ 完整像素回落
+ * （marker 回、pxPrimary 选中标签、像素 Icon 一套自洽——避免混合态：
+ * marker 没了、标签走装饰色、图标却回落像素件，选中只剩文字深浅差）。
  */
 @Composable
 fun PixelNavBar(
@@ -182,21 +203,30 @@ fun PixelNavBar(
 ) {
     val borderColor = PixelColors.pxBorder
     val marker = PixelColors.pxPrimary
+    val decor = LocalPixelDecor.current
+    val navDecor = decor.navBgPath != null
     Column(
         modifier
             .fillMaxWidth()
-            .background(
-                if (LocalPixelDecor.current.navBgPath != null) {
-                    Color.Transparent
-                } else {
-                    PixelColors.pxSurface
-                },
-            ),
+            .background(if (navDecor) Color.Transparent else PixelColors.pxSurface),
     ) {
-        PixelDivider(thickness = 2.dp, color = borderColor)
+        if (!navDecor) {
+            PixelDivider(thickness = 2.dp, color = borderColor)
+        }
         Row(Modifier.centeredMaxWidth(AdaptiveWidths.NavBarItems)) {
             items.forEachIndexed { index, item ->
                 val isSel = index == selectedIndex
+                // NIT-2：per-item decor painter 上提到本作用域——isSel 已知 →
+                // 双态路径即定，marker/label/icon 三方共用同一次 state 判定
+                // 与同一 painter 实例（NavItemIcon 不二次创建）
+                val icons = item.decorTabIcons(decor)
+                val decorPainter = icons?.let {
+                    rememberDecorPainter(if (isSel) it.selectedPath else it.normalPath)
+                }
+                val decorState = decorPainter?.state?.collectAsState()?.value
+                // Error = 永久解码失败 → 完整像素回落（一套自洽）；Loading/Empty
+                // 仍按装饰态（藏 marker 不抖高），Success 装饰态不变
+                val decorated = icons != null && decorState !is AsyncImagePainter.State.Error
                 Column(
                     Modifier
                         .weight(1f)
@@ -212,17 +242,19 @@ fun PixelNavBar(
                         .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Spacer(
-                        Modifier
-                            .size(8.dp, 3.dp)
-                            .drawBehind { if (isSel) drawRect(marker, size = size) },
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    NavItemIcon(item, isSel)
+                    if (!decorated) {
+                        Spacer(
+                            Modifier
+                                .size(8.dp, 3.dp)
+                                .drawBehind { if (isSel) drawRect(marker, size = size) },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                    }
+                    NavItemIcon(item, isSel, decorPainter, decorState)
                     PixelText(
                         text = item.label,
                         style = PixelTypography.caption,
-                        color = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                        color = navItemLabelColor(decorated, isSel),
                         maxLines = 1,
                     )
                 }
@@ -231,27 +263,44 @@ fun PixelNavBar(
     }
 }
 
-/** tab 立绘装饰图显示尺寸——120×100 源在 28dp 可视下限（§5.5，可评审微调） */
-private val DECOR_TAB_ICON_SIZE = 28.dp
+/** tab 立绘装饰图显示尺寸——v3 §0#9：28→36dp（120×100 源在浅蕾丝带上要够看） */
+private val DECOR_TAB_ICON_SIZE = 36.dp
+
+/** 装饰槽查表：非 null = 槽位已配置（双态成对由装配层保证，decor-v2 §3.4） */
+private fun PixelNavItem.decorTabIcons(decor: PixelDecor): PixelTabIcons? =
+    decorSlot?.let { decor.tabIcons[it] }
+
+/**
+ * v3 §0#9 NavBar/NavRail item 标签色：装饰槽在场 → selected `pxText` /
+ * unselected `pxTextDim`；像素回落态维持 `pxPrimary`/`pxTextDim`。
+ */
+@Composable
+private fun navItemLabelColor(decorated: Boolean, isSel: Boolean): Color = when {
+    decorated -> if (isSel) PixelColors.pxText else PixelColors.pxTextDim
+    else -> if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim
+}
 
 /**
  * NavBar/NavRail 共用 item 图标（§5.5 三态）：
- * `decorSlot` 命中 `LocalPixelDecor.tabIcons` 且图解码成功 → 28dp 立绘
+ * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 36dp 立绘
  * （双态随 `isSel` 切 selected/normal 路径——切态重组换新模型请求，coil
  * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/加载中/解码失败 → 20dp 像素
  * 图标染 pxPrimary/pxTextDim，无空帧。
+ *
+ * NIT-2：painter 由 item 作用域上提创建（该处 isSel 已知、双态路径已定），
+ * 连同已订阅的 state 一并传入复用——本函数不二次 `rememberDecorPainter`、
+ * 不二次 `collectAsState`，与 marker/标签门控共用同一次判定。
  */
 @Composable
-private fun NavItemIcon(item: PixelNavItem, isSel: Boolean) {
-    val icons = item.decorSlot?.let { LocalPixelDecor.current.tabIcons[it] }
-    val painter = icons?.let {
-        rememberDecorPainter(if (isSel) it.selectedPath else it.normalPath)
-    }
-    if (painter != null &&
-        painter.state.collectAsState().value is AsyncImagePainter.State.Success
-    ) {
+private fun NavItemIcon(
+    item: PixelNavItem,
+    isSel: Boolean,
+    decorPainter: AsyncImagePainter?,
+    decorState: AsyncImagePainter.State?,
+) {
+    if (decorPainter != null && decorState is AsyncImagePainter.State.Success) {
         Image(
-            painter = painter,
+            painter = decorPainter,
             contentDescription = null,
             modifier = Modifier.size(DECOR_TAB_ICON_SIZE),
             contentScale = ContentScale.Fit,
@@ -273,6 +322,11 @@ private val NavRailWidth = 88.dp
  * §5.11 侧导航（Expanded 宽屏 home 用，PixelNavBar 同像素语言）：88dp 宽 `pxSurface` 底 +
  * 右侧 `2dp pxBorder` 竖描边；item 顶部对齐竖排 = 选中 `8dp×3dp` 小色块 + 20dp 图标 + caption，
  * 选中 `pxPrimary`。语义与 PixelNavBar 一致（Role.Tab + contentDescription），item ≥48dp 触控。
+ *
+ * v3 §0#9 同 PixelNavBar item 级口径：装饰槽命中且未永久失败
+ * （`icons != null && painter.state !is Error`）→ 藏 `8×3` marker 与其下
+ * `2dp` 间隔、标签色换 `pxText`/`pxTextDim`；Error → 完整像素回落；
+ * rail 底色/边框不动——侧栏不换底图是 v2 既定裁定（几何与 QQ 横带不匹配）。
  */
 @Composable
 fun PixelNavRail(
@@ -283,6 +337,7 @@ fun PixelNavRail(
 ) {
     val borderColor = PixelColors.pxBorder
     val marker = PixelColors.pxPrimary
+    val decor = LocalPixelDecor.current
     Column(
         modifier
             .width(NavRailWidth)
@@ -298,6 +353,14 @@ fun PixelNavRail(
     ) {
         items.forEachIndexed { index, item ->
             val isSel = index == selectedIndex
+            // NIT-2：与 PixelNavBar 同规则——painter 上提（isSel 定双态路径），
+            // Error 完整像素回落，Loading/Empty 仍装饰态不抖高
+            val icons = item.decorTabIcons(decor)
+            val decorPainter = icons?.let {
+                rememberDecorPainter(if (isSel) it.selectedPath else it.normalPath)
+            }
+            val decorState = decorPainter?.state?.collectAsState()?.value
+            val decorated = icons != null && decorState !is AsyncImagePainter.State.Error
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -313,15 +376,21 @@ fun PixelNavRail(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Spacer(Modifier.size(8.dp, 3.dp).drawBehind { if (isSel) drawRect(marker, size = size) })
-                Spacer(Modifier.height(2.dp))
+                if (!decorated) {
+                    Spacer(
+                        Modifier
+                            .size(8.dp, 3.dp)
+                            .drawBehind { if (isSel) drawRect(marker, size = size) },
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
                 // §5.5：侧栏几何与 QQ 横带底图不匹配——底图不换（恒 pxSurface），
                 // 仅 icon 立绘经同一 NavItemIcon 生效
-                NavItemIcon(item, isSel)
+                NavItemIcon(item, isSel, decorPainter, decorState)
                 PixelText(
                     text = item.label,
                     style = PixelTypography.caption,
-                    color = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                    color = navItemLabelColor(decorated, isSel),
                     maxLines = 1,
                 )
             }

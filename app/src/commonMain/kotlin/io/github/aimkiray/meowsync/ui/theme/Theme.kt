@@ -180,8 +180,9 @@ fun MeowSyncTheme(
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
     // 稳定实例，避免每次组合新值触发 staticCompositionLocal 全树失效。
-    // v2 新槽（nav_bg/mini_player_bg/mini_cover/tab_*）同键覆盖——全部 decor
-    // 字段取自同一 pack 快照，remember(pack) 键完备性不变。
+    // v2 新槽（nav_bg/mini_player_bg/mini_cover/tab_*）+ v3 §2 新槽
+    //（lyrics_bg/mini_pendant）同键覆盖——全部 decor 字段取自同一 pack
+    // 快照，remember(pack) 键完备性不变。
     val decor = remember(pack) {
         pack?.let {
             PixelDecor(
@@ -190,6 +191,8 @@ fun MeowSyncTheme(
                 navBgPath = it.decorPaths["nav_bg"],
                 miniPlayerBgPath = it.decorPaths["mini_player_bg"],
                 miniCoverPath = it.decorPaths["mini_cover"],
+                lyricsBgPath = it.decorPaths["lyrics_bg"],
+                miniPendantPath = it.decorPaths["mini_pendant"],
                 tabIcons = buildMap {
                     tabPairOf(it.decorPaths, PixelDecor.SLOT_TAB_LIBRARY)?.let { p ->
                         put(PixelDecor.SLOT_TAB_LIBRARY, p)

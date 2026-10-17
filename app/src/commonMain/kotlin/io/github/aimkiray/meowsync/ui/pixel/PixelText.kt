@@ -176,7 +176,8 @@ fun PixelLoader(
 }
 
 /**
- * §5.15 空态：48dp 像素图标（`pxBorder` 色）+ `title` 档标题 +
+ * §5.15 空态：48dp 像素图标（`pxTextDim` 色——v3 §5：浅紫主题下 `pxBorder`
+ * 在壁纸上近隐形，dim 档可读仍是配角）+ `title` 档标题 +
  * `bodySm` 说明 + 可选 Outline 按钮。
  */
 @Composable
@@ -206,7 +207,7 @@ fun PixelEmptyState(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = PixelColors.pxBorder,
+            tint = PixelColors.pxTextDim,
             modifier = Modifier.size(48.dp),
         )
         Spacer(Modifier.height(16.dp))
