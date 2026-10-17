@@ -65,16 +65,22 @@ fun MeowSyncNavHost(
         sizeTransform = {
             SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })
         },
+        // themepack-visual-v4 §0#5：全局 enter/exit/popExit 显式钉 240ms
+        // 短淡变——旧默认 700ms 双页文字叠影窗收敛（子页透明 Scaffold 后
+        // 叠影在壁纸层上更显）；queue/lyrics 另有目的地级 slide+fade 覆盖
+        enterTransition = { fadeIn(animationSpec = tween(240)) },
+        exitTransition = { fadeOut(animationSpec = tween(240)) },
         // §13.4 弹层语义：player sheet popExit 下滑消失（280ms）期间，下层目的地
         // 须原位全亮显露——被 pop 侧为 player 时给 EnterTransition.None 静止，避免
-        // sheet 走后内容仍半透明拖尾；其余 pop 维持 NavHost 默认 700ms 淡入。
+        // sheet 走后内容仍半透明拖尾；其余 pop 随全局收敛到 240ms 淡入。
         popEnterTransition = {
             if (routeBase(initialState.destination.route) == "player") {
                 EnterTransition.None
             } else {
-                fadeIn(animationSpec = tween(700))
+                fadeIn(animationSpec = tween(240))
             }
         },
+        popExitTransition = { fadeOut(animationSpec = tween(240)) },
     ) {
         composable<Routes.Onboarding> {
             OnboardingScreen(navController = navController)
@@ -114,7 +120,8 @@ fun MeowSyncNavHost(
         // 1.6+ 公开的 ExitTransition.KeepUntilTransitionsFinished，选 fadeOut(1f)
         // 是刻意简化），用 alpha 恒 1 的定长 fade
         // 等价占位：转场窗口内内容原样留在底层，且栈空 navigate-home 推送路径不
-        // 重复滑出；700ms 对齐 NavHost 默认 fadeIn 窗口）；自 queue/lyrics pop
+        // 重复滑出；700ms 定长保守保留，盖过全局已收敛 240ms 的 fadeIn
+        // 窗口（v4 §0#5 前对齐旧默认））；自 queue/lyrics pop
         // 回时已在底层不再滑入；下拉解散/返回时向下持续滑出+轻衰减——pop 期间
         // outgoing entry 保持组合，下层 home 逐步显露，消除"松手整页瞬切"。
         composable<Routes.Player>(
@@ -132,10 +139,31 @@ fun MeowSyncNavHost(
         ) {
             PlayerScreen(nav = navController)
         }
-        composable<Routes.Queue> {
+        // v4 §0#5/#6：queue/lyrics 属弹层家族——目的地级 enter 以上滑覆盖为主
+        //（1/6 屏幅、260ms LinearOutSlowIn）+ 220ms 短淡辅助；popExit 对称下滑
+        // 消失。语义=上覆盖下、消 700ms fadeIn 叠在保层封面上的叠影窗
+        composable<Routes.Queue>(
+            enterTransition = {
+                slideInVertically(tween(260, easing = LinearOutSlowInEasing)) { it / 6 } +
+                    fadeIn(tween(220))
+            },
+            popExitTransition = {
+                slideOutVertically(tween(260)) { it / 6 } +
+                    fadeOut(tween(220))
+            },
+        ) {
             QueueScreen(nav = navController)
         }
-        composable<Routes.Lyrics> {
+        composable<Routes.Lyrics>(
+            enterTransition = {
+                slideInVertically(tween(260, easing = LinearOutSlowInEasing)) { it / 6 } +
+                    fadeIn(tween(220))
+            },
+            popExitTransition = {
+                slideOutVertically(tween(260)) { it / 6 } +
+                    fadeOut(tween(220))
+            },
+        ) {
             LyricsScreen(nav = navController)
         }
         composable<Routes.Downloads> {

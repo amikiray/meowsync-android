@@ -60,7 +60,9 @@ val LocalDownloadedCovers = compositionLocalOf<DownloadedCoverIndex?> { null }
  * 像素换皮：
  * - `FilterQuality.None`——放大呈硬边马赛克（DESIGN §4 像素渲染）；
  * - 圆角 → 阶梯切角 `PixelCornerShape`：`corner` 仍作兼容参数，
- *   `steps <= 0` 时由其推导（大件封面 ≥8dp → steps=3，其余 steps=2，§4.1）；
+ *   `steps < 0` 时由其推导（大件封面 ≥8dp → steps=3，其余 steps=2，§4.1）；
+ *   `steps = 0` = 显式无切角矩形（PixelCornerShape steps=0 退化，
+ *   themepack-visual-v4 §0#13 胶囊内封面用——圆胶囊下去阶梯感）；
  * - 1dp `pxBorder` 描边框盖在图边之上；
  * - 加载中/失败/无 URL 统一落 [CoverPlaceholder]（`pxSurfaceHi` 底 +
  *   `PixelIcons.Music` 40% `pxBorder`）。
@@ -76,7 +78,7 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
     contentDescription: String? = null,
-    steps: Int = 0,
+    steps: Int = -1,
     placeholderPath: String? = null,
 ) {
     CoverImage(
@@ -100,11 +102,12 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
     contentDescription: String? = null,
-    steps: Int = 0,
+    steps: Int = -1,
     placeholderPath: String? = null,
 ) {
+    // steps >= 0 直通（0 = 显式矩形无切角）；< 0（默认 -1）按 corner 自动推导
     val shape = PixelCornerShape(
-        steps = if (steps > 0) steps else if (corner >= 8.dp) 3 else 2,
+        steps = if (steps >= 0) steps else if (corner >= 8.dp) 3 else 2,
         step = 2.dp,
     )
     val borderColor = PixelColors.pxBorder
@@ -145,7 +148,7 @@ fun TrackCover(
     modifier: Modifier = Modifier,
     corner: Dp = 6.dp,
     contentDescription: String? = track.name,
-    steps: Int = 0,
+    steps: Int = -1,
     placeholderPath: String? = null,
 ) {
     CoverImage(

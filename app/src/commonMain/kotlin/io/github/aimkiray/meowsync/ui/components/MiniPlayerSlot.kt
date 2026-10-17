@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
@@ -40,7 +42,10 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
  * themepack-visual-v3 §0#8/§4 胶囊几何：画法改 Cover 保纵横比裁剪（弃
  * FillBounds 压扁），区域=槽内缩 horizontal 8dp/vertical 4dp 成浮丸
  * （上下不顶死列底蕾丝带、左右呼吸边）；锚 `CenterEnd`——QQ 胶囊
- * 左平边右圆帽，右端锚定右帽恒正圆、左平边自然裁掉。
+ * 右圆帽锚定恒正圆。themepack-visual-v4 §0#1：Spacer 在
+ * `paintDecorBackground` 前加 `clip(RoundedCornerShape(percent = 50))`——
+ * 整条胶囊裁成左右对称药丸（左帽半径=槽高/2=右帽半径），v3 残留的
+ * `x=8dp` 左平边垂直断头直角消除。
  * §1 评审增补胶囊几何定稿：槽 Box 链零 padding，胶囊底图改挂内层首子
  * `Spacer(matchParentSize).padding(8,4).paintDecorBackground(CenterEnd)`
  * ——clipToBounds 只圈 Spacer 自身，内容/progress/挂件脱裁（旧法 padding
@@ -98,12 +103,15 @@ fun MiniPlayerSlot(
         // 铺到槽实测尺寸再内缩 horizontal 8dp/vertical 4dp 成浮丸区，
         // paintDecorBackground 的 clipToBounds 只圈 Spacer 自身（内容/进度线
         // 脱裁）；MiniPlayerContent 早退时槽高=0 → Spacer 尺寸=0，chrome
-        // 一笔不画（空槽旧契约恢复）。无胶囊不挂空 Spacer
+        // 一笔不画（空槽旧契约恢复）。无胶囊不挂空 Spacer。
+        // v4 §0#1：paint 前 clip 50% 药丸——资产左平边被裁成对称圆帽，
+        // clip 在 draw 链上先于 paintDecorBackground 生效（clipToBounds 同位）
         if (capsule != null) {
             Spacer(
                 Modifier
                     .matchParentSize()
                     .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(percent = 50))
                     .paintDecorBackground(
                         capsule.second,
                         anchor = Alignment.CenterEnd,

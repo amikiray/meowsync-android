@@ -74,7 +74,8 @@ import org.koin.compose.viewmodel.koinViewModel
  * §6.9 像素换皮（Finamp `now_playing_bar.dart` 对应）：
  * - 顶部 `3dp` 分段进度线（`PixelProgressBar`，quantized 整段跳变）——
  *   外壳（`pxSurface` 底 + 顶边上光 + 硬上投影）归 W1 `MiniPlayerSlot`，本件只出内容；
- * - 40dp `TrackCover`（steps=2 切角 + 1dp 描边）+ marquee 曲名 + caption 艺人；
+ * - 40dp `TrackCover`（steps=2 切角 + 1dp 描边；胶囊态 steps=0 退化矩形——
+ *   v4 §0#13，阶梯切角与圆胶囊轮廓冲突）+ marquee 曲名 + caption 艺人；
  * - play/next = ghost `PixelIconButton`（透明按压变 `pxPrimary`）。
  */
 
@@ -164,6 +165,24 @@ private fun MiniPlayerBody(
         ?.takeIf {
             it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
+    // themepack-visual-v4 §0#2：挂件在场时进度线右端再多让出挂件位——
+    // end = 14dp（挂件右边距）+ 挂件宽 + 8dp 呼吸隙。挂件宽按 20dp 显示高
+    // 从内禀纵横比折算（260×40 → ~130dp → end≈152dp）；内禀非有限/零高
+    // 时按 152dp 名义值回落。无挂件保持 38dp 对称内缩
+    val pendantEnd = if (pendant != null) {
+        val intrinsic = pendant.intrinsicSize
+        val pendantWidthDp = if (
+            intrinsic.width.isFinite() && intrinsic.height.isFinite() &&
+            intrinsic.height > 0f
+        ) {
+            20.dp * (intrinsic.width / intrinsic.height)
+        } else {
+            130.dp // 名义 260×40 折算宽
+        }
+        14.dp + pendantWidthDp + 8.dp
+    } else {
+        38.dp
+    }
 
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
@@ -191,8 +210,10 @@ private fun MiniPlayerBody(
         Column(Modifier.fillMaxWidth()) {
             // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
             // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
-            // 线段骑在胶囊上缘=QQ 语义）+ 水平内缩 38dp ≈ 8 槽边距 + ~30
-            // 右帽半径——两端落在胶囊平顶区内不探出正圆帽；
+            // 线段骑在胶囊上缘=QQ 语义）+ 左内缩 38dp ≈ 8 槽边距 + ~30
+            // 帽半径，落在胶囊平顶区内不探出正圆帽；v4 §0#2 右内缩改
+            // pendantEnd——挂件在场时让开挂件骑跨区（右上 y=4..7 叠穿修复），
+            // 无挂件回落 38dp 对称不变；
             // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）
             PixelProgressBar(
                 progress = { progressFraction(effectivePosition, durationMs) },
@@ -201,7 +222,7 @@ private fun MiniPlayerBody(
                     Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp)
-                        .padding(horizontal = 38.dp)
+                        .padding(start = 38.dp, end = pendantEnd)
                 } else {
                     Modifier.fillMaxWidth()
                 },
@@ -228,7 +249,9 @@ private fun MiniPlayerBody(
                         sizePx = MINI_COVER_PX,
                         modifier = Modifier.size(40.dp),
                         contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
-                        steps = 2,
+                        // v4 §0#13：胶囊态封面改 steps=0（PixelCornerShape 退化
+                        // 矩形）——阶梯切角与圆胶囊轮廓冲突；非胶囊态保持 2
+                        steps = if (capsuleActive) 0 else 2,
                         // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
                         // 不外溢列表/播放器封面位
                         placeholderPath = decor.miniCoverPath,

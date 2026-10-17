@@ -296,9 +296,10 @@ fun AppScaffold(
                                     bottomBarEmpty -> Modifier
                                     navBg != null -> Modifier.paintDecorBackground(
                                         navBg.second,
-                                        // v3 §4 Cover：750×253 蕾丝带在 ~190dp 列上
-                                        // 纵向满高、横向居中裁——上下缘蕾丝行各保一条
-                                        anchor = Alignment.Center,
+                                        // v4 §0#3 Cover 锚 BottomCenter：下心形
+                                        // 波带锚定屏底缘（资产设计语义=合带底缘
+                                        // 波）；上蕾丝带保持胶囊下透出=QQ 原生观感
+                                        anchor = Alignment.BottomCenter,
                                         ninePatch = navBg.first.endsWith(".9.png"),
                                     )
                                     else -> Modifier.background(PixelColors.pxSurface)
