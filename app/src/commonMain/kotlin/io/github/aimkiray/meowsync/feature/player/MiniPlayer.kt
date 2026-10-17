@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -53,7 +56,9 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
@@ -143,6 +148,23 @@ private fun MiniPlayerBody(
     val currentPositionMs by rememberUpdatedState(positionMs)
     val currentOnSeek by rememberUpdatedState(vm::seekTo)
 
+    // themepack-visual-v3 §0#8/§4+§1 评审增补（S-1）：胶囊态判定改 painter
+    // Success 门控——自订阅与 MiniPlayerSlot 同源的 coil Path 链（同模型请求
+    // 共享缓存、零额外解码），Success 时槽侧同帧画胶囊 → 进度线内缩骑胶囊
+    // 平顶；path 在场但 Loading/Error 时槽侧无胶囊 → 进度线保通栏原状
+    val decor = LocalPixelDecor.current
+    val capsuleActive = decor.miniPlayerBgPath
+        ?.let { rememberDecorPainter(it) }
+        ?.state?.collectAsState()?.value is AsyncImagePainter.State.Success
+    // §0#8/§2 `mini_pendant` 挂件（260×40 条，6190 音符/星/兔）：Success
+    // 门控同胶囊——才进树；挂在下方内容 Box 最末子节点，随早退（隐藏路由/
+    // 空队列）自动消亡（旧法挂槽 Box 实体子节点，内容早退后仍渲染孤儿帧）
+    val pendant = decor.miniPendantPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf {
+            it.state.collectAsState().value is AsyncImagePainter.State.Success
+        }
+
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
@@ -162,14 +184,27 @@ private fun MiniPlayerBody(
     }
 
     // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot
-    // 外层 Box：透明手势带作为最末子节点叠最顶 z（hit-order 先天抢占行区），
-    // 通栏 16dp 顶对齐 = 覆盖进度线 + 行顶 ~13dp——带体透明，视觉零改动
+    // 外层 Box：透明手势带叠最顶 z（hit-order 先天抢占行区），通栏 16dp 顶
+    // 对齐 = 覆盖进度线 + 行顶 ~13dp——带体透明，视觉零改动；挂件条为最末
+    // 子节点（纯视觉 Image 无 pointer 消费，seek 命中不被抢）
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth()) {
+            // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
+            // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
+            // 线段骑在胶囊上缘=QQ 语义）+ 水平内缩 38dp ≈ 8 槽边距 + ~30
+            // 右帽半径——两端落在胶囊平顶区内不探出正圆帽；
+            // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）
             PixelProgressBar(
                 progress = { progressFraction(effectivePosition, durationMs) },
                 height = 3.dp,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (capsuleActive) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .padding(horizontal = 38.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
             )
             // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中
             Box(
@@ -196,7 +231,7 @@ private fun MiniPlayerBody(
                         steps = 2,
                         // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
                         // 不外溢列表/播放器封面位
-                        placeholderPath = LocalPixelDecor.current.miniCoverPath,
+                        placeholderPath = decor.miniCoverPath,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -338,6 +373,23 @@ private fun MiniPlayerBody(
                             }
                         }
                     },
+            )
+        }
+
+        // v3 §0#8/§2+§1 评审增补：挂件迁入内容 Box 最末子节点——TopEnd 顶点齐
+        // 内容顶（胶囊 bg 顶缘在槽内缩 4dp 之下，条体骑跨胶囊上缘并向上微探
+        // =QQ 挂件语义）；end 14dp 让开右帽心；260×40 源按 Fit 收到 20dp 高
+        //（宽随纵横比 ~130dp）。随 MiniPlayer 早退自动消亡；无胶囊有挂件时
+        // 挂像素条上沿（评审裁决：挂件属迷你条 chrome，可接受）
+        if (pendant != null) {
+            Image(
+                painter = pendant,
+                contentDescription = null,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 14.dp)
+                    .height(20.dp),
+                contentScale = ContentScale.Fit,
             )
         }
     }

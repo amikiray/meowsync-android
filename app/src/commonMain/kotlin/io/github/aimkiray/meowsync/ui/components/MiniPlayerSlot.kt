@@ -2,9 +2,12 @@ package io.github.aimkiray.meowsync.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
@@ -33,6 +36,18 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
  * §8 矩阵格「nav_bg 有而 mini_player_bg 无」：胶囊缺席但列底 nav_bg 激活时
  * 槽体同样不画 pxSurface 底与顶光——列底皮肤图整条透上来（否则底栏呈
  * 「TabBar 区皮肤图 + MiniPlayer 一条不透明 pxSurface」割裂带）。
+ *
+ * themepack-visual-v3 §0#8/§4 胶囊几何：画法改 Cover 保纵横比裁剪（弃
+ * FillBounds 压扁），区域=槽内缩 horizontal 8dp/vertical 4dp 成浮丸
+ * （上下不顶死列底蕾丝带、左右呼吸边）；锚 `CenterEnd`——QQ 胶囊
+ * 左平边右圆帽，右端锚定右帽恒正圆、左平边自然裁掉。
+ * §1 评审增补胶囊几何定稿：槽 Box 链零 padding，胶囊底图改挂内层首子
+ * `Spacer(matchParentSize).padding(8,4).paintDecorBackground(CenterEnd)`
+ * ——clipToBounds 只圈 Spacer 自身，内容/progress/挂件脱裁（旧法 padding
+ * 挂 Box 链 = clipToBounds 裁掉挂件探出，且空内容时残留 8dp 死带）；
+ * MiniPlayerContent 早退时 matchParentSize=0 → 槽高回 0、chrome 一笔不画
+ * （空槽旧契约恢复）。§0#8/§2 `mini_pendant` 挂件（260×40 条，6190）已迁
+ * 入 `MiniPlayer` 内容 Box 最末子节点——随内容早退自动消亡，槽内不再渲染。
  */
 @Composable
 fun MiniPlayerSlot(
@@ -62,10 +77,9 @@ fun MiniPlayerSlot(
             .fillMaxWidth()
             .then(
                 when {
-                    capsule != null -> Modifier.paintDecorBackground(
-                        capsule.second,
-                        ninePatch = capsule.first.endsWith(".9.png"),
-                    )
+                    // v3 §1 评审增补：槽 Box 链零 padding——胶囊底图改挂内层
+                    // Spacer（见下），本链只留三态分支（胶囊/透出/像素底）
+                    capsule != null -> Modifier
                     // 列底图透出（无槽底图）——槽体透明让列底 nav_bg 整条透上来
                     navBgActive -> Modifier
                     else -> Modifier.background(PixelColors.pxSurface)
@@ -80,6 +94,23 @@ fun MiniPlayerSlot(
                 }
             },
     ) {
+        // v3 §1 评审增补/§4：胶囊底图挂 Box 首子节点 Spacer——matchParentSize
+        // 铺到槽实测尺寸再内缩 horizontal 8dp/vertical 4dp 成浮丸区，
+        // paintDecorBackground 的 clipToBounds 只圈 Spacer 自身（内容/进度线
+        // 脱裁）；MiniPlayerContent 早退时槽高=0 → Spacer 尺寸=0，chrome
+        // 一笔不画（空槽旧契约恢复）。无胶囊不挂空 Spacer
+        if (capsule != null) {
+            Spacer(
+                Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .paintDecorBackground(
+                        capsule.second,
+                        anchor = Alignment.CenterEnd,
+                        ninePatch = capsule.first.endsWith(".9.png"),
+                    ),
+            )
+        }
         MiniPlayerContent(currentRoute = currentRoute, onExpand = onExpand)
     }
 }

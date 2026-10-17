@@ -6,6 +6,7 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -96,6 +98,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.nav.routeBase
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
@@ -112,6 +115,7 @@ import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
 import io.github.aimkiray.meowsync.ui.pixel.rememberBayerBrush
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -472,36 +476,64 @@ private fun rememberSettledViewport(exiting: Boolean, maxWidth: Dp, maxHeight: D
  * §6.8 底衬：封面缩到 48px 再 `FilterQuality.None` 全屏放大 → 马赛克色块；
  * 叠 `pxBg@78%` 暗罩 + `pixelScanline(0.05)` + Bayer 抖动网点（dither 开关默认关
  * 时为透明刷，零开销）。换曲 150ms `LinearEasing` 交叉淡化。
+ *
+ * themepack-visual-v3 §0#11/§4：`player_theme_bg` 槽在场且 painter Success →
+ * 主题图 `Crop` 全幅**替**封面马赛克（主题图=完成稿，**免** `pixelScanline` 与
+ * Bayer 抖动）；染层按 pxBg 亮度分档——暗包 `luminance<0.35` 罩 0.55、亮包罩
+ * 0.72（pxText 恒可读）。Loading/Error/无槽 → 下方像素底衬原状全量回落。
  */
 @Composable
 private fun PixelPlayerBackdrop(coverUrl: String?) {
     val context = LocalPlatformContext.current
-    Box(Modifier.fillMaxSize()) {
-        Crossfade(
-            targetState = coverUrl,
-            animationSpec = tween(150, easing = LinearEasing),
-            label = "playerBackdrop",
-        ) { url ->
-            if (url == null) {
-                Box(Modifier.fillMaxSize().background(PixelColors.pxSurface))
-            } else {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(url)
-                        .size(BACKDROP_COVER_PX, BACKDROP_COVER_PX)
-                        .build(),
-                    contentDescription = null,   // 纯装饰底衬
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.None,
-                )
-            }
+    val pxBg = PixelColors.pxBg
+    // §0#11：Success 门控与 MiniPlayerSlot 胶囊同口径——coil Path 链，
+    // 非 Success 不给 painter 进树（无半成品空帧）
+    val playerBg = LocalPixelDecor.current.playerBgPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf {
+            it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
-        // 暗罩
-        Box(Modifier.fillMaxSize().background(PixelColors.pxBg.copy(alpha = 0.78f)))
-        // Bayer 抖动网点（§8.3 可选；LocalPixelEffects.dither=false → Transparent）
-        Box(Modifier.fillMaxSize().background(rememberBayerBrush(coverage = 0.35f, alpha = 0.08f)))
-        Spacer(Modifier.matchParentSize().pixelScanline(alpha = 0.05f))
+    Box(Modifier.fillMaxSize()) {
+        if (playerBg != null) {
+            Image(
+                painter = playerBg,
+                contentDescription = null,   // 纯装饰底衬
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            // 染层：暗包暗纱 0.55 / 亮包亮纱 0.72
+            Box(
+                Modifier.fillMaxSize().background(
+                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.72f),
+                ),
+            )
+        } else {
+            Crossfade(
+                targetState = coverUrl,
+                animationSpec = tween(150, easing = LinearEasing),
+                label = "playerBackdrop",
+            ) { url ->
+                if (url == null) {
+                    Box(Modifier.fillMaxSize().background(PixelColors.pxSurface))
+                } else {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(url)
+                            .size(BACKDROP_COVER_PX, BACKDROP_COVER_PX)
+                            .build(),
+                        contentDescription = null,   // 纯装饰底衬
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.None,
+                    )
+                }
+            }
+            // 暗罩
+            Box(Modifier.fillMaxSize().background(pxBg.copy(alpha = 0.78f)))
+            // Bayer 抖动网点（§8.3 可选；LocalPixelEffects.dither=false → Transparent）
+            Box(Modifier.fillMaxSize().background(rememberBayerBrush(coverage = 0.35f, alpha = 0.08f)))
+            Spacer(Modifier.matchParentSize().pixelScanline(alpha = 0.05f))
+        }
     }
 }
 

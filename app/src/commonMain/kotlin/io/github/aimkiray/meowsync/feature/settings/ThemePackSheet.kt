@@ -64,7 +64,9 @@ internal fun ThemePackSheet(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             PixelText(
-                text = "导入 QQ 音乐皮肤包（.zip）；选中即全屏换色，切回「像素主题」恢复内置配色",
+                // themepack-visual-v3 §3：decor 不随快照迁移——旧包重导可补齐
+                // 全部装饰件（文案如实告知）；「应用配色与皮肤装饰」替旧「全屏换色」
+                text = "导入 QQ 音乐皮肤包（.zip）；选中即应用配色与皮肤装饰，切回「像素主题」恢复内置样式；旧包重导可获得全部装饰",
                 style = PixelTypography.bodySm,
                 color = PixelColors.pxTextDim,
                 modifier = Modifier.padding(horizontal = 16.dp),
