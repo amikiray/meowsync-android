@@ -47,8 +47,8 @@ import org.koin.compose.viewmodel.koinViewModel
  * + 「最近曲目」(`doc:meowsync-play-history`)，均来自 `synced_kv` 直通。
  * 歌单行跳 `playlist/lib_<id>`；曲行点击 = 整条历史成队播放。
  *
- * W4 像素换皮：`PixelTopBar`（D-9 空 insets 内建）+ §6.11 同款 sticky caption
- * 节头（`pxBg` 实底盖滚动内容）+ `PixelListItem` 歌单行 + `TrackRow` 曲行。
+ * W4 像素换皮：`PixelTopBar`（C-2 自持 statusBars 默认——壳层常驻 0-inset）+ §6.11 同款 sticky caption
+ * 节头（`pxBg@0.85` 半透遮罩盖滚动内容）+ `PixelListItem` 歌单行 + `TrackRow` 曲行。
  * ViewModel 调用与 LazyColumn key 零改动。
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -144,19 +144,21 @@ fun HistoryScreen(
 
 /**
  * §6.11/§6.15 节头：`caption` 档 `pxTextDim` + 全宽 `1dp` 下线；
- * sticky 头需不透明 `pxBg` 实底——透明会透出滚动其下的行内容。
+ * sticky 头须遮底——透明会透出滚动其下的行内容；v5 §0#14② 实底
+ * `pxBg` 在壁纸上成硬色带，改 85% 半透 scrim（遮罩保、滚行透显弱化）。
  */
 @Composable
 private fun SectionHeader(text: String) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
         PixelText(
             text = text,
             style = PixelTypography.caption,
             color = PixelColors.pxTextDim,
+            // v5 C-12：横缘 12dp 与 PixelListItem/TrackRow 行垫对齐
             modifier = Modifier.padding(
-                start = 16.dp,
+                start = 12.dp,
                 top = 10.dp,
-                end = 16.dp,
+                end = 12.dp,
                 bottom = 6.dp,
             ),
         )

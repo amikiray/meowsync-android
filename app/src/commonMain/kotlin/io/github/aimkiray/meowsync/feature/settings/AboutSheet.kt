@@ -47,13 +47,13 @@ fun AboutSheet(
                 text = "MeowSync",
                 style = PixelTypography.title,
                 color = PixelColors.pxPrimary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
             PixelText(
                 text = "自托管 MeowSync 音乐服务客户端",
                 style = PixelTypography.bodySm,
                 color = PixelColors.pxTextDim,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = 12.dp),
             )
             PixelDivider(modifier = Modifier.padding(vertical = 12.dp))
 
@@ -84,7 +84,7 @@ fun AboutSheet(
                 text = "开源许可",
                 style = PixelTypography.caption,
                 color = PixelColors.pxPrimary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
             PixelSettingTile(
                 headline = "pixelarticons",

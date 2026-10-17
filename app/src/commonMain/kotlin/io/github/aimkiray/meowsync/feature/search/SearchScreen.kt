@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -222,13 +223,15 @@ private fun SearchBarRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface),
+            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface)
+            // C-2：壳层常驻 0-inset，搜索条自持 statusBars（透明底也垫到壁纸下）
+            .statusBarsPadding(),
     ) {
         Row(
             Modifier
                 .centeredMaxWidth(AdaptiveWidths.List)
                 .heightIn(min = 56.dp)
-                .padding(end = 4.dp),
+                .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PixelIconButton(

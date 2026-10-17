@@ -150,8 +150,8 @@ fun LibraryTab(
                                 HomeSectionHeader(
                                     title = "最近播放",
                                     modifier = Modifier.padding(
-                                        start = 16.dp,
-                                        end = 8.dp,
+                                        start = 12.dp,
+                                        end = 12.dp,
                                         top = 8.dp,
                                         bottom = 4.dp,
                                     ),
@@ -168,7 +168,7 @@ fun LibraryTab(
                                 RecentTracksRow(
                                     recent = recent,
                                     onPlay = onPlayRecent,
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
                                     cardWidth = recentCardWidth,
                                 )
                             }
@@ -184,8 +184,8 @@ fun LibraryTab(
                                     }
                                 },
                                 modifier = Modifier.padding(
-                                    start = 16.dp,
-                                    end = 8.dp,
+                                    start = 12.dp,
+                                    end = 12.dp,
                                     top = 8.dp,
                                     bottom = 4.dp,
                                 ),
@@ -197,13 +197,13 @@ fun LibraryTab(
                                 EmptyState(
                                     icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
-                                    // v4 §0#7/#13：副标题缩短消折行孤字；
-                                    // 空态高 0.5f→0.46f，「立即同步」底缘
-                                    // 让开胶囊进度线
+                                    // v5 §0#2：删 fillParentMaxHeight 分数锁高
+                                    // （锁死高度把「立即同步」压成细缝）——
+                                    // 网格分支同款 heightIn(min) 自然高
                                     subtitle = "Web 端收藏的歌单会同步到这里",
                                     actionLabel = "立即同步",
                                     onAction = onRefresh,
-                                    modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.46f),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                                 )
                             }
                         } else {
@@ -233,7 +233,7 @@ fun LibraryTab(
                         contentPadding = centeredContentPadding(
                             maxWidth,
                             AdaptiveWidths.List,
-                            horizontal = 16.dp,
+                            horizontal = 12.dp,
                             bottom = 8.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
