@@ -197,10 +197,13 @@ fun LibraryTab(
                                 EmptyState(
                                     icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
-                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    // v4 §0#7/#13：副标题缩短消折行孤字；
+                                    // 空态高 0.5f→0.46f，「立即同步」底缘
+                                    // 让开胶囊进度线
+                                    subtitle = "Web 端收藏的歌单会同步到这里",
                                     actionLabel = "立即同步",
                                     onAction = onRefresh,
-                                    modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.5f),
+                                    modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.46f),
                                 )
                             }
                         } else {
@@ -278,7 +281,7 @@ fun LibraryTab(
                                 EmptyState(
                                     icon = PixelIcons.Heart,
                                     title = "还没有我的歌单",
-                                    subtitle = "Web 端收藏或创建的歌单镜像在这里 · 操作后下拉同步",
+                                    subtitle = "Web 端收藏的歌单会同步到这里",
                                     actionLabel = "立即同步",
                                     onAction = onRefresh,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
