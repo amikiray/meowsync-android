@@ -55,6 +55,47 @@ object ThemePackParser {
      */
     internal var decorEmitCapOverride: Int? = null
 
+    /**
+     * §0#8（v5 C-9）QQ 公版模板件 SHA-256 指纹终表——审计附录对 6048/6190
+     * 两包逐字节比对的实锤值（跨包字节相同 = 公版模板件）；发射环胜出候选
+     * 命中即整槽不发并落 skippedAssets 记账。
+     *
+     * 链式语义取舍：闸按**胜出件**判定——胜出件命中指纹即整槽不发、不续探
+     * 链尾（链尾同为公版件概率 ≫ 定制件，accepted trade-off）。
+     *
+     * 不入闸（裁决确认）：`player_theme_bg`/`player_theme_lyric_bg`（1135…/
+     * 1022… 指纹不收入本表）——中性深灰模糊底是 QQ 未定制时的通用兜底，
+     * 闸掉会退回封面马赛克；`seek_thumb` 链各包定制必须保留。
+     *
+     * 实施期补录条款核毕：6048/6190 解包确认均无无后缀 `player_btn_*.png`
+     * ——链首裸名不存在，链命中 `_normal` 形态已在本表，补录义务为零。
+     */
+    private val GENERIC_TEMPLATE_SHA256 = setOf(
+        "af44a94c6fc6cd366c9880735080e04ead99a2618fa4e4afd0274ad6fc70b6fa", // player_btn_play_normal
+        "ea07465324639b3ee0afd0b4d47222d543f7251ad409249f7d42ec10d3a8f867", // player_btn_pause_normal
+        "235dc2d6ffe3cee3572ec00c144ed97af9ae9b1672cc8d74c98f29cc420d60cc", // player_btn_pre_normal
+        "62f20c212f116f19d0065a03f0eb051bbd342c633a26d54b9a8fa9649b59ae5f", // player_btn_pre_pressed
+        "b3e1a29cafd13217c5663d5b264b50ab0eb868be9e8073d1ac800312651d8955", // player_btn_next_normal
+        "c9efbe6d7cd361ab0ffead8b9926fd97c91abb5956ed61f30e97012b47934a3b", // player_btn_next_pressed
+        "a2c7804f0fcf73a289cc4e3561bb9adb73f1d1bd7c6c811ddd2c7abdb8003c52", // player_progress_thumb
+        "da3490f40f69f850765bf3cb49aca86d365591e4b99ebae3f135c73af848cf59", // player_albumcover_default
+        "358604390fe0ab694a4e017b877848b1833305f1d8d4321145998d7f0d469d4b", // player_albumcover_bg
+    )
+
+    /**
+     * 测试缝（commonTest 专用，与 [decorEmitCapOverride] 同纪律）：非 null 时
+     * 顶替 [GENERIC_TEMPLATE_SHA256] 作指纹表——版权红线下公版件字节不进仓，
+     * 用例注入夹具字节 sha256 复现命中；须 try/finally 复位。生产路径恒 null。
+     */
+    internal var genericTemplateSha256Override: Set<String>? = null
+
+    /**
+     * §0#8（v5 C-9）公版件判定——bytes 指纹命中 [GENERIC_TEMPLATE_SHA256]；
+     * Parser 发射环与 Store 载入侧旧快照迁移同源调用（单一事实源）。
+     */
+    internal fun isGenericTemplateAsset(bytes: ByteString): Boolean =
+        bytes.sha256().hex() in (genericTemplateSha256Override ?: GENERIC_TEMPLATE_SHA256)
+
     // zip 头签名（中央目录扫用）
     private const val EOCD_SIG = 0x06054b50
     private const val CENTRAL_SIG = 0x02014b50
@@ -225,12 +266,15 @@ object ThemePackParser {
             // 抽取：单元内读齐再提交——成对原子发射（评审 M1：件数帽按整单
             // 元判，任一员被帽/超件拦下整单元不发，杜绝 normal 发而 selected
             // 被截的半对落盘）；skipped = res/drawable* 下一切未抽件（未命中
-            // 件/密度落选件/链落选件/成对孤件/成对弃件/超帽件同口径记账——§9）
+            // 件/密度落选件/链落选件/成对孤件/成对弃件/超帽件/指纹闸件同口径
+            // 记账——§9）
             val emitCap = decorEmitCapOverride ?: MAX_DECOR_FILES
             val emitted = HashSet<RawEntry>()
             unitLoop@ for (unit in units) {
                 if (decor.size + unit.size > emitCap) continue  // 成对槽 2 键共进退
-                val loaded = mutableListOf<Pair<String, ThemePackDecorAsset>>()
+                // §0#8（v5 C-9）：loaded 三元组化 (key, entry, asset)——指纹闸
+                // 剔除后仅幸存 entry 计 emitted，闸件自动落 skippedAssets
+                val loaded = mutableListOf<Triple<String, RawEntry, ThemePackDecorAsset>>()
                 for ((key, entry) in unit) {
                     val path = "/".toPath() / entry.rawName
                     val size = runCatching { layerFs.metadataOrNull(path)?.size }.getOrNull()
@@ -243,11 +287,18 @@ object ThemePackParser {
                     } catch (e: PerCapExceeded) {
                         continue@unitLoop                       // 流式超限同口径整单元弃
                     }
-                    loaded += key to
-                        ThemePackDecorAsset(decorFileName(key, entry.normalized), bytes)
+                    loaded += Triple(
+                        key, entry,
+                        ThemePackDecorAsset(decorFileName(key, entry.normalized), bytes),
+                    )
                 }
-                for ((key, asset) in loaded) decor[key] = asset
-                emitted += unit.map { it.second }
+                // 公版指纹闸（C-9）：单元内任一胜出件 sha256 命中模板表即
+                // 整槽不发、不续探链尾（取舍见 [GENERIC_TEMPLATE_SHA256] 表注）
+                // ——any-hit 全清口径：成对槽（tab_*）任一员命中两员同弃，
+                // 不发半对；被闸 entry 不进 emitted → 自动落 skippedAssets 记账
+                if (loaded.any { isGenericTemplateAsset(it.third.bytes) }) loaded.clear()
+                for ((key, _, asset) in loaded) decor[key] = asset
+                emitted += loaded.map { it.second }
             }
             for (e in entries) {
                 if (!e.isDirectory && e.normalized.startsWith("res/drawable") &&
