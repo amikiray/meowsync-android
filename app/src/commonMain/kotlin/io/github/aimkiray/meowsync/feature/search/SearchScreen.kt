@@ -338,7 +338,8 @@ private fun HotSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .centeredMaxWidth(AdaptiveWidths.List)
-            .padding(16.dp),
+            // C-12：页缘统一 12dp
+            .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PixelText(
