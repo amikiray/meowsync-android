@@ -277,6 +277,9 @@ fun rememberDecorPainter(path: String): AsyncImagePainter =
  * `ninePatch=true`（调用方按 `.9.png` 后缀判定）→ 源尺寸先按内容框四周
  * 内缩 1px 再裁——剥 raw 9patch 引导线黑边 / compiled 9patch 边缘安全
  * 余量（decor-v2 §6.2）：内缩环随 Cover 放大推到裁界外被 clipToBounds 收口。
+ * `fitWidth=true`（v5 C-6）→ `s = dstW/cw` 按宽缩放、高随纵横比——nav_bg
+ * 类横带资产不再被 Cover 过裁；图矮于目标时顶缘留空由调用方底色兜底
+ *（配 `anchor=BottomCenter` 底缘锚定）。
  *
  * `clipToBounds().drawBehind{}` 纯绘制、零测量贡献——`Modifier.paint` 对
  * Unspecified 内禀的 painter 语义是「bounded 约束下撑满可用空间」（与
@@ -288,21 +291,30 @@ fun Modifier.paintDecorBackground(
     painter: Painter,
     anchor: Alignment = Alignment.Center,
     ninePatch: Boolean = false,
+    /** v5 C-6：true → 按宽缩放（`s = dstW/cw`，高随纵横比）；false → 原 Cover max 比 */
+    fitWidth: Boolean = false,
 ): Modifier = this.clipToBounds().drawBehind {
-    drawDecorCover(painter, anchor, contentInset = if (ninePatch) 1f else 0f)
+    drawDecorCover(
+        painter,
+        anchor,
+        contentInset = if (ninePatch) 1f else 0f,
+        fitWidth = fitWidth,
+    )
 }
 
 /**
  * Cover 自绘核心（§4）：内容框（源内禀每边内缩 [contentInset]，`.9.png`
- * = 1px 引导线环）保纵横比放大至覆满 dst——`s = max(dstW/cw, dstH/ch)`；
- * 整图按 `src×s` 绘制，左上角 = `anchor.align(内容框×s 放进 dst)` −
- * `contentInset×s`（内缩环留在锚定框外，外层 `clipToBounds` 裁掉）。
+ * = 1px 引导线环）保纵横比放大至覆满 dst——`s = max(dstW/cw, dstH/ch)`，
+ * [fitWidth] 时 `s = dstW/cw`（v5 C-6）；整图按 `src×s` 绘制，左上角 =
+ * `anchor.align(内容框×s 放进 dst)` − `contentInset×s`（内缩环留在锚定
+ * 框外，外层 `clipToBounds` 裁掉）。
  * 内禀非有限（含 Unspecified）或内容框非正 → `painter.draw(size)` 兜底。
  */
 private fun DrawScope.drawDecorCover(
     painter: Painter,
     anchor: Alignment,
     contentInset: Float,
+    fitWidth: Boolean,
 ) {
     val iw = painter.intrinsicSize.width
     val ih = painter.intrinsicSize.height
@@ -312,7 +324,11 @@ private fun DrawScope.drawDecorCover(
         with(painter) { draw(size) }
         return
     }
-    val scale = maxOf(size.width / cw, size.height / ch)
+    val scale = if (fitWidth) {
+        size.width / cw
+    } else {
+        maxOf(size.width / cw, size.height / ch)
+    }
     // 内容框（非整图）按 anchor 落位——CenterEnd 时右缘贴齐 dst 右缘
     val contentOff = anchor.align(
         size = IntSize((cw * scale).roundToInt(), (ch * scale).roundToInt()),
@@ -344,7 +360,7 @@ fun Modifier.pixelDecorBackdrop(painter: AsyncImagePainter): Modifier = composed
     }
     val tint = LocalPixelColors.current.pxBg.copy(alpha = 0.16f)
     clipToBounds().drawBehind {
-        drawDecorCover(painter, Alignment.Center, contentInset = 0f)
+        drawDecorCover(painter, Alignment.Center, contentInset = 0f, fitWidth = false)
         drawRect(tint)
     }
 }

@@ -193,6 +193,9 @@ fun PixelListItem(
 /**
  * §5.15 分割线：`thickness` 高 `pxBorder` 横线；
  * `dashed` = 4dp 实 4dp 空的分段虚线。
+ * v5 C-10 壁纸态弱化（§0#14③）：`mainBgPath` 在场 → α×0.45——全宽分割线
+ * 不再硬穿插壁纸插画；判定沿用「槽位存在性」口径（与 PixelTopBar 同），
+ * 非壁纸包零变化。
  */
 @Composable
 fun PixelDivider(
@@ -201,7 +204,11 @@ fun PixelDivider(
     thickness: Dp = 1.dp,
     dashed: Boolean = false,
 ) {
-    val dashColor = color
+    val dashColor = if (LocalPixelDecor.current.mainBgPath != null) {
+        color.copy(alpha = color.alpha * 0.45f)
+    } else {
+        color
+    }
     Spacer(
         modifier
             .fillMaxWidth()
