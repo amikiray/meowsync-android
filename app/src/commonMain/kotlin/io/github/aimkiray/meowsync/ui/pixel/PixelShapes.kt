@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -143,20 +144,36 @@ fun Modifier.pixelBorder(
     )
 }
 
-/** 右下偏移 [offset] 的纯色硬投影（零模糊）。 */
+/**
+ * 右下偏移 [offset] 的纯色硬投影（零模糊）。
+ * v4 §0#11 软 chrome：`LocalPixelDecor.softChrome`（亮包）时有效偏移收敛
+ * `min(offset, 2.dp)`——柔美壁纸下 4dp 阶梯硬影拖脏灰带；像素壳/暗包原值
+ * 零变化。`composed` 读 Local——签名与 Modifier 链用法不变，调用点零改。
+ */
 fun Modifier.pixelShadow(
     offset: Dp = 4.dp,
     color: Color = Color.Black,
     shape: Shape = PixelCornerShape(),
-): Modifier = drawBehind {
-    val off = offset.toPx()
-    val path = shape.toPixelPath(size, this)
-    withTransform({ translate(off, off) }) { drawPath(path, color) }
+): Modifier = composed {
+    // §0#11：softChrome 时有效影偏移上限 2dp（Dp 实现 Comparable，minOf 即 min(offset, 2.dp)）
+    val effOffset = if (LocalPixelDecor.current.softChrome) minOf(offset, 2.dp) else offset
+    drawBehind {
+        val off = effOffset.toPx()
+        val path = shape.toPixelPath(size, this)
+        withTransform({ translate(off, off) }) { drawPath(path, color) }
+    }
 }
 
 /**
  * 按压落影（§4.1 方案 A）：按下时内容整体平移 `offset` 落到投影位置。
  * 由调用方同步隐藏投影层。
+ * v4 §0#11：`LocalPixelDecor.softChrome`（亮包）时按压位移同步收敛
+ * `min(offset, 2.dp)`——与 pixelShadow/pixelFrame 影偏移同闸，保「落到影位」
+ * 语义；像素壳/暗包原值零变化。
+ *
+ * 本函数为参考实现/备用 API——当前活路径为 PixelButton（Filled/Danger 分支）
+ * 与 PlayTransportButton（像素分支）两处内联 `graphicsLayer` 按压平移，已按
+ * 同口径收敛（softChrome 时 4dp→2dp）；现无调用点。
  */
 @Composable
 fun Modifier.pixelPressable(
@@ -164,7 +181,10 @@ fun Modifier.pixelPressable(
     offset: Dp = 4.dp,
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
-    val off = with(LocalDensity.current) { offset.toPx() }
+    val softChrome = LocalPixelDecor.current.softChrome
+    val off = with(LocalDensity.current) {
+        (if (softChrome) minOf(offset, 2.dp) else offset).toPx()
+    }
     return graphicsLayer {
         translationX = if (pressed) off else 0f
         translationY = if (pressed) off else 0f
@@ -174,6 +194,9 @@ fun Modifier.pixelPressable(
 /**
  * 统一面板绘制：可选硬投影 → 主体填充 → 可选描边（一次 drawBehind）。
  * `borderWidth = 0.dp` 跳过描边；`shadowColor = null` 跳过投影。
+ * v4 §0#11 软 chrome：`LocalPixelDecor.softChrome`（亮包）时 `shadowOffset`
+ * 收敛 `min(offset, 2.dp)`；像素壳/暗包原值零变化。`composed` 读 Local——
+ * internal 签名与全部 Modifier 链调用点兼容，无需动调用方。
  */
 internal fun Modifier.pixelFrame(
     shape: Shape,
@@ -182,24 +205,32 @@ internal fun Modifier.pixelFrame(
     borderWidth: Dp,
     shadowColor: Color? = null,
     shadowOffset: Dp = 4.dp,
-): Modifier = drawBehind {
-    val path = shape.toPixelPath(size, this)
-    if (shadowColor != null) {
-        val off = shadowOffset.toPx()
-        withTransform({ translate(off, off) }) { drawPath(path, shadowColor) }
+): Modifier = composed {
+    // §0#11：与 pixelShadow/pixelPressable 同闸——softChrome 时影偏移 ≤2dp
+    val effShadowOffset = if (LocalPixelDecor.current.softChrome) {
+        minOf(shadowOffset, 2.dp)
+    } else {
+        shadowOffset
     }
-    drawPath(path, backgroundColor)
-    if (borderWidth.toPx() > 0f) {
-        // S4.2：描边路径内缩半幅，让 stroke 外边贴齐布局界、不向 sibling 渗色。
-        val stroke = borderWidth.toPx()
-        drawPath(
-            path = shape.toInsetPixelPath(size, this, stroke / 2f),
-            color = borderColor,
-            style = Stroke(
-                width = stroke,
-                join = StrokeJoin.Miter,
-            ),
-        )
+    drawBehind {
+        val path = shape.toPixelPath(size, this)
+        if (shadowColor != null) {
+            val off = effShadowOffset.toPx()
+            withTransform({ translate(off, off) }) { drawPath(path, shadowColor) }
+        }
+        drawPath(path, backgroundColor)
+        if (borderWidth.toPx() > 0f) {
+            // S4.2：描边路径内缩半幅，让 stroke 外边贴齐布局界、不向 sibling 渗色。
+            val stroke = borderWidth.toPx()
+            drawPath(
+                path = shape.toInsetPixelPath(size, this, stroke / 2f),
+                color = borderColor,
+                style = Stroke(
+                    width = stroke,
+                    join = StrokeJoin.Miter,
+                ),
+            )
+        }
     }
 }
 

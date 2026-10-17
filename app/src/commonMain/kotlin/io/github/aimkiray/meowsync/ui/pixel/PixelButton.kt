@@ -79,7 +79,10 @@ fun PixelButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val shape = PixelCornerShape(steps = 2, step = 2.dp)
-    val translatePx = with(LocalDensity.current) { 4.dp.toPx() }
+    // v4 §0#11：按压平移与 pixelShadow/pixelFrame 影偏移同闸——softChrome
+    // 时收敛 2dp 保「落到影位」语义；无包/暗包原值零变化
+    val softChrome = LocalPixelDecor.current.softChrome
+    val translatePx = with(LocalDensity.current) { (if (softChrome) 2.dp else 4.dp).toPx() }
 
     // 配色/投影状态表（§5.1）
     val bg: Color

@@ -8,8 +8,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentType
@@ -52,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
 import kotlin.math.floor
 
 /**
@@ -446,8 +449,13 @@ private inline fun DrawScope.drawSegments(
 
 /**
  * §5.8 块状滑杆：保留 M3 `Slider` 的 thumb/track 槽（手势+无障碍全继承）。
- * thumb=10×22 切角块（`pxPrimary` 底 `pxShadow` 2dp 描边——F-04 消亮板白框，
- * 拖动时 `pxBorderHi` 亮框）；track=分段轨道 `pxBorder`（亮板与 pxBg 可辨）。
+ * thumb=10×22 切角块（`pxPrimary` 底 `pxBorderHi` 2dp 描边——F-04 曾改 pxShadow
+ * 消亮板白框，v4 §0#10 再改 pxBorderHi：pxShadow 脏灰、拖动/非拖双态统一）；
+ * track=分段轨道 `pxPrimaryDim`（v4 §0#10：pxBorder 在亮板/壁纸下隐形，
+ * 弱化主色半透明轨可辨）。
+ * thumb 槽接 `LocalPixelDecor.seekThumbPath`（v4 §0#10）：coil `Success` →
+ * `Image(22dp, Fit)` 替像素块；Loading/Error/无包回落现行 10×22 块
+ *（§3 恒 Success 门控——路径存在≠激活，无半成品空帧）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -460,12 +468,11 @@ fun PixelSlider(
     enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val dragging by interactionSource.collectIsDraggedAsState()
-    // F-04：非拖描边 pxOnPrimary（亮板近白→白框 bug）改 pxShadow，双板深色压边
-    val thumbBorder = if (dragging) PixelColors.pxBorderHi else PixelColors.pxShadow
+    // v4 §0#10：非拖描边 pxShadow（脏灰）→ pxBorderHi，与拖动态并轨为常量
+    val thumbBorder = PixelColors.pxBorderHi
     val thumbBg = if (enabled) PixelColors.pxPrimary else PixelColors.pxSurfaceHi
-    // F-04：未播轨道 pxSurfaceHi（亮板近 pxBg 隐形）改 pxBorder
-    val trackColor = PixelColors.pxBorder
+    // v4 §0#10：未播轨道 pxBorder（亮板/壁纸下隐形）→ pxPrimaryDim 弱化主色轨
+    val trackColor = PixelColors.pxPrimaryDim
     val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
     Slider(
         value = value,
@@ -475,16 +482,31 @@ fun PixelSlider(
         onValueChangeFinished = onValueChangeFinished,
         interactionSource = interactionSource,
         thumb = {
-            Box(
-                Modifier
-                    .size(10.dp, 22.dp)
-                    .pixelFrame(
-                        shape = PixelCornerShape(steps = 2, step = 1.dp),
-                        backgroundColor = thumbBg,
-                        borderColor = thumbBorder,
-                        borderWidth = 2.dp,
-                    ),
-            )
+            // v4 §0#10 `seek_thumb`：Success → Image(22dp, Fit) 替 10×22 像素块；
+            // Loading/Error/无包 → 原块回落（§3 恒 Success 门控）
+            val thumbPainter = LocalPixelDecor.current.seekThumbPath
+                ?.let { rememberDecorPainter(it) }
+            if (thumbPainter != null &&
+                thumbPainter.state.collectAsState().value is AsyncImagePainter.State.Success
+            ) {
+                Image(
+                    painter = thumbPainter,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                Box(
+                    Modifier
+                        .size(10.dp, 22.dp)
+                        .pixelFrame(
+                            shape = PixelCornerShape(steps = 2, step = 1.dp),
+                            backgroundColor = thumbBg,
+                            borderColor = thumbBorder,
+                            borderWidth = 2.dp,
+                        ),
+                )
+            }
         },
         track = { state: SliderState ->
             Canvas(Modifier.fillMaxWidth().height(8.dp)) {
