@@ -11,15 +11,16 @@ import org.junit.Test
  *
  * 回归基线：`PixelLoaderStyle.Scan` 曾以 `segmentCount = 4` 命中
  * 「亮窗 = 总段数」退化——head 恒 0、4 段全亮静态条。修复后段数按宽
- * 解析（96dp / 8dp pitch → 12 段），亮窗 min(4, n-1) 在段列上往返
+ * 解析（96dp / 8dp pitch → v5 C-8 ceil 口径 13 段），亮窗 min(4, n-1) 在段列上往返
  * 平移，任意 n>1 两端帧可辨。
  */
 class PixelProgressBarScanTest {
 
     @Test
-    fun `resolveSegments - 96dp 宽 8dp pitch 自适应解析 12 段`() {
-        // floor((96 + 2) / 8) = 12——Scan loader 修复依赖此口径
-        assertEquals(12, resolveSegments(96f, 8f, 0))
+    fun `resolveSegments - 96dp 宽 8dp pitch 自适应解析 13 段`() {
+        // v5 C-8 floor→ceil：ceil((96 + 2) / 8) = 13——第 13 段起始于 x=96
+        // 恰贴右缘，drawSegments clamp 成 0 宽跳过；余量 <1 段时窄末段补出
+        assertEquals(13, resolveSegments(96f, 8f, 0))
         // 显式 segmentCount > 0 直通；极窄宽度下限 1 段
         assertEquals(6, resolveSegments(96f, 8f, 6))
         assertEquals(1, resolveSegments(4f, 8f, 0))

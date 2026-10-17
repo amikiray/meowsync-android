@@ -13,12 +13,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -53,9 +55,12 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
+import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
  * DESIGN.md §5.5–5.8/6.16 控件族：输入/选择/进度。
@@ -158,6 +163,11 @@ fun PixelTextField(
                                 style = PixelTypography.body,
                                 color = PixelColors.pxTextDim,
                                 maxLines = 1,
+                                // v5 §0#11-A：focused 时让位 2dp——光标（2dp 宽）落在
+                                // 12dp 内垫起点，不劈占位首字
+                                modifier = Modifier.padding(
+                                    start = if (focused) 2.dp else 0.dp,
+                                ),
                             )
                         }
                         inner()
@@ -375,8 +385,8 @@ fun PixelProgressBar(
             val segW = 6.dp.toPx()
             val n = resolveSegments(size.width, pitch, segmentCount)
             val lit = scanLitRange(n, phase)
-            drawSegments(n, segW, pitch, size.height, trackColor) { i ->
-                if (i in lit) drawRect(color, Offset(i * pitch, 0f), Size(segW, size.height))
+            drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
+                if (i in lit) drawRect(color, Offset(i * pitch, 0f), Size(w, size.height))
             }
         }
         return
@@ -386,7 +396,7 @@ fun PixelProgressBar(
         val segW = 6.dp.toPx()
         val n = resolveSegments(size.width, pitch, segmentCount)
         val filled = p.coerceIn(0f, 1f) * n
-        drawSegments(n, segW, pitch, size.height, trackColor) { i ->
+        drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
             val segFill = if (quantized) {
                 if (i < filled.toInt()) 1f else 0f
             } else {
@@ -396,15 +406,17 @@ fun PixelProgressBar(
                 drawRect(
                     color,
                     Offset(i * pitch, 0f),
-                    Size(segW * segFill, size.height),
+                    Size(w * segFill, size.height),
                 )
             }
         }
     }
 }
 
+// v5 C-8：floor→ceil——余量不足一整段时补出窄末段（配 drawSegments 右缘
+// clamp 不越界），轨道右端不再缺尾段（§0#6）
 internal fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int =
-    if (explicit > 0) explicit else floor((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+    if (explicit > 0) explicit else ceil((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
 
 /** §5.7 indeterminate 亮窗段数上限。 */
 private const val SCAN_WINDOW_SEGMENTS = 4
@@ -439,23 +451,36 @@ private inline fun DrawScope.drawSegments(
     pitch: Float,
     height: Float,
     trackColor: Color,
-    fillSegment: (Int) -> Unit,
+    /** (段序, 段实宽)：v5 C-8 右缘 clamp——`min(segW, width − i·pitch)`，≤0 跳过 */
+    fillSegment: (Int, Float) -> Unit,
 ) {
     for (i in 0 until n) {
-        drawRect(trackColor, Offset(i * pitch, 0f), Size(segW, height))
+        val w = minOf(segW, size.width - i * pitch)
+        if (w <= 0f) continue
+        drawRect(trackColor, Offset(i * pitch, 0f), Size(w, height))
     }
-    for (i in 0 until n) fillSegment(i)
+    for (i in 0 until n) {
+        val w = minOf(segW, size.width - i * pitch)
+        if (w <= 0f) continue
+        fillSegment(i, w)
+    }
 }
 
 /**
- * §5.8 块状滑杆：保留 M3 `Slider` 的 thumb/track 槽（手势+无障碍全继承）。
- * thumb=10×22 切角块（`pxPrimary` 底 `pxBorderHi` 2dp 描边——F-04 曾改 pxShadow
- * 消亮板白框，v4 §0#10 再改 pxBorderHi：pxShadow 脏灰、拖动/非拖双态统一）；
- * track=分段轨道 `pxPrimaryDim`（v4 §0#10：pxBorder 在亮板/壁纸下隐形，
- * 弱化主色半透明轨可辨）。
- * thumb 槽接 `LocalPixelDecor.seekThumbPath`（v4 §0#10）：coil `Success` →
+ * §5.8 块状滑杆：保留 M3 `Slider` 本体的手势+无障碍语义，thumb/track 槽按
+ * v5 C-7 重构——M3 thumb 槽把轨道两端各内缩 `thumbW/2` 是 §0#6「轨道比时间
+ * 标签短 ~20dp」的根因：thumb 槽改发 1dp `Spacer` 占位 → 轨道通栏满宽、
+ * 与标签行端点对齐；可视 thumb 移交 `matchParentSize` 覆盖层，按
+ * `f·(w−thumbW)` 定位（与 M3 内部 `thumbCenter = f·(w−t)+t/2` 同公式）。
+ * thumb=10×22 切角块（`pxPrimary` 底 `pxBorderHi` 2dp 描边——F-04 曾改
+ * pxShadow 消亮板白框，v4 §0#10 再改 pxBorderHi：pxShadow 脏灰、拖动/非拖
+ * 双态统一）；track=分段轨道 `pxPrimaryDim`（v4 §0#10：pxBorder 在亮板/
+ * 壁纸下隐形，弱化主色半透明轨可辨）。
+ * `LocalPixelDecor.seekThumbPath`（v4 §0#10）：coil `Success` →
  * `Image(22dp, Fit)` 替像素块；Loading/Error/无包回落现行 10×22 块
- *（§3 恒 Success 门控——路径存在≠激活，无半成品空帧）。
+ *（§3 恒 Success 门控——路径存在≠激活，无半成品空帧）。覆盖层纯视觉
+ *（`contentDescription=null`），外层 `heightIn(min = 48.dp)` 触控兜底
+ *（M3 minInteractive 防御双保险）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -474,66 +499,95 @@ fun PixelSlider(
     // v4 §0#10：未播轨道 pxBorder（亮板/壁纸下隐形）→ pxPrimaryDim 弱化主色轨
     val trackColor = PixelColors.pxPrimaryDim
     val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
-    Slider(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = modifier,
-        enabled = enabled,
-        onValueChangeFinished = onValueChangeFinished,
-        interactionSource = interactionSource,
-        thumb = {
-            // v4 §0#10 `seek_thumb`：Success → Image(22dp, Fit) 替 10×22 像素块；
-            // Loading/Error/无包 → 原块回落（§3 恒 Success 门控）
-            val thumbPainter = LocalPixelDecor.current.seekThumbPath
-                ?.let { rememberDecorPainter(it) }
-            if (thumbPainter != null &&
-                thumbPainter.state.collectAsState().value is AsyncImagePainter.State.Success
-            ) {
-                Image(
-                    painter = thumbPainter,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Box(
-                    Modifier
-                        .size(10.dp, 22.dp)
-                        .pixelFrame(
-                            shape = PixelCornerShape(steps = 2, step = 1.dp),
-                            backgroundColor = thumbBg,
-                            borderColor = thumbBorder,
-                            borderWidth = 2.dp,
-                        ),
-                )
-            }
-        },
-        track = { state: SliderState ->
-            Canvas(Modifier.fillMaxWidth().height(8.dp)) {
-                val pitch = 8.dp.toPx()
-                val segW = 6.dp.toPx()
-                val n = resolveSegments(size.width, pitch, 0)
-                val range = state.valueRange.endInclusive - state.valueRange.start
-                val f = if (range > 0f) {
-                    ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val filled = f * n
-                drawSegments(n, segW, pitch, size.height, trackColor) { i ->
-                    val segFill = (filled - i).coerceIn(0f, 1f)
-                    if (segFill > 0f) {
-                        drawRect(
-                            fillColor,
-                            Offset(i * pitch, 0f),
-                            Size(segW * segFill, size.height),
-                        )
+    // v5 C-7：`seek_thumb` 预筛自原 thumb 槽上提（门控判定原样搬入）——
+    // Success → 22dp 装饰图 thumb；Loading/Error/无包 → 10×22 像素回落块
+    val thumbPainter = LocalPixelDecor.current.seekThumbPath
+        ?.let { rememberDecorPainter(it) }
+    val thumbActive = thumbPainter != null &&
+        thumbPainter.state.collectAsState().value is AsyncImagePainter.State.Success
+    val thumbW = if (thumbActive) 22.dp else 10.dp
+    // 与 track lambda 内同口径的填充分数——覆盖层 thumb 定位用
+    val span = valueRange.endInclusive - valueRange.start
+    val fraction = if (span > 0f) {
+        ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Box(modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            onValueChangeFinished = onValueChangeFinished,
+            interactionSource = interactionSource,
+            thumb = {
+                // v5 C-7：1dp 零宽占位——thumb 槽不再内缩轨道；可视 thumb 在覆盖层
+                Spacer(Modifier.size(1.dp))
+            },
+            track = { state: SliderState ->
+                Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+                    val pitch = 8.dp.toPx()
+                    val segW = 6.dp.toPx()
+                    val n = resolveSegments(size.width, pitch, 0)
+                    val range = state.valueRange.endInclusive - state.valueRange.start
+                    val f = if (range > 0f) {
+                        ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val filled = f * n
+                    drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
+                        val segFill = (filled - i).coerceIn(0f, 1f)
+                        if (segFill > 0f) {
+                            drawRect(
+                                fillColor,
+                                Offset(i * pitch, 0f),
+                                Size(w * segFill, size.height),
+                            )
+                        }
                     }
                 }
+            },
+            valueRange = valueRange,
+        )
+        // v5 C-7 覆盖层可视 thumb：左缘 x = f·(w−thumbW)；CenterStart 与
+        // Slider 轨道同中线。纯视觉叠加——无障碍语义由 Slider 本体承载
+        BoxWithConstraints(
+            Modifier.matchParentSize(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val x = with(LocalDensity.current) {
+                ((maxWidth - thumbW).toPx() * fraction).roundToInt()
             }
-        },
-        valueRange = valueRange,
-    )
+            Box(
+                Modifier
+                    .offset { IntOffset(x, 0) }
+                    .size(thumbW, 22.dp),
+            ) {
+                val activePainter = if (thumbActive) thumbPainter else null
+                if (activePainter != null) {
+                    Image(
+                        painter = activePainter,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .size(10.dp, 22.dp)
+                            .pixelFrame(
+                                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                                backgroundColor = thumbBg,
+                                borderColor = thumbBorder,
+                                borderWidth = 2.dp,
+                            ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** §6.16 设置行：headline + supporting + 值文本/trailing 槽/chevron。 */

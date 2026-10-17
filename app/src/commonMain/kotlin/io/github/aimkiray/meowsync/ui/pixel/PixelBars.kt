@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
@@ -50,8 +53,13 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
  */
 
 /**
- * §5.9 顶栏：56dp `pxSurface` 底 + 底边 `2dp pxBorder`，title 档左对齐。
- * `windowInsets` 沿用 D-9 置空约定——默认空，调用方按需注入。
+ * §5.9 顶栏：`pxSurface` 底 + 底边 `2dp pxBorder`，title 档左对齐；
+ * 总高 = 状态栏 inset + 56dp 内容区（`windowInsetsPadding` 先于
+ * `height(56)` 上链——inset 垫在 56dp 之外，内容区恒足 56dp、
+ * PixelIconButton 触控不缩水）。
+ * `windowInsets` 默认 `WindowInsets.statusBars`（v5 C-2：壳层常驻
+ * 0-inset，「谁的底图谁垫」——本栏自持状态区内边距，调用方可注入覆盖）；
+ * `windowInsetsPadding` 在 Row 上——bg/透明底在 Column，状态区仍被覆盖。
  *
  * themepack-visual-v3 §0#10：`mainBgPath` 在场（主题包壁纸已配置）→
  * **透明底 + 藏底部分割线**（QQ `skin_topbar_bg_color=#00000000` 语义：
@@ -66,7 +74,7 @@ fun PixelTopBar(
     onNavigation: (() -> Unit)? = null,
     navigationContentDescription: String = "返回",
     actions: (@Composable RowScope.() -> Unit)? = null,
-    windowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
+    windowInsets: WindowInsets = WindowInsets.statusBars,
 ) {
     val transparentBar = LocalPixelDecor.current.mainBgPath != null
     Column(
@@ -77,8 +85,8 @@ fun PixelTopBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(56.dp)
                 .windowInsetsPadding(windowInsets)
+                .height(56.dp)
                 .padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -347,6 +355,7 @@ fun PixelNavRail(
                 val w = 2.dp.toPx()
                 drawRect(borderColor, topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
             }
+            .statusBarsPadding() // v5 C-2：壳层常驻 0-inset，侧栏自持状态区垫
             .padding(top = 8.dp, end = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -407,7 +416,12 @@ fun PixelSnackbarHost(
     hostState: SnackbarHostState,
     modifier: Modifier = Modifier,
 ) {
-    SnackbarHost(hostState = hostState, modifier = modifier.padding(12.dp)) { data ->
+    SnackbarHost(
+        hostState = hostState,
+        // v5 C-3：自持 navigationBars 垫——非 sheet 路由下游 navBars 已被壳层
+        // 消耗（=0 不双垫）；sheet 路由浮上手势区
+        modifier = modifier.navigationBarsPadding().padding(12.dp),
+    ) { data ->
         PixelSnackbar(data)
     }
 }

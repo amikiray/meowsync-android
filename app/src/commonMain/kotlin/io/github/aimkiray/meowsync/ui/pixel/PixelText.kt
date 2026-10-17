@@ -88,7 +88,7 @@ enum class PixelLoaderStyle { Blink, Scan, Spin }
 
 /**
  * §5.14 加载指示：
- * - [PixelLoaderStyle.Scan]：96dp 宽分段扫描条——段数按宽自适应（~12 段），
+ * - [PixelLoaderStyle.Scan]：96dp 宽分段扫描条——段数按宽自适应（13 段），
  *   ≤4 段亮窗在其上往返平移（全屏 LoadingBox 用它）。
  * - [PixelLoaderStyle.Blink]：8×14 `pxPrimary` 实心块 530ms 方波闪烁。
  * - [PixelLoaderStyle.Spin]：`PixelIcons.Loader` 行内小菊花——每 100ms
@@ -136,7 +136,8 @@ fun PixelLoader(
                 modifier = modifier.then(a11y).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // 段数按宽自适应（96dp→~12 段）——勿写死 segmentCount=4：
+                // 段数按宽自适应（96dp→13 段——resolveSegments ceil 口径）——
+                // 勿写死 segmentCount=4：
                 // 旧公式下曾因此恒亮退化（亮窗=总段数、位移恒 0 的静态
                 // 满亮条）；现公式收敛为 window=3+微位移，仍非本设计口径。
                 PixelProgressBar(
