@@ -56,7 +56,13 @@ class ThemePackDecorAsset(
 /** §4.2 theme.json——manifest + 物化色板快照（权威件；复用 `JsonUtil.json`） */
 @Serializable
 class ThemePackManifest(
-    val schemaVersion: Int = 1,               // 快照格式版本；解析器映射调优时 bump
+    // 快照格式版本；解析器映射调优时 bump。v2 = visual-v3 §3 视觉修正链
+    // 重算（pxBg floor 优先/pxInfo 对比度闸）——load() 见 <2 快照以归档
+    // config_rule.txt 重算色板并回写。
+    // ⚠ 声明默认恒 1：JsonUtil.json encodeDefaults=false → v1 时代的真快照
+    // JSON 本无此键，「缺席即 v1」是迁移唯一可靠判据；v2 由构造方显式传
+    // 2（≠默认照常落盘）。若默认改 2，新解码会把无键旧包误当 v2 永不迁移。
+    val schemaVersion: Int = 1,
     val packId: String,
     val displayName: String,
     val qqPackId: String? = null,
@@ -64,9 +70,9 @@ class ThemePackManifest(
     val isDark: Boolean,                      // §3.3 底景轴（冻结）
     val panelIsDark: Boolean,                 // §3.3 面板轴（冻结）
     val colors: Map<String, Long>,            // 15 槽名 → ARGB Long（权威快照）
-    // v2：开 Map 天然前向兼容（schemaVersion 不 bump，themepack-decor-v2 §4.2）——
-    // 键域扩为 9 键：main_bg/player_theme_bg/nav_bg/mini_player_bg/mini_cover/
-    // tab_{library,archive}_{normal,selected}
+    // 开 Map 天然前向兼容（themepack-decor-v2 §4.2）——visual-v3 §2 键域扩为
+    // 11 键：main_bg/player_theme_bg/lyrics_bg/nav_bg/mini_player_bg/mini_cover/
+    // mini_pendant/tab_{library,archive}_{normal,selected}
     val decor: Map<String, String> = emptyMap(), // "tab_library_normal" → "decor/tab_library_normal.png" 相对路径
     val matchedKeyCount: Int,
     val skippedAssets: List<String> = emptyList(),
@@ -98,7 +104,7 @@ class ThemePack(
     val displayName: String,
     val isDark: Boolean,
     val colors: PixelColorScheme,
-    val decorPaths: Map<String, String>,      // decor 键（9 键域）→ 绝对路径
+    val decorPaths: Map<String, String>,      // decor 键（11 键域）→ 绝对路径
     val source: ThemePackManifest,            // 全量 manifest（UI 徽标/提示用）
 )
 

@@ -14,7 +14,7 @@ import okio.Path
 
 /**
  * §9.2 Parser 钉测——断言粒度 = 逐槽精确 ARGB Long（映射唯一正确性载体）。
- * `fixture-6048` 用规格 §2 实录键值 → 断言 §3.6 走查值逐字对齐。
+ * `fixture-6048` 用规格 §2 实录键值 → 断言 visual-v3 §1 终表走查值逐字对齐。
  */
 class ThemePackParserTest {
     private val fs = FileSystem.SYSTEM
@@ -81,17 +81,17 @@ class ThemePackParserTest {
         return r
     }
 
-    // ── §3.6 样例走查：15 槽逐断言 ──
+    // ── v3 §1 终表样例走查：15 槽逐断言 ──
 
     @Test
-    fun `fixture-6048 全键 - 15 槽逐断言对齐 §3-6 走查值`() {
+    fun `fixture-6048 全键 - 15 槽逐断言对齐 v3 §1 走查值`() {
         val pack = writeOuter(TestZipBuilder.qqPack(config6048()), "10006048.zip")
         val d = parseOk(pack, "10006048.zip")
 
-        // §3.6 表逐行核
-        assertEquals(Color(0xFF000000), d.colors.pxBg)          // back_color→opaque
+        // v3 §1 终表逐行核
+        assertEquals(Color(0xFFE9E4EF), d.colors.pxBg)          // floor 优先（back 哨兵被越过）
         assertEquals(Color(0xFFE9E4EF), d.colors.pxSurface)     // floor
-        assertEquals(Color(0xFFC6C2CB), d.colors.pxSurfaceHi)   // over(#26000000, surface)
+        assertEquals(Color(0xFFD8D0E0), d.colors.pxSurfaceHi)   // over(#1F5B3E77, surface)
         assertEquals(Color(0xFFC498E0), d.colors.pxPrimary)     // highlight
         assertEquals(Color(0x80C498E0), d.colors.pxPrimaryDim)  // highlight_disabled
         assertEquals(Color(0xFFE9E4EF), d.colors.pxOnPrimary)   // button_text
@@ -101,11 +101,14 @@ class ThemePackParserTest {
         assertEquals(Color(0xFFCBA7E3), d.colors.pxBorderHi)    // highlight_selected
         assertEquals(Color(0xFFB3261E), d.colors.pxError)       // builtin 亮系（panelIsDark=false）
         assertEquals(Color(0xFFC498E0), d.colors.pxWarn)        // banner_tips
-        assertEquals(Color(0xFFFFFFFF), d.colors.pxInfo)        // progress_left
+        // 白 progress 败闸（1.25<1.8）→ highlight 过闸取用（vs pxSurface 实测
+        // 1.88≥1.8；规格走查记 #926BAC 系按 pxSurfaceHi 口径约 1.5 所推——
+        // §1 公式明确 vs pxSurface，以公式为准）
+        assertEquals(Color(0xFFC498E0), d.colors.pxInfo)
         assertEquals(Color(0x605B3E77), d.colors.pxScrim)       // mask→minA 0x60
-        assertEquals(Color(0xFF000000), d.colors.pxShadow)      // isDark 派生
+        assertEquals(Color(0x4D1B1324), d.colors.pxShadow)      // 亮包软影 mix(#000,#5B3E77,.30)@.30
 
-        assertTrue(d.isDark)
+        assertTrue(!d.isDark)                                   // §1 走查锚：floor 浅底 → 亮包
         assertTrue(!d.panelIsDark)
         assertEquals(14, d.matchedKeyCount)                     // 仅 pxError 走 builtin
         assertEquals("qq10006048", d.packId)
@@ -177,10 +180,9 @@ class ThemePackParserTest {
     }
 
     @Test
-    fun `缺键 - back_color 缺席 lightskin 兜底 pxBg`() {
+    fun `缺键 - floor 与 back 皆缺席 lightskin 兜底 pxBg`() {
         val cfg = TestZipBuilder.configTxt(
             "lightskin" to "#102030",
-            "skin_floor_color" to "#e9e4ef",
             "skin_highlight_color" to "#c498e0",
         )
         val d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg)))
@@ -200,9 +202,138 @@ class ThemePackParserTest {
         assertEquals(Color(0xFFFF5D5D), d.colors.pxError)   // 暗系 builtin
     }
 
+    // ── visual-v3 §1 终表链修正 ──
+
+    @Test
+    fun `pxBg 链 v3 - floor 优先 back 哨兵越过-无 floor back 兜底-全缺黑`() {
+        // §6-1 三态：floor+back(#000000 哨兵) 同供 → floor 胜、isDark 自愈
+        var cfg = TestZipBuilder.configTxt(
+            "back_color" to "#000000",
+            "skin_floor_color" to "#e9e4ef",
+            "skin_highlight_color" to "#c498e0",
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "a.zip"))
+        assertEquals(Color(0xFFE9E4EF), d.colors.pxBg)
+        assertTrue(!d.isDark)
+
+        // floor 缺席 → back_color 兜底
+        cfg = TestZipBuilder.configTxt(
+            "back_color" to "#102030",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "b.zip"))
+        assertEquals(Color(0xFF102030), d.colors.pxBg)
+        assertTrue(d.isDark)
+
+        // floor/back/lightskin 全缺（floor α=0 判缺）→ #FF000000
+        cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#00000000",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "c.zip"))
+        assertEquals(Color(0xFF000000), d.colors.pxBg)
+        assertTrue(d.isDark)
+    }
+
+    @Test
+    fun `floor 半透明防御 v3 - pxBg α 门掉走 back-pxSurface 按 over 叠染`() {
+        // §1 评审增补（F2）：半透明 floor（α<0xC0）不配作基板——#08FFFFFF+
+        // back=#111111 旧链把 pxBg 直取丢 α 判亮翻转 isDark；新链 pxBg 落
+        // back 兜底，pxSurface 槽 floor 无门槛按 over(pxBg) 合成（叠染=面板色）
+        var cfg = TestZipBuilder.configTxt(
+            "back_color" to "#111111",
+            "skin_floor_color" to "#08FFFFFF",
+            "skin_highlight_color" to "#c498e0",
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "a.zip"))
+        assertEquals(Color(0xFF111111), d.colors.pxBg)          // floor 被 α 门掉 → back 兜底
+        assertTrue(d.isDark)
+        // over(#08FFFFFF, #FF111111)：a=8/255；逐道 255·8/255+0x11·247/255≈8+16.47=24.47→0x18
+        assertEquals(Color(0xFF181818), d.colors.pxSurface)     // 叠染合成（非 opaque 白）
+        assertTrue(d.panelIsDark)
+
+        // 门槛边界：α=0xC0 恰达线 → pxBg 取 floor（opaque 化）；pxSurface 槽
+        // floor α<0xFF 走 over(it, pxBg)——fg/bg 同 rgb（pxBg 即该 floor opaque
+        // 化），合成回 floor 本色
+        cfg = TestZipBuilder.configTxt(
+            "back_color" to "#111111",
+            "skin_floor_color" to "#C0223344",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "b.zip"))
+        assertEquals(Color(0xFF223344), d.colors.pxBg)
+        assertEquals(Color(0xFF223344), d.colors.pxSurface)     // over(#C0223344, #FF223344)=自身
+        assertTrue(d.isDark)
+    }
+
+    @Test
+    fun `pxSurfaceHi 链 v3 - search_content 优先-缺则 list_header-再缺 shade`() {
+        // §6-2：双供 → search_content 胜（6048 走查值 #D8D0E0）
+        var cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_search_content_color" to "#1f5b3e77",
+            "skin_list_header_bg_color" to "#26000000",
+            "skin_highlight_color" to "#c498e0",
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "a.zip"))
+        assertEquals(Color(0xFFD8D0E0), d.colors.pxSurfaceHi)
+
+        // search 缺席 → list_header 叠 surface（v2 旧链的 6048 值 #C6C2CB 即此支）
+        cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_list_header_bg_color" to "#26000000",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "b.zip"))
+        assertEquals(Color(0xFFC6C2CB), d.colors.pxSurfaceHi)
+
+        // 双缺 → shade(pxSurface, 0.08) 派生（α 边界矩阵用例已钉 #D6D2DC）
+        cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "c.zip"))
+        assertEquals(Color(0xFFD6D2DC), d.colors.pxSurfaceHi)
+    }
+
+    @Test
+    fun `pxInfo 对比度闸 v3 - 白字浅面败闸-highlight 过闸取用-再败落 mix`() {
+        // §6-3：白 progress + 浅 floor + 浅 highlight（vs 浅面亦败闸）
+        // → mix(pxPrimary, pxText, .5) = #A092B4（非白非 primary 本值）
+        var cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_progress_left_color" to "#ffffff",
+            "skin_highlight_color" to "#e5e5f0",
+            "skin_text_main_color" to "#5b3e77",
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "a.zip"))
+        assertEquals(Color(0xFFA092B4), d.colors.pxInfo)
+        assertTrue(d.colors.pxInfo != Color(0xFFFFFFFF))
+        assertTrue(d.colors.pxInfo != d.colors.pxPrimary)
+
+        // 白 progress 败闸但 highlight 达标（6048 实录：#C498E0 vs #E9E4EF ≈1.88）
+        cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_progress_left_color" to "#ffffff",
+            "skin_highlight_color" to "#c498e0",
+            "skin_text_main_color" to "#5b3e77",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "b.zip"))
+        assertEquals(Color(0xFFC498E0), d.colors.pxInfo)
+
+        // progress 本色即达标（#AA33CC ≈4.0）→ 闸不触发原值保留
+        cfg = TestZipBuilder.configTxt(
+            "skin_floor_color" to "#e9e4ef",
+            "skin_progress_left_color" to "#aa33cc",
+            "skin_highlight_color" to "#c498e0",
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(cfg), "c.zip"))
+        assertEquals(Color(0xFFAA33CC), d.colors.pxInfo)
+    }
+
     // ── 装饰白名单 v2（decor-v2 §3 终表） ──
 
-    /** 全键夹具源件（满配 9 键 + 各链落选件 + 非白名单件） */
+    /** 全键夹具源件（v3 满配 10 键 + 各链落选件 + 非白名单件） */
     private fun fullDecorEntries(): Map<String, ByteString> = mapOf(
         "res/drawable-xhdpi/main_bg.png" to "MAIN".encodeUtf8(),
         "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
@@ -244,13 +375,14 @@ class ThemePackParserTest {
     )
 
     @Test
-    fun `decor v2 全键夹具 - 9 键齐发-链首命中-落选件全记账`() {
+    fun `decor v2 全键夹具 - 10 键齐发-链首命中-落选件全记账`() {
         val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), fullDecorEntries())))
 
-        // 9 键齐备，逐键核源（链首命中证据 = 字节内容 + 规范化落盘名）
+        // 10 键齐备（v3：+lyrics_bg 自 player_theme_bg 兜底；mini_pendant 缺席不发），逐键核源
         assertEquals(
             setOf(
-                "main_bg", "player_theme_bg", "nav_bg", "mini_player_bg", "mini_cover",
+                "main_bg", "player_theme_bg", "lyrics_bg", "nav_bg", "mini_player_bg",
+                "mini_cover",
                 "tab_library_normal", "tab_library_selected",
                 "tab_archive_normal", "tab_archive_selected",
             ),
@@ -258,7 +390,8 @@ class ThemePackParserTest {
         )
         assertEquals("MAIN", d.decor.getValue("main_bg").bytes.utf8())
         assertEquals("PLAYER", d.decor.getValue("player_theme_bg").bytes.utf8())
-        assertEquals("NAV9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertEquals("PLAYER", d.decor.getValue("lyrics_bg").bytes.utf8())
+        assertEquals("MINIBAR9", d.decor.getValue("nav_bg").bytes.utf8())   // v3 §2 链序：minibar 蕾丝带优先
         assertEquals("MINI9", d.decor.getValue("mini_player_bg").bytes.utf8())
         assertEquals("ALBUM", d.decor.getValue("mini_cover").bytes.utf8())
         assertEquals("MINE-N", d.decor.getValue("tab_library_normal").bytes.utf8())
@@ -269,7 +402,7 @@ class ThemePackParserTest {
         // 落选件全记账：链落选 stem + 非白名单件；胜出件不在列
         val skipped = d.skippedAssets.toSet()
         for (loser in listOf(
-            "res/drawable-xhdpi/skin_minibar_bg.9.png",
+            "res/drawable-xhdpi/navigation_bg.9.png",
             "res/drawable/skin_common_tab_img.png",
             "res/drawable-xhdpi/minibar_bg.9.png",
             "res/drawable-xhdpi/player_albumcover_default.png",
@@ -298,6 +431,58 @@ class ThemePackParserTest {
             assertTrue(loser in skipped, "missing skipped: $loser")
         }
         assertTrue(skipped.none { it.contains("skin_tab_mine") || it.contains("skin_tab_2_") && it.endsWith(".png") })
+        assertTrue(skipped.none { it.contains("skin_minibar_bg") })       // nav_bg 胜出件不记账
+    }
+
+    @Test
+    fun `nav_bg 链序 v3 - skin_minibar_bg 蕾丝带优先-缺则 navigation_bg`() {
+        // §6-4：三件齐备 → skin_minibar_bg 胜（§2 #7：QQ 原生迷你条+底栏整带）
+        var inner = mapOf(
+            "res/drawable-xhdpi/skin_minibar_bg.9.png" to "MINIBAR9".encodeUtf8(),
+            "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+            "res/drawable/skin_common_tab_img.png" to "COMMONTAB".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("MINIBAR9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertEquals("nav_bg.9.png", d.decor.getValue("nav_bg").fileName)
+        assertTrue("res/drawable-xhdpi/navigation_bg.9.png" in d.skippedAssets)
+        assertTrue("res/drawable/skin_common_tab_img.png" in d.skippedAssets)
+
+        // 无 minibar → navigation_bg 兜底胜出（common_tab_img 仍落选）
+        inner = mapOf(
+            "res/drawable-xhdpi/navigation_bg.9.png" to "NAV9".encodeUtf8(),
+            "res/drawable/skin_common_tab_img.png" to "COMMONTAB".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertEquals("NAV9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertTrue("res/drawable/skin_common_tab_img.png" in d.skippedAssets)
+    }
+
+    @Test
+    fun `decor v3 新槽 - lyrics_bg 链尾兜底 mini_pendant 抽取与落盘名`() {
+        // §6-5：lyric_bg 链首命中（6048 实有 player_theme_lyric_bg.jpg）；
+        // pendant 直取（6190 实有 skin_mini_player_pendant.png）
+        var inner = mapOf(
+            "res/drawable-xhdpi/player_theme_lyric_bg.jpg" to "LYRIC".encodeUtf8(),
+            "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
+            "res/drawable-xhdpi/skin_mini_player_pendant.png" to "PENDANT".encodeUtf8(),
+        )
+        var d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "a.zip"))
+        assertEquals("LYRIC", d.decor.getValue("lyrics_bg").bytes.utf8())
+        assertEquals("lyrics_bg.jpg", d.decor.getValue("lyrics_bg").fileName)
+        assertEquals("PLAYER", d.decor.getValue("player_theme_bg").bytes.utf8())
+        assertEquals("PENDANT", d.decor.getValue("mini_pendant").bytes.utf8())
+        assertEquals("mini_pendant.png", d.decor.getValue("mini_pendant").fileName)
+
+        // lyric_bg 缺席 → player_theme_bg 兜底（同件双槽各发一份，skipped 不重复计）
+        inner = mapOf(
+            "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
+        )
+        d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner), "b.zip"))
+        assertEquals("PLAYER", d.decor.getValue("lyrics_bg").bytes.utf8())
+        assertEquals("PLAYER", d.decor.getValue("player_theme_bg").bytes.utf8())
+        assertTrue("mini_pendant" !in d.decor)
+        assertTrue(d.skippedAssets.none { it.contains("player_theme_bg") })
     }
 
     @Test
@@ -423,8 +608,9 @@ class ThemePackParserTest {
 
     @Test
     fun `decor v2 成对原子帽 - 剩 1 额度整槽不发-够 2 额度成对放行`() {
-        // 满配 9 键天然够不到 MAX_DECOR_FILES=16（§9 余量设计，帽生产路径恒
-        // 不可及）——借测试缝下调帽复现「已发 = 帽-1」边界（评审 M1）
+        // 满配 11 键天然够不到 MAX_DECOR_FILES=16（§9 余量设计，帽生产路径恒
+        // 不可及）——借测试缝下调帽复现「已发 = 帽-1」边界（评审 M1）。
+        // v3：player_theme_bg 兼喂 lyrics_bg 槽 → 单件单元增至 3 个
         val inner = mapOf(
             "res/drawable-xhdpi/main_bg.png" to "MAIN".encodeUtf8(),
             "res/drawable-xhdpi/player_theme_bg.jpg" to "PLAYER".encodeUtf8(),
@@ -433,19 +619,19 @@ class ThemePackParserTest {
         )
         val pack = TestZipBuilder.qqPack(config6048(), inner)
         try {
-            // 帽=3：两单件发后恰剩 1 额度 → 成对槽需 2 → 整槽不发（旧码会
-            // 发 normal 截 selected 造半对）；两件同口径记 skipped
-            ThemePackParser.decorEmitCapOverride = 3
+            // 帽=4：三单件（main/player/lyrics）发后恰剩 1 额度 → 成对槽需 2
+            // → 整槽不发（旧码会发 normal 截 selected 造半对）；两件同口径记 skipped
+            ThemePackParser.decorEmitCapOverride = 4
             var d = parseOk(writeOuter(pack, "a.zip"))
-            assertEquals(2, d.decor.size)
+            assertEquals(3, d.decor.size)
             assertTrue("tab_archive_normal" !in d.decor)
             assertTrue("tab_archive_selected" !in d.decor)
             assertTrue("res/drawable-xhdpi/skin_tab_2_normal.png" in d.skippedAssets)
             assertTrue("res/drawable-xhdpi/skin_tab_2_selected.png" in d.skippedAssets)
-            // 帽=4：恰够 2 额度 → 成对原子放行双键齐发
-            ThemePackParser.decorEmitCapOverride = 4
+            // 帽=5：恰够 2 额度 → 成对原子放行双键齐发
+            ThemePackParser.decorEmitCapOverride = 5
             d = parseOk(writeOuter(pack, "b.zip"))
-            assertEquals(4, d.decor.size)
+            assertEquals(5, d.decor.size)
             assertEquals("T2-N", d.decor.getValue("tab_archive_normal").bytes.utf8())
             assertEquals("T2-S", d.decor.getValue("tab_archive_selected").bytes.utf8())
         } finally {
@@ -496,19 +682,21 @@ class ThemePackParserTest {
 
     @Test
     fun `decor v2 容量 - 超 16 件白名单候选全量记账不崩`() {
-        // §9：满配 9 键=9 件 < MAX_DECOR_FILES=16（余量抗未来扩槽，发射侧帽恒不可及）。
+        // §9：满配 11 键 < MAX_DECOR_FILES=16（余量抗未来扩槽，发射侧帽恒不可及）。
         // 造 30+ 件白名单相关候选（胜 9 件 + 链落选/孤件 20+）验证记账口径不漂移。
         val inner = fullDecorEntries() + mapOf(
             "res/drawable-hdpi/skin_tab_mine_normal.png" to "MINE-N-LO".encodeUtf8(),
             "res/drawable-hdpi/skin_tab_mine_selected.png" to "MINE-S-LO".encodeUtf8(),
         )
         val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
-        assertEquals(9, d.decor.size)                          // 满配仍 9 件
-        assertEquals(9, d.decor.keys.intersect(
-            setOf("main_bg", "player_theme_bg", "nav_bg", "mini_player_bg", "mini_cover",
+        assertEquals(10, d.decor.size)                         // 满配 10 键（mini_pendant 缺席）
+        assertEquals(10, d.decor.keys.intersect(
+            setOf("main_bg", "player_theme_bg", "lyrics_bg", "nav_bg", "mini_player_bg",
+                "mini_cover",
                 "tab_library_normal", "tab_library_selected",
                 "tab_archive_normal", "tab_archive_selected")).size)
-        // 全部非胜出 drawable 件（28 件候选 - 9 胜出 = 密度落选 2 + 链落选 22 + 非白名单 3…）入列
+        // 全部非胜出 drawable 件（候选 - 9 胜出 entry = 密度落选 + 链落选 + 非白名单）入列；
+        // player_theme_bg 同件双键（player_theme_bg+lyrics_bg）emitted 去重后仍算 1 件胜出
         val drawableFiles = inner.keys.count { it.startsWith("res/drawable") }
         assertEquals(drawableFiles - 9, d.skippedAssets.size)
         assertTrue(d.skippedAssets.contains("res/drawable-hdpi/skin_tab_mine_normal.png"))
@@ -528,7 +716,9 @@ class ThemePackParserTest {
         val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
         assertEquals("BG-HI", d.decor["main_bg"]?.bytes?.utf8())
         assertEquals("PLAYER", d.decor["player_theme_bg"]?.bytes?.utf8())
-        assertEquals(2, d.decor.size)
+        // v3：player_theme_bg 同件兼喂 lyrics_bg 槽 → 3 键（emitted 去重仍 2 件胜出）
+        assertEquals("PLAYER", d.decor["lyrics_bg"]?.bytes?.utf8())
+        assertEquals(3, d.decor.size)
         // drawable 下未选中件全记账；res/color 不记
         assertTrue("res/drawable/main_bg.png" in d.skippedAssets)
         assertTrue("res/drawable-xhdpi/skin_tab_1.pag" in d.skippedAssets)
