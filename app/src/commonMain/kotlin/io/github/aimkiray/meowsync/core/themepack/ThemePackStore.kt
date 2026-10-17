@@ -232,6 +232,18 @@ class ThemePackStore(
         val decorPaths = manifest.decor
             .filter { it.value.startsWith(DECOR_DIR_PREFIX) && !it.value.contains("..") }
             .filter { fs.exists(dir / it.value) }
+            // §0#8（v5 C-9）旧快照迁移闸：闸前导入的包 manifest.decor 可能仍持
+            // QQ 公版模板键——受限键读落盘件比对指纹表（与 Parser 发射环同
+            // 源判定），命中即剔除该键（文件留盘无害）；读失败视同缺件同口径
+            // 剔除（坏件不外露）。非受限键不读盘零 IO 开销。
+            .filter { (key, rel) ->
+                key !in GENERIC_GATE_KEYS ||
+                    !runCatching {
+                        ThemePackParser.isGenericTemplateAsset(
+                            fs.read(dir / rel) { readByteString() },
+                        )
+                    }.getOrDefault(true)
+            }
             .mapValues { (dir / it.value).toString() }
         ThemePack(
             packId = manifest.packId,
@@ -359,6 +371,15 @@ class ThemePackStore(
         private const val CONFIG_TXT_NAME = "config_rule.txt"   // §4 归档件（迁移钩子输入）
         private const val MIG_TMP_PREFIX = "$THEME_JSON_NAME.mig-" // F1 迁移回写暂存件前缀
         private const val DECOR_DIR_PREFIX = "decor/"           // manifest decor 值合法前缀（NIT-9）
+        /**
+         * §0#8（v5 C-9）载入侧指纹闸键域——旧快照这些键可能仍持闸前导入的
+         * 公版模板件。`mini_cover` 链首 `minibar_album_default` 是定制件本不
+         * 受影响，但键域含它更稳（防御未来链序/指纹表扩）。
+         */
+        private val GENERIC_GATE_KEYS = setOf(
+            "player_play", "player_pause", "player_prev", "player_next",
+            "player_cover_default", "mini_cover",
+        )
         private const val MAX_PACK_BYTES = 24L * 1024 * 1024     // §4.3 单包落盘总字节
     }
 }

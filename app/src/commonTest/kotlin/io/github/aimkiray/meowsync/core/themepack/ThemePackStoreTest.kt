@@ -506,6 +506,44 @@ class ThemePackStoreTest {
         )
     }
 
+    @Test
+    fun `decor v5 指纹闸迁移 - 旧快照公版键剔除-定制键与非闸键保留`() = runTest {
+        // §0#8（v5 C-9）载入侧迁移：闸前导入的 manifest 持公版键——落盘件
+        // 指纹命中即剔（文件留盘无害）；公版字节挂在非闸键上不剔（键域口径）
+        val s = store()
+        val generic = "GENERIC-TEMPLATE-BYTES".encodeUtf8()
+        writeV1Pack(
+            "qq88888888",
+            config = null,
+            decor = mapOf(
+                "main_bg" to "decor/main_bg.png",
+                "player_play" to "decor/player_play.png",
+                "mini_cover" to "decor/mini_cover.png",
+                "nav_bg" to "decor/nav_bg.png",               // 非闸键同字节不剔
+            ),
+            decorFiles = mapOf(
+                "decor/main_bg.png" to "BG",
+                "decor/player_play.png" to generic.utf8(),
+                "decor/mini_cover.png" to generic.utf8(),
+                "decor/nav_bg.png" to generic.utf8(),
+            ),
+        )
+        try {
+            ThemePackParser.genericTemplateSha256Override = setOf(generic.sha256().hex())
+            val pack = assertNotNull(s.load("qq88888888"))
+            assertTrue("player_play" !in pack.decorPaths)      // 闸键命中剔除
+            assertTrue("mini_cover" !in pack.decorPaths)       // 键域含它同剔
+            assertTrue(pack.decorPaths.getValue("main_bg").endsWith("main_bg.png"))
+            assertTrue(pack.decorPaths.getValue("nav_bg").endsWith("nav_bg.png"))
+        } finally {
+            ThemePackParser.genericTemplateSha256Override = null
+        }
+        // 对照：指纹表复位后同包重载全键在册（新 store 实例绕开单元素缓存）
+        val pack2 = assertNotNull(store().load("qq88888888"))
+        assertEquals(4, pack2.decorPaths.size)
+        assertTrue("player_play" in pack2.decorPaths)
+    }
+
     // ── §5.3/§9.4 theme_id 读写白名单 ──
 
     @Test

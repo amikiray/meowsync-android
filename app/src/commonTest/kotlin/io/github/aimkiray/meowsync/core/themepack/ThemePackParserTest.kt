@@ -881,6 +881,53 @@ class ThemePackParserTest {
         assertTrue("res/drawable-xxhdpi/main_bg.png" in d.skippedAssets)
     }
 
+    @Test
+    fun `decor v5 公版指纹闸 - 胜出件命中整槽不发记 skipped-未命中照常发`() {
+        // §0#8（v5 C-9）：公版件字节不进仓（版权红线）——夹具字节 sha256 经
+        // 测试缝注入指纹表复现命中；未注入的 custom 字节照常发射作对照。
+        // 链式语义钉死：胜出件命中即整槽不发——链尾 custom 件不续探同落 skipped；
+        // 成对槽（tab_*）任一员命中同口径整槽不发（any-hit 全清，不发半对）
+        val generic = "GENERIC-TEMPLATE-BYTES".encodeUtf8()
+        val inner = mapOf(
+            "res/drawable-xhdpi/player_btn_play.png" to generic,            // 链首胜出→闸
+            "res/drawable-xhdpi/player_btn_play_normal.png" to "PLAY-N".encodeUtf8(),
+            "res/drawable-xhdpi/player_btn_pause_normal.png" to generic,    // 链尾胜出→闸
+            "res/drawable-xhdpi/player_btn_next_normal.png" to "NEXT-N".encodeUtf8(),
+            "res/drawable-xhdpi/player_albumcover_default.png" to generic,  // cover 链首→闸
+            "res/drawable-hdpi/minibar_album_default.png" to "ALBUM".encodeUtf8(),
+            // 成对槽硬化用例：仅 selected 件命中 → tab_library 整槽不发，
+            // normal 定制件同落 skipped（removeAll 口径下会漏发 normal 半对）
+            "res/drawable-xhdpi/skin_tab_mine_normal.png" to "MINE-N".encodeUtf8(),
+            "res/drawable-xhdpi/skin_tab_mine_selected.png" to generic,
+        )
+        try {
+            ThemePackParser.genericTemplateSha256Override = setOf(generic.sha256().hex())
+            val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+            // 命中槽整不发：play（链首闸掉、链尾 PLAY-N 不续探）/pause/cover
+            assertTrue("player_play" !in d.decor)
+            assertTrue("player_pause" !in d.decor)
+            assertTrue("player_cover_default" !in d.decor)
+            // 闸件 entry 不进 emitted → 全落 skipped（含未续探的链尾 custom 件）
+            assertTrue("res/drawable-xhdpi/player_btn_play.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/player_btn_play_normal.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/player_btn_pause_normal.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/player_albumcover_default.png" in d.skippedAssets)
+            // 成对槽：仅 selected 命中 → tab_library 双键俱无（normal 定制件
+            // 不发半对）、两 entry 同落 skipped
+            assertTrue("tab_library_normal" !in d.decor)
+            assertTrue("tab_library_selected" !in d.decor)
+            assertTrue("res/drawable-xhdpi/skin_tab_mine_normal.png" in d.skippedAssets)
+            assertTrue("res/drawable-xhdpi/skin_tab_mine_selected.png" in d.skippedAssets)
+            // 未命中对照：NEXT-N 定制字节照常发；mini_cover 链首定制件不受
+            // cover 链共享件被闸牵连
+            assertEquals("NEXT-N", d.decor.getValue("player_next").bytes.utf8())
+            assertEquals("ALBUM", d.decor.getValue("mini_cover").bytes.utf8())
+            assertEquals("player_next.png", d.decor.getValue("player_next").fileName)
+        } finally {
+            ThemePackParser.genericTemplateSha256Override = null
+        }
+    }
+
     // ── 平铺容忍（§6.9） ──
 
     @Test
