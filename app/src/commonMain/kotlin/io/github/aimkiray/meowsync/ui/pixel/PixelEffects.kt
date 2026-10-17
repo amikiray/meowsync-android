@@ -6,20 +6,20 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -32,15 +32,16 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
+import kotlin.math.roundToInt
 import okio.Path.Companion.toPath
 
 /**
@@ -197,11 +198,12 @@ fun rememberBayerBrush(
 
 /**
  * 主题包装饰资产句柄——绝对路径串，渲染层经 coil/平台解码
- * （themepack-A §5.4 → themepack-decor-v2 §5.1 扩容）。
+ * （themepack-A §5.4 → themepack-decor-v2 §5.1 → themepack-visual-v3 §2 扩容）。
  * v1 消费点仅 [pixelDecorBackdrop] 的 `mainBgPath`；`playerBgPath` 为
- * 播放器底衬槽（渲染挂载留后续单元）。v2 新槽：
- * `navBgPath` 底栏带列底、`miniPlayerBgPath` MiniPlayer 胶囊底、
- * `miniCoverPath` MiniPlayer 封面占位、`tabIcons` 底栏立绘双态图对。
+ * 播放器底衬槽。v2 新槽：`navBgPath` 底栏带列底、`miniPlayerBgPath`
+ * MiniPlayer 胶囊底、`miniCoverPath` MiniPlayer 封面占位、`tabIcons`
+ * 底栏立绘双态图对。v3 新槽：`lyricsBgPath` 歌词屏底图、
+ * `miniPendantPath` MiniPlayer 挂件条。
  */
 @Immutable
 class PixelDecor(
@@ -213,6 +215,10 @@ class PixelDecor(
     val miniPlayerBgPath: String? = null,
     /** MiniPlayer 封面占位图（TrackCover 无封面时） */
     val miniCoverPath: String? = null,
+    /** 歌词屏底图（v3 §2 `lyrics_bg`，链 player_theme_lyric_bg→player_theme_bg） */
+    val lyricsBgPath: String? = null,
+    /** MiniPlayer 挂件条（v3 §2 `mini_pendant`=skin_mini_player_pendant，探出胶囊右上缘） */
+    val miniPendantPath: String? = null,
     /** 底栏 tab 装饰图对：槽名 → 双态路径对（[SLOT_TAB_LIBRARY]/[SLOT_TAB_ARCHIVE]） */
     val tabIcons: Map<String, PixelTabIcons> = emptyMap(),
 ) {
@@ -241,76 +247,82 @@ fun rememberDecorPainter(path: String): AsyncImagePainter =
     rememberAsyncImagePainter(remember(path) { path.toPath() })
 
 /**
- * 装饰底图绘制：FillBounds 拉伸铺底；`ninePatch=true`（按路径 `.9.png` 后缀
- * 判定）时绘制源内缩 1px——剥 raw 9patch 引导线 / compiled 9patch 边缘安全
- * 余量（themepack-decor-v2 §6.2）；npTc 拉伸区不还原（FillBounds 近似）。
- * `clipToBounds` 裁掉放大后的出界环。
+ * 装饰底图绘制（themepack-visual-v3 §4）：**Cover 保纵横比裁剪**铺底——
+ * `s = max(dstW/srcW, dstH/srcH)`、`drawSize = src×s`、offset 按 [anchor]
+ * 落位（Center = 居中裁；MiniPlayer 胶囊传 CenterEnd——右帽恒正圆、
+ * 左平边被裁掉，§0#8）。`painter.intrinsicSize` 非有限/非正 → 回退
+ * `painter.draw(size)` 原 FillBounds 行为。
+ * `ninePatch=true`（调用方按 `.9.png` 后缀判定）→ 源尺寸先按内容框四周
+ * 内缩 1px 再裁——剥 raw 9patch 引导线黑边 / compiled 9patch 边缘安全
+ * 余量（decor-v2 §6.2）：内缩环随 Cover 放大推到裁界外被 clipToBounds 收口。
  *
- * `drawBehind` 纯绘制、零测量贡献——`Modifier.paint` 对 Unspecified 内禀的
- * painter 语义是「bounded 约束下撑满可用空间」（与 `sizeToIntrinsics` 无关：
- * `useIntrinsicSize` 在该内禀下恒 false，走 `min=max` 撑满分支），真机实测
- * wrap 高容器（底栏 Column）被钉成 1080×2340 整屏。`Painter.draw(size)` 按
- * 元素尺寸自绘，等价原 FillBounds 路径。
+ * `clipToBounds().drawBehind{}` 纯绘制、零测量贡献——`Modifier.paint` 对
+ * Unspecified 内禀的 painter 语义是「bounded 约束下撑满可用空间」（与
+ * `sizeToIntrinsics` 无关：`useIntrinsicSize` 在该内禀下恒 false，走
+ * `min=max` 撑满分支），真机实测 wrap 高容器（底栏 Column）被钉成
+ * 1080×2340 整屏（a61aab0 教训）。本修饰只走 `Painter.draw(size)` 自绘路径。
  */
 fun Modifier.paintDecorBackground(
     painter: Painter,
+    anchor: Alignment = Alignment.Center,
     ninePatch: Boolean = false,
-): Modifier {
-    // wrapper 在 modifier 应用时创建一次（非每帧 draw 内 new），挂点是
-    // Success 门控后的重组粒度，成本可忽略。
-    val wrapped = if (ninePatch) NinePatchCropPainter(painter) else painter
-    return this.clipToBounds().drawBehind {
-        with(wrapped) { draw(size) }
+): Modifier = this.clipToBounds().drawBehind {
+    drawDecorCover(painter, anchor, contentInset = if (ninePatch) 1f else 0f)
+}
+
+/**
+ * Cover 自绘核心（§4）：内容框（源内禀每边内缩 [contentInset]，`.9.png`
+ * = 1px 引导线环）保纵横比放大至覆满 dst——`s = max(dstW/cw, dstH/ch)`；
+ * 整图按 `src×s` 绘制，左上角 = `anchor.align(内容框×s 放进 dst)` −
+ * `contentInset×s`（内缩环留在锚定框外，外层 `clipToBounds` 裁掉）。
+ * 内禀非有限（含 Unspecified）或内容框非正 → `painter.draw(size)` 兜底。
+ */
+private fun DrawScope.drawDecorCover(
+    painter: Painter,
+    anchor: Alignment,
+    contentInset: Float,
+) {
+    val iw = painter.intrinsicSize.width
+    val ih = painter.intrinsicSize.height
+    val cw = iw - contentInset * 2f
+    val ch = ih - contentInset * 2f
+    if (!iw.isFinite() || !ih.isFinite() || cw <= 0f || ch <= 0f) {
+        with(painter) { draw(size) }
+        return
+    }
+    val scale = maxOf(size.width / cw, size.height / ch)
+    // 内容框（非整图）按 anchor 落位——CenterEnd 时右缘贴齐 dst 右缘
+    val contentOff = anchor.align(
+        size = IntSize((cw * scale).roundToInt(), (ch * scale).roundToInt()),
+        space = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        layoutDirection = layoutDirection,
+    )
+    translate(
+        left = contentOff.x - contentInset * scale,
+        top = contentOff.y - contentInset * scale,
+    ) {
+        with(painter) { draw(Size(iw * scale, ih * scale)) }
     }
 }
 
 /**
- * `*.9.png` 裁边包装（§6.2）：居中放大 `iw/(iw-2)`/`ih/(ih-2)`——源四周 1px
- * 环被推至裁界外（外层 `clipToBounds` 收口）。内禀未指定/边长 ≤2 时直接放行。
- * 仅供 [paintDecorBackground] 的 `drawBehind` 自绘路径使用——drawBehind 不读
- * `intrinsicSize`（抽象成员必须覆盖，报 Unspecified 只是诚实声明无固有尺寸）；
- * `onDraw` 里读 `delegate.intrinsicSize` 是裁边计算的输入，照旧保留。
+ * 主背景装饰底衬（themepack-visual-v3 §4 重签）：painter 由调用方持有
+ *（AppScaffold 要拿 `state` 门控扫描线——main_bg Success = 完成稿壁纸，
+ * CRT 让位不画）。`state` Success → 图 Cover 居中裁铺满 + `pxBg@0.16`
+ * 薄纱染层（α 0.45→0.16：pxBg 已=壁纸基色，薄纱即够，§0#2）；
+ * Loading/Error 不画图不染层——透出调用方垫底的 opaque pxBg（§8 回落）。
+ * `clipToBounds().drawBehind` 自绘——与 [paintDecorBackground] 同族零测量
+ * 路径，不再走 `Modifier.paint`（挂点若迁离 fixed 约束也不踩坑）。
+ * 挂点约束不变：仅 AppScaffold 底层 matchParentSize Spacer 单点使用——
+ * 每挂点一份全屏解码，勿挂列表项等高频复用槽位。
  */
-private class NinePatchCropPainter(private val delegate: Painter) : Painter() {
-    override val intrinsicSize: Size get() = Size.Unspecified
-    override fun DrawScope.onDraw() {
-        val iw = delegate.intrinsicSize.width
-        val ih = delegate.intrinsicSize.height
-        if (iw.isFinite() && ih.isFinite() && iw > 2f && ih > 2f) {
-            withTransform({
-                scale(iw / (iw - 2f), ih / (ih - 2f), pivot = center)
-            }) {
-                with(delegate) { draw(size) }
-            }
-        } else {
-            with(delegate) { draw(size) }
-        }
+fun Modifier.pixelDecorBackdrop(painter: AsyncImagePainter): Modifier = composed {
+    if (painter.state.collectAsState().value !is AsyncImagePainter.State.Success) {
+        return@composed this
     }
-}
-
-/**
- * 主背景装饰底衬：读 [LocalPixelDecor]，`mainBgPath` 为空（含
- * [PixelDecor.None]）时返回原 Modifier（零开销）。
- * v1 实现：coil `rememberAsyncImagePainter` ——model 给 okio `Path`
- *（commonMain 无 `java.io.File`；coil3 `PathMapper` → file Uri →
- * `FileUriFetcher` 为双端默认注册链，与 DownloadedCoverIndex `file://`
- * 封面同族）+ `Modifier.paint` ContentScale.Crop 画在底层 +
- * `pxBg.copy(alpha=0.45)` 染层压暗保对比（与 QQ "图+染"同构）。
- * 绘序：调用方链先绘的元素垫底——AppScaffold 用法是 opaque pxBg 基座 →
- * 本修饰（图→染层）→ 扫描线盖顶；包图加载中/解码失败时透出 opaque pxBg。
- * 挂点约束：v1 仅 AppScaffold 底层单点使用——每挂点一份全屏解码
- *（painter 实例 + `paint` 全幅绘制），勿挂列表项等高频复用槽位。
- */
-fun Modifier.pixelDecorBackdrop(): Modifier = composed {
-    val mainBgPath = LocalPixelDecor.current.mainBgPath ?: return@composed this
-    // Path 按值判等——重组不产生新模型请求（coil3 模型等值委托走 ==）
-    val model = remember(mainBgPath) { mainBgPath.toPath() }
-    val painter = rememberAsyncImagePainter(model)
-    // paint 在此安全：挂点是 matchParentSize Spacer（fixed 约束），对
-    // Unspecified 内禀走 hasFixedDimens 短路=恰好铺满，正是所需语义。
-    // sizeToIntrinsics 在此无效（Unspecified 下 useIntrinsicSize 恒 false），
-    // 不传以免误导。注意：挂点若迁到 wrap 容器必须改 drawBehind 自绘
-    //（机制见 paintDecorBackground）。
-    paint(painter, contentScale = ContentScale.Crop)
-        .background(LocalPixelColors.current.pxBg.copy(alpha = 0.45f))
+    val tint = LocalPixelColors.current.pxBg.copy(alpha = 0.16f)
+    clipToBounds().drawBehind {
+        drawDecorCover(painter, Alignment.Center, contentInset = 0f)
+        drawRect(tint)
+    }
 }

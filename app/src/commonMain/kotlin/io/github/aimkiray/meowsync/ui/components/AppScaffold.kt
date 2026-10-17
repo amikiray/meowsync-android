@@ -197,15 +197,29 @@ fun AppScaffold(
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
-            // themepack-A §5.4：LocalPixelDecor 非 None 时装饰图垫底 +
-            // pxBg@0.45 染层在上（opaque pxBg 仍垫底——图加载中/解码失败透出，
-            // None 态 pixelDecorBackdrop 原样透传零开销）
+            // themepack-visual-v3 §0#2/§4：main_bg painter 上提到本层持有——
+            // Success（主题壁纸=完成稿）时 pixelDecorBackdrop 内叠 pxBg@0.16
+            // 薄纱染层（原 0.45 黑罩压脏壁纸），CRT 扫描线同帧让位不画；
+            // 加载中/失败/无壁纸照旧 opaque pxBg+扫描线（backdrop 内部
+            // Success 门控——非 Success 不画图不染层，透出垫底 pxBg）。
+            // 空壳/摘组语义同 nav_bg painter：?.let 分支随 mainBgPath 整体
+            // 进出组合，摘组取消订阅、回组靠 coil 内存缓存瞬时回图
+            val mainBgPath = LocalPixelDecor.current.mainBgPath
+            val mainBgPainter = mainBgPath?.let { rememberDecorPainter(it) }
+            val mainBgActive = mainBgPainter?.state?.collectAsState()?.value is
+                AsyncImagePainter.State.Success
             Spacer(
                 Modifier
                     .matchParentSize()
                     .background(PixelColors.pxBg)
-                    .pixelDecorBackdrop()
-                    .pixelScanline(),
+                    .then(
+                        if (mainBgPainter != null) {
+                            Modifier.pixelDecorBackdrop(mainBgPainter)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(if (!mainBgActive) Modifier.pixelScanline() else Modifier),
             )
             // 差量 chrome（TabBar/NavRail）显隐仅在导航落定后应用：路由在
             // pop/push 开始帧即翻转，而转场尚在跑——此时挂载/卸载会骤变
@@ -282,6 +296,9 @@ fun AppScaffold(
                                     bottomBarEmpty -> Modifier
                                     navBg != null -> Modifier.paintDecorBackground(
                                         navBg.second,
+                                        // v3 §4 Cover：750×253 蕾丝带在 ~190dp 列上
+                                        // 纵向满高、横向居中裁——上下缘蕾丝行各保一条
+                                        anchor = Alignment.Center,
                                         ninePatch = navBg.first.endsWith(".9.png"),
                                     )
                                     else -> Modifier.background(PixelColors.pxSurface)
