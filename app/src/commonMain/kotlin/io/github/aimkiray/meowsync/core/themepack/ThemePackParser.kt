@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import io.github.aimkiray.meowsync.ui.pixel.PixelDarkColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelLightColors
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.random.Random
 import okio.Buffer
@@ -41,14 +42,15 @@ object ThemePackParser {
     private const val MAX_EXTRACTED_TOTAL = 64L * 1024 * 1024   // 解压抽取总字节（config+decor 候选）
     private const val MAX_ENTRIES = 2048                        // 每层 zip entry 数
     private const val MAX_ENTRY_NAME = 240                      // entry 名长
-    private const val MAX_CONFIG_BYTES = 64L * 1024             // config_rule.txt
+    // internal：§4.3 64KiB 口径与 Store 迁移归档件尺寸闸共用（单一事实源）
+    internal const val MAX_CONFIG_BYTES = 64L * 1024            // config_rule.txt
     private const val MAX_DECOR_BYTES = 8L * 1024 * 1024        // 装饰图单件
-    private const val MAX_DECOR_FILES = 16                      // 装饰图总数（v2 §9：满配 9 件留一倍余量）
+    private const val MAX_DECOR_FILES = 16                      // 装饰图总数（v3 §2：满配 11 键仍留余量）
     private const val COPY_CHUNK = 32 * 1024
 
     /**
      * 测试缝（commonTest 专用）：非 null 时顶替 [MAX_DECOR_FILES] 作发射件数帽——
-     * 满配 9 键天然够不到 16（§9 余量设计，生产路径帽恒不可及），成对原子帽
+     * 满配 11 键天然够不到 16（§9 余量设计，生产路径帽恒不可及），成对原子帽
      * 边界用例借此下调复现；用例须 try/finally 复位。生产路径恒 null。
      */
     internal var decorEmitCapOverride: Int? = null
@@ -162,115 +164,16 @@ object ThemePackParser {
         val configText = configBytes.utf8()
 
         // ── config 行解析（§3.1：trim；空行/无 = 跳；重复键 last-wins） ──
-        val rawConfig = LinkedHashMap<String, String>()
-        var parseableLines = 0
-        for (line in configText.split('\n')) {
-            val t = line.trim().trimEnd('\r').trim()
-            if (t.isEmpty()) continue
-            val eq = t.indexOf('=')
-            if (eq < 0) continue
-            val key = t.substring(0, eq).trim()
-            if (key.isEmpty()) continue
-            parseableLines++
-            rawConfig[key] = t.substring(eq + 1).trim()
-        }
-        if (parseableLines == 0) {
+        val rawConfig = parseConfigLines(configText)
+        if (rawConfig.isEmpty()) {
             fail(ThemePackError.CONFIG_UNREADABLE, "无可解析行")
         }
 
-        // 颜色候选视图：仅收集语法合法且 α≥0x08 的值（§3.1/§3.5 候选门槛）
-        val colors = HashMap<String, Long>()
-        for ((k, v) in rawConfig) {
-            parseColorValue(v)?.takeIf { alphaOf(it) >= 0x08 }?.let { colors[k] = it }
-        }
-        fun cand(key: String): Long? = colors[key]
-
-        // ── §3.5 逐槽候选链（带 keyHit 标记——matchedKeyCount 语义见 §3.6 注） ──
-        val pxBg = cand("back_color")?.let { Slot(opaque(it), true) }
-            ?: cand("lightskin")?.let { Slot(opaque(it), true) }
-            ?: Slot(0xFF000000L, false)
-        val isDark = luma(pxBg.value) < 128
-
-        val pxSurface = cand("skin_floor_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_common_listitem_bg_color")?.let { Slot(over(it, pxBg.value), true) }
-            ?: cand("skin_mutil_minibg_color")?.let { Slot(over(it, pxBg.value), true) }
-            ?: Slot(shade(pxBg.value, 0.06f), pxBg.keyHit)
-        val panelIsDark = luma(pxSurface.value) < 128
-        val builtin = if (panelIsDark) PixelDarkColors else PixelLightColors
-
-        val pxSurfaceHi =
-            cand("skin_list_header_bg_color")?.let { Slot(over(it, pxSurface.value), true) }
-                ?: cand("skin_search_content_color")?.let { Slot(over(it, pxSurface.value), true) }
-                ?: Slot(shade(pxSurface.value, 0.08f), pxSurface.keyHit)
-
-        val pxPrimary = cand("skin_highlight_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_banner_tips_color")?.let { Slot(opaque(it), true) }
-            ?: Slot(argbOf(builtin.pxPrimary), false)
-
-        val pxPrimaryDim = cand("skin_highlight_disabled_color")?.let { Slot(minA(it, 0x30), true) }
-            ?: cand("skin_button_border_color")?.let { Slot(minA(it, 0x30), true) }
-            ?: Slot(minA(pxPrimary.value, 0.45f), pxPrimary.keyHit)
-
-        val pxOnPrimary = cand("skin_button_text_color")?.let { Slot(textMainRule(it), true) }
-            ?: Slot(contrastOn(pxPrimary.value), pxPrimary.keyHit)
-
-        val pxText = cand("skin_text_main_color")?.let { Slot(textMainRule(it), true) }
-            ?: cand("skin_text_songlistheader_color")?.let { Slot(textMainRule(it), true) }
-            ?: Slot(contrastOn(pxSurface.value), pxSurface.keyHit)
-
-        val pxTextDim = cand("skin_text_sub_color")?.let { Slot(minA(it, 0x60), true) }
-            ?: cand("skin_text_guide_color")?.let { Slot(minA(it, 0x60), true) }
-            ?: cand("skin_text_gray_color")?.let { Slot(minA(it, 0x60), true) }
-            ?: Slot(
-                mix(pxText.value, pxSurface.value, 0.45f),
-                pxText.keyHit || pxSurface.keyHit,
-            )
-
-        val pxBorder = cand("skin_divider_color")?.let { Slot(over(it, pxSurface.value), true) }
-            ?: cand("skin_button_border_color")?.let { Slot(over(it, pxSurface.value), true) }
-            ?: Slot(shade(pxSurface.value, 0.18f), pxSurface.keyHit)
-
-        val pxBorderHi = cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_button_border_color")?.let { Slot(opaque(it), true) }
-            ?: Slot(pxPrimary.value, pxPrimary.keyHit)
-
-        // pxError：无 QQ 源键——直接取 builtin；panelIsDark 轴保证亮面板上拿到 #B3261E
-        val pxError = Slot(argbOf(builtin.pxError), false)
-
-        val pxWarn = cand("skin_banner_tips_color")?.let { Slot(opaque(it), true) }
-            ?: Slot(argbOf(builtin.pxWarn), false)
-
-        val pxInfo = cand("skin_progress_left_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_progress_load_color")?.let { Slot(opaque(it), true) }
-            ?: cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
-            ?: Slot(argbOf(builtin.pxInfo), false)
-
-        val pxScrim = cand("skin_mask_color")?.let { Slot(minA(it, 0x60), true) }
-            ?: cand("skin_sub_mask_color")?.let { Slot(minA(it, 0x60), true) }
-            ?: Slot(0x9E000000L, false)
-
-        val pxShadow = if (isDark) {
-            Slot(0xFF000000L, pxBg.keyHit)
-        } else {
-            // §3.5 亮包软影：mix(#000000, pxText, 0.30).copy(alpha=0.30)
-            Slot(withAlpha(mix(0xFF000000L, pxText.value, 0.30f), 0.30f), pxText.keyHit)
-        }
-
-        // matchedKeyCount = 消费了 config 键（或派生自消费键槽位）的槽数——
-        // §3.6 走查：样例 14/15（仅 pxError 恒 builtin）；空 config → 0 → NO_MAPPABLE_KEYS
-        val slots = listOf(
-            "pxBg" to pxBg, "pxSurface" to pxSurface, "pxSurfaceHi" to pxSurfaceHi,
-            "pxPrimary" to pxPrimary, "pxPrimaryDim" to pxPrimaryDim,
-            "pxOnPrimary" to pxOnPrimary, "pxText" to pxText, "pxTextDim" to pxTextDim,
-            "pxBorder" to pxBorder, "pxBorderHi" to pxBorderHi, "pxError" to pxError,
-            "pxWarn" to pxWarn, "pxInfo" to pxInfo, "pxScrim" to pxScrim,
-            "pxShadow" to pxShadow,
-        )
-        val matchedKeyCount = slots.count { it.second.keyHit }
-        if (matchedKeyCount == 0) {
-            fail(ThemePackError.NO_MAPPABLE_KEYS, "config 无可映射键")
-        }
+        // ── §3.5 逐槽候选链（visual-v3 §1 终表修正版）——Store 快照迁移共用
+        //    [resolveColorSlots]；matchedKeyCount==0 在此翻译为 NO_MAPPABLE_KEYS ──
+        val resolution = resolveColorSlots(rawConfig)
+            ?: fail(ThemePackError.NO_MAPPABLE_KEYS, "config 无可映射键")
+        val slots = resolution.slots
 
         // ── 装饰资产白名单 v2（decor-v2 §3 终表：单件槽直取链首命中；
         //    成对槽要求 {stem}_normal+{stem}_selected 双态齐备才发出，孤件不
@@ -375,39 +278,212 @@ object ThemePackParser {
             ?: "主题包 ${packId.takeLast(6)}"
 
         val scheme = PixelColorScheme(
-            pxBg = Color(pxBg.value),
-            pxSurface = Color(pxSurface.value),
-            pxSurfaceHi = Color(pxSurfaceHi.value),
-            pxPrimary = Color(pxPrimary.value),
-            pxPrimaryDim = Color(pxPrimaryDim.value),
-            pxOnPrimary = Color(pxOnPrimary.value),
-            pxText = Color(pxText.value),
-            pxTextDim = Color(pxTextDim.value),
-            pxBorder = Color(pxBorder.value),
-            pxBorderHi = Color(pxBorderHi.value),
-            pxError = Color(pxError.value),
-            pxWarn = Color(pxWarn.value),
-            pxInfo = Color(pxInfo.value),
-            pxScrim = Color(pxScrim.value),
-            pxShadow = Color(pxShadow.value),
+            pxBg = Color(slots.getValue("pxBg")),
+            pxSurface = Color(slots.getValue("pxSurface")),
+            pxSurfaceHi = Color(slots.getValue("pxSurfaceHi")),
+            pxPrimary = Color(slots.getValue("pxPrimary")),
+            pxPrimaryDim = Color(slots.getValue("pxPrimaryDim")),
+            pxOnPrimary = Color(slots.getValue("pxOnPrimary")),
+            pxText = Color(slots.getValue("pxText")),
+            pxTextDim = Color(slots.getValue("pxTextDim")),
+            pxBorder = Color(slots.getValue("pxBorder")),
+            pxBorderHi = Color(slots.getValue("pxBorderHi")),
+            pxError = Color(slots.getValue("pxError")),
+            pxWarn = Color(slots.getValue("pxWarn")),
+            pxInfo = Color(slots.getValue("pxInfo")),
+            pxScrim = Color(slots.getValue("pxScrim")),
+            pxShadow = Color(slots.getValue("pxShadow")),
         )
         val draft = ThemePackDraft(
             packId = packId,
             displayName = displayName,
             qqPackId = qqPackId,
-            isDark = isDark,
-            panelIsDark = panelIsDark,
+            isDark = resolution.isDark,
+            panelIsDark = resolution.panelIsDark,
             colors = scheme,
-            colorSlots = slots.associate { (n, s) -> n to s.value },
+            colorSlots = slots,
             decor = decor,
             rawConfig = rawConfig,
             contentHashHex = contentHashHex,
-            matchedKeyCount = matchedKeyCount,
+            matchedKeyCount = resolution.matchedKeyCount,
             skippedAssets = skippedAssets,
             totalBytes = totalBytes,
         )
         draft.rawConfigText = configText
         return ThemePackParseResult.Ok(draft)
+    }
+
+    /**
+     * §3.1 config 行解析共用件——trim；空行/无 `=`/空键跳；重复键 last-wins。
+     * 抽出供 parse 主路径与 §3（visual-v3）快照迁移的归档件复读共用；
+     * 无可解析行 → 空 Map（语义判定留给调用方）。
+     */
+    internal fun parseConfigLines(configText: String): Map<String, String> {
+        val rawConfig = LinkedHashMap<String, String>()
+        for (line in configText.split('\n')) {
+            val t = line.trim().trimEnd('\r').trim()
+            if (t.isEmpty()) continue
+            val eq = t.indexOf('=')
+            if (eq < 0) continue
+            val key = t.substring(0, eq).trim()
+            if (key.isEmpty()) continue
+            rawConfig[key] = t.substring(eq + 1).trim()
+        }
+        return rawConfig
+    }
+
+    /**
+     * §3.5/§1 终表（visual-v3）15 槽解算产物——parse 主路径与 Store
+     * `schemaVersion<2` 快照迁移共用（§3：归档 `config_rule.txt` 重跑本函数
+     * 换新色板）。`slots` 键域 = [THEME_PACK_SLOT_NAMES] 全 15 槽。
+     */
+    internal class ColorResolution(
+        val slots: Map<String, Long>,           // 15 槽名 → ARGB Long
+        val isDark: Boolean,                    // §3.3 底景轴：luma(pxBg) < 128
+        val panelIsDark: Boolean,               // §3.3 面板轴：luma(pxSurface) < 128
+        val matchedKeyCount: Int,               // §3.6：消费 config 键（或派生自消费键槽）的槽数
+    )
+
+    /**
+     * §1 终表（visual-v3）15 槽候选链解算——`rawConfig` 键值原文 → 色板+双轴+
+     * 命中计数。`matchedKeyCount == 0` → null（parse 路径翻译为
+     * NO_MAPPABLE_KEYS；迁移路径翻译为保旧快照）。
+     *
+     * v3 修正项（§0 对照表）：pxBg 改 skin_floor_color 优先（壁纸包
+     * `back_color=#000000` 恒哨兵，直取会令 isDark 连环误判）；pxSurfaceHi
+     * 链序改 search_content 优先（#26000000 叠色曾把面板压成脏灰紫）；
+     * pxInfo 加 WCAG 对比度闸（白进度条在浅地板上隐形）。
+     *
+     * §1 评审增补（F2）：floor 半透明防御——pxBg 槽 floor 候选须 α≥0xC0
+     * （近不透明才配作基板），否则跳 back_color；pxSurface 槽 floor 无门槛，
+     * 半透明按 over(pxBg) 合成（叠染即面板色）。
+     */
+    internal fun resolveColorSlots(rawConfig: Map<String, String>): ColorResolution? {
+        // 颜色候选视图：仅收集语法合法且 α≥0x08 的值（§3.1/§3.5 候选门槛）
+        val colors = HashMap<String, Long>()
+        for ((k, v) in rawConfig) {
+            parseColorValue(v)?.takeIf { alphaOf(it) >= 0x08 }?.let { colors[k] = it }
+        }
+        fun cand(key: String): Long? = colors[key]
+        // F2（§1 评审增补）：近不透明门槛候选——作基板的候选必须 α≥门槛，
+        // 半透明值判缺走链尾（防 opaque() 丢 α 把好包轴翻错）
+        fun candOpaque(key: String, minAlpha: Int = 0xC0): Long? =
+            colors[key]?.takeIf { alphaOf(it) >= minAlpha }
+
+        // ── §3.5 逐槽候选链（带 keyHit 标记——matchedKeyCount 语义见 §3.6 注） ──
+        // §1 终表：floor 即内容地板色优先——壁纸包 back_color 恒哨兵黑（v3 #1）。
+        // F2：floor 作基板必须近不透明（α≥0xC0）——`#08FFFFFF` 类半透明
+        // floor 直取会丢 α 把 isDark 翻成 false 改坏好包；判缺走
+        // back_color → lightskin → #FF000000，其叠染语义由 pxSurface 槽还原
+        val pxBg = candOpaque("skin_floor_color")?.let { Slot(opaque(it), true) }
+            ?: cand("back_color")?.let { Slot(opaque(it), true) }
+            ?: cand("lightskin")?.let { Slot(opaque(it), true) }
+            ?: Slot(0xFF000000L, false)
+        val isDark = luma(pxBg.value) < 128                 // §3.3 公式不动
+
+        // F2：pxSurface 槽 floor 无 α 门槛——半透明 floor 语义=「面板色=叠染」，
+        // 按映射哲学 composite：α=0xFF 直取（6048/6190 回归路径不变），否则
+        // over(pxBg)（pxBg 已按上门槛解算完毕，链序不变）
+        val pxSurface = cand("skin_floor_color")
+            ?.let { Slot(if (alphaOf(it) >= 0xFF) opaque(it) else over(it, pxBg.value), true) }
+            ?: cand("skin_common_listitem_bg_color")?.let { Slot(over(it, pxBg.value), true) }
+            ?: cand("skin_mutil_minibg_color")?.let { Slot(over(it, pxBg.value), true) }
+            ?: Slot(shade(pxBg.value, 0.06f), pxBg.keyHit)
+        val panelIsDark = luma(pxSurface.value) < 128
+        val builtin = if (panelIsDark) PixelDarkColors else PixelLightColors
+
+        // §1 终表（v3 #4）：search_content 叠 floor 得浅紫面板——
+        // list_header（#26000000 半透明黑）降为次选
+        val pxSurfaceHi =
+            cand("skin_search_content_color")?.let { Slot(over(it, pxSurface.value), true) }
+                ?: cand("skin_list_header_bg_color")?.let { Slot(over(it, pxSurface.value), true) }
+                ?: Slot(shade(pxSurface.value, 0.08f), pxSurface.keyHit)
+
+        val pxPrimary = cand("skin_highlight_color")?.let { Slot(opaque(it), true) }
+            ?: cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
+            ?: cand("skin_banner_tips_color")?.let { Slot(opaque(it), true) }
+            ?: Slot(argbOf(builtin.pxPrimary), false)
+
+        val pxPrimaryDim = cand("skin_highlight_disabled_color")?.let { Slot(minA(it, 0x30), true) }
+            ?: cand("skin_button_border_color")?.let { Slot(minA(it, 0x30), true) }
+            ?: Slot(minA(pxPrimary.value, 0.45f), pxPrimary.keyHit)
+
+        val pxOnPrimary = cand("skin_button_text_color")?.let { Slot(textMainRule(it), true) }
+            ?: Slot(contrastOn(pxPrimary.value), pxPrimary.keyHit)
+
+        val pxText = cand("skin_text_main_color")?.let { Slot(textMainRule(it), true) }
+            ?: cand("skin_text_songlistheader_color")?.let { Slot(textMainRule(it), true) }
+            ?: Slot(contrastOn(pxSurface.value), pxSurface.keyHit)
+
+        val pxTextDim = cand("skin_text_sub_color")?.let { Slot(minA(it, 0x60), true) }
+            ?: cand("skin_text_guide_color")?.let { Slot(minA(it, 0x60), true) }
+            ?: cand("skin_text_gray_color")?.let { Slot(minA(it, 0x60), true) }
+            ?: Slot(
+                mix(pxText.value, pxSurface.value, 0.45f),
+                pxText.keyHit || pxSurface.keyHit,
+            )
+
+        val pxBorder = cand("skin_divider_color")?.let { Slot(over(it, pxSurface.value), true) }
+            ?: cand("skin_button_border_color")?.let { Slot(over(it, pxSurface.value), true) }
+            ?: Slot(shade(pxSurface.value, 0.18f), pxSurface.keyHit)
+
+        val pxBorderHi = cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
+            ?: cand("skin_button_border_color")?.let { Slot(opaque(it), true) }
+            ?: Slot(pxPrimary.value, pxPrimary.keyHit)
+
+        // pxError：无 QQ 源键——直接取 builtin；panelIsDark 轴保证亮面板上拿到 #B3261E
+        val pxError = Slot(argbOf(builtin.pxError), false)
+
+        val pxWarn = cand("skin_banner_tips_color")?.let { Slot(opaque(it), true) }
+            ?: Slot(argbOf(builtin.pxWarn), false)
+
+        // §1 终表（v3 #6）：原链命中后过对比度闸——浅面板上白进度条隐形；
+        // 败闸先试 skin_highlight_color，仍不达标则 mix(pxPrimary, pxText, 0.5)。
+        // keyHit = 真正产出值那一步的命中标记（闸后重取不沿用链标记）。
+        var pxInfo = cand("skin_progress_left_color")?.let { Slot(opaque(it), true) }
+            ?: cand("skin_progress_load_color")?.let { Slot(opaque(it), true) }
+            ?: cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
+            ?: Slot(argbOf(builtin.pxInfo), false)
+        if (contrastRatio(pxInfo.value, pxSurface.value) < 1.8) {
+            pxInfo = cand("skin_highlight_color")
+                ?.let { Slot(opaque(it), true) }
+                ?.takeIf { contrastRatio(it.value, pxSurface.value) >= 1.8 }
+                ?: Slot(
+                    mix(pxPrimary.value, pxText.value, 0.5f),
+                    pxPrimary.keyHit || pxText.keyHit,
+                )
+        }
+
+        val pxScrim = cand("skin_mask_color")?.let { Slot(minA(it, 0x60), true) }
+            ?: cand("skin_sub_mask_color")?.let { Slot(minA(it, 0x60), true) }
+            ?: Slot(0x9E000000L, false)
+
+        val pxShadow = if (isDark) {
+            Slot(0xFF000000L, pxBg.keyHit)
+        } else {
+            // §3.5 亮包软影：mix(#000000, pxText, 0.30).copy(alpha=0.30)
+            Slot(withAlpha(mix(0xFF000000L, pxText.value, 0.30f), 0.30f), pxText.keyHit)
+        }
+
+        // matchedKeyCount = 消费了 config 键（或派生自消费键槽位）的槽数——
+        // §3.6 走查：样例 14/15（仅 pxError 恒 builtin）；空 config → 0 → 调用方判败
+        val slots = listOf(
+            "pxBg" to pxBg, "pxSurface" to pxSurface, "pxSurfaceHi" to pxSurfaceHi,
+            "pxPrimary" to pxPrimary, "pxPrimaryDim" to pxPrimaryDim,
+            "pxOnPrimary" to pxOnPrimary, "pxText" to pxText, "pxTextDim" to pxTextDim,
+            "pxBorder" to pxBorder, "pxBorderHi" to pxBorderHi, "pxError" to pxError,
+            "pxWarn" to pxWarn, "pxInfo" to pxInfo, "pxScrim" to pxScrim,
+            "pxShadow" to pxShadow,
+        )
+        val matchedKeyCount = slots.count { it.second.keyHit }
+        if (matchedKeyCount == 0) return null
+
+        return ColorResolution(
+            slots = slots.associate { (n, s) -> n to s.value },
+            isDark = isDark,
+            panelIsDark = panelIsDark,
+            matchedKeyCount = matchedKeyCount,
+        )
     }
 
     // ── §3.1/§3.2 颜色模型（内部统一 ARGB Long 运算） ──
@@ -447,6 +523,25 @@ object ThemePackParser {
     /** `luma(c)` = (299r + 587g + 114b)/1000（sRGB 字节域） */
     private fun luma(c: Long): Int =
         (299 * redOf(c) + 587 * greenOf(c) + 114 * blueOf(c)) / 1000
+
+    /**
+     * `contrastRatio(a, b)`——WCAG 对比度 (L浅+0.05)/(L深+0.05)，∈[1,21]
+     * （§1 终表 pxInfo 闸专用；纯 commonMain 运算，α 不参与——槽值已 opaque）。
+     */
+    private fun contrastRatio(a: Long, b: Long): Double {
+        val la = relativeLuminance(a)
+        val lb = relativeLuminance(b)
+        return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
+    }
+
+    /** WCAG 相对亮度：0.2126R + 0.7152G + 0.0722B（通道 sRGB→linear 分段线性化） */
+    private fun relativeLuminance(c: Long): Double {
+        fun ch(v: Int): Double {
+            val s = v / 255.0
+            return if (s <= 0.04045) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * ch(redOf(c)) + 0.7152 * ch(greenOf(c)) + 0.0722 * ch(blueOf(c))
+    }
 
     /** `contrastOn(c)`：借内置亮/暗文字色（阈值 140 偏亮侧） */
     private fun contrastOn(c: Long): Long =
@@ -715,8 +810,15 @@ object ThemePackParser {
     private val DECOR_SLOT_SINGLE = linkedMapOf(
         "main_bg" to SingleSlotRow(listOf("main_bg"), allowNinePatch = false),
         "player_theme_bg" to SingleSlotRow(listOf("player_theme_bg"), allowNinePatch = false),
+        // §2（v3 #11）：歌词屏底图——player_theme_bg 兼作链尾兜底（同件可再
+        // 以 lyrics_bg 键发一份，skipped 去重不重复计）
+        "lyrics_bg" to SingleSlotRow(
+            listOf("player_theme_lyric_bg", "player_theme_bg"), allowNinePatch = false,
+        ),
         "nav_bg" to SingleSlotRow(
-            listOf("navigation_bg", "skin_minibar_bg", "skin_common_tab_img"),
+            // §2（v3 #7）：skin_minibar_bg = QQ 原生「迷你条+底栏」整带底图
+            //（750×253 蕾丝合带）——旧序把全透明 navigation_bg 排在蕾丝带前
+            listOf("skin_minibar_bg", "navigation_bg", "skin_common_tab_img"),
             allowNinePatch = true,
         ),
         "mini_player_bg" to SingleSlotRow(
@@ -725,6 +827,10 @@ object ThemePackParser {
         "mini_cover" to SingleSlotRow(
             listOf("minibar_album_default", "player_albumcover_default"),
             allowNinePatch = false,
+        ),
+        // §2（v3 #8）：260×40 挂件条（6190 音符星兔），探出胶囊右上缘
+        "mini_pendant" to SingleSlotRow(
+            listOf("skin_mini_player_pendant"), allowNinePatch = false,
         ),
     )
 

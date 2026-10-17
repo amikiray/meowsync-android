@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.core.themepack
 import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.preferencesOf
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.playback.testSettingsRepository
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -99,10 +100,10 @@ class ThemePackStoreTest {
         assertEquals("qq10006048", listed.single().packId)
 
         val pack = assertNotNull(s.load("qq10006048"))
-        assertEquals(Color(0xFF000000), pack.colors.pxBg)
+        assertEquals(Color(0xFFE9E4EF), pack.colors.pxBg)       // v3 §1：floor 优先
         assertEquals(Color(0xFFE9E4EF), pack.colors.pxSurface)
         assertEquals(Color(0xFFC498E0), pack.colors.pxPrimary)
-        assertTrue(pack.isDark && !pack.source.panelIsDark)
+        assertTrue(!pack.isDark && !pack.source.panelIsDark)
         assertTrue(pack.decorPaths["main_bg"]!!.endsWith("main_bg.png"))
 
         // 同 packId 重导 = 幂等覆盖（§4.1 last-import-wins）不增列
@@ -238,9 +239,11 @@ class ThemePackStoreTest {
         val ok = assertOk(s.import(zipPath, "10006048.zip"))
 
         // manifest decor 键 = decor 键；值 = decor/<规范化文件名>
+        //（v3：player_theme_bg.jpg 同件再以 lyrics_bg 键发一份）
         val expected = mapOf(
             "main_bg" to "decor/main_bg.png",
             "player_theme_bg" to "decor/player_theme_bg.jpg",
+            "lyrics_bg" to "decor/lyrics_bg.jpg",
             "nav_bg" to "decor/nav_bg.9.png",
             "mini_player_bg" to "decor/mini_player_bg.9.png",
             "mini_cover" to "decor/mini_cover.png",
@@ -280,7 +283,7 @@ class ThemePackStoreTest {
         val pack = assertNotNull(s.load("qq10006048"))
         assertTrue("tab_archive_selected" !in pack.decorPaths)
         assertTrue("tab_archive_normal" in pack.decorPaths)   // 单键在表（装配侧双查再兜）
-        assertEquals(8, pack.decorPaths.size)
+        assertEquals(9, pack.decorPaths.size)                 // v3：10 键 -1 缺件
     }
 
     @Test
@@ -310,6 +313,164 @@ class ThemePackStoreTest {
         assertEquals(listOf("qq11111111"), s.list().map { it.packId })
     }
 
+    // ── §3（visual-v3）schemaVersion 1→2 快照迁移 ──
+
+    /**
+     * 手写 v1 快照包（旧哨兵链色板：全黑 15 槽 + isDark/panelIsDark=true）+ 可选归档件。
+     * `omitSchemaVersion` 复刻真 v1 落盘形：v1=旧声明默认，被 encodeDefaults=false 吃掉。
+     */
+    private fun writeV1Pack(
+        packId: String,
+        config: String?,
+        decor: Map<String, String> = emptyMap(),
+        decorFiles: Map<String, String> = emptyMap(),
+        omitSchemaVersion: Boolean = false,
+    ) {
+        val packDir = themes / packId
+        fs.createDirectories(packDir)
+        for ((rel, content) in decorFiles) {
+            (packDir / rel).parent?.let { fs.createDirectories(it) }
+            fs.write(packDir / rel) { writeUtf8(content) }
+        }
+        if (config != null) {
+            fs.write(packDir / "config_rule.txt") { writeUtf8(config) }
+        }
+        val colorsJson = THEME_PACK_SLOT_NAMES.joinToString(",") { "\"$it\":4278190080" }
+        val decorJson = decor.entries.joinToString(",") { "\"${it.key}\":\"${it.value}\"" }
+        fs.write(packDir / "theme.json") {
+            writeUtf8(
+                (if (omitSchemaVersion) """{"packId":"$packId",""" else """{"schemaVersion":1,"packId":"$packId",""") +
+                    """"displayName":"old","isDark":true,"panelIsDark":true,""" +
+                    """"colors":{$colorsJson},""" +
+                    (if (decorJson.isNotEmpty()) """"decor":{$decorJson},""" else "") +
+                    """"matchedKeyCount":14,"skippedAssets":["res/drawable-xhdpi/loser.png"],""" +
+                    """"importedAtEpochMs":1,"totalBytes":100}""",
+            )
+        }
+    }
+
+    @Test
+    fun `schemaVersion v1 迁移 - 归档 config 重算色板且回写 v2`() = runTest {
+        val s = store()
+        // §6-6：v1 快照（pxBg 黑哨兵 isDark=true）+ config_rule.txt 归档件
+        writeV1Pack(
+            "qq10006048",
+            config = fixtureConfig.utf8(),
+            decor = mapOf("main_bg" to "decor/main_bg.png"),
+            decorFiles = mapOf("decor/main_bg.png" to "BG"),
+        )
+        val pack = assertNotNull(s.load("qq10006048"))
+        // 新链色板：floor→pxBg（§1 走查锚 #E9E4EF）、isDark 自愈亮包
+        assertEquals(Color(0xFFE9E4EF), pack.colors.pxBg)
+        assertEquals(Color(0xFFC498E0), pack.colors.pxPrimary)
+        assertTrue(!pack.isDark && !pack.source.panelIsDark)
+        assertEquals(2, pack.source.schemaVersion)
+        // 其余字段原样保留（decor 不迁移/matchedKeyCount/skippedAssets/packId）
+        assertEquals(mapOf("main_bg" to "decor/main_bg.png"), pack.source.decor)
+        assertEquals(14, pack.source.matchedKeyCount)
+        assertEquals(listOf("res/drawable-xhdpi/loser.png"), pack.source.skippedAssets)
+        assertTrue(pack.decorPaths.getValue("main_bg").endsWith("main_bg.png"))
+        // best-effort 回写已落地：theme.json 升 v2 且色板/双轴替换
+        val written = JsonUtil.json.decodeFromString(
+            ThemePackManifest.serializer(),
+            fs.read(themes / "qq10006048" / "theme.json") { readUtf8() },
+        )
+        assertEquals(2, written.schemaVersion)
+        assertEquals(0xFFE9E4EF, written.colors.getValue("pxBg"))
+        assertTrue(!written.isDark && !written.panelIsDark)
+
+        // 真 v1 落盘形（schemaVersion 键缺席）→ 缺席即 v1 同路径迁移
+        writeV1Pack("qq44444444", config = fixtureConfig.utf8(), omitSchemaVersion = true)
+        val packNoKey = assertNotNull(s.load("qq44444444"))
+        assertEquals(Color(0xFFE9E4EF), packNoKey.colors.pxBg)
+        assertEquals(2, packNoKey.source.schemaVersion)
+    }
+
+    @Test
+    fun `schemaVersion v1 迁移 - 归档件缺席或无可映射键保旧不崩`() = runTest {
+        val s = store()
+        // §6-6：归档件缺席 → 保旧快照照常装载不退包不崩
+        writeV1Pack("qq22222222", config = null)
+        val pack = assertNotNull(s.load("qq22222222"))
+        assertEquals(Color(0xFF000000), pack.colors.pxBg)
+        assertTrue(pack.isDark)
+        assertEquals(1, pack.source.schemaVersion)              // 未回写仍 v1
+
+        // 归档件在但无可映射键 → 同口径保旧
+        writeV1Pack("qq33333333", config = "theme_type=2\nskin_topbar_bg_color=#00000000\n")
+        val pack2 = assertNotNull(s.load("qq33333333"))
+        assertEquals(Color(0xFF000000), pack2.colors.pxBg)
+        assertEquals(1, pack2.source.schemaVersion)
+    }
+
+    @Test
+    fun `v1 迁移回写原子化 - mig 暂存件无残留-中断残件交 sweepWip 清扫`() = runTest {
+        val s = store()
+        writeV1Pack("qq55555555", config = fixtureConfig.utf8())
+        val pack = assertNotNull(s.load("qq55555555"))
+        assertEquals(2, pack.source.schemaVersion)
+        // F1：theme.json.mig-<rand> → atomicMove 已收口——包目录不留暂存残件，
+        // theme.json 本身已是完整 v2（原子覆盖，不存在半写窗口）
+        assertTrue(
+            fs.list(themes / "qq55555555").none { it.name.startsWith("theme.json.mig-") },
+        )
+        val written = JsonUtil.json.decodeFromString(
+            ThemePackManifest.serializer(),
+            fs.read(themes / "qq55555555" / "theme.json") { readUtf8() },
+        )
+        assertEquals(2, written.schemaVersion)
+        assertEquals(0xFFE9E4EF, written.colors.getValue("pxBg"))
+
+        // 进程死亡逃逸的 mig 残件（手造）→ sweepWip 同口径清扫
+        fs.write(themes / "qq55555555" / "theme.json.mig-deadbeef") { writeUtf8("{}") }
+        s.sweepWip()
+        assertTrue(!fs.exists(themes / "qq55555555" / "theme.json.mig-deadbeef"))
+        // 合法件不被误清：theme.json/config_rule.txt 仍在
+        assertTrue(fs.exists(themes / "qq55555555" / "theme.json"))
+        assertTrue(fs.exists(themes / "qq55555555" / "config_rule.txt"))
+    }
+
+    @Test
+    fun `v1 迁移归档件尺寸闸 - 超 64KiB 视作不可迁移保旧`() = runTest {
+        val s = store()
+        // NIT-8：归档件键可映射但超 MAX_CONFIG_BYTES（§4.3 同解析路径 64KiB
+        // 口径）→ 不读全量直接保旧（无闸的旧实现会读完后正常迁移）
+        val bigConfig = fixtureConfig.utf8() + "\npad=" + "x".repeat(70 * 1024)
+        writeV1Pack("qq66666666", config = bigConfig)
+        val pack = assertNotNull(s.load("qq66666666"))
+        assertEquals(Color(0xFF000000), pack.colors.pxBg)       // 保旧快照
+        assertTrue(pack.isDark)
+        assertEquals(1, pack.source.schemaVersion)
+        assertTrue(
+            // 未触发回写：theme.json 仍是 v1 原文（无 schemaVersion 升 2）
+            !fs.read(themes / "qq66666666" / "theme.json") { readUtf8() }
+                .contains("\"schemaVersion\":2"),
+        )
+    }
+
+    @Test
+    fun `decor 路径闸 - 手改 manifest 路径穿越与非 decor 前缀键剔除`() = runTest {
+        val s = store()
+        // NIT-9：手改 manifest 塞恶值——穿越目标真实存在（旧码会按 exists
+        // 过滤后照样暴露包外路径）；`decor/../../escape.txt` 形态隔离 `..`
+        // 规则（前缀判定单独放行它），`theme.json` 形态隔离前缀规则
+        writeV1Pack(
+            "qq77777777",
+            config = null,
+            decor = mapOf(
+                "main_bg" to "decor/main_bg.png",
+                "evil_escape" to "../escape.txt",
+                "evil_nested" to "decor/../../escape.txt",
+                "evil_self" to "theme.json",
+            ),
+            decorFiles = mapOf("decor/main_bg.png" to "BG"),
+        )
+        fs.write(themes / "escape.txt") { writeUtf8("ESC") }
+        val pack = assertNotNull(s.load("qq77777777"))
+        assertEquals(setOf("main_bg"), pack.decorPaths.keys)
+        assertTrue(pack.decorPaths.getValue("main_bg").endsWith("main_bg.png"))
+    }
+
     @Test
     fun `decor 覆盖导入同 packId - 键集随新快照覆盖`() = runTest {
         val s = store()
@@ -333,9 +494,9 @@ class ThemePackStoreTest {
                 "10006048.zip",
             ),
         )
-        assertEquals(9, ok.manifest.decor.size)
+        assertEquals(10, ok.manifest.decor.size)              // v3：+lyrics_bg
         val pack = assertNotNull(s.load("qq10006048"))
-        assertEquals(9, pack.decorPaths.size)
+        assertEquals(10, pack.decorPaths.size)
         assertTrue("tab_archive_selected" in pack.decorPaths)
         // 旧 decor/main_bg.png 已被新快照同名覆盖；无残留 v1 件
         assertTrue(fs.exists(themes / "qq10006048" / "decor" / "main_bg.png"))

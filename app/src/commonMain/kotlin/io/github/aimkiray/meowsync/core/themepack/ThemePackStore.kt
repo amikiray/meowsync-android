@@ -23,8 +23,10 @@ import okio.Path
  * 幂等覆盖（先删旧目录再换名——last-import-wins，目录即身份，§4.1 取舍）。
  *
  * 快照语义（D3）：[load] 只读 `theme.json`——15 槽键齐且值域合法即还原
- * `PixelColorScheme`，不触 `config_rule.txt` 重解析；归档件留给
- * `schemaVersion` 迁移钩子与人工排查。
+ * `PixelColorScheme`，不跑解析器全链；唯一例外 = §3（visual-v3）
+ * `schemaVersion < 2` 快照迁移：读归档 `config_rule.txt` 走
+ * [ThemePackParser.resolveColorSlots] 重算色板并 best-effort 回写，
+ * 归档件缺/坏则保旧快照照常装载（不退包不崩）。
  */
 class ThemePackStore(
     private val fs: FileSystem,                   // D5：FakeFileSystem 可测
@@ -94,6 +96,7 @@ class ThemePackStore(
 
                     @OptIn(ExperimentalTime::class) // kotlin.time.Clock = 墙钟毫秒戳公共对等
                     val manifest = ThemePackManifest(
+                        schemaVersion = 2,          // 显式传值：≠声明默认 1 才会真正落盘
                         packId = draft.packId,
                         displayName = draft.displayName,
                         qqPackId = draft.qqPackId,
@@ -185,7 +188,7 @@ class ThemePackStore(
         } catch (e: IOException) {
             return@withContext null
         }
-        val manifest = try {
+        var manifest = try {
             json.decodeFromString(ThemePackManifest.serializer(), text)
         } catch (e: Exception) {
             return@withContext null
@@ -193,6 +196,12 @@ class ThemePackStore(
         // 防御本地半损坏：manifest.packId 与目录名错位（手工挪目录/恢复备份夹串件）
         // 不装载——返 null 走读口自愈，不把 A 包色板按 B 包名激活（评审 A7）
         if (manifest.packId != packId) return@withContext null
+        // §3（visual-v3）v1→v2 快照迁移：v1 色板出自旧哨兵链（pxBg=back_color
+        // 死黑）——归档 config_rule.txt 走视觉修正链重算 15 槽+双轴后替换；
+        // 归档件不可读/无可映射键 → null 保旧快照照常装载
+        if (manifest.schemaVersion < 2) {
+            migrateSnapshotToV2(dir, manifest)?.let { manifest = it }
+        }
         // 色板快照校验：15 槽键齐 + ARGB 值域合法（§4.2 快照语义）
         if (!manifest.colors.keys.containsAll(THEME_PACK_SLOT_NAMES) ||
             manifest.colors.values.any { it < 0L || it > 0xFFFFFFFFL }
@@ -217,8 +226,11 @@ class ThemePackStore(
             pxScrim = Color(c.getValue("pxScrim")),
             pxShadow = Color(c.getValue("pxShadow")),
         )
-        // decor 相对路径 → 绝对路径串；落盘缺件的键不暴露（渲染层零幻觉）
+        // decor 相对路径 → 绝对路径串；落盘缺件的键不暴露（渲染层零幻觉）。
+        // 路径闸（评审 NIT-9）：manifest 可被手改——值须 `decor/` 前缀且不含
+        // `..`，防路径穿越指到包外/非 decor 件；不符键剔除（防御纵深）
         val decorPaths = manifest.decor
+            .filter { it.value.startsWith(DECOR_DIR_PREFIX) && !it.value.contains("..") }
             .filter { fs.exists(dir / it.value) }
             .mapValues { (dir / it.value).toString() }
         ThemePack(
@@ -238,9 +250,20 @@ class ThemePackStore(
 
     private fun sweepWipInternal() {
         runCatching {
-            fs.listOrNull(themesDir).orEmpty()
-                .filter { it.name.startsWith(WIP_PREFIX) }
+            val top = fs.listOrNull(themesDir).orEmpty()
+            top.filter { it.name.startsWith(WIP_PREFIX) }
                 .forEach { runCatching { fs.deleteRecursively(it) } }
+            // F1：迁移回写暂存件 `theme.json.mig-<rand>` 残件清扫——落在各包
+            // 目录内（与 theme.json 同级），按包名形态多扫一层（迁移失败路径
+            // 已就地 delete，这里兜进程死亡的逃逸件）
+            top.filter {
+                PACK_ID_PATTERN.matches(it.name) &&
+                    fs.metadataOrNull(it)?.isDirectory == true
+            }.forEach { packDir ->
+                fs.listOrNull(packDir).orEmpty()
+                    .filter { it.name.startsWith(MIG_TMP_PREFIX) }
+                    .forEach { runCatching { fs.deleteRecursively(it) } }
+            }
         }
     }
 
@@ -254,6 +277,65 @@ class ThemePackStore(
             }
             .map { it.name }
             .toSet()
+
+    /**
+     * §3（visual-v3）v1→v2 快照迁移：归档 `config_rule.txt` 重跑
+     * [ThemePackParser.resolveColorSlots] 换色板+双轴，best-effort 回写
+     * theme.json（写失败不影响本次内存返回——下次 load 重迁同路径自愈）。
+     * **decor 不迁移**——旧包没抽的件无从恢复（§3 注：重导得全部装饰）；
+     * 仅 schemaVersion/colors/isDark/panelIsDark 更新，其余字段原样保留。
+     * 返回 null = 不迁（归档件缺失/读失败/无可映射键），调用方保旧快照。
+     */
+    private fun migrateSnapshotToV2(dir: Path, manifest: ThemePackManifest): ThemePackManifest? {
+        val configPath = dir / CONFIG_TXT_NAME
+        // 归档件尺寸闸（评审 NIT-8）：与解析路径同口径（§4.3 config ≤64KiB
+        // = ThemePackParser.MAX_CONFIG_BYTES）——超限视作不可迁移保旧，
+        // 手改巨型归档件不拖 load 全量读
+        val configSize = fs.metadataOrNull(configPath)?.size ?: return null
+        if (configSize > ThemePackParser.MAX_CONFIG_BYTES) return null
+        val configText = try {
+            fs.read(configPath) { readUtf8() }
+        } catch (e: Exception) {
+            return null                                   // 归档件缺失/读失败 → 保旧
+        }
+        val resolution = ThemePackParser.resolveColorSlots(
+            ThemePackParser.parseConfigLines(configText),
+        ) ?: return null                                  // 无可映射键 → 保旧
+        val migrated = ThemePackManifest(
+            schemaVersion = 2,
+            packId = manifest.packId,
+            displayName = manifest.displayName,
+            qqPackId = manifest.qqPackId,
+            sourceFileName = manifest.sourceFileName,
+            isDark = resolution.isDark,
+            panelIsDark = resolution.panelIsDark,
+            colors = resolution.slots,
+            decor = manifest.decor,
+            matchedKeyCount = manifest.matchedKeyCount,   // 原样保留（旧解析口径）
+            skippedAssets = manifest.skippedAssets,
+            importedAtEpochMs = manifest.importedAtEpochMs,
+            totalBytes = manifest.totalBytes,
+        )
+        runCatching {
+            // F1（§1 评审增补）：原位截断写非原子——并发 load 会读到半写
+            // JSON（decode 败→瞬时返 null），写中途进程死令 theme.json 永损、
+            // 包消失。同 import 纪律：`theme.json.mig-<rand>` 暂存写毕 →
+            // atomicMove 覆盖目标件。
+            val migTmp = dir / "$MIG_TMP_PREFIX${randomSuffix()}"
+            try {
+                writeUtf8(
+                    migTmp,
+                    json.encodeToString(ThemePackManifest.serializer(), migrated),
+                )
+                fs.atomicMove(migTmp, dir / THEME_JSON_NAME)
+            } catch (e: Exception) {
+                // 失败残件就地回收；进程死亡的逃逸件交 sweepWipInternal 兜底
+                runCatching { fs.delete(migTmp) }
+                throw e
+            }
+        }
+        return migrated
+    }
 
     private class StoreFail(val error: ThemePackError, val detail: String) : Exception(detail)
 
@@ -274,6 +356,9 @@ class ThemePackStore(
 
         private const val WIP_PREFIX = ".wip-"
         private const val THEME_JSON_NAME = "theme.json"
+        private const val CONFIG_TXT_NAME = "config_rule.txt"   // §4 归档件（迁移钩子输入）
+        private const val MIG_TMP_PREFIX = "$THEME_JSON_NAME.mig-" // F1 迁移回写暂存件前缀
+        private const val DECOR_DIR_PREFIX = "decor/"           // manifest decor 值合法前缀（NIT-9）
         private const val MAX_PACK_BYTES = 24L * 1024 * 1024     // §4.3 单包落盘总字节
     }
 }
