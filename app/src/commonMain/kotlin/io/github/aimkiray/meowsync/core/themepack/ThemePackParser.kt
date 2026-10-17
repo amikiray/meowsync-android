@@ -45,12 +45,12 @@ object ThemePackParser {
     // internal：§4.3 64KiB 口径与 Store 迁移归档件尺寸闸共用（单一事实源）
     internal const val MAX_CONFIG_BYTES = 64L * 1024            // config_rule.txt
     private const val MAX_DECOR_BYTES = 8L * 1024 * 1024        // 装饰图单件
-    private const val MAX_DECOR_FILES = 16                      // 装饰图总数（v3 §2：满配 11 键仍留余量）
+    private const val MAX_DECOR_FILES = 24                      // 装饰图总数（v4 §1：单件 13+成对 4=满配 17 键仍留余量）
     private const val COPY_CHUNK = 32 * 1024
 
     /**
      * 测试缝（commonTest 专用）：非 null 时顶替 [MAX_DECOR_FILES] 作发射件数帽——
-     * 满配 11 键天然够不到 16（§9 余量设计，生产路径帽恒不可及），成对原子帽
+     * 满配 17 键天然够不到 24（§9 余量设计，生产路径帽恒不可及），成对原子帽
      * 边界用例借此下调复现；用例须 try/finally 复位。生产路径恒 null。
      */
     internal var decorEmitCapOverride: Int? = null
@@ -423,9 +423,22 @@ object ThemePackParser {
                 pxText.keyHit || pxSurface.keyHit,
             )
 
-        val pxBorder = cand("skin_divider_color")?.let { Slot(over(it, pxSurface.value), true) }
+        // §1 终表（v4 #12）：pxBorder 链末端对比度地板——`skin_divider_color`
+        // 5%α 档（#0D…）over pxSurface 后 ≈面板本色（6048 实测对比 ~1.06），
+        // 未选 Radio/关态 Switch/卡边全隐形；败闸改取 mix(pxText, pxSurface,
+        // 0.35) 提对比。keyHit 取两源或——闸后重取不沿用链标记（同 pxInfo 闸
+        // 口径）。地板就地结算于 pxBorder 声明后，pxBorderHi 链不读它不涉。
+        // 地板产出须 opaque：mix 逐通道含 α，pxText 经 textMainRule 可保
+        // α≥0x40 半透明值，不 `or 0xFF000000` 会把泄漏 α 带进描边槽。
+        var pxBorder = cand("skin_divider_color")?.let { Slot(over(it, pxSurface.value), true) }
             ?: cand("skin_button_border_color")?.let { Slot(over(it, pxSurface.value), true) }
             ?: Slot(shade(pxSurface.value, 0.18f), pxSurface.keyHit)
+        if (contrastRatio(pxBorder.value, pxSurface.value) < 1.15) {
+            pxBorder = Slot(
+                mix(pxText.value, pxSurface.value, 0.35f) or 0xFF000000L,
+                pxText.keyHit || pxSurface.keyHit,
+            )
+        }
 
         val pxBorderHi = cand("skin_highlight_selected_color")?.let { Slot(opaque(it), true) }
             ?: cand("skin_button_border_color")?.let { Slot(opaque(it), true) }
@@ -831,6 +844,38 @@ object ThemePackParser {
         // §2（v3 #8）：260×40 挂件条（6190 音符星兔），探出胶囊右上缘
         "mini_pendant" to SingleSlotRow(
             listOf("skin_mini_player_pendant"), allowNinePatch = false,
+        ),
+        // §1（v4 #10）：播放页单件装饰——运输键/滑块 thumb/封面占位，全部直出
+        // 槽（恒拒 .9.png，L1 口径同 mini_cover）。prev 链收 QQ 两代词表
+        //（pre→pre_normal→prev→prev_normal）。player_cover_default 与
+        // mini_cover 共享 player_albumcover_default 链尾——同件双键各发一份
+        //（emitted 去重不重复计 skipped，同 lyrics_bg/player_theme_bg 口径）
+        "player_play" to SingleSlotRow(
+            listOf("player_btn_play", "player_btn_play_normal"),
+            allowNinePatch = false,
+        ),
+        "player_pause" to SingleSlotRow(
+            listOf("player_btn_pause", "player_btn_pause_normal"),
+            allowNinePatch = false,
+        ),
+        "player_prev" to SingleSlotRow(
+            listOf(
+                "player_btn_pre", "player_btn_pre_normal",
+                "player_btn_prev", "player_btn_prev_normal",
+            ),
+            allowNinePatch = false,
+        ),
+        "player_next" to SingleSlotRow(
+            listOf("player_btn_next", "player_btn_next_normal"),
+            allowNinePatch = false,
+        ),
+        "seek_thumb" to SingleSlotRow(
+            listOf("player_seekbar_playback_thumb", "player_seekbar_thumb"),
+            allowNinePatch = false,
+        ),
+        "player_cover_default" to SingleSlotRow(
+            listOf("player_albumcover_default", "player_albumcover_bg"),
+            allowNinePatch = false,
         ),
     )
 
