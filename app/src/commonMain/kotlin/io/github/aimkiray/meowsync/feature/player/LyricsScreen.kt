@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,10 +45,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +76,7 @@ import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
@@ -143,6 +150,10 @@ fun LyricsScreen(
     //（防御性兜底：routeFor 不映射 lyrics，不会真作通知落地 startDestination）
     BackHandler { nav.popOrHome() }
 
+    // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 lyrics 时
+    // 底槽不空裸（无歌单 TabBar/MiniPlayer 槽），队列/歌词页壁纸铺满手势区
+    SuppressSheetChrome()
+
     // 词内无译文/罗马音时三态无义可切 → 顶栏切换钮隐藏（§13.4）
     val showModeToggle = ui.lines.any { it.translation != null || it.romaji != null }
 
@@ -207,7 +218,7 @@ fun LyricsScreen(
                     Column(
                         Modifier.fillMaxWidth().background(
                             if (chromeless) Color.Transparent else PixelColors.pxSurface,
-                        ),
+                        ).navigationBarsPadding(),   // v5 C-3：底栏自持 navBars，bg 覆盖手势区
                     ) {
                         if (!chromeless) {
                             PixelDivider(thickness = 2.dp)
@@ -311,10 +322,11 @@ fun LyricsScreen(
             val shownLines = remember(ui.lines, ui.displayMode) {
                 visibleLines(ui.lines, ui.displayMode)
             }
-            // themepack-visual-v4 §0#8：内容区统一外框（padding 自各分支上收，
-            // 几何不变），顶 36dp / 底 24dp 渐隐带叠在同一坐标系——歌词滚进
-            // 顶/底缘前柔化湮灭（首行被透明顶栏下沿硬切 1/3 的修复）；pxBg
-            // 平底下渐变色=同色隐形。恒挂、不门控。
+            // 内容区统一外框（padding 自各分支上收，几何不变）。
+            // v5 §0#4：顶 36dp / 底 24dp 边缘渐隐改挂词列表自身（lyricsEdgeFade：
+            // Offscreen 合成 + DstIn alpha 遮罩）——v4 的 pxBg@85% 渐变带在深色
+            // 壁纸上呈刺眼亮紫横幅，删除；歌词滚进顶/底缘前仍柔化湮灭，
+            // pxBg 平底下 alpha 渐隐同效隐形
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when {
                     queue.current == null -> PixelEmptyState(
@@ -341,35 +353,6 @@ fun LyricsScreen(
                         onLineClick = vm::seekToLine,
                     )
                 }
-                // §0#8 顶缘渐隐带：pxBg@85% → 透明（湮灭覆盖词行是刻意效果）。
-                // 评审收口：端点不透硬边在壁纸态与透明顶栏间留 pxBg|壁纸接缝，
-                // 0.85α 呈雾面湮灭相接；pxBg 平底下 85% 同色叠合仍隐形
-                Spacer(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to pxBg.copy(alpha = 0.85f),
-                                1f to Color.Transparent,
-                            ),
-                        ),
-                )
-                // §0#8 底缘对称渐隐带：透明 → pxBg@85%（同顶带消缝口径——
-                // 壁纸态透明底栏上缘不留 pxBg 硬切线）
-                Spacer(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to pxBg.copy(alpha = 0.85f),
-                            ),
-                        ),
-                )
             }
         }
     }
@@ -414,7 +397,8 @@ private fun LyricsTopBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (decorActive) Color.Transparent else PixelColors.pxSurface),
+            .background(if (decorActive) Color.Transparent else PixelColors.pxSurface)
+            .statusBarsPadding(),   // v5 C-2：壳层常驻 0-inset，顶栏自持 statusBars
     ) {
         Row(
             Modifier
@@ -436,6 +420,7 @@ private fun LyricsTopBar(
                     color = PixelColors.pxText,
                 )
                 if (artistText.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))   // v5 C-11 双行 2dp 行距
                     PixelText(
                         text = artistText,
                         style = PixelTypography.caption,
@@ -479,6 +464,49 @@ private fun LyricsTopBar(
     }
 }
 
+/**
+ * v5 §0#4 词表边缘渐隐：顶 36dp / 底 24dp——对词列表**自身**做 alpha 渐隐
+ * （替代 v4 的 pxBg@85% 叠加色带——深色壁纸上那是刺眼亮紫横幅）。
+ * `CompositingStrategy.Offscreen` 把列表烘到离屏层，`BlendMode.DstIn` 用
+ * 渐变矩形 alpha 乘歌词内容（透明→黑=乘 0→1）：词行滚入顶/底缘渐隐湮灭，
+ * 壁纸/pxBg 底下皆自适应（遮罩不携色，零测量参与）。
+ */
+private fun Modifier.lyricsEdgeFade(): Modifier =
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val topFadePx = LYRICS_EDGE_FADE_TOP.toPx()
+            val bottomFadePx = LYRICS_EDGE_FADE_BOTTOM.toPx()
+            // 顶缘：透明→黑（DstIn 下词行 alpha 由 0 渐升）
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    1f to Color.Black,
+                    startY = 0f,
+                    endY = topFadePx,
+                ),
+                size = Size(size.width, topFadePx),
+                blendMode = BlendMode.DstIn,
+            )
+            // 底缘：黑→透明（对称渐隐）
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black,
+                    1f to Color.Transparent,
+                    startY = size.height - bottomFadePx,
+                    endY = size.height,
+                ),
+                topLeft = Offset(0f, size.height - bottomFadePx),
+                size = Size(size.width, bottomFadePx),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+
+/** 词表顶缘渐隐带高（v5 §0#4，沿用 v4 §0#8 的 36dp 口径） */
+private val LYRICS_EDGE_FADE_TOP = 36.dp
+/** 词表底缘渐隐带高（对称口径 24dp） */
+private val LYRICS_EDGE_FADE_BOTTOM = 24.dp
+
 /** synced=false：纯文本行居中静态展示（timeMs=-1 哨兵不高亮不跳播；fontScale 同样生效） */
 @Composable
 private fun StaticLyrics(
@@ -487,9 +515,9 @@ private fun StaticLyrics(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        // 顶部 36dp = §0#8 顶渐隐带高——非同步词首行静置时上半不恒蒙纱；
-        // 其余向保 24dp
+        modifier = modifier.fillMaxSize().lyricsEdgeFade(),
+        // 顶部 36dp = lyricsEdgeFade 顶缘渐隐带高（LYRICS_EDGE_FADE_TOP
+        // 同口径）——非同步词首行静置时上半不恒蒙纱；其余向保 24dp
         contentPadding = PaddingValues(start = 24.dp, top = 36.dp, end = 24.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -601,7 +629,8 @@ private fun SyncedLyrics(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            // v5 §0#4：边缘渐隐挂列表自身（DstIn alpha 遮罩，非叠加色带）
+            modifier = Modifier.fillMaxSize().lyricsEdgeFade(),
             contentPadding = PaddingValues(vertical = vpHalf),
         ) {
             itemsIndexed(lines, key = { i, _ -> i }) { i, line ->

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,6 +65,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
@@ -99,7 +101,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * 路由："queue"。U5 NavHost 挂 `QueueScreen(navController)`。
  *
  * §6.11 像素换皮（Finamp `queue_list.dart` 对应）：
- * - `PixelTopBar` + `stickyHeader` 节头 = `pxBg` 实底 caption `pxTextDim` + 全宽 `1dp` 下线；
+ * - `PixelTopBar` + `stickyHeader` 节头 = `pxBg@0.85` 半透 scrim caption `pxTextDim` + 全宽 `1dp` 下线；
  * - 行 = 52dp 紧凑像素行：leading 40dp `TrackCover`，曲名 marquee，
  *   trailing = mono 时长 + `MoreVertical` ghost；
  * - current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `Waveform` 前置闪烁
@@ -128,11 +130,15 @@ fun QueueScreen(
     //（防御性兜底：routeFor 不映射 queue，不会真作通知落地 startDestination）
     BackHandler { nav.popOrHome() }
 
+    // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 queue 时
+    // 底槽不空裸，壁纸/透明容器铺满手势区（嵌套 sheet 经集合语义共存）
+    SuppressSheetChrome()
+
     val listState = rememberLazyListState()
     val rowHeightPx = with(LocalDensity.current) {
         QUEUE_ROW_HEIGHT_DP.dp.toPx()
     }
-    // scrollToItem 落点让位 sticky 节头：「正在播放」节头（pxBg 实底）钉在视口顶，
+    // scrollToItem 落点让位 sticky 节头：「正在播放」节头（pxBg@0.85 半透 scrim）钉在视口顶，
     // 0 偏移会把当前行顶缘压进节头底——scrollOffset 取负节头高，行顶让到节头
     // 下沿（语义：scrollToItem(i, s) 落位后行顶 = -s，LyricsScreen 居中同款）。
     // 节头高按 SectionHeader 推导：top 8dp + caption 行高 + bottom 2dp + 1dp 下线
@@ -578,12 +584,13 @@ private fun QueueLoopButton(loopMode: LoopMode, onClick: () -> Unit) {
 }
 
 /**
- * §6.11 sticky 节头（~24dp）：不透明 `pxBg` 实底（透明会透出滚动其下的行内容）
- * + caption `pxTextDim` + 全宽 `1dp` 下线。
+ * §6.11 sticky 节头（~24dp）：`pxBg@0.85` 半透 scrim（v5 §0#10——吸顶遮罩保留、
+ * 硬色带消，滚行透显弱化；全透明会透出滚动其下的行内容）+ caption `pxTextDim`
+ * + 全宽 `1dp` 下线。
  */
 @Composable
 private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg)) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -715,7 +722,8 @@ private fun QueueRow(
                     when {
                         isDraggingThis -> PixelColors.pxSurfaceHi
                         isCurrent -> PixelColors.pxPrimary.copy(alpha = 0.08f)
-                        else -> PixelColors.pxSurface
+                        // v5 §0#10：非当前行透底——斑马块消，壁纸/壳层垫底透出
+                        else -> Color.Transparent
                     },
                 )
                 .drawBehind {
@@ -764,13 +772,16 @@ private fun QueueRow(
                         onClick()
                     }
                 }
-                .padding(horizontal = 12.dp),
+                // v5 §0#10：行横缘 12→16 与节头/底栏 16dp 约定共线
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 前置指示槽（current = Waveform 530ms 方波闪烁，暂停时恒暗不闪；
             // 槽位恒占 20dp 保各行对齐；可拖行渲淡色拖柄提示——纯装饰无语义
-            // 节点，拖动仍走行级长按手势）
-            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+            // 节点，拖动仍走行级长按手势）。
+            // v5 §0#10：槽内图标 Center→CenterStart——图标左缘贴行垫 16dp，
+            // 与节头标题/底栏图标左缘共线（原居中致图标列右偏 3dp）
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
                 if (isCurrent) {
                     Icon(
                         PixelIcons.Waveform,
@@ -820,6 +831,7 @@ private fun QueueRow(
                         )
                     }
                 }
+                Spacer(Modifier.height(2.dp))   // v5 C-11：曲名/艺人双行 2dp 行距
                 PixelText(
                     text = item.track.artistsText,
                     style = PixelTypography.bodySm,
@@ -849,10 +861,16 @@ private fun QueueRow(
 
 // ── 底部统计 ──
 
-/** §6.11 底栏：`pxSurface` 底 + `2dp` 顶线；「共 n 首 · 总时长」bodySm。 */
+/** §6.11 底栏：`pxSurface@0.85` 半透底（v5 §0#10——遮罩保留、硬色带消）+
+ * `2dp` 顶线；「共 n 首 · 总时长」bodySm。v5 C-3：自持 navBars 垫，bg 覆盖手势区。 */
 @Composable
 private fun QueueFooter(queue: QueueState) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxSurface)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(PixelColors.pxSurface.copy(alpha = 0.85f))
+            .navigationBarsPadding(),
+    ) {
         PixelDivider(thickness = 2.dp)
         Row(
             modifier = Modifier
