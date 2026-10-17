@@ -135,6 +135,8 @@ fun SearchScreen(
     }
 
     Scaffold(
+        // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
+        containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
         // 搜索带占 topBar 槽位——与其余屏 PixelTopBar 同位：顶到外层
         // 状态栏内边距下沿，不留内容区顶隙
