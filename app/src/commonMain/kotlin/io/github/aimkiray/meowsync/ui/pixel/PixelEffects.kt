@@ -198,12 +198,15 @@ fun rememberBayerBrush(
 
 /**
  * 主题包装饰资产句柄——绝对路径串，渲染层经 coil/平台解码
- * （themepack-A §5.4 → themepack-decor-v2 §5.1 → themepack-visual-v3 §2 扩容）。
+ * （themepack-A §5.4 → themepack-decor-v2 §5.1 → themepack-visual-v3 §2 →
+ * themepack-visual-v4 §1 扩容）。
  * v1 消费点仅 [pixelDecorBackdrop] 的 `mainBgPath`；`playerBgPath` 为
  * 播放器底衬槽。v2 新槽：`navBgPath` 底栏带列底、`miniPlayerBgPath`
  * MiniPlayer 胶囊底、`miniCoverPath` MiniPlayer 封面占位、`tabIcons`
  * 底栏立绘双态图对。v3 新槽：`lyricsBgPath` 歌词屏底图、
- * `miniPendantPath` MiniPlayer 挂件条。
+ * `miniPendantPath` MiniPlayer 挂件条。v4 新槽：player_play/pause/prev/next
+ * 运输键四件、`seek_thumb` 进度条 thumb、`player_cover_default` 封面占位
+ * （均单件 Success 门控）；`softChrome` 亮包软 chrome 位移收敛标记（§0#11）。
  */
 @Immutable
 class PixelDecor(
@@ -221,6 +224,25 @@ class PixelDecor(
     val miniPendantPath: String? = null,
     /** 底栏 tab 装饰图对：槽名 → 双态路径对（[SLOT_TAB_LIBRARY]/[SLOT_TAB_ARCHIVE]） */
     val tabIcons: Map<String, PixelTabIcons> = emptyMap(),
+    /** 播放键资产（v4 §1 `player_play`，链 player_btn_play→player_btn_play_normal） */
+    val playerPlayPath: String? = null,
+    /** 暂停键资产（v4 §1 `player_pause`，链 player_btn_pause→player_btn_pause_normal） */
+    val playerPausePath: String? = null,
+    /** 上一首键资产（v4 §1 `player_prev`，链 player_btn_pre*→player_btn_prev* 四候选） */
+    val playerPrevPath: String? = null,
+    /** 下一首键资产（v4 §1 `player_next`，链 player_btn_next→player_btn_next_normal） */
+    val playerNextPath: String? = null,
+    /** 进度条 thumb 资产（v4 §1 `seek_thumb`，链 player_seekbar_playback_thumb→player_seekbar_thumb） */
+    val seekThumbPath: String? = null,
+    /** 封面占位/失败回落资产（v4 §1 `player_cover_default`，链 player_albumcover_default→player_albumcover_bg） */
+    val playerCoverDefaultPath: String? = null,
+    /**
+     * 亮包软 chrome（v4 §0#11）：装配值 = `pack != null && !pack.isDark`。
+     * true 时 `pixelShadow`/`pixelFrame`/`pixelPressable` 有效影偏移/按压位移
+     * 收敛 `min(offset, 2.dp)`——柔美壁纸下 4dp 阶梯硬影拖脏灰带；
+     * 无包/暗包恒 false（行为零变化）。
+     */
+    val softChrome: Boolean = false,
 ) {
     companion object {
         val None = PixelDecor()
