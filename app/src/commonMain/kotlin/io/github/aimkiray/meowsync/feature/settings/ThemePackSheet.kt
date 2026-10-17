@@ -145,7 +145,9 @@ private fun ThemePackRow(
         modifier = modifier
             .fillMaxWidth()
             .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
-            .padding(horizontal = 8.dp),
+            // v5 §0#15.4：48dp 触控盒贴屏缘内侧（start=1），盒内居中 18dp
+            // 单选字形左缘落 16dp = 本 sheet 标题/说明/按钮的 16dp 约定
+            .padding(start = 1.dp, end = 12.dp),
     ) {
         PixelRadio(selected = selected, onClick = onClick)
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {

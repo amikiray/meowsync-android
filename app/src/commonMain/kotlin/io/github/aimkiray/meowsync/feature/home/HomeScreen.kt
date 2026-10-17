@@ -55,7 +55,7 @@ import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * §13.4/§6.3 home 屏：`PixelTopBar`（title=MeowSync，搜索/设置 ghost 图标，
- * D-9 `WindowInsets(0)` 由 PixelTopBar 默认值承接）+ 固定 quick action 条
+ * C-2：壳层常驻 0-inset，顶栏自持 statusBars——吃组件默认值）+ 固定 quick action 条
  * （本机下载/播放历史两卡 40dp 条卡，居中限宽 560）+ 双 Tab 内容区。Tab 条本身挂在 AppScaffold bottomBar
  * （MiniPlayerSlot 之下），选中态由壳层 `homeTab` 持有并透传。
  *
@@ -96,7 +96,6 @@ fun HomeScreen(
             PixelTopBar(
                 title = "MeowSync",
                 navigationIcon = null, // home 无返回
-                windowInsets = WindowInsets(0), // D-9：insets 置空约定原样保留
                 actions = {
                     PixelIconButton(
                         icon = PixelIcons.Search,
@@ -182,7 +181,7 @@ private fun QuickActionsRow(
     Row(
         modifier = Modifier
             .centeredMaxWidth(AdaptiveWidths.QuickActions)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         QuickActionCard(
@@ -258,6 +257,8 @@ internal fun HomeSectionHeader(
                 maxLines = 1,
             )
             if (caption != null) {
+                // C-11：双行文本行距 2dp——title/caption 间留呼吸缝
+                Spacer(Modifier.height(2.dp))
                 PixelText(
                     text = caption,
                     style = PixelTypography.caption,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -96,8 +97,8 @@ fun ArchivesTab(
                 title = "已下载",
                 caption = "服务端歌单 · 导入或随下载产生",
                 modifier = Modifier.padding(
-                    start = 16.dp + side,
-                    end = 8.dp + side,
+                    start = 12.dp + side,
+                    end = 12.dp + side,
                     top = 8.dp,
                     bottom = 4.dp,
                 ),
@@ -154,9 +155,11 @@ fun ArchivesTab(
                                         supporting = "保存在服务器的歌单 · 可导入网易云歌单，下载时也会自动建立镜像",
                                         actionLabel = "导入",
                                         onAction = onImport,
+                                        // v5 §0#2：同 LibraryTab——删分数锁高
+                                        // 改 min 下限，矮视口不再压扁按钮
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .fillParentMaxHeight(0.5f),
+                                            .heightIn(min = 200.dp),
                                     )
                                 }
                             } else {

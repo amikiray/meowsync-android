@@ -74,7 +74,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * 顶部「仅 Wi-Fi」开关、Finamp `downloads_overview.dart` 式汇总卡
  * （「重试失败」「全部取消」迁入卡内右下）；COMPLETED 行点击 → 即点即播（单曲队列）。
  *
- * 像素换皮（W6）：`PixelTopBar`（D-9 空 insets 约定内建于组件）、
+ * 像素换皮（W6）：`PixelTopBar`（C-2 自持 statusBars 默认——壳层常驻 0-inset）、
  * `PixelSettingTile`+`PixelSwitch` 顶部开关、状态 = Spin loader/Check/
  * SquareAlert 徽标（§6.14 图标组）、`PixelProgressBar` 行底 6dp、
  * `PixelDialog` 双确认框。ViewModel 调用与导航契约零改动。
@@ -150,7 +150,6 @@ fun DownloadsScreen(
                                     .sumOf { it.bytes },
                                 inFlight = uiState.inFlightCount,
                                 showRetry = uiState.hasFailed,
-                                cancelAllEnabled = uiState.rows.isNotEmpty(),
                                 onRetryFailed = viewModel::retryFailed,
                                 onCancelAll = { showClearAllDialog = true },
                             )
@@ -216,7 +215,6 @@ private fun DownloadsSummary(
     inFlight: Int,
     /** 有 FAILED 行才渲「重试失败」——无失败项时灰显占位是死入口，不挂 */
     showRetry: Boolean,
-    cancelAllEnabled: Boolean,
     onRetryFailed: () -> Unit,
     onCancelAll: () -> Unit,
 ) {
@@ -256,25 +254,30 @@ private fun DownloadsSummary(
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showRetry) {
-                GhostTextAction(
-                    label = "重试失败",
-                    onClick = onRetryFailed,
-                )
+        // v5 §0#12：动作行整体闸——无重试且无进行中时整行不渲，
+        // 卡内不再留 48dp 高动作槽空洞；「全部取消」仅进行中可点
+        if (showRetry || inFlight > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showRetry) {
+                    GhostTextAction(
+                        label = "重试失败",
+                        onClick = onRetryFailed,
+                    )
+                }
+                if (inFlight > 0) {
+                    GhostTextAction(
+                        label = "全部取消",
+                        onClick = onCancelAll,
+                        color = PixelColors.pxError,
+                    )
+                }
             }
-            GhostTextAction(
-                label = "全部取消",
-                onClick = onCancelAll,
-                color = PixelColors.pxError,
-                enabled = cancelAllEnabled,
-            )
         }
     }
 }

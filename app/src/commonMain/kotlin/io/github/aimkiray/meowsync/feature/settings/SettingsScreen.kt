@@ -383,7 +383,8 @@ private fun SectionHeader(title: String) {
         text = title,
         style = PixelTypography.title,
         color = PixelColors.pxPrimary,
-        modifier = Modifier.padding(start = 12.dp, top = 14.dp, end = 16.dp, bottom = 6.dp),
+        // v5 C-12：页缘 12dp 对称（PixelSettingTile/PixelListItem 行垫同约定）
+        modifier = Modifier.padding(start = 12.dp, top = 14.dp, end = 12.dp, bottom = 6.dp),
     )
 }
 

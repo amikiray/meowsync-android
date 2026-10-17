@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -100,9 +101,10 @@ fun LoginScreen(
                 onClick = { navController.popBackStack() },
                 contentDescription = "返回",
                 boxed = false,
-                // 无需 statusBarsPadding——AppScaffold 的 Scaffold 已消费系统 inset
+                // C-2：壳层常驻 0-inset，本钮自持 statusBars 内边距
                 modifier = Modifier
                     .align(Alignment.TopStart)
+                    .statusBarsPadding()
                     .padding(4.dp),
             )
         }
