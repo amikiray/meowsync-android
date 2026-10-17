@@ -135,6 +135,8 @@ private fun OnboardingContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // v5 C-2 补遗：表单屏内容列自持顶垫——小视口滚动内容不探入半透明状态栏
+            .statusBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp)
