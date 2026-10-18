@@ -33,10 +33,10 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
  *
  * themepack-decor-v2 §5.6：`mini_player_bg` 解码成功时槽体铺胶囊皮肤图、
  * 省 pxSurface 底与 2dp 顶光——胶囊自带圆角边界，再叠像素硬光=双层 chrome；
- * 胶囊透明圆端透出列底 nav_bg/壁纸（浮丸观感即 QQ 语义）。Loading/Error →
+ * 胶囊透明圆端透出壳层底衬（main_bg 壁纸/pxBg+扫描线，浮丸观感即 QQ 语义）。Loading/Error →
  * 原状回落（pxSurface+顶光），无中间态。
- * §8 矩阵格「nav_bg 有而 mini_player_bg 无」：胶囊缺席但列底 nav_bg 激活时
- * 槽体同样不画 pxSurface 底与顶光——列底皮肤图整条透上来（否则底栏呈
+ * §8 矩阵格「nav_bg 有而 mini_player_bg 无」：胶囊缺席但 nav_bg 激活时
+ * 槽体同样不画 pxSurface 底与顶光——壳层 main_bg 底衬透上来（否则底栏呈
  * 「TabBar 区皮肤图 + MiniPlayer 一条不透明 pxSurface」割裂带）。
  *
  * themepack-visual-v3 §0#8/§4 胶囊几何：画法改 Cover 保纵横比裁剪（弃
@@ -85,7 +85,7 @@ fun MiniPlayerSlot(
                     // v3 §1 评审增补：槽 Box 链零 padding——胶囊底图改挂内层
                     // Spacer（见下），本链只留三态分支（胶囊/透出/像素底）
                     capsule != null -> Modifier
-                    // 列底图透出（无槽底图）——槽体透明让列底 nav_bg 整条透上来
+                    // nav_bg 激活透出（无槽底图）——槽体透明透出壳层底衬（main_bg 壁纸/pxBg+扫描线）
                     navBgActive -> Modifier
                     else -> Modifier.background(PixelColors.pxSurface)
                 },

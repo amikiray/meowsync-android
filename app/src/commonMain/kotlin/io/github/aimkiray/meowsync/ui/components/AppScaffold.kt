@@ -116,9 +116,6 @@ fun AppScaffold(
     val homeTab = HomeTab.entries.firstOrNull { it.name == homeTabName } ?: HomeTab.LIBRARY
     // StateFlow 初值 true 乐观防首帧闪横幅；首个探测失败会即时纠正
     val reachable by serverReachability.reachable.collectAsStateWithLifecycle()
-    // MiniPlayer 早退判据含 queueState.current==null（MiniPlayer.kt）——
-    // 底槽空壳判定需同源 queue 流，否则空队列下 pxSurface 画空壳白带
-    val queue by playbackController.queueState.collectAsStateWithLifecycle()
     val widthClass = currentWindowWidthClass()
     // sheet（player/login/onboarding 等隐藏路由屏）在场信号 → bottomBar/NavRail
     // 隐藏口径，见 LocalSheetChromeSuppressed（v5 C-4 集合语义——非空即抑制）
@@ -263,38 +260,30 @@ fun AppScaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { PixelSnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    // 底槽空壳 → 透底（与顶状态栏区同帧语言），否则画 pxSurface。空壳
-                    // 两种来源：隐藏路由（player/queue/lyrics/onboarding/login）下
-                    // MiniPlayer 早退；或非 home 路由 + 空队列（queue.current==null）时
-                    // MiniPlayer 同样早退，槽内仅剩 navPadding，画 pxSurface 会成一条
-                    // 与 pxBg+scanline 底衬割裂的白带。home 恒有 HomeTabBar → 不空。
-                    // Expanded home 无 TabBar，空队列同透底。
+                    // v6 #2（B-1）底槽分带重构：外层 Column 恒透明——nav_bg 收敛到
+                    // 仅 TabBar 挂载时存在的带容器（铺满 TabBar+手势区），不再铺
+                    // 「MiniPlayer+TabBar」整列；MiniPlayer 区恒透 → 胶囊/pendant
+                    // 直接压 main_bg（QQ 浮丸语义），非 TabBar 路由全屏零 nav_bg
+                    // 像素。空壳语义由结构自然达成：隐藏路由/空队列下 MiniPlayer
+                    // 早退、透明 Spacer 垫仍透底，无 pxSurface 白带。
                     // 差量 chrome（TabBar/NavRail）显隐走 AnimatedVisibility 布局过渡
                     // （DELTA_CHROME_*）——挂载在栈顶 RESUMED 后应用、卸载当帧生效
                     // （v5 C-5 拆分，navIdle 闸见上）：chrome 动效与导航转场解耦，
-                    // 不再互相顶出残差位移；空壳判定的 TabBar 项同取闸后挂载态，
-                    // 底衬随挂载同帧翻转。
-                    // sheet 存活窗口（含退场动画）内维持隐藏路由口径：透底 + 无 chrome
-                    // 占位，NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
+                    // 不再互相顶出残差位移。
+                    // sheet 存活窗口（含退场动画）内维持隐藏路由口径：整槽零高度
+                    // 无 chrome 占位（外层 AnimatedVisibility 不挂内容即无垫），
+                    // NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
                     val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
-                    val bottomBarEmpty =
-                        isBottomBarEmpty(
-                            routeBaseNow,
-                            widthClass,
-                            queue.current != null,
-                            sheetActive,
-                            appliedDeltaChrome.first,
-                        )
-                    // themepack-decor-v2 §5.4：nav_bg 解码成功才激活——(path, painter)
-                    // 对经 collectAsState 订阅重组；Loading/Error → null → pxSurface
-                    // 回落（§8 逐格）。全透明图透出主背景壁纸即 QQ 观感（§3.1）。底图
-                    // 成败判定点只在本列（PixelNavBar 以 navBgPath!=null 透底随行）；
-                    // 皮肤底图延伸覆盖 navigationBarsPadding 手势条区（QQ 同款）。
-                    // 空壳期不建不订 painter——透底列不画底图，订阅纯白解码
-                    //（?.let 分支随 bottomBarEmpty 整体进出组合，remember 调用序
+                    // themepack-decor-v2 §5.4 + v6 #2：nav_bg 订阅门控取
+                    // wantDeltaChrome.first（路由意愿，非闸后挂载态）——home 转场
+                    // 起步即暖缓存：want 在 RESUMED 前已 true，applied 挂载帧
+                    // 大概率已 Success；子页路由不订阅不解码。Success 门控链
+                    // 不动——(path, painter) 对经 collectAsState 订阅重组；
+                    // Loading/Error → null → 带容器回落 pxSurface（§8 逐格）。
+                    //（?.let 分支随 navBgPath+want 整体进出组合，remember 调用序
                     // 稳定；摘组时 painter 取消订阅，回组时靠 coil 内存缓存瞬时回图）
                     val navBg = LocalPixelDecor.current.navBgPath
-                        ?.takeIf { !bottomBarEmpty }
+                        ?.takeIf { wantDeltaChrome.first }
                         ?.let { path ->
                             rememberDecorPainter(path)
                                 .takeIf {
@@ -303,39 +292,9 @@ fun AppScaffold(
                                 }
                                 ?.let { path to it }
                         }
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .then(
-                                when {
-                                    // 空壳恒透底（现有语义不动，优先于 decor 分支）
-                                    bottomBarEmpty -> Modifier
-                                    navBg != null -> Modifier.paintDecorBackground(
-                                        navBg.second,
-                                        // v4 §0#3 锚 BottomCenter：下心形波带锚定
-                                        // 屏底缘（资产设计语义=合带底缘波）；v5 C-6
-                                        // fitWidth 按宽缩放（dstW/cw）——主页底槽
-                                        // 偏高时图顶部透明透壁纸，子页矮槽只裁图
-                                        // 顶缘、蕾丝底缘锚定屏底不腰斩
-                                        anchor = Alignment.BottomCenter,
-                                        ninePatch = navBg.first.endsWith(".9.png"),
-                                        fitWidth = true,
-                                    )
-                                    else -> Modifier.background(PixelColors.pxSurface)
-                                },
-                            )
-                            // v5 C-1：sheet 在场时撤手势区垫——底槽裸高≈0，
-                            // NavHost 内容直通屏底（player/queue/lyrics 壁纸
-                            // 铺满手势区）；非 sheet 路由（含「子页+空队列」
-                            // 空壳底槽）保留原垫 = 现状不回归
-                            .then(
-                                if (!sheetActive) {
-                                    Modifier.navigationBarsPadding()
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
+                    // 外层列恒透明（v6 #2）：原 bg when 链（空壳/nav_bg/pxSurface）
+                    // 与 navpad 条件块全删——底图/底色归内层各带自持
+                    Column(Modifier.fillMaxWidth()) {
                         AnimatedVisibility(
                             visible = !sheetActive,
                             enter = fadeIn(tween(CHROME_RETURN_MS)) +
@@ -366,10 +325,44 @@ fun AppScaffold(
                                             shrinkTowards = Alignment.Bottom,
                                         ),
                                 ) {
-                                    HomeTabBar(
-                                        selected = homeTab,
-                                        onSelect = { homeTabName = it.name },
-                                    )
+                                    // nav_bg 带容器（v6 #2）：皮肤图铺满
+                                    // TabBar+手势区——paintDecorBackground 必须
+                                    // 在 navigationBarsPadding 之前（先画后垫 →
+                                    // 图覆盖手势条区，QQ 同款；顺序反则垫区露底）；
+                                    // fillBounds 独立轴向拉伸铺满，上缘=TabBar 顶、
+                                    // 底缘=屏底，蕾丝不裁不溢。无皮肤回落
+                                    // pxSurface（与旧外层列同色兜底）。非挂载期
+                                    // 整容器不存在 → 子页零 nav_bg
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (navBg != null) {
+                                                    Modifier.paintDecorBackground(
+                                                        navBg.second,
+                                                        anchor = Alignment.BottomCenter,
+                                                        ninePatch = navBg.first.endsWith(".9.png"),
+                                                        // E-0 新参：带区精确铺满
+                                                        fillBounds = true,
+                                                    )
+                                                } else {
+                                                    Modifier.background(PixelColors.pxSurface)
+                                                },
+                                            )
+                                            .navigationBarsPadding(),
+                                    ) {
+                                        HomeTabBar(
+                                            selected = homeTab,
+                                            onSelect = { homeTabName = it.name },
+                                        )
+                                    }
+                                }
+                                // 非 TabBar 路由手势垫（v6 #2，替代旧外层列
+                                // navPadding）：恒透明——MiniPlayerSlot 底缘抬过
+                                // 手势条；像素主题子页垫区透 pxBg+扫描线
+                                //（有意变更，与空壳透底同语言，记回归面）
+                                if (!appliedDeltaChrome.first) {
+                                    Spacer(Modifier.navigationBarsPadding())
                                 }
                             }
                         }
@@ -410,8 +403,8 @@ fun AppScaffold(
                     }
                     // v5 C-1 修订：Box 叠层回流内 Column——banner 自占顶条版面
                     // （叠层盖各屏快捷卡/列表首行/搜索栏顶缘不可接受，须零重叠）；
-                    // 状态栏区垫改由 banner 自持：statusBarsPadding 段在其
-                    // pxWarn 底之外、透出壳层底衬——与底槽空壳透底同帧语言。
+                    // v6 #3：statusBarsPadding 移入 OfflineBanner 内部
+                    // background 之后——pxWarn 染色连通状态栏区，消三层夹心。
                     // 连通性翻转时 banner 挂载/撤出即整页一体下移/回弹（瞬时态）
                     Column(
                         Modifier
@@ -419,28 +412,29 @@ fun AppScaffold(
                             .fillMaxHeight(),
                     ) {
                         // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）
-                        // 时流内占顶条显示，恢复即撤、不占布局
-                        if (!reachable) {
-                            OfflineBanner(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .statusBarsPadding(),
-                            )
+                        // 时流内占顶条显示，恢复即撤、不占布局；
+                        // v6 #3：sheet 在场（player/queue/lyrics/onboarding/login，
+                        // 与 MINI_PLAYER_HIDDEN_ROUTES 同集）不挂载——全屏页
+                        // 壁纸铺满 y=0，无琥珀条/亮壁纸断层
+                        if (!reachable && !sheetActive) {
+                            OfflineBanner(Modifier.fillMaxWidth())
                         }
                         MeowSyncNavHost(
                             navController = navController,
                             startDestination = startDestination,
                             homeTab = homeTab,
-                            // banner 已占状态栏区 → 条件消费 statusBars：各屏顶栏
-                            // statusBarsPadding/windowInsetsPadding 量到 0，顶栏
-                            // 内容直接落 banner 下缘——无双垫、零重叠；reachable
-                            // 时不消费（常驻 0-inset 下顶栏照常自持状态区垫，
-                            // 否则全屏顶栏丢状态栏垫）
+                            // banner 已占状态栏区（垫在染色内）→ 条件消费
+                            // statusBars：各屏顶栏 statusBarsPadding/
+                            // windowInsetsPadding 量到 0，顶栏内容直接落
+                            // banner 下缘——无双垫、零重叠；否则不消费（常驻
+                            // 0-inset 下顶栏照常自持状态区垫）。v6 #3：consume
+                            // 与挂载同闸 `!sheetActive`——引用同一个 sheetActive
+                            // val（本 lambda 顶部声明），同帧一致不各自重算
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                                 .then(
-                                    if (!reachable) {
+                                    if (!reachable && !sheetActive) {
                                         Modifier.consumeWindowInsets(WindowInsets.statusBars)
                                     } else {
                                         Modifier
@@ -516,6 +510,9 @@ internal fun showsHomeNavRail(route: String?, widthClass: WindowWidthClass): Boo
  * 落定态（`tabBarMounted == showsHomeTabBar(route, widthClass)`）下 Compact/Medium
  * 与原式 `route != "home" && (hidden || current == null)` 逐值等价；
  * Expanded home（无 TabBar）空队列时同样透底（裁决稿 §B1）。
+ * v6 起不再被 bottomBar 消费（B-1 底槽分带重构后透底语义由结构自然达成：
+ * 外层列恒透明、非 TabBar 路由垫透明 Spacer）——语义留存备查，
+ * AppScaffoldLogicTest 仍直接断言本函数。
  */
 internal fun isBottomBarEmpty(
     route: String?,
@@ -535,6 +532,10 @@ private fun OfflineBanner(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(PixelColors.pxWarn.copy(alpha = 0.10f))
+            // v6 #3：statusBarsPadding 由调用点移入本链 background 之后——
+            // 染色覆盖状态栏区（消「黑绿扫描线→琥珀条→深绿顶栏」三层夹心）；
+            // 内容 padding 仍在垫后，行内容区口径不变
+            .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
