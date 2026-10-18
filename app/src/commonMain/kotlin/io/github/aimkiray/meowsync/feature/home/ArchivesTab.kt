@@ -156,10 +156,11 @@ fun ArchivesTab(
                                         actionLabel = "导入",
                                         onAction = onImport,
                                         // v5 §0#2：同 LibraryTab——删分数锁高
-                                        // 改 min 下限，矮视口不再压扁按钮
+                                        // 改 min 下限，矮视口不再压扁按钮；
+                                        // v6 E-1：随空态收紧下限 200→140（纯保底）
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 200.dp),
+                                            .heightIn(min = 140.dp),
                                     )
                                 }
                             } else {

@@ -192,7 +192,8 @@ fun PixelEmptyState(
     displayText: String? = null,
 ) {
     Column(
-        modifier = modifier.padding(32.dp),
+        // v6 E-1：竖向 padding 32→12——空态整体 -40dp，首屏下缘让位给 action 钮
+        modifier = modifier.padding(horizontal = 32.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -211,7 +212,7 @@ fun PixelEmptyState(
             tint = PixelColors.pxTextDim,
             modifier = Modifier.size(48.dp),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp)) // v6 E-1：icon→title 16→8
         PixelText(
             text = title,
             style = PixelTypography.title,
@@ -228,7 +229,7 @@ fun PixelEmptyState(
             )
         }
         if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp)) // v6 E-1：supporting→button 16→12
             PixelButton(
                 label = actionLabel,
                 onClick = onAction,
