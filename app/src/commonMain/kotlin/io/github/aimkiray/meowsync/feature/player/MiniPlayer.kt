@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -27,6 +28,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -243,9 +245,13 @@ private fun MiniPlayerBody(
                     sizePx = MINI_COVER_PX,
                     modifier = Modifier.size(40.dp),
                     contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
-                    // v4 §0#13：胶囊态封面改 steps=0（PixelCornerShape 退化
-                    // 矩形）——阶梯切角与圆胶囊轮廓冲突；非胶囊态保持 2
+                    // v4 §0#13 + v8：胶囊态 steps=0 保底（shape 覆盖失效时仍
+                    // 非阶梯矩形）；非胶囊态保持 2 阶切角
                     steps = if (capsuleActive) 0 else 2,
+                    // v8 §3.1/§3.3：胶囊态正圆封面——与胶囊左右端帽同族
+                    // （端帽 R24 正半圆、封面 R20 正圆）；非胶囊 null →
+                    // steps=2 像素切角路径
+                    shape = miniCoverShape(capsuleActive),
                     // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
                     // 不外溢列表/播放器封面位
                     placeholderPath = decor.miniCoverPath,
@@ -444,3 +450,12 @@ internal fun miniSeekTargetMs(fraction: Float, durationMs: Long): Long? =
     } else {
         (fraction.coerceIn(0f, 1f) * durationMs).toLong()
     }
+
+/**
+ * v8 §3.3：胶囊 MiniPlayer 封面形状门控——[capsuleActive]（胶囊底图
+ * painter Success，与 MiniPlayerSlot 同源同帧）→ `CircleShape` 正圆；
+ * 非胶囊 → null（`CoverImage` 走 steps 像素推导）。返回值直通
+ * `CoverImage`/`TrackCover` 的 `shape` 覆盖参数。
+ */
+internal fun miniCoverShape(capsuleActive: Boolean): Shape? =
+    if (capsuleActive) CircleShape else null

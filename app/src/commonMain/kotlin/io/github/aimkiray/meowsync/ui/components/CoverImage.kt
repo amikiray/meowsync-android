@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -28,7 +29,7 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
-import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
+import io.github.aimkiray.meowsync.ui.pixel.outlineBorder
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -63,6 +64,8 @@ val LocalDownloadedCovers = compositionLocalOf<DownloadedCoverIndex?> { null }
  *   `steps < 0` 时由其推导（大件封面 ≥8dp → steps=3，其余 steps=2，§4.1）；
  *   `steps = 0` = 显式无切角矩形（PixelCornerShape steps=0 退化，
  *   themepack-visual-v4 §0#13 胶囊内封面用——圆胶囊下去阶梯感）；
+ *   v8 §3.1：`shape` 非 null = 显式形状覆盖（clip + 描边同用），
+ *   `steps`/`corner` 推导旁路；`null`（默认）= 现行 `PixelCornerShape` 路径；
  * - 1dp `pxBorder` 描边框盖在图边之上；
  * - 加载中/失败/无 URL 统一落 [CoverPlaceholder]（`pxSurfaceHi` 底 +
  *   `PixelIcons.Music` 40% `pxBorder`）。
@@ -80,6 +83,7 @@ fun CoverImage(
     contentDescription: String? = null,
     steps: Int = -1,
     placeholderPath: String? = null,
+    shape: Shape? = null,
 ) {
     CoverImage(
         urls = listOfNotNull(url),
@@ -88,6 +92,7 @@ fun CoverImage(
         contentDescription = contentDescription,
         steps = steps,
         placeholderPath = placeholderPath,
+        shape = shape,
     )
 }
 
@@ -104,9 +109,12 @@ fun CoverImage(
     contentDescription: String? = null,
     steps: Int = -1,
     placeholderPath: String? = null,
+    shape: Shape? = null,
 ) {
-    // steps >= 0 直通（0 = 显式矩形无切角）；< 0（默认 -1）按 corner 自动推导
-    val shape = PixelCornerShape(
+    // steps >= 0 直通（0 = 显式矩形无切角）；< 0（默认 -1）按 corner 自动推导。
+    // v8 §3.1：外部 shape 覆盖（胶囊 MiniPlayer 传 CircleShape 正圆）优先于
+    // 像素推导——非 null 时 steps/corner 整组旁路，clip 与描边同用此 shape
+    val resolvedShape: Shape = shape ?: PixelCornerShape(
         steps = if (steps >= 0) steps else if (corner >= 8.dp) 3 else 2,
         step = 2.dp,
     )
@@ -116,7 +124,7 @@ fun CoverImage(
     val url = urls?.getOrNull(urlIndex)
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
-    Box(modifier.clip(shape)) {
+    Box(modifier.clip(resolvedShape)) {
         CoverPlaceholder(Modifier.fillMaxSize(), path = placeholderPath)
         if (!url.isNullOrBlank()) {
             AsyncImage(
@@ -135,8 +143,10 @@ fun CoverImage(
                 filterQuality = FilterQuality.None,
             )
         }
-        // 描边层置顶——盖住图边毛刺，加载与否边框一致
-        Spacer(Modifier.fillMaxSize().pixelBorder(1.dp, borderColor, shape))
+        // 描边层置顶——盖住图边毛刺，加载与否边框一致。
+        // v8 §3.2：outlineBorder 分派——像素 Shape 走 pixelBorder，非像素
+        // （CircleShape）走 foundation border 沿真实圆轮廓描
+        Spacer(Modifier.fillMaxSize().outlineBorder(1.dp, borderColor, resolvedShape))
     }
 }
 
@@ -150,6 +160,7 @@ fun TrackCover(
     contentDescription: String? = track.name,
     steps: Int = -1,
     placeholderPath: String? = null,
+    shape: Shape? = null,
 ) {
     CoverImage(
         urls = trackCoverUrls(track, sizePx),
@@ -158,6 +169,7 @@ fun TrackCover(
         contentDescription = contentDescription,
         steps = steps,
         placeholderPath = placeholderPath,
+        shape = shape,
     )
 }
 
