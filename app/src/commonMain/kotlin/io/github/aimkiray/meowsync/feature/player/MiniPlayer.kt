@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.model.Track
@@ -230,14 +231,26 @@ private fun MiniPlayerBody(
             Row(
                 modifier = Modifier
                     .centeredMaxWidth(AdaptiveWidths.List)
-                    // v5 §0#1 + v6 §5#7：start 按 capsuleActive 门控——
-                    // 胶囊态 20dp 守左帽弦约束 x_min≈18.73dp（槽 56dp 内
-                    // 胶囊 y=4..52 → R=24、帽心 (32,28)；封面 y=8..48 →
-                    // dy=20 → x_min=32−√(24²−20²)≈18.73——18 仍探出
-                    // ~0.73dp），封面左角不探出左半圆；非胶囊态回落 12dp
-                    // = 全站行缘基准；宽屏下随 centeredMaxWidth 内列偏移
-                    // 自然失效
-                    .padding(start = if (capsuleActive) 20.dp else 12.dp, end = 12.dp),
+                    // v9 §0#1（v5 §0#1/v6 §5#7 沿革）：start 按 capsuleActive
+                    // 门控——胶囊态封面正圆 R20 与左帽同心：帽心 = 槽内缩 8 +
+                    // 帽半径 24 = (32,28)，环缝逐角等距的唯一几何解即两圆同心
+                    //（缝恒 R_cap−R_cover = 4dp）→ 封面左缘 =
+                    // miniCoverLeftInset(8+24−20) = 12dp；数值巧合收敛非胶囊
+                    // 基准 12dp（全站行缘）但语义两源——槽侧胶囊几何（8/4
+                    // 内缩、50% clip，MiniPlayerSlot Spacer 链持有）变更只
+                    // 调公式支实参。溯源：旧值 20dp 为 v4 方形封面弦约束
+                    // x_min = 32−√(24²−20²) ≈ 18.73 取整（防左角探出左帽），
+                    // v8 正圆化后判据由弦约束切换为同心。`start` 方向感知——
+                    // RTL 下自动与右帽同心（双向同愈）。宽屏随
+                    // centeredMaxWidth 内列偏移自然失效（v4 起既有 caveat）
+                    .padding(
+                        start = if (capsuleActive) {
+                            miniCoverLeftInset(capInset = 8.dp, capRadius = 24.dp, coverRadius = 20.dp)
+                        } else {
+                            12.dp
+                        },
+                        end = 12.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrackCover(
@@ -459,3 +472,12 @@ internal fun miniSeekTargetMs(fraction: Float, durationMs: Long): Long? =
  */
 internal fun miniCoverShape(capsuleActive: Boolean): Shape? =
     if (capsuleActive) CircleShape else null
+
+/**
+ * v9 §0#1：胶囊左帽同心封面左缘 = 帽心 x − 封面半径 = 槽内缩 [capInset] +
+ * 帽半径 [capRadius] − 封面半径 [coverRadius]。同心时环缝全局恒
+ * [capRadius]−[coverRadius]；槽常量 (8,24,20) → 12dp，缝 4dp——与非胶囊
+ * 行缘基准 12dp 数值巧合相等，调用点保两支分语义。
+ */
+internal fun miniCoverLeftInset(capInset: Dp, capRadius: Dp, coverRadius: Dp): Dp =
+    capInset + capRadius - coverRadius
