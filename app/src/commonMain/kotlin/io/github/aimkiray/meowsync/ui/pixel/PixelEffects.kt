@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
@@ -212,8 +213,10 @@ fun rememberBayerBrush(
 class PixelDecor(
     val mainBgPath: String? = null,
     val playerBgPath: String? = null,
-    /** 底栏带（MiniPlayer+TabBar 合带 Column）底图——`*.9.png` 走裁边绘制 */
+    /** 底栏整列带底图——npTc 九点分段铺满 MiniPlayer 槽+TabBar+手势垫（v7） */
     val navBgPath: String? = null,
+    /** nav_bg 九点分段元数据；null → paintDecorNinePatch 走 fillBounds 回落 */
+    val navBgNinePatch: NinePatchSpec? = null,
     /** MiniPlayer 槽底图（胶囊）；present 且加载成功时槽不画 pxSurface 底与 2dp 顶光 */
     val miniPlayerBgPath: String? = null,
     /** MiniPlayer 封面占位图（TrackCover 无封面时） */
@@ -299,7 +302,7 @@ fun Modifier.paintDecorBackground(
     ninePatch: Boolean = false,
     /** v5 C-6：true → 按宽缩放（`s = dstW/cw`，高随纵横比）；false → 原 Cover max 比 */
     fitWidth: Boolean = false,
-    /** v6 E-0：true → 独立轴向拉伸铺满 dst（内容框精确覆满、anchor 忽略） */
+    /** v6 E-0：true → 独立轴向拉伸铺满 dst（内容框精确覆满、anchor 忽略）；v7 起生产调用点迁至 paintDecorNinePatch 回落支路 */
     fillBounds: Boolean = false,
 ): Modifier = this.clipToBounds().drawBehind {
     drawDecorCover(
@@ -362,6 +365,84 @@ private fun DrawScope.drawDecorCover(
         top = contentOff.y - contentInset * scale,
     ) {
         with(painter) { draw(Size(iw * scale, ih * scale)) }
+    }
+}
+
+/**
+ * v7 nav_bg npTc 九点分段绘制（P-3 [canonical]）：`clipToBounds().drawBehind{}`
+ * 零测量路径（与 [paintDecorBackground] 同族，`Modifier.paint` 禁令不破）。
+ * [spec] 在场 → divs 分片逐格绘制：固定段按源段长 × fixedScale（屏 density
+ * ÷ spec.densityScale）自然高——**固定段永不缩放**（冠不压缩条款 P-2-3，
+ * 超界交 clipToBounds 裁渐层尾非蕾丝实纹）；拉伸段吸收余量。aapt 成品
+ * 位图无引导环 → 分段路径**零 contentInset**（R-a）；1px 引导环内缩只属于
+ * 回落支路（raw .9.png 才可能带环）。
+ * 逐格实现（裁决 b）：每 cell 计算 `sx=dstW_i/srcW_i`、`sy=dstH_i/srcH_i`，
+ * `clipRect(dstCell)` 内 `translate(left=dstStart−srcStart·sx, top=dstStart
+ * −srcStart·sy)` 后 `with(painter){ draw(Size(iw·sx, ih·sy)) }`——格内被
+ * clip 出的区域即所需分片。≤9 格、纯 DrawScope 原语；painter 类型不做任何
+ * 探测/解包（`Painter.draw(size)` 委托链内禀处理 AsyncImagePainter/
+ * BitmapPainter/CrossfadePainter 一切包装形态——转场 crossfade 中间帧
+ * 也被正确切片）。
+ * 回落（=v6 观感兜底）：spec==null / intrinsic 非有限或 ≤0 / 重标定比
+ * 非有限或 ≤0 → `drawDecorCover(fillBounds=true)`；[ninePatch] 形参仅喂
+ * 该回落支路的 raw .9.png 1px 引导环内缩信号。
+ */
+fun Modifier.paintDecorNinePatch(
+    painter: Painter,
+    spec: NinePatchSpec?,
+    /** spec 缺席/不可用回落路径的 raw .9.png 引导环内缩信号（=1px contentInset） */
+    ninePatch: Boolean = false,
+): Modifier = this.clipToBounds().drawBehind {
+    val iw = painter.intrinsicSize.width
+    val ih = painter.intrinsicSize.height
+    fun fallback() = drawDecorCover(
+        painter,
+        Alignment.BottomCenter,
+        contentInset = if (ninePatch) 1f else 0f,
+        fitWidth = false,
+        fillBounds = true,
+    )
+    if (spec == null || !iw.isFinite() || !ih.isFinite() || iw <= 0f || ih <= 0f) {
+        fallback()
+        return@drawBehind
+    }
+    // inSample 防御：coil 抽样解码致 intrinsic ≠ spec 源尺寸 → divs 按
+    // iw/spec.srcWidth、ih/spec.srcHeight 重标定到 painter 坐标（等比语义不变）
+    val rx = iw / spec.srcWidth
+    val ry = ih / spec.srcHeight
+    val fixedScale = density / spec.densityScale
+    if (!rx.isFinite() || !ry.isFinite() || rx <= 0f || ry <= 0f ||
+        !fixedScale.isFinite() || fixedScale <= 0f
+    ) {
+        fallback()
+        return@drawBehind
+    }
+    val xSegs = ninePatchAxisSegments(
+        spec.xDivs.map { (it * rx).roundToInt() },
+        iw.roundToInt(), size.width, fixedScale,
+    )
+    val ySegs = ninePatchAxisSegments(
+        spec.yDivs.map { (it * ry).roundToInt() },
+        ih.roundToInt(), size.height, fixedScale,
+    )
+    for (ys in ySegs) {
+        for (xs in xSegs) {
+            val srcW = xs.srcEnd - xs.srcStart
+            val srcH = ys.srcEnd - ys.srcStart
+            val dstW = xs.dstEnd - xs.dstStart
+            val dstH = ys.dstEnd - ys.dstStart
+            if (srcW <= 0 || srcH <= 0 || dstW <= 0f || dstH <= 0f) continue
+            val sx = dstW / srcW
+            val sy = dstH / srcH
+            clipRect(xs.dstStart, ys.dstStart, xs.dstEnd, ys.dstEnd) {
+                translate(
+                    left = xs.dstStart - xs.srcStart * sx,
+                    top = ys.dstStart - ys.srcStart * sy,
+                ) {
+                    with(painter) { draw(Size(iw * sx, ih * sy)) }
+                }
+            }
+        }
     }
 }
 

@@ -69,7 +69,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.paintDecorBackground
+import io.github.aimkiray.meowsync.ui.pixel.paintDecorNinePatch
 import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
@@ -292,6 +292,9 @@ fun AppScaffold(
                                 }
                                 ?.let { path to it }
                         }
+                    // v7：nav_bg npTc 元数据——纯数据读取，不入订阅链（无解码成本；
+                    // 缺席/null → paintDecorNinePatch 内部走 v6 fillBounds 回落）
+                    val navBgSpec = LocalPixelDecor.current.navBgNinePatch
                     // 外层列恒透明（v6 #2）：原 bg when 链（空壳/nav_bg/pxSurface）
                     // 与 navpad 条件块全删——底图/底色归内层各带自持
                     Column(Modifier.fillMaxWidth()) {
@@ -301,7 +304,26 @@ fun AppScaffold(
                                 expandVertically(tween(CHROME_RETURN_MS), expandFrom = Alignment.Bottom),
                             exit = ExitTransition.None,
                         ) {
-                            Column {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    // v7：nav_bg 九点带整列重画——冠顶=MiniPlayer 槽顶、粉底灌底至
+                                    // 手势垫，胶囊浮于带内（QQ 原生合带语义）。绘制门=
+                                    // appliedDeltaChrome.first：nav_bg 可见 ⟺ TabBar 已挂载；
+                                    // 非 home/Expanded/未解码成功/sheet 帧恒透明零 nav_bg
+                                    //（v6 语义不回归）
+                                    .then(
+                                        if (navBg != null && appliedDeltaChrome.first) {
+                                            Modifier.paintDecorNinePatch(
+                                                navBg.second,
+                                                spec = navBgSpec,
+                                                ninePatch = navBg.first.endsWith(".9.png"),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
                                 MiniPlayerSlot(
                                     currentRoute = currentRoute,
                                     onExpand = {
@@ -325,28 +347,18 @@ fun AppScaffold(
                                             shrinkTowards = Alignment.Bottom,
                                         ),
                                 ) {
-                                    // nav_bg 带容器（v6 #2）：皮肤图铺满
-                                    // TabBar+手势区——paintDecorBackground 必须
-                                    // 在 navigationBarsPadding 之前（先画后垫 →
-                                    // 图覆盖手势条区，QQ 同款；顺序反则垫区露底）；
-                                    // fillBounds 独立轴向拉伸铺满，上缘=TabBar 顶、
-                                    // 底缘=屏底，蕾丝不裁不溢。无皮肤回落
-                                    // pxSurface（与旧外层列同色兜底）。非挂载期
-                                    // 整容器不存在 → 子页零 nav_bg
+                                    // 带容器底色兜底收窄（v7）：仅 navBg 缺席时 pxSurface；
+                                    // 在场时透明透出列底九点带（父级 drawBehind 先绘、
+                                    // 天然垫底）。navigationBarsPadding 原位保留——垫区
+                                    // 在列内、被列图覆盖，非挂载期整容器不存在 → 子页零 nav_bg
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
                                             .then(
-                                                if (navBg != null) {
-                                                    Modifier.paintDecorBackground(
-                                                        navBg.second,
-                                                        anchor = Alignment.BottomCenter,
-                                                        ninePatch = navBg.first.endsWith(".9.png"),
-                                                        // E-0 新参：带区精确铺满
-                                                        fillBounds = true,
-                                                    )
-                                                } else {
+                                                if (navBg == null) {
                                                     Modifier.background(PixelColors.pxSurface)
+                                                } else {
+                                                    Modifier
                                                 },
                                             )
                                             .navigationBarsPadding(),
