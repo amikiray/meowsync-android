@@ -165,25 +165,6 @@ private fun MiniPlayerBody(
         ?.takeIf {
             it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
-    // themepack-visual-v4 §0#2：挂件在场时进度线右端再多让出挂件位——
-    // end = 14dp（挂件右边距）+ 挂件宽 + 8dp 呼吸隙。挂件宽按 20dp 显示高
-    // 从内禀纵横比折算（260×40 → ~130dp → end≈152dp）；内禀非有限/零高
-    // 时按 152dp 名义值回落。无挂件保持 38dp 对称内缩
-    val pendantEnd = if (pendant != null) {
-        val intrinsic = pendant.intrinsicSize
-        val pendantWidthDp = if (
-            intrinsic.width.isFinite() && intrinsic.height.isFinite() &&
-            intrinsic.height > 0f
-        ) {
-            20.dp * (intrinsic.width / intrinsic.height)
-        } else {
-            130.dp // 名义 260×40 折算宽
-        }
-        14.dp + pendantWidthDp + 8.dp
-    } else {
-        38.dp
-    }
-
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
@@ -212,10 +193,10 @@ private fun MiniPlayerBody(
     Box(Modifier.fillMaxWidth()) {
         // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
         // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
-        // 线段骑在胶囊上缘=QQ 语义）+ 左内缩 38dp ≈ 8 槽边距 + ~30
-        // 帽半径，落在胶囊平顶区内不探出正圆帽；v4 §0#2 右内缩改
-        // pendantEnd——挂件在场时让开挂件骑跨区（右上 y=4..7 叠穿修复），
-        // 无挂件回落 38dp 对称不变；
+        // 线段骑在胶囊上缘=QQ 语义）+ 左右内缩恒 38dp ≈ 8 槽边距 + ~30
+        // 帽半径，落在胶囊平顶区内不探出正圆帽；v6 §5#5 删 pendantEnd
+        // 计算改两端对称 38dp——挂件 Image 为外层 Box 最末子、图层层序
+        // 在上，线段滑入挂件画布下自然收边——画布左半透明不再算宽；
         // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）。
         // v5 §0#1：叠加态原位顶锚不占流高——下层内容 Box 顶区 ~8dp 内无绘制
         // 内容，线段视觉与点按（combinedClickable 行区）语义照旧
@@ -226,7 +207,7 @@ private fun MiniPlayerBody(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
-                    .padding(start = 38.dp, end = pendantEnd)
+                    .padding(start = 38.dp, end = 38.dp)
             } else {
                 Modifier.fillMaxWidth()
             },
@@ -247,12 +228,14 @@ private fun MiniPlayerBody(
             Row(
                 modifier = Modifier
                     .centeredMaxWidth(AdaptiveWidths.List)
-                    // v5 §0#1：start 12→20——胶囊左帽弦约束 x_min≈18.73dp
-                    //（槽 56dp 内胶囊 y=4..52 → R=24、帽心 (32,28)；封面
-                    // y=8..48 → dy=20 → x_min=32−√(24²−20²)≈18.73——
-                    // 18 仍探出 ~0.73dp），封面左角不探出左半圆；宽屏下随
-                    // centeredMaxWidth 内列偏移自然失效
-                    .padding(start = 20.dp, end = 12.dp),
+                    // v5 §0#1 + v6 §5#7：start 按 capsuleActive 门控——
+                    // 胶囊态 20dp 守左帽弦约束 x_min≈18.73dp（槽 56dp 内
+                    // 胶囊 y=4..52 → R=24、帽心 (32,28)；封面 y=8..48 →
+                    // dy=20 → x_min=32−√(24²−20²)≈18.73——18 仍探出
+                    // ~0.73dp），封面左角不探出左半圆；非胶囊态回落 12dp
+                    // = 全站行缘基准；宽屏下随 centeredMaxWidth 内列偏移
+                    // 自然失效
+                    .padding(start = if (capsuleActive) 20.dp else 12.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrackCover(
@@ -318,8 +301,9 @@ private fun MiniPlayerBody(
 
         // 手势带（透明）：durationMs<=0 整条不渲染，否则通栏 16dp 顶对齐，
         // 覆盖 3dp 进度线 + 行顶 ~13dp——行是 combinedClickable 展开区，
-        // 损失顶部一条点击高可接受；带区在外层 Box 最末 = z 序最顶，hit-order
-        // 先见事件，seek 天然抢占行 tap/长按
+        // 损失顶部一条点击高可接受；带区挂在行内容之后 = z 序压行，
+        // hit-order 先见事件，seek 天然抢占行 tap/长按（pendant 挂件
+        // 在带区之后挂载，才是外层 Box 最末子 = z 序最顶）
         if (durationMs > 0) {
             Box(
                 modifier = Modifier
