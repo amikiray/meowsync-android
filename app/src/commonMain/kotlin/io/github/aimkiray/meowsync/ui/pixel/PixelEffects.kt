@@ -280,6 +280,12 @@ fun rememberDecorPainter(path: String): AsyncImagePainter =
  * `fitWidth=true`（v5 C-6）→ `s = dstW/cw` 按宽缩放、高随纵横比——nav_bg
  * 类横带资产不再被 Cover 过裁；图矮于目标时顶缘留空由调用方底色兜底
  *（配 `anchor=BottomCenter` 底缘锚定）。
+ * `fillBounds=true`（v6 E-0）→ 独立轴向拉伸 `sx=dstW/cw, sy=dstH/ch`，
+ * 内容框精确铺满 dst、[anchor] 忽略——`.9.png` 的 1px 引导环照
+ * `contentInset` 内缩剥除（随拉伸推到界外被 clipToBounds 收口）。nav_bg
+ * 收敛 TabBar 带后盖满 TabBar+手势区专用：非等比变形吸收带高差
+ *（实测 ~80dp 资产对 ~74dp 带 ≈7% 不可感），替代 Cover/fitWidth 的
+ * 腰斩/上溢取舍。
  *
  * `clipToBounds().drawBehind{}` 纯绘制、零测量贡献——`Modifier.paint` 对
  * Unspecified 内禀的 painter 语义是「bounded 约束下撑满可用空间」（与
@@ -293,19 +299,24 @@ fun Modifier.paintDecorBackground(
     ninePatch: Boolean = false,
     /** v5 C-6：true → 按宽缩放（`s = dstW/cw`，高随纵横比）；false → 原 Cover max 比 */
     fitWidth: Boolean = false,
+    /** v6 E-0：true → 独立轴向拉伸铺满 dst（内容框精确覆满、anchor 忽略） */
+    fillBounds: Boolean = false,
 ): Modifier = this.clipToBounds().drawBehind {
     drawDecorCover(
         painter,
         anchor,
         contentInset = if (ninePatch) 1f else 0f,
         fitWidth = fitWidth,
+        fillBounds = fillBounds,
     )
 }
 
 /**
  * Cover 自绘核心（§4）：内容框（源内禀每边内缩 [contentInset]，`.9.png`
  * = 1px 引导线环）保纵横比放大至覆满 dst——`s = max(dstW/cw, dstH/ch)`，
- * [fitWidth] 时 `s = dstW/cw`（v5 C-6）；整图按 `src×s` 绘制，左上角 =
+ * [fitWidth] 时 `s = dstW/cw`（v5 C-6）；[fillBounds] 时走早退分支——
+ * `sx=dstW/cw, sy=dstH/ch` 独立轴向拉伸、内容框精确铺满 dst（v6 E-0，
+ * [anchor] 忽略，内缩环同法剥除）；整图按 `src×s` 绘制，左上角 =
  * `anchor.align(内容框×s 放进 dst)` − `contentInset×s`（内缩环留在锚定
  * 框外，外层 `clipToBounds` 裁掉）。
  * 内禀非有限（含 Unspecified）或内容框非正 → `painter.draw(size)` 兜底。
@@ -315,6 +326,7 @@ private fun DrawScope.drawDecorCover(
     anchor: Alignment,
     contentInset: Float,
     fitWidth: Boolean,
+    fillBounds: Boolean = false,
 ) {
     val iw = painter.intrinsicSize.width
     val ih = painter.intrinsicSize.height
@@ -322,6 +334,16 @@ private fun DrawScope.drawDecorCover(
     val ch = ih - contentInset * 2f
     if (!iw.isFinite() || !ih.isFinite() || cw <= 0f || ch <= 0f) {
         with(painter) { draw(size) }
+        return
+    }
+    // v6 E-0 fillBounds 早退分支（fitWidth 判定前）：独立轴向拉伸——
+    // 内容框精确铺满 dst、anchor 忽略；引导环按 contentInset×s 平移到界外
+    if (fillBounds) {
+        val sx = size.width / cw
+        val sy = size.height / ch
+        translate(left = -contentInset * sx, top = -contentInset * sy) {
+            with(painter) { draw(Size(iw * sx, ih * sy)) }
+        }
         return
     }
     val scale = if (fitWidth) {
