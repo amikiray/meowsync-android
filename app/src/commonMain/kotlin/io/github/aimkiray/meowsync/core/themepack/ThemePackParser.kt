@@ -5,6 +5,8 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import io.github.aimkiray.meowsync.ui.pixel.PixelDarkColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelLightColors
+import io.github.aimkiray.meowsync.ui.pixel.drawableDensityScale
+import io.github.aimkiray.meowsync.ui.pixel.parseNinePatchChunk
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -44,7 +46,8 @@ object ThemePackParser {
     private const val MAX_ENTRY_NAME = 240                      // entry 名长
     // internal：§4.3 64KiB 口径与 Store 迁移归档件尺寸闸共用（单一事实源）
     internal const val MAX_CONFIG_BYTES = 64L * 1024            // config_rule.txt
-    private const val MAX_DECOR_BYTES = 8L * 1024 * 1024        // 装饰图单件
+    // internal：§4.3 单件 8MiB 口径与 Store v7 npTc 补齐尺寸闸共用（单一事实源）
+    internal const val MAX_DECOR_BYTES = 8L * 1024 * 1024        // 装饰图单件
     private const val MAX_DECOR_FILES = 24                      // 装饰图总数（v4 §1：单件 13+成对 4=满配 17 键仍留余量）
     private const val COPY_CHUNK = 32 * 1024
 
@@ -289,7 +292,19 @@ object ThemePackParser {
                     }
                     loaded += Triple(
                         key, entry,
-                        ThemePackDecorAsset(decorFileName(key, entry.normalized), bytes),
+                        ThemePackDecorAsset(
+                            decorFileName(key, entry.normalized),
+                            bytes,
+                            // v7 P-0：仅 .9.png 名件参与 npTc 解析（零 IO——字节已在
+                            // 内存；entry 路径密度限定词在此唯一存续 → densityScale）。
+                            // npTc 缺席/校验失败 → ninePatch=null 资产照常发射
+                            //（「伪 .9.png」回落策略在发射侧闭环）
+                            ninePatch = if (isNinePatchName(entry.normalized)) {
+                                parseNinePatchChunk(bytes, drawableDensityScale(entry.normalized))
+                            } else {
+                                null
+                            },
+                        ),
                     )
                 }
                 // 公版指纹闸（C-9）：单元内任一胜出件 sha256 命中模板表即

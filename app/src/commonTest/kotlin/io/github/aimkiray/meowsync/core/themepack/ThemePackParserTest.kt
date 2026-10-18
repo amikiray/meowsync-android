@@ -7,6 +7,8 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okio.ByteString
 import okio.ByteString.Companion.encodeUtf8
@@ -926,6 +928,64 @@ class ThemePackParserTest {
         } finally {
             ThemePackParser.genericTemplateSha256Override = null
         }
+    }
+
+    // ── v7 npTc 解析挂接（§5-10..13） ──
+
+    @Test
+    fun `npTc 解析 - nav_bg 九点元数据随资产发射`() {
+        // §5-10：skin_minibar_bg.9.png = 合成 npTc 件 → decor["nav_bg"].ninePatch
+        // 逐字段断言（6190 实参形态），densityScale=2f（xhdpi 桶）
+        val inner = mapOf(
+            "res/drawable-xhdpi/skin_minibar_bg.9.png" to
+                TestZipBuilder.pngNinePatch(
+                    750, 253, intArrayOf(0, 750), intArrayOf(251, 253),
+                ),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        val spec = assertNotNull(d.decor.getValue("nav_bg").ninePatch)
+        assertEquals(750, spec.srcWidth)
+        assertEquals(253, spec.srcHeight)
+        assertEquals(listOf(0, 750), spec.xDivs)
+        assertEquals(listOf(251, 253), spec.yDivs)
+        assertEquals(2f, spec.densityScale)
+    }
+
+    @Test
+    fun `npTc 密度表 - hdpi 折 1-5`() {
+        // §5-11：同件挪 drawable-hdpi → densityScale=1.5f（P-4 密度表）
+        val inner = mapOf(
+            "res/drawable-hdpi/skin_minibar_bg.9.png" to
+                TestZipBuilder.pngNinePatch(
+                    750, 253, intArrayOf(0, 750), intArrayOf(251, 253),
+                ),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        val spec = assertNotNull(d.decor.getValue("nav_bg").ninePatch)
+        assertEquals(1.5f, spec.densityScale)
+    }
+
+    @Test
+    fun `npTc 校验失败 - ninePatch 为 null 且资产照发`() {
+        // §5-12：坏 npTc 合成件（非 PNG 字节）→ nav_bg 键在、ninePatch==null
+        //（「伪 .9.png」回落策略在发射侧闭环）
+        val inner = mapOf(
+            "res/drawable-xhdpi/skin_minibar_bg.9.png" to "BADNP9".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        assertEquals("BADNP9", d.decor.getValue("nav_bg").bytes.utf8())
+        assertNull(d.decor.getValue("nav_bg").ninePatch)
+    }
+
+    @Test
+    fun `npTc 非 -9 名件不解析`() {
+        // §5-13：minibar_album_default.png（mini_cover 胜出件）→ ninePatch==null
+        //——解析仅在 isNinePatchName 为真时触发
+        val inner = mapOf(
+            "res/drawable-xhdpi/minibar_album_default.png" to "ALBUM".encodeUtf8(),
+        )
+        val d = parseOk(writeOuter(TestZipBuilder.qqPack(config6048(), inner)))
+        assertNull(d.decor.getValue("mini_cover").ninePatch)
     }
 
     // ── 平铺容忍（§6.9） ──

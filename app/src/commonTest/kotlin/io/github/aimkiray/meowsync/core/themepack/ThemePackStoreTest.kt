@@ -544,6 +544,124 @@ class ThemePackStoreTest {
         assertTrue("player_play" in pack2.decorPaths)
     }
 
+    // ── v7 npTc 物化/补齐（§5-14..17） ──
+
+    @Test
+    fun `npTc 物化全链 - import 后 manifest meta 就位-schemaVersion 不升-load 同值`() = runTest {
+        // §5-14：manifest.decorNinePatch["nav_bg"] 就位 + schemaVersion==2；
+        // load → pack.decorNinePatch["nav_bg"] 同值
+        val s = store()
+        val np = TestZipBuilder.pngNinePatch(
+            750, 253, intArrayOf(0, 750), intArrayOf(251, 253),
+        )
+        val ok = assertOk(
+            s.import(
+                writePack(
+                    TestZipBuilder.qqPack(
+                        fixtureConfig,
+                        mapOf("res/drawable-xhdpi/skin_minibar_bg.9.png" to np),
+                    ),
+                    "10006048.zip",
+                ),
+                "10006048.zip",
+            ),
+        )
+        val meta = assertNotNull(ok.manifest.decorNinePatch["nav_bg"])
+        assertEquals(750, meta.srcWidth)
+        assertEquals(253, meta.srcHeight)
+        assertEquals(listOf(0, 750), meta.xDivs)
+        assertEquals(listOf(251, 253), meta.yDivs)
+        assertEquals(2f, meta.densityScale)
+        assertEquals(2, ok.manifest.schemaVersion)              // 不升（缺席即待补齐）
+        // 落盘 theme.json 回读——物化快照真实在场
+        val written = JsonUtil.json.decodeFromString(
+            ThemePackManifest.serializer(),
+            fs.read(themes / "qq10006048" / "theme.json") { readUtf8() },
+        )
+        assertEquals(meta, written.decorNinePatch["nav_bg"])
+        // load → pack.decorNinePatch 同值
+        val pack = assertNotNull(s.load("qq10006048"))
+        assertEquals(meta, pack.decorNinePatch["nav_bg"])
+    }
+
+    @Test
+    fun `npTc 存量包内存补齐 - 无 meta manifest 读落盘件重导且不回写`() = runTest {
+        // §5-15：手写「decor 持 decor/nav_bg.9.png 键、无 decorNinePatch 字段」
+        // 形态 + 落盘合成九点件 → load 后 pack.decorNinePatch 就位（补齐侧
+        // 密度限定词已丢失 → densityScale 恒 2f）；读回 manifest 仍无
+        // decorNinePatch 键（只读补齐钉死）
+        val s = store()
+        writeV1Pack(
+            "qq11112222",
+            config = null,
+            decor = mapOf("nav_bg" to "decor/nav_bg.9.png"),
+        )
+        fs.createDirectories(themes / "qq11112222" / "decor")
+        fs.write(themes / "qq11112222" / "decor" / "nav_bg.9.png") {
+            write(
+                TestZipBuilder.pngNinePatch(
+                    750, 253, intArrayOf(0, 750), intArrayOf(251, 253),
+                ).toByteArray(),
+            )
+        }
+        val pack = assertNotNull(s.load("qq11112222"))
+        val meta = assertNotNull(pack.decorNinePatch["nav_bg"])
+        assertEquals(750, meta.srcWidth)
+        assertEquals(253, meta.srcHeight)
+        assertEquals(listOf(0, 750), meta.xDivs)
+        assertEquals(listOf(251, 253), meta.yDivs)
+        assertEquals(2f, meta.densityScale)                     // 补齐恒 2.0f
+        assertTrue("nav_bg" in pack.decorPaths)
+        // 只读补齐钉死：theme.json 不被回写（仍无 decorNinePatch 键）
+        assertTrue(
+            !fs.read(themes / "qq11112222" / "theme.json") { readUtf8() }
+                .contains("decorNinePatch"),
+        )
+    }
+
+    @Test
+    fun `npTc 补齐负路径 - 落盘件非 PNG 键缺席不崩-decorPaths 仍暴露`() = runTest {
+        // §5-16：落盘 nav_bg.9.png 为非 PNG 字节 → meta 键缺席不崩、
+        // decorPaths 仍暴露路径（渲染回落）
+        val s = store()
+        writeV1Pack(
+            "qq33334444",
+            config = null,
+            decor = mapOf("nav_bg" to "decor/nav_bg.9.png"),
+            decorFiles = mapOf("decor/nav_bg.9.png" to "NOTPNG"),
+        )
+        val pack = assertNotNull(s.load("qq33334444"))
+        assertTrue("nav_bg" in pack.decorPaths)
+        assertTrue("nav_bg" !in pack.decorNinePatch)
+    }
+
+    @Test
+    fun `npTc meta 与 decorPaths 一致 - 删 decor 文件后不持死键`() = runTest {
+        // §5-17：删 decor 文件后 decorNinePatch 不持死键（键集按存活过滤）
+        val s = store()
+        assertOk(
+            s.import(
+                writePack(
+                    TestZipBuilder.qqPack(
+                        fixtureConfig,
+                        mapOf(
+                            "res/drawable-xhdpi/skin_minibar_bg.9.png" to
+                                TestZipBuilder.pngNinePatch(
+                                    750, 253, intArrayOf(0, 750), intArrayOf(251, 253),
+                                ),
+                        ),
+                    ),
+                    "10006048.zip",
+                ),
+                "10006048.zip",
+            ),
+        )
+        fs.delete(themes / "qq10006048" / "decor" / "nav_bg.9.png")
+        val pack = assertNotNull(s.load("qq10006048"))
+        assertTrue("nav_bg" !in pack.decorPaths)
+        assertTrue("nav_bg" !in pack.decorNinePatch)
+    }
+
     // ── §5.3/§9.4 theme_id 读写白名单 ──
 
     @Test

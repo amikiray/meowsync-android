@@ -190,6 +190,7 @@ fun MeowSyncTheme(
                 mainBgPath = it.decorPaths["main_bg"],
                 playerBgPath = it.decorPaths["player_theme_bg"],
                 navBgPath = it.decorPaths["nav_bg"],
+                navBgNinePatch = it.decorNinePatch["nav_bg"],
                 miniPlayerBgPath = it.decorPaths["mini_player_bg"],
                 miniCoverPath = it.decorPaths["mini_cover"],
                 lyricsBgPath = it.decorPaths["lyrics_bg"],

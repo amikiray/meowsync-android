@@ -3,7 +3,9 @@ package io.github.aimkiray.meowsync.core.themepack
 import androidx.compose.ui.graphics.Color
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
+import io.github.aimkiray.meowsync.ui.pixel.NinePatchSpec
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
+import io.github.aimkiray.meowsync.ui.pixel.parseNinePatchChunk
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -86,10 +88,14 @@ class ThemePackStore(
                     // 不能再从文件名剥键）
                     if (draft.decor.isNotEmpty()) fs.createDirectories(wip / "decor")
                     val decorRel = LinkedHashMap<String, String>()
+                    // v7：npTc 元数据物化——draft.decor 中带 ninePatch 的键 → meta 图
+                    //（LinkedHashMap 与 decorRel 同序；空图不落键、schemaVersion 恒 2）
+                    val decorNinePatchMap = LinkedHashMap<String, NinePatchSpec>()
                     for ((key, asset) in draft.decor) {
                         fs.write(wip / "decor" / asset.fileName) { write(asset.bytes) }
                         noteBytes(asset.bytes.size.toLong())
                         decorRel[key] = "decor/${asset.fileName}"
+                        asset.ninePatch?.let { decorNinePatchMap[key] = it }
                     }
                     // config_rule.txt 归档件（非权威——§4 排查/迁移钩子）
                     noteBytes(writeUtf8(wip / "config_rule.txt", draft.rawConfigText))
@@ -105,6 +111,7 @@ class ThemePackStore(
                         panelIsDark = draft.panelIsDark,
                         colors = draft.colorSlots,
                         decor = decorRel,
+                        decorNinePatch = decorNinePatchMap,
                         matchedKeyCount = draft.matchedKeyCount,
                         skippedAssets = draft.skippedAssets,
                         importedAtEpochMs = Clock.System.now().toEpochMilliseconds(),
@@ -245,12 +252,32 @@ class ThemePackStore(
                     }.getOrDefault(true)
             }
             .mapValues { (dir / it.value).toString() }
+        // v7：npTc 元数据 = manifest 物化 + 存量包内存补齐（派生数据不回写 theme.json）。
+        // 只读补齐：字段缺席本身即触发器——手改 manifest/任意 vintage 快照均自愈；
+        // 读败/解析 null → 键缺席（渲染回落），不阻断装载。补齐侧密度限定词已
+        // 丢失，恒取 2.0f（审计语料 nav_bg/mini_player_bg 均为 xhdpi；偏离仅致
+        // 冠高偏差，不破版）。decorPaths 三重过滤 + GENERIC_GATE 指纹闸先于
+        // 补齐——补齐只读「实际会被暴露」的键
+        val decorNinePatch = manifest.decorNinePatch
+            .filterKeys { it in decorPaths }
+            .toMutableMap()
+        for ((key, rel) in manifest.decor) {
+            if (key in decorNinePatch || key !in decorPaths) continue
+            if (!rel.lowercase().endsWith(".9.png")) continue
+            val size = fs.metadataOrNull(dir / rel)?.size ?: continue
+            if (size > ThemePackParser.MAX_DECOR_BYTES) continue
+            val spec = runCatching {
+                parseNinePatchChunk(fs.read(dir / rel) { readByteString() }, 2.0f)
+            }.getOrNull() ?: continue
+            decorNinePatch[key] = spec
+        }
         ThemePack(
             packId = manifest.packId,
             displayName = manifest.displayName,
             isDark = manifest.isDark,
             colors = scheme,
             decorPaths = decorPaths,
+            decorNinePatch = decorNinePatch,
             source = manifest,
         ).also { lastLoaded = packId to it }
     }
@@ -323,6 +350,7 @@ class ThemePackStore(
             panelIsDark = resolution.panelIsDark,
             colors = resolution.slots,
             decor = manifest.decor,
+            decorNinePatch = manifest.decorNinePatch,     // 原样保留（v7 新键同「其余字段原样保留」口径）
             matchedKeyCount = manifest.matchedKeyCount,   // 原样保留（旧解析口径）
             skippedAssets = manifest.skippedAssets,
             importedAtEpochMs = manifest.importedAtEpochMs,
