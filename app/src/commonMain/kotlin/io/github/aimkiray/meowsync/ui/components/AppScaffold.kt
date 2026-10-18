@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
@@ -407,35 +408,45 @@ fun AppScaffold(
                             onSelect = { homeTabName = it.name },
                         )
                     }
-                    // v5 C-1：内层 Column 改 Box——NavHost 通铺（常驻 0-inset
-                    // 下壳层不再垫状态栏，各屏顶栏自持 statusBarsPadding）；
-                    // OfflineBanner 作 TopCenter 兄弟叠层：statusBarsPadding
-                    // +top 56dp 下让状态栏与各屏顶栏内容高（PixelTopBar/
-                    // PlayerTopBar/LyricsTopBar/SearchBarRow 统一 56dp 约定），
-                    // 浮于列表内容顶缘（Material Banner 落位）、不占布局、恢复即隐；
-                    // 无顶栏屏（Onboarding/Login）落等效位置无害，全路由无翻转点
-                    Box(
+                    // v5 C-1 修订：Box 叠层回流内 Column——banner 自占顶条版面
+                    // （叠层盖各屏快捷卡/列表首行/搜索栏顶缘不可接受，须零重叠）；
+                    // 状态栏区垫改由 banner 自持：statusBarsPadding 段在其
+                    // pxWarn 底之外、透出壳层底衬——与底槽空壳透底同帧语言。
+                    // 连通性翻转时 banner 挂载/撤出即整页一体下移/回弹（瞬时态）
+                    Column(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
+                        // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）
+                        // 时流内占顶条显示，恢复即撤、不占布局
+                        if (!reachable) {
+                            OfflineBanner(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding(),
+                            )
+                        }
                         MeowSyncNavHost(
                             navController = navController,
                             startDestination = startDestination,
                             homeTab = homeTab,
-                            modifier = Modifier.fillMaxSize(),
+                            // banner 已占状态栏区 → 条件消费 statusBars：各屏顶栏
+                            // statusBarsPadding/windowInsetsPadding 量到 0，顶栏
+                            // 内容直接落 banner 下缘——无双垫、零重叠；reachable
+                            // 时不消费（常驻 0-inset 下顶栏照常自持状态区垫，
+                            // 否则全屏顶栏丢状态栏垫）
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .then(
+                                    if (!reachable) {
+                                        Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
-                        // 离线细条（审计 Q-⑤）：reachable==false（服务器不可达）
-                        // 时叠 content 顶部显示，恢复即隐
-                        if (!reachable) {
-                            OfflineBanner(
-                                Modifier
-                                    .align(Alignment.TopCenter)
-                                    .statusBarsPadding()
-                                    .padding(top = 56.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
                     }
                 }
             }
