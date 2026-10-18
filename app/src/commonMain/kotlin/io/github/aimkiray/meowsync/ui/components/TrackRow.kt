@@ -1,9 +1,11 @@
 package io.github.aimkiray.meowsync.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -15,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.Track
@@ -36,7 +39,8 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
  * + trailing 槽（操作菜单锚点等）。
  *
  * - `isCurrent`（当前曲标识）：左 3dp `pxPrimary` 条 + 主行 `pxPrimary` +
- *   前置 `PixelIcons.Waveform`（顶替序号槽位）；`isPlaying` 门控波形闪烁
+ *   `PixelIcons.Waveform` 指示——序号页（`index != null`）顶替序号槽位，
+ *   无序号页叠于封面中心（pxScrim 罩+20dp 波形）；`isPlaying` 门控波形闪烁
  *   ——播放中 530ms 方波，当前曲但暂停时恒暗（对齐 QueueScreen 行规）。
  * - `isVip` 曲目恒挂 VIP 徽标作为状态标识（可播 VIP 也标出）。
  * - 千曲歌单渲染约束：行内不持重型对象、不做 IO；封面走缩略 URL（§8.7）。
@@ -64,37 +68,63 @@ fun TrackRow(
         onClick = onClick,
         leading = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 28dp 指示槽常设（v5 §0#9：仅当前行挂槽 → 当前行封面/标题
-                // 整体右突 28dp 与非当前行错位）：播放中闪烁 Waveform（顶替
-                // 序号），否则序号；两皆否 → 空槽占位保左缘对齐
-                Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                    if (isCurrent) {
+                // 28dp 指示槽仅序号页挂载（v6 #6）：index==null 页零槽——
+                // 封面贴齐 12dp 行缘，消除常设槽 28dp 空白缩进
+                if (index != null) {
+                    Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                        if (isCurrent) {
+                            val on = rememberBlink()
+                            Icon(
+                                imageVector = PixelIcons.Waveform,
+                                contentDescription = null,
+                                tint = PixelColors.pxPrimary.copy(
+                                    alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                                ),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            PixelText(
+                                text = index.toString(),
+                                style = PixelTypography.mono,
+                                color = PixelColors.pxTextDim,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Box {  // 封面容器：index==null 且当前行时叠层承载播放中指示
+                    // 封面不命名朗读：行文本已含曲名/艺人，重复朗读是纯噪音
+                    TrackCover(
+                        track = track,
+                        sizePx = 96,
+                        modifier = Modifier.size(44.dp),
+                        corner = 5.dp,
+                        contentDescription = null,
+                        steps = 2,
+                    )
+                    if (isCurrent && index == null) {
+                        // 半透 scrim（PixelColors.pxScrim 0x9E000000/62%——既有
+                        // 遮罩令牌，主题包可覆写，与 PixelOverlays 遮罩同族）+ 中心
+                        // Waveform；切角与 TrackCover 显式同形（steps=2, step=2）
+                        Spacer(
+                            Modifier
+                                .matchParentSize()
+                                .clip(PixelCornerShape(steps = 2, step = 2.dp))
+                                .background(PixelColors.pxScrim),
+                        )
                         val on = rememberBlink()
                         Icon(
                             imageVector = PixelIcons.Waveform,
-                            contentDescription = null,
+                            contentDescription = "正在播放",
                             tint = PixelColors.pxPrimary.copy(
                                 alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
                             ),
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else if (index != null) {
-                        PixelText(
-                            text = index.toString(),
-                            style = PixelTypography.mono,
-                            color = PixelColors.pxTextDim,
-                            maxLines = 1,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(20.dp),
                         )
                     }
                 }
-                // 封面不命名朗读：行文本已含曲名/艺人，重复朗读是纯噪音
-                TrackCover(
-                    track = track,
-                    sizePx = 96,
-                    modifier = Modifier.size(44.dp),
-                    corner = 5.dp,
-                    contentDescription = null,
-                )
             }
         },
         trailing = {

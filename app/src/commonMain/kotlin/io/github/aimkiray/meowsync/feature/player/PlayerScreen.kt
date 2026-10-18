@@ -989,7 +989,8 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
     }
     Spacer(Modifier.height(6.dp))
     PixelText(
-        text = track.artistsText + (track.albumName?.let { " · $it" } ?: ""),
+        text = track.artistsText +
+            (track.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
         style = PixelTypography.bodySm,
         color = PixelColors.pxTextDim,
         maxLines = 1,
