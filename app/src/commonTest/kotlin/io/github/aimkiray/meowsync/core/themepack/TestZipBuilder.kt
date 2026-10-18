@@ -69,6 +69,44 @@ object TestZipBuilder {
     fun configTxt(vararg kv: Pair<String, String>): ByteString =
         kv.joinToString("\n") { "${it.first}=${it.second}" }.encodeUtf8()
 
+    /**
+     * 程序合成含 npTc 的 PNG 夹具（签名 + IHDR + npTc + IEND；npTc 按 P-0
+     * 混合端序逐字段写；CRC 写占位——解析不校 CRC；无 IDAT 亦合法，
+     * 解析不触及像素数据）。版权红线：夹具字节程序生成，不进真实包素材。
+     */
+    fun pngNinePatch(
+        width: Int,
+        height: Int,
+        xDivs: IntArray,
+        yDivs: IntArray,
+        colorType: Int = 2,
+    ): ByteString {
+        val out = Buffer()
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        // ── IHDR（13B：w/h u32BE + bitdepth/colorType/compression/filter/interlace） ──
+        val ihdr = Buffer()
+        ihdr.be32(width.toLong()); ihdr.be32(height.toLong())
+        ihdr.writeByte(8); ihdr.writeByte(colorType)
+        ihdr.writeByte(0); ihdr.writeByte(0); ihdr.writeByte(0)
+        out.pngChunk("IHDR", ihdr.readByteString())
+        // ── npTc（P-0：偏移字段 LE、padding/divs/colors BE） ──
+        val npTc = Buffer()
+        npTc.writeByte(0)                                        // wasDeserialized
+        npTc.writeByte(xDivs.size)                               // numXDivs
+        npTc.writeByte(yDivs.size)                               // numYDivs
+        npTc.writeByte(2)                                        // numColors
+        npTc.le32(32)                                            // xDivsOffset LE
+        npTc.le32(32L + 4L * xDivs.size)                         // yDivsOffset LE
+        npTc.be32(0); npTc.be32(0); npTc.be32(0); npTc.be32(0)   // padding L/R/T/B（读而不消费）
+        npTc.le32(32L + 4L * (xDivs.size + yDivs.size))          // colorsOffset LE
+        for (d in xDivs) npTc.be32(d.toLong() and 0xFFFFFFFFL)   // xDivs BE
+        for (d in yDivs) npTc.be32(d.toLong() and 0xFFFFFFFFL)   // yDivs BE
+        npTc.be32(1); npTc.be32(1)                               // colors（读而不消费）
+        out.pngChunk("npTc", npTc.readByteString())
+        out.pngChunk("IEND", ByteString.EMPTY)
+        return out.readByteString()
+    }
+
     /** 嵌套包便捷件：外层 zip 仅含 `skin.zip`（内层 = config + 指定 entry 集） */
     fun qqPack(
         config: ByteString,
@@ -89,6 +127,22 @@ object TestZipBuilder {
 
     private fun Buffer.le32(v: Long) {
         le16((v and 0xFFFF).toInt()); le16(((v ushr 16) and 0xFFFF).toInt())
+    }
+
+    private fun Buffer.be16(v: Int) {
+        writeByte((v ushr 8) and 0xFF); writeByte(v and 0xFF)
+    }
+
+    private fun Buffer.be32(v: Long) {
+        be16(((v ushr 16) and 0xFFFF).toInt()); be16((v and 0xFFFF).toInt())
+    }
+
+    /** PNG 块写出 `[len u32BE][type 4B][data][crc]`——crc 写占位 0（解析不校 CRC） */
+    private fun Buffer.pngChunk(type: String, data: ByteString) {
+        be32(data.size.toLong())
+        write(type.encodeToByteArray())
+        write(data)
+        be32(0)
     }
 
     /** 表驱动 CRC32（poly 0xEDB88320）——大件夹具也用得起 */
