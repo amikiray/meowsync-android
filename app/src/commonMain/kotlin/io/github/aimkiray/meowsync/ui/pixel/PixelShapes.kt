@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
@@ -239,6 +240,29 @@ internal fun Shape.toPixelPath(size: Size, density: Density): Path = when (this)
     is PixelTopCornerShape -> pixelTopPath(size, steps, with(density) { step.toPx() })
     else -> pixelPath(size, 2, with(density) { 2.dp.toPx() })
 }
+
+/**
+ * v8 §3.1/§3.2：pixelBorder/toPixelPath 受认形状判据——`toPixelPath` 仅
+ * PixelCornerShape/PixelTopCornerShape 出像素路径、其余回落 steps=2 阶梯；
+ * 描边分派须用同一判据（受认 → pixelBorder 阶梯描边；其它 → foundation
+ * border 沿真实 outline 描边），二者永不漂移。
+ */
+internal fun Shape.isPixelShape(): Boolean =
+    this is PixelCornerShape || this is PixelTopCornerShape
+
+/**
+ * v8 §3.2：任意 [shape] 的 1dp 描边——像素 Shape 走 [pixelBorder]（内缩
+ * 半幅阶梯描边）；非像素 Shape（CircleShape 等）走 foundation [border]
+ * （沿 `createOutline` 轮廓描，Outline.Rounded/Ellipse/Generic 均支持、
+ * 可见幅收在形状界内）。非像素 Shape 直传 pixelBorder 会被 toPixelPath
+ * 回落成阶梯框（错形），故须经本分派。
+ */
+internal fun Modifier.outlineBorder(width: Dp, color: Color, shape: Shape): Modifier =
+    if (shape.isPixelShape()) {
+        pixelBorder(width, color, shape)
+    } else {
+        border(width, color, shape)
+    }
 
 /**
  * 各边向内偏移 [inset] px 的等效切角路径（S4.2 描边用）。
