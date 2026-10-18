@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * DESIGN.md §4.3/5.4/5.15 面板容器族：描边+切角+硬投影。
@@ -176,7 +177,14 @@ fun PixelListItem(
                 Spacer(Modifier.height(2.dp))
                 PixelText(
                     text = supporting,
-                    style = PixelTypography.bodySm,
+                    // v6 E-2：多行 supporting（supportingMaxLines>1）行高 16→18sp——
+                    // 11sp 字/16sp 行高下回退 CJK 字形吃满行框，行间实测 0px；
+                    // 单行槽保持原样零变化
+                    style = if (supportingMaxLines > 1) {
+                        PixelTypography.bodySm.copy(lineHeight = 18.sp)
+                    } else {
+                        PixelTypography.bodySm
+                    },
                     color = PixelColors.pxTextDim,
                     maxLines = supportingMaxLines,
                     overflow = TextOverflow.Ellipsis,

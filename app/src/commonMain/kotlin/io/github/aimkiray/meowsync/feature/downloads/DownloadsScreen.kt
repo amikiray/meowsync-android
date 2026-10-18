@@ -350,6 +350,8 @@ private fun DownloadRow(
                     color = PixelColors.pxText,
                 )
                 downloadSubtitleLine(row.subtitle, row.sizeText, slot)?.let { line ->
+                    // v6 E-2：主/副标题缝补 2dp（对齐 PixelListItem 主副行节奏）
+                    Spacer(Modifier.height(2.dp))
                     PixelText(
                         text = line,
                         style = PixelTypography.bodySm,

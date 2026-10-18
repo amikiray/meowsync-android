@@ -145,6 +145,47 @@ fun LibraryTab(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = listContentPadding,
                 ) {
+                        // v6 E-1 空库序重排：空库（list.isEmpty()）时「我的歌单」节头+空态
+                        // 整体上移到「最近播放」节之前——空态收紧后内容 ~178dp，首屏尾部
+                        // 剩余窗 ~130dp，任何 padding 值都无法让「立即同步」完整进窗，
+                        // 上移是唯一零裁剪方案；歌单就位后恢复 recent→歌单节头→items 原序。
+                        // libraryHeader 以 @Composable lambda 双站点复用，避免双份 body。
+                        val libraryHeader: @Composable () -> Unit = {
+                            LibrarySectionHeader(
+                                viewMode = viewMode,
+                                onToggle = {
+                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
+                                        LibraryViewMode.List
+                                    } else {
+                                        LibraryViewMode.Grid
+                                    }
+                                },
+                                modifier = Modifier.padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 8.dp,
+                                    bottom = 4.dp,
+                                ),
+                            )
+                        }
+                        if (list.isEmpty()) {
+                            item(key = "library_header") { libraryHeader() }
+                            item(key = "empty") {
+                                // S-02：空态补动作出口——复用「同步我的歌单」同一路径
+                                EmptyState(
+                                    icon = PixelIcons.Heart,
+                                    title = "还没有我的歌单",
+                                    // v5 §0#2：删 fillParentMaxHeight 分数锁高
+                                    // （锁死高度把「立即同步」压成细缝）——
+                                    // 网格分支同款 heightIn(min) 自然高；
+                                    // v6 E-1：随空态收紧下限 200→140（纯保底）
+                                    subtitle = "Web 端收藏的歌单会同步到这里",
+                                    actionLabel = "立即同步",
+                                    onAction = onRefresh,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                                )
+                            }
+                        }
                         if (recent.isNotEmpty()) {
                             item(key = "recent_header") {
                                 HomeSectionHeader(
@@ -173,40 +214,8 @@ fun LibraryTab(
                                 )
                             }
                         }
-                        item(key = "library_header") {
-                            LibrarySectionHeader(
-                                viewMode = viewMode,
-                                onToggle = {
-                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
-                                        LibraryViewMode.List
-                                    } else {
-                                        LibraryViewMode.Grid
-                                    }
-                                },
-                                modifier = Modifier.padding(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = 8.dp,
-                                    bottom = 4.dp,
-                                ),
-                            )
-                        }
-                        if (list.isEmpty()) {
-                            item(key = "empty") {
-                                // S-02：空态补动作出口——复用「同步我的歌单」同一路径
-                                EmptyState(
-                                    icon = PixelIcons.Heart,
-                                    title = "还没有我的歌单",
-                                    // v5 §0#2：删 fillParentMaxHeight 分数锁高
-                                    // （锁死高度把「立即同步」压成细缝）——
-                                    // 网格分支同款 heightIn(min) 自然高
-                                    subtitle = "Web 端收藏的歌单会同步到这里",
-                                    actionLabel = "立即同步",
-                                    onAction = onRefresh,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                                )
-                            }
-                        } else {
+                        if (list.isNotEmpty()) {
+                            item(key = "library_header") { libraryHeader() }
                             items(
                                 items = list,
                                 key = { it.playlistId },
@@ -239,6 +248,36 @@ fun LibraryTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        // v6 E-1：同列表分支——空库时歌单节头+空态上移「最近播放」之前，
+                        // 所有 item 的 span={GridItemSpan(maxLineSpan)} 属性随行不变
+                        val libraryHeader: @Composable () -> Unit = {
+                            LibrarySectionHeader(
+                                viewMode = viewMode,
+                                onToggle = {
+                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
+                                        LibraryViewMode.List
+                                    } else {
+                                        LibraryViewMode.Grid
+                                    }
+                                },
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            )
+                        }
+                        if (list.isEmpty()) {
+                            item(key = "library_header", span = { GridItemSpan(maxLineSpan) }) {
+                                libraryHeader()
+                            }
+                            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                                EmptyState(
+                                    icon = PixelIcons.Heart,
+                                    title = "还没有我的歌单",
+                                    subtitle = "Web 端收藏的歌单会同步到这里",
+                                    actionLabel = "立即同步",
+                                    onAction = onRefresh,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                                )
+                            }
+                        }
                         if (recent.isNotEmpty()) {
                             item(key = "recent_header", span = { GridItemSpan(maxLineSpan) }) {
                                 // 横向 inset 已由网格 contentPadding 提供
@@ -263,31 +302,10 @@ fun LibraryTab(
                                 )
                             }
                         }
-                        item(key = "library_header", span = { GridItemSpan(maxLineSpan) }) {
-                            LibrarySectionHeader(
-                                viewMode = viewMode,
-                                onToggle = {
-                                    viewMode = if (viewMode == LibraryViewMode.Grid) {
-                                        LibraryViewMode.List
-                                    } else {
-                                        LibraryViewMode.Grid
-                                    }
-                                },
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                            )
-                        }
-                        if (list.isEmpty()) {
-                            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                                EmptyState(
-                                    icon = PixelIcons.Heart,
-                                    title = "还没有我的歌单",
-                                    subtitle = "Web 端收藏的歌单会同步到这里",
-                                    actionLabel = "立即同步",
-                                    onAction = onRefresh,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                                )
+                        if (list.isNotEmpty()) {
+                            item(key = "library_header", span = { GridItemSpan(maxLineSpan) }) {
+                                libraryHeader()
                             }
-                        } else {
                             items(
                                 items = list,
                                 key = { it.playlistId },

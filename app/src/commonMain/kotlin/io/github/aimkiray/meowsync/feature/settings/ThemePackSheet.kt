@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -169,6 +170,8 @@ private fun ThemePackRow(
                 }
             }
             supporting?.let {
+                // v6 E-2：主/副标题缝补 2dp（对齐 PixelListItem 主副行节奏）
+                Spacer(Modifier.height(2.dp))
                 PixelText(
                     text = it,
                     style = PixelTypography.bodySm,
