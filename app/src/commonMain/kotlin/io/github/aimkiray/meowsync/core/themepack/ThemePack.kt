@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.themepack
 
+import io.github.aimkiray.meowsync.ui.pixel.NinePatchSpec
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import kotlinx.serialization.Serializable
 import okio.ByteString
@@ -51,6 +52,8 @@ class ThemePackDraft(
 class ThemePackDecorAsset(
     val fileName: String,        // "<decor键>.<ext>"
     val bytes: ByteString,
+    /** v7：npTc 九点元数据（仅 `.9.png` 名件参与解析；解析失败/缺席 → null） */
+    val ninePatch: NinePatchSpec? = null,
 )
 
 /** §4.2 theme.json——manifest + 物化色板快照（权威件；复用 `JsonUtil.json`） */
@@ -76,6 +79,10 @@ class ThemePackManifest(
     // tab_{library,archive}_{normal,selected}/player_play/player_pause/
     // player_prev/player_next/seek_thumb/player_cover_default
     val decor: Map<String, String> = emptyMap(), // "tab_library_normal" → "decor/tab_library_normal.png" 相对路径
+    // v7：npTc 元数据物化快照（键 = decor 槽名，与 manifest.decor 键域同源）；
+    // encodeDefaults=false 空图不落键；缺席键由 load 期内存补齐（只读不回写），
+    // schemaVersion 不升
+    val decorNinePatch: Map<String, NinePatchSpec> = emptyMap(),
     val matchedKeyCount: Int,
     val skippedAssets: List<String> = emptyList(),
     val importedAtEpochMs: Long,
@@ -107,6 +114,7 @@ class ThemePack(
     val isDark: Boolean,
     val colors: PixelColorScheme,
     val decorPaths: Map<String, String>,      // decor 键（17 键域）→ 绝对路径
+    val decorNinePatch: Map<String, NinePatchSpec> = emptyMap(), // v7：npTc 元数据（键集与 decorPaths 存活键一致）
     val source: ThemePackManifest,            // 全量 manifest（UI 徽标/提示用）
 )
 

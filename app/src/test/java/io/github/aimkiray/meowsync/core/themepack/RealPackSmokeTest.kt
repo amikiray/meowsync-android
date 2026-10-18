@@ -5,6 +5,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
@@ -87,6 +88,24 @@ class RealPackSmokeTest {
             assertTrue("res/drawable-xhdpi/player_btn_next_normal.png" in d.skippedAssets)
             assertTrue("res/drawable-xhdpi/player_albumcover_default.png" in d.skippedAssets)
             assertTrue(d.skippedAssets.any { it.endsWith(".pag") })
+
+            // ── v7 §5-18/19：npTc 九点元数据随资产发射（meta 管线完整性钉） ──
+            // nav_bg（skin_minibar_bg 胜出件）：750×253、xDivs=[0,750]
+            //（横向全幅拉伸）、yDivs=[251,253]（顶冠 251px 固定+底缘 2 行拉伸）、
+            // densityScale=2f（drawable-xhdpi 桶）
+            val navSpec = assertNotNull(d.decor.getValue("nav_bg").ninePatch)
+            assertEquals(750, navSpec.srcWidth)
+            assertEquals(253, navSpec.srcHeight)
+            assertEquals(listOf(0, 750), navSpec.xDivs)
+            assertEquals(listOf(251, 253), navSpec.yDivs)
+            assertEquals(2f, navSpec.densityScale)
+            // mini_player_bg（胶囊）：642×90、divs=[0,2]×[0,90]——meta 落盘
+            // 但渲染层不消费（裁决 e），此处仅钉管线完整性
+            val miniSpec = assertNotNull(d.decor.getValue("mini_player_bg").ninePatch)
+            assertEquals(642, miniSpec.srcWidth)
+            assertEquals(90, miniSpec.srcHeight)
+            assertEquals(listOf(0, 2), miniSpec.xDivs)
+            assertEquals(listOf(0, 90), miniSpec.yDivs)
         } finally {
             runCatching { fs.deleteRecursively(scratch) }
         }
