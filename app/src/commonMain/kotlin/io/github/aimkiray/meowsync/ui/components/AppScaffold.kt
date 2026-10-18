@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -408,8 +409,11 @@ fun AppScaffold(
                     }
                     // v5 C-1：内层 Column 改 Box——NavHost 通铺（常驻 0-inset
                     // 下壳层不再垫状态栏，各屏顶栏自持 statusBarsPadding）；
-                    // OfflineBanner 作 TopCenter 兄弟叠层，不加 statusBarsPadding
-                    // ——28dp 细条盖在各屏顶栏自持垫上，全路由一致、无翻转点
+                    // OfflineBanner 作 TopCenter 兄弟叠层：statusBarsPadding
+                    // +top 56dp 下让状态栏与各屏顶栏内容高（PixelTopBar/
+                    // PlayerTopBar/LyricsTopBar/SearchBarRow 统一 56dp 约定），
+                    // 浮于列表内容顶缘（Material Banner 落位）、不占布局、恢复即隐；
+                    // 无顶栏屏（Onboarding/Login）落等效位置无害，全路由无翻转点
                     Box(
                         Modifier
                             .weight(1f)
@@ -427,6 +431,8 @@ fun AppScaffold(
                             OfflineBanner(
                                 Modifier
                                     .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(top = 56.dp)
                                     .fillMaxWidth(),
                             )
                         }
