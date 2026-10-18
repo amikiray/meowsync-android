@@ -107,8 +107,9 @@ import org.koin.compose.viewmodel.koinViewModel
  * - current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `Waveform` 前置闪烁
  *   （仅播放中闪，暂停恒暗）；
  * - 拖拽中行 `pxSurfaceHi`，滑删底 `pxError@18%` + `Trash`
- *   （当前行禁删且底衬空壳化——`pxPrimary@8%` 半透明行底会透出红色
- *   底衬/Trash 像素级叠在同位置 ⋮ 上，删除走 ⋯ 菜单）；
+ *   （非当前行透底、底衬按扫删激活门控——静止帧底衬不渲；当前行禁删
+ *   且底衬恒不渲，`pxPrimary@8%` 半透明行底会透出红底/Trash 叠在
+ *   同位置 ⋮ 上，删除走 ⋯ 菜单）；
  * - 右下悬浮「跳回当前播放」钮——当前行滚出视口时出现（Finamp jumpToCurrent）。
  */
 @OptIn(ExperimentalComposeUiApi::class)   // CMP BackHandler 实验面（原 androidx.activity BackHandler 平移）
@@ -617,8 +618,9 @@ private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = n
  * trailing（mono 时长 / `MoreVertical` 菜单）。
  * current 行 = 左 `3dp pxPrimary` 条 + `pxPrimary` 曲名 + `pxPrimary@8%`
  * 半透明行底；拖拽中 = `pxSurfaceHi` 底；左滑删（`SwipeToDismissBox`）——
- * 当前行手势源头禁滑（`enableDismissFromEndToStart`）且 dismiss 底衬
- * 空壳化：半透明行底会透出红色底衬/Trash 叠在同位置 ⋮ 上（真根因）。
+ * 底衬按扫删激活门控：静止帧底衬不渲（非当前行透底，否则整行漏红）；
+ * 当前行手势源头禁滑（`enableDismissFromEndToStart`）+ 底衬恒不渲——
+ * 半透明行底会透出红底/Trash 叠在同位置 ⋮ 上（真根因）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -694,9 +696,14 @@ private fun QueueRow(
         modifier = itemModifier
             .zIndex(if (isDraggingThis) 1f else 0f),
         backgroundContent = {
-            // 当前行禁删（enableDismissFromEndToStart=false）——底衬按 isCurrent 空壳化，
-            // 否则半透明行底（pxPrimary@8%）会透出红色底衬/Trash 像素级叠在同位置 ⋮ 上
-            if (!isCurrent) {
+            // 滑动激活门控（v6 #1）：dismissDirection 按 offset 符号派生——
+            // 拖动中与回弹动画全程非 Settled；targetValue 捕获越阈确认态。
+            // 静止态两值皆 Settled → 底衬不渲，透明行底不透红底/Trash；
+            // 当前行仍按 isCurrent 空壳化（enableDismissFromEndToStart=false 双保险）
+            val swipeActive =
+                dismissState.dismissDirection != SwipeToDismissBoxValue.Settled ||
+                    dismissState.targetValue != SwipeToDismissBoxValue.Settled
+            if (!isCurrent && swipeActive) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
