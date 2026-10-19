@@ -1,11 +1,14 @@
 package io.github.aimkiray.meowsync.core.data
 
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.core.util.platformLogWarn
+import io.github.aimkiray.meowsync.core.util.platformMainDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -30,6 +33,13 @@ internal val serverSwitchMigrationMutex = Mutex()
  *
  * 降级：标记**读失败**按「无未完成迁移」处理并告警（不阻塞登录/不误清域）；
  * 续做失败保留标记，下次再试。协程取消照常传播。
+ *
+ * 线程约定（本类对调用方透明）：调用方**无需**挑选调度器，也**不得**把整段
+ * 续做包在 IO/Default 上下文里——本类内部分段：
+ * - 读标记落 [platformIoDispatcher]（DataStore 读不得阻塞主线程）；
+ * - [ServerSwitchJanitor.migrate] 落 [platformMainDispatcher]（其 KDoc 与
+ *   `QueuePlayer` 契约要求主线程：ExoPlayer 校验应用 looper、AVPlayer
+ *   主线程约束）。迁移内的 DataStore/DB 写均为挂起调用，不阻塞主线程。
  */
 class PendingServerSwitchResumer(
     private val settings: SettingsRepository,
@@ -46,36 +56,19 @@ class PendingServerSwitchResumer(
     suspend fun resumePendingServerSwitch(): Boolean {
         try {
             return serverSwitchMigrationMutex.withLock {
-                // 启动路径的 DataStore 读须有界——上游挂住时按「无标记」降级，
-                // 不能把启动决策钉死在闪屏（与 StartServerUrlProbe 5s 同口径）。
-                val pending = try {
-                    var emitted = false
-                    val value = withTimeoutOrNull(READ_TIMEOUT_MS) {
-                        settings.pendingServerSwitch.first().also { emitted = true }
-                    }
-                    if (!emitted) {
-                        platformLogWarn(
-                            TAG,
-                            "read pending server switch marker timed out; treat as none",
-                            IllegalStateException("timeout after ${READ_TIMEOUT_MS}ms"),
-                        )
-                        return@withLock false
-                    }
-                    value
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    platformLogWarn(
-                        TAG,
-                        "read pending server switch marker failed; treat as none",
-                        e,
-                    )
-                    return@withLock false
-                }
+                // 启动路径的 DataStore 读须有界且不占主线程——上游挂住时按
+                // 「无标记」降级，不能把启动决策钉死在闪屏（与
+                // StartServerUrlProbe 5s 同口径）。
+                val pending = readPendingMarker()
                 if (pending.isNullOrBlank()) return@withLock false
-                janitor.migrate {
-                    settings.setServerUrl(pending)
-                    cookieJar.clear()
+                // 播放器相关步骤（queueManager.clearAll → player.stop/clear）
+                // 必须在主线程——见 ServerSwitchJanitor/QueuePlayer 线程约定。
+                // 无标记分支不进入此处：启动路径不多付一次主线程切换。
+                withContext(platformMainDispatcher) {
+                    janitor.migrate {
+                        settings.setServerUrl(pending)
+                        cookieJar.clear()
+                    }
                 }
                 clearPendingServerSwitch()
                 true
@@ -86,6 +79,38 @@ class PendingServerSwitchResumer(
             // 标记保留——下次启动重试（清域逐项 best-effort，标记语义是「未跑完」）
             platformLogWarn(TAG, "resume pending server switch failed; marker kept", e)
             return false
+        }
+    }
+
+    /**
+     * IO 上读标记（5s 上限）。null = 无标记 / 读超时 / 读失败——三者都按
+     * 「无未完成迁移」降级（后两者告警），不误清域、不阻塞登录。
+     */
+    private suspend fun readPendingMarker(): String? = withContext(platformIoDispatcher) {
+        try {
+            var emitted = false
+            val value = withTimeoutOrNull(READ_TIMEOUT_MS) {
+                settings.pendingServerSwitch.first().also { emitted = true }
+            }
+            if (!emitted) {
+                platformLogWarn(
+                    TAG,
+                    "read pending server switch marker timed out; treat as none",
+                    IllegalStateException("timeout after ${READ_TIMEOUT_MS}ms"),
+                )
+                null
+            } else {
+                value
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            platformLogWarn(
+                TAG,
+                "read pending server switch marker failed; treat as none",
+                e,
+            )
+            null
         }
     }
 
