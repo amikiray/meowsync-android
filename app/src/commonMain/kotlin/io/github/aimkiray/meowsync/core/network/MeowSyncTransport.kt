@@ -68,8 +68,6 @@ class MeowSyncClientConfig(
 )
 
 private const val TOKEN_HEADER = "x-download-token"
-private const val AUTH_HEADER = "x-ms-auth"
-private const val AUTH_REQUIRED = "required"
 
 /** PingRepository 探活固定打根级 /ping（剥离 base-path 前缀，恒等此值）——可达性记账豁免 */
 private const val PING_PATH = "/ping"
@@ -212,7 +210,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 }.getOrNull()
                 config.onHttpError?.invoke(status.value, error)
                 if (status.value == 401 &&
-                    response.headers[AUTH_HEADER].equals(AUTH_REQUIRED, ignoreCase = true)
+                    isSessionAuthMarked(response.headers[SESSION_AUTH_HEADER])
                 ) {
                     config.onSessionExpired()
                 }

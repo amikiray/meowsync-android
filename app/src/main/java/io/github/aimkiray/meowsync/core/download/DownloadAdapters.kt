@@ -39,9 +39,10 @@ import okhttp3.Request
 
 /**
  * `DownloadTransport` 生产实现：`OkHttpDownloader` 薄包（§11 方案 B 执行体）。
- * `OkHttpDownloader.Result` → common `DownloadResult` 字段一一映射；
- * `HttpFailure` → `DownloadHttpException`（`code`+`authMarked` 双带——
- * 引擎据此 `401 && authMarked → AUTH`，裸 401 → `HTTP_401`，D8）。
+ * F-01 收敛后执行体直产 common 型——`download()` 返回 `DownloadResult`，
+ * `OkHttpDownloader.HttpFailure` 为 `DownloadHttpException` 子类
+ *（`code`+`authMarked` 双带——引擎据此 `401 && authMarked → AUTH`，
+ * 裸 401 → `HTTP_401`，D8）——零映射直通，不再剥 `"HTTP <code>: "` 前缀。
  * 一参 `onStart` 旧口桥到二参形（丢弃余量——旧口调用方不消费 D4 信息）。
  */
 class OkHttpDownloadTransport(
@@ -60,25 +61,7 @@ class OkHttpDownloadTransport(
         partFile: PlatformFile,
         onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
-    ): DownloadResult = try {
-        downloader.download(url, partFile, onStart, onProgress).let {
-            DownloadResult(
-                bytes = it.bytes,
-                totalBytes = it.totalBytes,
-                contentType = it.contentType,
-                contentDisposition = it.contentDisposition,
-                url = it.url,
-            )
-        }
-    } catch (e: OkHttpDownloader.HttpFailure) {
-        // HttpFailure.message 已含 "HTTP <code>: " 前缀——DownloadHttpException
-        // 也会拼前缀，先剥离防双重
-        throw DownloadHttpException(
-            e.code,
-            e.message?.removePrefix("HTTP ${e.code}: ") ?: "http failure",
-            e.authMarked,
-        )
-    }
+    ): DownloadResult = downloader.download(url, partFile, onStart, onProgress)
 }
 
 /**

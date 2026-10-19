@@ -35,6 +35,7 @@ import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -296,6 +297,11 @@ class FakeLocalFileLocator : LocalFileLocator {
     override suspend fun entry(trackId: String): DownloadEntity? = null
     override fun observeDownloads(): Flow<List<DownloadEntity>> = flowOf(emptyList())
     override suspend fun markComplete(trackId: String) {}
+}
+
+/** `ServerUrlProvider` fake——commonMain 内存版（`absoluteUrl`/`StreamUrlResolver` 底口） */
+class FakeServerUrlProvider(var url: String? = null) : ServerUrlProvider {
+    override fun currentHttpUrlString(): String? = url
 }
 
 /** `ConnectivityObserver` fake——`isOnlineNow` 为唯一被测面 */

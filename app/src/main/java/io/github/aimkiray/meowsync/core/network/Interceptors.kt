@@ -78,7 +78,7 @@ class SessionExpiryInterceptor(
                 onHttpError.invoke(response.code, error)
             }
             if (response.code == 401 &&
-                response.header(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+                isSessionAuthMarked(response.header(SESSION_AUTH_HEADER))
             ) {
                 onSessionExpired()
             }
@@ -87,8 +87,6 @@ class SessionExpiryInterceptor(
     }
 
     private companion object {
-        const val AUTH_HEADER = "x-ms-auth"
-        const val AUTH_REQUIRED = "required"
         const val PEEK_BYTES = 1024L * 1024L
     }
 }

@@ -370,7 +370,7 @@ class IosUrlSessionDownloadTransport(
                 return executeOnce(url, partFile, resumeFrom, onStart, onProgress)
             } catch (e: DownloadHttpException) {
                 // 服务端不满足 Range（本地残件可能比资源还长）——清档整下
-                if (e.code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0 && !rangeRetried) {
+                if (shouldRetryRangeNotSatisfiable(e.code, resumeFrom, rangeRetried)) {
                     rangeRetried = true
                     partFile.delete()
                     resumeFrom = 0
@@ -381,7 +381,7 @@ class IosUrlSessionDownloadTransport(
                 // 错位 206——同 416 语义：清档无 Range 整下；
                 // G5：resumeFrom==0 的野生 206 同路径重发一次（同请求再发，
                 // 惯性错响第二次即抛；partFile.delete() 对 0 字节件为 no-op）
-                if (!rangeRetried) {
+                if (shouldRetryRangeMismatch(rangeRetried)) {
                     rangeRetried = true
                     partFile.delete()
                     resumeFrom = 0
@@ -724,7 +724,7 @@ class IosUrlSessionDownloadTransport(
                 iosNsLog("DLTransport: resumeData 空件——不落盘（下轮整下）")
                 return
             }
-            val payload = S1B_RESUME_MAGIC + bytes.reinterpret<ByteVar>().readBytes(len)
+            val payload = wrapResumeDataEnvelope(bytes.reinterpret<ByteVar>().readBytes(len))
             path.parent?.let {
                 if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.createDirectories(it)
             }
@@ -763,13 +763,8 @@ class IosUrlSessionDownloadTransport(
         }.getOrNull()
         // 消费语义：读得出即清——陈旧件不二次复用；读不出也清（坏件死信）
         runCatching { FileSystem.SYSTEM.delete(path) }
-        if (payload == null || payload.size <= S1B_RESUME_MAGIC.size) return null
-        if (!payload.copyOfRange(0, S1B_RESUME_MAGIC.size).contentEquals(S1B_RESUME_MAGIC)) {
-            // S1b：无信封=旧版凭据态残留——不喂 daemon，死信清除
-            iosNsLog("DLTransport: .resume 无 S1b 信封（旧版凭据态残留）——死信清除整下")
-            return null
-        }
-        val blob = payload.copyOfRange(S1B_RESUME_MAGIC.size, payload.size)
+        // S1b 信封门判定上提文件尾 internal 段（iosTest 钉面；死信留痕随判定内联）
+        val blob = payload?.let { unwrapResumeDataEnvelope(it) } ?: return null
         return blob.usePinned { pinned ->
             NSData.dataWithBytes(bytes = pinned.addressOf(0), length = blob.size.toULong())
         }
@@ -799,24 +794,7 @@ class IosUrlSessionDownloadTransport(
             IOException("NSURLSession error $code ($domain): $localizedDescription")
         }
 
-    /**
-     * G5：磁盘满判定——file-op 错误码（`NSURLErrorCannotCreateFile`/
-     * `CannotWriteToFile`/`CannotMoveFile`：daemon 建 tmp、写体、移件
-     * 失败面）或 `NSUnderlyingErrorKey` 链上任一级 `NSPOSIXErrorDomain`
-     * `ENOSPC`(28——底层 errno 原样上卷)。
-     */
-    private fun NSError.isDiskFullError(): Boolean {
-        if (code == NSURLErrorCannotCreateFile ||
-            code == NSURLErrorCannotWriteToFile ||
-            code == NSURLErrorCannotMoveFile
-        ) return true
-        var cur: NSError? = this
-        while (cur != null) {
-            if (cur.domain == NSPOSIXErrorDomain && cur.code == POSIX_ENOSPC) return true
-            cur = cur.userInfo[NSUnderlyingErrorKey] as? NSError
-        }
-        return false
-    }
+    // G5 磁盘满判定 `NSError.isDiskFullError` 上提文件尾 internal 段（iosTest 钉面，逐字同语义）
 
     // ── §7.5 可达性记账（`ServerContactInterceptor` 等价——裸 NSURLSession 不
     //    经 ktor 插件链，下载流量须自行回灌）──
@@ -842,15 +820,8 @@ class IosUrlSessionDownloadTransport(
      * 匹配，ktor `Url.port` 为生效端口）+ `/ping` 豁免（本传输不打探活路径，
      * 豁免为口径对齐的防御位）。非命中 → null。
      */
-    private fun serverHostPort(url: String): Pair<String, Int>? {
-        val base = serverUrlProvider.currentHttpUrlString()
-            ?.let { runCatching { Url(it) }.getOrNull() } ?: return null
-        val req = runCatching { Url(url) }.getOrNull() ?: return null
-        if (req.host != base.host || req.port != base.port || req.encodedPath == "/ping") {
-            return null
-        }
-        return req.host to req.port
-    }
+    private fun serverHostPort(url: String): Pair<String, Int>? =
+        serverHostPortMatch(serverUrlProvider.currentHttpUrlString(), url)
 
     /**
      * 惰性槽解析+异常静默：delegate 回调内抛 Throwable 会穿透 ObjC 边界
@@ -902,10 +873,7 @@ class IosUrlSessionDownloadTransport(
             // 错位/缺失一律按不可信处理（RangeMismatch → 清档重下）。
             // G5：未发 Range（resumeFrom==0）却收 206 同样校验——该体若
             // 只是资源后缀段，当全量写即产出截断文件入库（N-d 同口径）
-            val start = CONTENT_RANGE_RE
-                .find(resp.valueForHTTPHeaderField("Content-Range") ?: "")
-                ?.groupValues?.get(1)
-                ?.toLongOrNull()
+            val start = contentRangeStart(resp.valueForHTTPHeaderField("Content-Range"))
             if (start != t.resumeFrom) {
                 iosNsLog(
                     "DLTransport: 206 Content-Range 错位 start=${start ?: -1} " +
@@ -928,10 +896,7 @@ class IosUrlSessionDownloadTransport(
             // Content-Length 仅余量，总长须加回续传偏移（Content-Range
             // start 为准，缺失退 didResumeAtOffset 的 fileOffset；
             // 仍无 → 不可信归因，下轮无 .resume 自然整下）
-            val start = CONTENT_RANGE_RE
-                .find(resp.valueForHTTPHeaderField("Content-Range") ?: "")
-                ?.groupValues?.get(1)
-                ?.toLongOrNull()
+            val start = contentRangeStart(resp.valueForHTTPHeaderField("Content-Range"))
                 ?: t.resumedOffset.takeIf { it > 0 }
             if (start == null) {
                 return IOException("resumed 206 missing Content-Range offset")
@@ -966,15 +931,7 @@ class IosUrlSessionDownloadTransport(
         return null
     }
 
-    /**
-     * D8：会话失效标记——响应头 `x-ms-auth: required`（值大小写不敏感，
-     * 与 android `OkHttpDownloader.isAuthMarked`、`SessionExpiryInterceptor`、
-     * common `MeowSyncTransport` 同口径；`NSHTTPURLResponse` 头名查询本身
-     * 大小写不敏感）。SPEC §6.6 仅 `401 + x-ms-auth: required` 判会话失效，
-     * 裸 401（登录密码错/provider 直链鉴权）不误归 AUTH。
-     */
-    private fun NSHTTPURLResponse.isAuthMarked(): Boolean =
-        valueForHTTPHeaderField(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+    // D8 会话失效标记 `NSHTTPURLResponse.isAuthMarked` 上提文件尾 internal 段（iosTest 钉面，逐字同语义）
 
     // ── 单次传输态（可变字段全在 stateLock 内读写）──
 
@@ -1393,26 +1350,9 @@ class IosUrlSessionDownloadTransport(
         IOException("Content-Range start=$start != resumeFrom=$expected")
 
     private companion object {
-        const val HTTP_PARTIAL = 206
-        const val HTTP_RANGE_NOT_SATISFIABLE = 416
-
-        /** G5：`NSPOSIXErrorDomain` 底层 errno——`ENOSPC`=28（Darwin 全平台同值） */
-        const val POSIX_ENOSPC = 28L
-
-        // D8 §6.6 会话失效判定头（与 SessionExpiryInterceptor /
-        // OkHttpDownloader / common MeowSyncTransport 同名同值）
-        const val AUTH_HEADER = "x-ms-auth"
-        const val AUTH_REQUIRED = "required"
-
-        // Content-Range: bytes <start>-<end>/<total|*>
-        val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
-
-        /**
-         * S1b：`.resume` 信封魔数——净荷轨 resumeData 落盘体前缀。消费侧凭
-         * 此前缀自证「产自零凭据请求」；旧版无信封件按死信整下（防凭据态
-         * 翻空后把含凭据的内嵌旧请求喂回自动跟跳的 daemon）。
-         */
-        val S1B_RESUME_MAGIC = "S1b\u0001".encodeToByteArray()
+        // 判定面常量（HTTP_PARTIAL/HTTP_RANGE_NOT_SATISFIABLE/POSIX_ENOSPC/
+        // AUTH_HEADER/AUTH_REQUIRED/CONTENT_RANGE_RE/S1B_RESUME_MAGIC）
+        // 随判定函数上提文件尾 internal 段——文件私有顶层，裸名引用不变
 
         /**
          * S3「DidFinish 先于登记」竞序界窗：合法 wake→登记亚秒级；
@@ -1438,7 +1378,7 @@ class IosUrlSessionDownloadTransport(
             val parent = requireNotNull(partFile.getParentFile()) {
                 "partFile 无父目录: ${partFile.getAbsolutePath()}"
             }
-            return parent.path / (partFile.getName().removeSuffix(".part") + ".staged.part")
+            return parent.path / stagedSiblingFileName(partFile.getName())
         }
 
         /**
@@ -1452,7 +1392,141 @@ class IosUrlSessionDownloadTransport(
             val parent = requireNotNull(partFile.getParentFile()) {
                 "partFile 无父目录: ${partFile.getAbsolutePath()}"
             }
-            return parent.path / (partFile.getName().removeSuffix(".part") + ".resume")
+            return parent.path / resumeSiblingFileName(partFile.getName())
         }
     }
 }
+
+// ── 纯判定面（internal——iosTest 直测钉面，判定面微切口第一刀）──
+// 以下符号自本类 `private` 成员/companion **逐字提取**：唯一差异为可见性
+// （private→internal/文件顶层 private）与 `serverUrlProvider` 读口入参化
+//（serverHostPortMatch 的 base 参数）；判定逻辑、分支序、留痕一字未改。
+// iosTest 为 iosMain friend 模块，internal 可直接钉测。
+
+private const val HTTP_PARTIAL = 206
+private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+
+/** G5：`NSPOSIXErrorDomain` 底层 errno——`ENOSPC`=28（Darwin 全平台同值） */
+private const val POSIX_ENOSPC = 28L
+
+// D8 §6.6 会话失效判定头（与 SessionExpiryInterceptor /
+// OkHttpDownloader / common MeowSyncTransport 同名同值）
+private const val AUTH_HEADER = "x-ms-auth"
+private const val AUTH_REQUIRED = "required"
+
+// Content-Range: bytes <start>-<end>/<total|*>
+private val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
+
+/**
+ * S1b：`.resume` 信封魔数——净荷轨 resumeData 落盘体前缀。消费侧凭
+ * 此前缀自证「产自零凭据请求」；旧版无信封件按死信整下（防凭据态
+ * 翻空后把含凭据的内嵌旧请求喂回自动跟跳的 daemon）。
+ */
+private val S1B_RESUME_MAGIC = "S1b\u0001".encodeToByteArray()
+
+/**
+ * 416 清档重试门（`download()` catch 段提取）：服务端不满足 Range 且
+ * 本地有残件（resumeFrom>0）且一次性预算未耗 → 放行一次清档整下。
+ * resumeFrom==0 的 416 为终败（无残件可清，重发同请求无意义）。
+ */
+internal fun shouldRetryRangeNotSatisfiable(
+    code: Int,
+    resumeFrom: Long,
+    rangeRetried: Boolean,
+): Boolean =
+    code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0 && !rangeRetried
+
+/**
+ * 错位 206 清档重试门（同 416 语义，一次性预算）：resumeFrom==0 的野生
+ * 206 同路径重发一次（同请求再发，惯性错响第二次即抛）。
+ */
+internal fun shouldRetryRangeMismatch(rangeRetried: Boolean): Boolean = !rangeRetried
+
+/**
+ * `Content-Range` 起始偏移解析（classify 206 校验提取件）：头缺失/畸形 →
+ * null（调用点按不可信 RangeMismatch 清档整下）。
+ */
+internal fun contentRangeStart(headerValue: String?): Long? =
+    CONTENT_RANGE_RE
+        .find(headerValue ?: "")
+        ?.groupValues?.get(1)
+        ?.toLongOrNull()
+
+/** S1b `.resume` 落盘信封编码：魔数前缀 + resumeData 裸载荷。 */
+internal fun wrapResumeDataEnvelope(payload: ByteArray): ByteArray = S1B_RESUME_MAGIC + payload
+
+/**
+ * S1b `.resume` 信封门解码：只收带 [S1B_RESUME_MAGIC] 前缀的件（本版净荷轨
+ * 所产，内嵌原始请求保证零凭据）。载荷不超魔数长（空壳）或无信封（旧版
+ * 凭据态残留——内嵌请求可能曾注入会话凭据，凭据态翻空后裸消费会喂回
+ * 自动跟跳的 daemon）一律 → null 死信，调用点按无件整下兜底。
+ */
+internal fun unwrapResumeDataEnvelope(payload: ByteArray): ByteArray? {
+    if (payload.size <= S1B_RESUME_MAGIC.size) return null
+    if (!payload.copyOfRange(0, S1B_RESUME_MAGIC.size).contentEquals(S1B_RESUME_MAGIC)) {
+        // S1b：无信封=旧版凭据态残留——不喂 daemon，死信清除
+        iosNsLog("DLTransport: .resume 无 S1b 信封（旧版凭据态残留）——死信清除整下")
+        return null
+    }
+    return payload.copyOfRange(S1B_RESUME_MAGIC.size, payload.size)
+}
+
+/**
+ * G5：磁盘满判定——file-op 错误码（`NSURLErrorCannotCreateFile`/
+ * `CannotWriteToFile`/`CannotMoveFile`：daemon 建 tmp、写体、移件
+ * 失败面）或 `NSUnderlyingErrorKey` 链上任一级 `NSPOSIXErrorDomain`
+ * `ENOSPC`(28——底层 errno 原样上卷)。
+ */
+internal fun NSError.isDiskFullError(): Boolean {
+    if (code == NSURLErrorCannotCreateFile ||
+        code == NSURLErrorCannotWriteToFile ||
+        code == NSURLErrorCannotMoveFile
+    ) return true
+    var cur: NSError? = this
+    while (cur != null) {
+        if (cur.domain == NSPOSIXErrorDomain && cur.code == POSIX_ENOSPC) return true
+        cur = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+}
+
+/**
+ * D8：会话失效标记——响应头 `x-ms-auth: required`（值大小写不敏感，
+ * 与 android `OkHttpDownloader.isAuthMarked`、`SessionExpiryInterceptor`、
+ * common `MeowSyncTransport` 同口径；`NSHTTPURLResponse` 头名查询本身
+ * 大小写不敏感）。SPEC §6.6 仅 `401 + x-ms-auth: required` 判会话失效，
+ * 裸 401（登录密码错/provider 直链鉴权）不误归 AUTH。
+ */
+internal fun NSHTTPURLResponse.isAuthMarked(): Boolean =
+    valueForHTTPHeaderField(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+
+/**
+ * `Url.sameServerAs` 口径（`MeowSyncTransport` 私有同源——host+port 精确
+ * 匹配，ktor `Url.port` 为生效端口）+ `/ping` 豁免（本传输不打探活路径，
+ * 豁免为口径对齐的防御位）。非命中 → null。
+ * base 由调用点实拍入参（`serverUrlProvider.currentHttpUrlString()`）——
+ * 应答到手时 base 或已切换，重读会把旧应答记到新 host 名下=TOCTOU。
+ */
+internal fun serverHostPortMatch(baseUrlString: String?, requestUrl: String): Pair<String, Int>? {
+    val base = baseUrlString
+        ?.let { runCatching { Url(it) }.getOrNull() } ?: return null
+    val req = runCatching { Url(requestUrl) }.getOrNull() ?: return null
+    if (req.host != base.host || req.port != base.port || req.encodedPath == "/ping") {
+        return null
+    }
+    return req.host to req.port
+}
+
+/**
+ * download task 暂存点名件：`<part 名去 .part>.staged.part`——`.part`
+ * 后缀命中 `reapOrphanParts` 清扫口径；目录归 `stagedPathFor` 拼合。
+ */
+internal fun stagedSiblingFileName(partFileName: String): String =
+    partFileName.removeSuffix(".part") + ".staged.part"
+
+/**
+ * N1 resumeData 暂存点名件：`<part 名去 .part>.resume`——与
+ * `DownloadLayout.resumePartFile(trackId)` 同规范；目录归 `resumePathFor` 拼合。
+ */
+internal fun resumeSiblingFileName(partFileName: String): String =
+    partFileName.removeSuffix(".part") + ".resume"
