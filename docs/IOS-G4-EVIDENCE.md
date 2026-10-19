@@ -12,7 +12,7 @@ Files.app 可见性 → 备份排除」整链做可审计实跑取证——不�
   -destination 'platform=iOS Simulator,id=562FDC9E-…' test`
 - 服务端：本机 `meowsync`（`/Users/meow/Code/meowsync`，`node server.js`，
   `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://<LAN_HOST>:32105`，
-  账号 `spike/<REDACTED-PASSWORD>`）
+  账号 `spike/<REDACTED_PASSWORD>`）
 - 取证：`xcodebuild test` 驱动 XCUITest（截图落 XCTAttachment → `xcresulttool export
   attachments`）；`simctl spawn … log show` 捞 `iosApp` / `iosAppUITests-Runner` 统一日志；
   `simctl get_app_container` + `sqlite3` 直读容器库表与文件系统；`xattr`/`ls -l@` 查备份排除。

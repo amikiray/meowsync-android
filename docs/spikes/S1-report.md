@@ -85,7 +85,7 @@ DATA_DIR=/tmp/meowsync-s1-data API_PORT=32101 HOST=0.0.0.0 node server.js   # �
 ```
 
 - `/Users/meow/Code/meowsync` 全程只读，未改任何文件。
-- 全新 DATA_DIR → `/auth/setup` 建号 `spike / <REDACTED-PASSWORD>`（密码 11 位 ≥8）。
+- 全新 DATA_DIR → `/auth/setup` 建号 `spike / <REDACTED_PASSWORD>`（密码 11 位 ≥8）。
 - `GET /song_url?id=33894312&level=exhigh`：经服务端动态网易代理实测返回真实
   代理 URL（`audio-proxy/t/<vault>`，br=320000，exhigh）——上游在本机网络可用。
 - 结束后 `kill` 实例；`lsof -iTCP:32101 -sTCP:LISTEN` 已确认端口释放。

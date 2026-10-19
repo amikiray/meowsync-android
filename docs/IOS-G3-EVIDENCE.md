@@ -1,7 +1,7 @@
 # IOS-G3 实跑取证报告
 
 **目标**：iOS 壳（MainViewController → AppScaffold → MeowSyncNavHost）+ 全 DI 图在真模拟器上对 Android 行为契约逐屏取证。
-**环境**：iPhone 17 模拟器（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26，arm64），worktree `/Users/meow/.wt/p3g3`（base `9ce1b41`），服务端 `meowsync` 本地实例 `npm run dev -- --port 32105`（LAN `http://<LAN_HOST>:32105`，账号 `spike/<REDACTED-PASSWORD>`，authEnabled=true、setupRequired=false）。
+**环境**：iPhone 17 模拟器（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26，arm64），worktree `/Users/meow/.wt/p3g3`（base `9ce1b41`），服务端 `meowsync` 本地实例 `npm run dev -- --port 32105`（LAN `http://<LAN_HOST>:32105`，账号 `spike/<REDACTED_PASSWORD>`，authEnabled=true、setupRequired=false）。
 **方法**：`xcodebuild test` 驱动 XCUITest（仿 `spikes/cmp-smoke` S3 先例——`simctl` 无 tap 能力）；逐步截图落 XCTAttachment；`simctl spawn log show/stream` 捞 `iosApp` 进程统一日志与 CFNetwork 流量。
 
 ## 一、运行期缺陷修复（实跑暴露，两例均为 iOS 特有）
