@@ -1,6 +1,6 @@
 # MeowSync v6 视觉巡检报告（真机采集）
 
-设备：Xiaomi MIX Flip `200d1af8`（1080×2340，density 3.25，屏宽 332.3dp）
+设备：Xiaomi MIX Flip `<DEVICE_ID>`（1080×2340，density 3.25，屏宽 332.3dp）
 基线：`b631e2d`（v5 全部收口 + OfflineBanner 两次修复后）
 覆盖：默认像素主题 / QQ 皮肤 #10006048 / QQ 皮肤 #10006190 全页面逐屏截图 + uiautomator 布局树复核。
 

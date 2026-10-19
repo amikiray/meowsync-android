@@ -560,7 +560,8 @@ class QueueManagerTest {
         assertFalse(player2.playWhenReady)
         assertTrue(player2.ops.contains("setQueue(6,2,0)"))
         assertEquals(6, registry2.size)
-        // encodeDefaults=false → version=1 不落盘；按解码后语义断言版本
+        // F5：version 经 @EncodeDefault(ALWAYS) 显式落盘——版本闸有真载荷可判
+        assertTrue(savedJson.contains("\"version\":1"))
         assertEquals(1, JsonUtil.json.decodeFromString<QueueSnapshot>(savedJson).version)
     }
 
@@ -571,6 +572,27 @@ class QueueManagerTest {
         dao.stored = io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity(1, "{bad json", 0)
         assertFalse(qm.restoreSnapshot())                    // 解析失败 → 删行
         assertNull(dao.stored)
+    }
+
+    @Test
+    fun `restoreSnapshot - version 不符拒绝恢复并删行`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        qm.writeSnapshot()
+        // F5：version 现显式落盘——伪造异版本载荷（其余字段保持合法）验版本闸实拦
+        val foreign = dao.stored!!.json.replace("\"version\":1", "\"version\":2")
+        assertTrue(foreign.contains("\"version\":2"))
+        val dao2 = FakeQueueSnapshotDao().also {
+            it.stored = io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity(1, foreign, 0)
+        }
+        val player2 = FakeQueuePlayer()
+        // 冷启新装：活队列为空才走到快照闸（活队列优先短路须绕开）
+        val qm2 = QueueManager(dao2, JsonUtil.json, TrackRegistry(),
+            testSettingsRepository(), backgroundScope)
+        qm2.attachPlayer(player2)
+        assertFalse(qm2.restoreSnapshot())                   // 版本闸拒绝
+        assertNull(dao2.stored)                              // 异版本行已清
+        assertTrue(qm2.queueState.value.items.isEmpty())     // 未落成队列
     }
 
     @Test

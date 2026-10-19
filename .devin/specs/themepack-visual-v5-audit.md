@@ -1,6 +1,6 @@
 # v5 真机视觉审计报告（规格输入）
 
-> 审计环境：小米 MIX Flip（adb serial `200d1af8`），内屏 1080×2340 px，density=3.25，逻辑视口 **332.3dp × 720dp**，激活主题包 `QQ 皮肤 #10006048`，构建版本 = `b1f3a91`（v4 已推送态）。
+> 审计环境：小米 MIX Flip（adb serial `<DEVICE_ID>`），内屏 1080×2340 px，density=3.25，逻辑视口 **332.3dp × 720dp**，激活主题包 `QQ 皮肤 #10006048`，构建版本 = `b1f3a91`（v4 已推送态）。
 > 源码权威根：`app/src/commonMain/kotlin/io/github/aimkiray/meowsync/`（下文相对此根给路径）。
 > 本文件为 v5 修复批次的**问题清单权威输入**，实施规格须逐项给出修法与验收标准。
 

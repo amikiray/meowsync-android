@@ -736,7 +736,7 @@ class DownloadStateMachineTest {
     // ── 失败归因 ────────────────────────────────────────────────
 
     @Test
-    fun `IO 失败 → FAILED(error)`() = runTest(scheduler) {
+    fun `IO 失败 → FAILED（error）`() = runTest(scheduler) {
         transport.handler = { _, _, _, _ -> throw IOException("disk gone") }
         manager.enqueue(track("e"), null)
         scope.advanceUntilIdle()
@@ -745,7 +745,7 @@ class DownloadStateMachineTest {
     }
 
     @Test
-    fun `HTTP 失败码 → FAILED(HTTP_x)`() = runTest(scheduler) {
+    fun `HTTP 失败码 → FAILED（HTTP_x）`() = runTest(scheduler) {
         transport.handler = { _, _, _, _ ->
             throw DownloadHttpException(503, "unavailable")
         }
@@ -778,7 +778,7 @@ class DownloadStateMachineTest {
     }
 
     @Test
-    fun `存储不足 → FAILED(INSUFFICIENT_STORAGE)`() = runTest(scheduler) {
+    fun `存储不足 → FAILED（INSUFFICIENT_STORAGE）`() = runTest(scheduler) {
         val tight = DownloadLayout(filesDir) { 0L }
         val m = TrackDownloadManager(
             dao, transport, resolver, tight, settings, ConnectivityPortAdapter(connectivity),

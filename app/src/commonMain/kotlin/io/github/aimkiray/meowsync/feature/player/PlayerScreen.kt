@@ -643,10 +643,12 @@ private fun PlayerContent(
 ) {
     val track = item.track
     // §8.8 持久错误带（DEF-04）：`failedReason` 为队列项持久标记（SKIP_NEXT 标
-    // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 为 LOG_ONLY /
-    // PAUSE_NETWORK 出口——AppScaffold snackbar 消费即调 clearError，本行随之隐去
-    //（显示面只读不消费、不双清，纯展示不改播放行为）。failedReason 优先——
-    // 它是曲级事实，playback.error 文案（"网络中断，已暂停" 等）直显兜底
+    // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 曾为 LOG_ONLY /
+    // PAUSE_NETWORK 瞬时文案兜底——现瞬时分支已被 AppScaffold 错误泵架空：
+    // drainPlaybackError 在采集帧即清源（clearError 写回），`playback.error`
+    // 几乎不会被本层 collect 捕到，`?: playback.error` 回退分支事实性死代码
+    //（保留不删——显示面只读不消费、不双清，纯展示不改播放行为）。failedReason
+    // 优先——它是曲级事实，实际有效面仅剩 failedReason 曲级持久标记
     val failureHint = item.failedReason ?: playback.error
     // §6.8 视口自适应：封面吸收高度方差（视口余量 − 固定项，分项见 FIXED_CONTENT_DP）。
     // 错误带条件行出现时只缩封面、其余控件恒位；换曲 ScrollState 键控归零

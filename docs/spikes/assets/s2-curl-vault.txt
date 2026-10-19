@@ -1,33 +1,33 @@
 ##### S2 vault 终链字节 + Range 取证（/audio-proxy/t/ = PUBLIC_GET 免鉴权）
---- GET /audio-proxy/t/siHIhS8BCiTptxI8xrTQBDS05YC8toxp (Range 0-65535, 裸)
-> GET /audio-proxy/t/siHIhS8BCiTptxI8xrTQBDS05YC8toxp HTTP/1.1
+--- GET /audio-proxy/t/<REDACTED-TOKEN> (Range 0-65535, 裸)
+> GET /audio-proxy/t/<REDACTED-TOKEN> HTTP/1.1
 < HTTP/1.1 206 Partial Content
 < access-control-allow-origin: *
 < content-length: 65536
 < content-range: bytes 0-65535/5408198
 < content-type: application/octet-stream
---- GET /audio-proxy/t/1VAQ37_cAqU-tW4hdG4HzffauXbbvFiY (Range 0-65535, 裸)
-> GET /audio-proxy/t/1VAQ37_cAqU-tW4hdG4HzffauXbbvFiY HTTP/1.1
+--- GET /audio-proxy/t/<REDACTED-TOKEN> (Range 0-65535, 裸)
+> GET /audio-proxy/t/<REDACTED-TOKEN> HTTP/1.1
 < HTTP/1.1 206 Partial Content
 < accept-ranges: bytes
 < access-control-allow-origin: *
 < content-length: 65536
 < content-range: bytes 0-65535/3449447
 < content-type: audio/mp4
---- GET /audio-proxy/t/kIGdh61z8cn1SLnj85-JvX76gEj4BbPL (Range 0-65535, 裸)
-> GET /audio-proxy/t/kIGdh61z8cn1SLnj85-JvX76gEj4BbPL HTTP/1.1
+--- GET /audio-proxy/t/<REDACTED-TOKEN> (Range 0-65535, 裸)
+> GET /audio-proxy/t/<REDACTED-TOKEN> HTTP/1.1
 < HTTP/1.1 206 Partial Content
 < access-control-allow-origin: *
 < content-length: 65536
 < content-range: bytes 0-65535/32511640
 < content-type: audio/mpeg; charset=UTF-8
---- GET /audio-proxy/t/jhdNgyOuV2tRrk0btyBX-H570djfJNlC (Range 0-65535, 裸)
-> GET /audio-proxy/t/jhdNgyOuV2tRrk0btyBX-H570djfJNlC HTTP/1.1
+--- GET /audio-proxy/t/<REDACTED-TOKEN> (Range 0-65535, 裸)
+> GET /audio-proxy/t/<REDACTED-TOKEN> HTTP/1.1
 < HTTP/1.1 404 Not Found
 < content-type: application/json
 < content-length: 41
---- GET /audio-proxy/t/7uD_aLgccIIfJXl2zPYBD6kKTnFoRZpS (Range 0-65535, 裸)
-> GET /audio-proxy/t/7uD_aLgccIIfJXl2zPYBD6kKTnFoRZpS HTTP/1.1
+--- GET /audio-proxy/t/<REDACTED-TOKEN> (Range 0-65535, 裸)
+> GET /audio-proxy/t/<REDACTED-TOKEN> HTTP/1.1
 < HTTP/1.1 206 Partial Content
 < accept-ranges: bytes
 < access-control-allow-origin: *
@@ -36,19 +36,19 @@
 < content-type: video/mp4
 
 ##### 内容嗅探（前 48 字节）
---- siHIhS8BCiTptxI8xrTQBDS05YC8toxp
+--- <REDACTED-TOKEN>
 00000000: 0000 0024 6674 7970 6973 6f35 0000 0001  ...$ftypiso5....
 00000010: 6176 6331 6973 6f35 6473 6d73 6d73 6978  avc1iso5dsmsmsix
 00000020: 6461 7368 0000 0008 6672 6565 0000 004a  dash....free...J
---- 1VAQ37_cAqU-tW4hdG4HzffauXbbvFiY
+--- <REDACTED-TOKEN>
 00000000: 0000 0018 6674 7970 6461 7368 0000 0000  ....ftypdash....
 00000010: 6973 6f36 6d70 3431 0000 02bb 6d6f 6f76  iso6mp41....moov
 00000020: 0000 006c 6d76 6864 0000 0000 e577 4bb7  ...lmvhd.....wK.
---- kIGdh61z8cn1SLnj85-JvX76gEj4BbPL
+--- <REDACTED-TOKEN>
 00000000: 664c 6143 0000 0022 0400 0400 0000 1000  fLaC..."........
 00000010: 0db7 0ac4 42f0 00db 5e98 2bf9 bf30 b207  ....B...^.+..0..
 00000020: de5c c6d1 6f0c 3799 9a57 0300 0b76 0000  .\..o.7..W...v..
---- 7uD_aLgccIIfJXl2zPYBD6kKTnFoRZpS
+--- <REDACTED-TOKEN>
 00000000: 0000 0020 6674 7970 6973 6f6d 0000 0200  ... ftypisom....
 00000010: 6973 6f6d 6973 6f32 6176 6331 6d70 3431  isomiso2avc1mp41
 00000020: 0002 7d7f 6d6f 6f76 0000 006c 6d76 6864  ..}.moov...lmvhd

@@ -387,11 +387,15 @@ class QueueManager(
     private fun playAtLocked(index: Int, positionMs: Long) {
         val s = _queueState.value
         if (player == null) {
-            _queueState.value = s.copy(
-                currentIndex = index,
-                nextUpCount = nextUpAfterAdvance(s, index),
-                revision = s.revision + 1,
-            )
+            // 同 index 不增 revision——与 attached 路径 seekToIndex 同值无事件
+            // 的口径对齐；意图记账（shouldBePlaying/requestPlayer）不受影响
+            if (index != s.currentIndex) {
+                _queueState.value = s.copy(
+                    currentIndex = index,
+                    nextUpCount = nextUpAfterAdvance(s, index),
+                    revision = s.revision + 1,
+                )
+            }
             lastPositionMs = positionMs
             shouldBePlaying = true
             requestPlayer()        // P2：点歌意图随拉起闭环
@@ -447,18 +451,22 @@ class QueueManager(
         val s = _queueState.value
         require(index in s.items.indices) { "removeQueueItem out of bounds: $index" }
         val items = s.items.toMutableList().apply { removeAt(index) }
-        player?.removeItems(index, 1)
         if (items.isEmpty()) {
+            player?.removeItems(index, 1)
             clearAllLocked()
             return@withLock
         }
         val (cur, nextUp) = QueueOps.afterRemove(index, s.currentIndex, s.nextUpCount, items.size)
+        // state 先行（insertAtLocked/setQueue 同惯例）——removeItems 的同步
+        // transition（iOS 直发）落到已提交终态：afterRemove 与播放器侧重算
+        // 同口径 → 同值 no-op，消早一拍提交的中间帧与 revision 撞值
         _queueState.value = s.copy(
             items = items,
             currentIndex = cur,
             nextUpCount = nextUp,
             revision = s.revision + 1,
         )
+        player?.removeItems(index, 1)
         registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
         schedulePersist()
     }
@@ -727,15 +735,17 @@ class QueueManager(
                 s
             } else {
                 matched = true
-                s.copy(
-                    items = s.items.map { item ->
-                        if (item.track.id != track.id) return@map item
-                        val merged = PlayingTrackCoverHydrator.mergeCover(item.track, track)
-                            ?: return@map item
-                        item.copy(track = merged)
-                    },
-                    revision = s.revision + 1,
-                )
+                var changed = false
+                val items = s.items.map { item ->
+                    if (item.track.id != track.id) return@map item
+                    val merged = PlayingTrackCoverHydrator.mergeCover(item.track, track)
+                        ?: return@map item
+                    changed = true
+                    item.copy(track = merged)
+                }
+                // 命中 id 但全部命中项 mergeCover 零增量 → 返回 s 不发射——
+                // 零变更 revision 空转会白扰 UI 重组（mergeCover 同口径免扰注释）
+                if (changed) s.copy(items = items, revision = s.revision + 1) else s
             }
         }
         if (!matched) return@withLock
@@ -842,12 +852,16 @@ class QueueManager(
             }
             is QueueOps.SkipTarget.Index -> {
                 if (player == null) {
-                    // 未挂接期直接落定 state（意图不丢），attachPlayer 按此续播
-                    _queueState.value = s.copy(
-                        currentIndex = target.index,
-                        nextUpCount = nextUpAfterAdvance(s, target.index),
-                        revision = s.revision + 1,
-                    )
+                    // 未挂接期直接落定 state（意图不丢），attachPlayer 按此续播；
+                    // 同 index 不增 revision——与 attached 路径 seekToIndex 同值
+                    // 无事件的口径对齐（offset=0 / size=1 回卷原位的边界）
+                    if (target.index != s.currentIndex) {
+                        _queueState.value = s.copy(
+                            currentIndex = target.index,
+                            nextUpCount = nextUpAfterAdvance(s, target.index),
+                            revision = s.revision + 1,
+                        )
+                    }
                     lastPositionMs = 0
                     // P2：播放意图仍活时跳曲须拉起——detach 态记账+拉起闭环
                     if (shouldBePlaying) requestPlayer()

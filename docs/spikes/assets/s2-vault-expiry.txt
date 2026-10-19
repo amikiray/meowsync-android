@@ -1,6 +1,6 @@
 ##### S2 vault 失效恢复取证 2026-10-11 23:44:17  [第二轮，pid 用 lsof 实测]
 ===== 1) 解析 youtube/stream → vault 终链（server pid=70440）
-vault=http://127.0.0.1:32102/audio-proxy/t/X0iA8EQoV2cLLQLE8K1hiwnXd6-SJ7ee
+vault=http://127.0.0.1:32102/audio-proxy/t/<REDACTED-TOKEN>
 --- 重启前 Range 探活（裸 GET 免鉴权）
 < HTTP/1.1 206 Partial Content
 < content-range: bytes 0-1023/3449447
@@ -21,5 +21,5 @@ new server pid=70834
 [RESULT] {"name":"vault_stale_after_restart","ok":false,"stage":"load","status":"failed","err":"itemError=NSURLErrorDomain#-1100 The requested URL was not found on this server."}
 
 ===== 3) 重解析 → 新终链恢复播放（iOS 实测）
-new vault=http://127.0.0.1:32102/audio-proxy/t/wIgza2KvNZDwOA7jKCF226vW4B8JRPX0
+new vault=http://127.0.0.1:32102/audio-proxy/t/<REDACTED-TOKEN>
 [RESULT] {"name":"vault_recovered","ok":true,"status":"readyToPlay","duration":426.13,"playedTo":1.56,"loadedSec":426.2,"seekTo":255.68,"seekOK":true,"afterSeek":255.68,"postSeekAdvance":1.45}

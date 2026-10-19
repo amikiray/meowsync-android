@@ -178,7 +178,7 @@ class OkHttpDownloaderTest {
     }
 
     @Test
-    fun `404 → HttpFailure(code=404)`() = runTest {
+    fun `404 → HttpFailure（code=404）`() = runTest {
         server.enqueue(MockResponse().setResponseCode(404))
         try {
             downloader.download(url("/a.mp3"), part)

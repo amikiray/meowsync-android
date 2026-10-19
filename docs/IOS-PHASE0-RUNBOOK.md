@@ -14,7 +14,7 @@
 
 | 项 | 实测 | 状态 |
 |---|---|---|
-| 机器 | Mac mini Apple Silicon，`meow@192.168.31.95` | ✓ |
+| 机器 | Mac mini Apple Silicon，`<USER>@<LAN_HOST>` | ✓ |
 | macOS | 15.8.1 | ✓ |
 | 仓库 | `~/meowsync-android`（含 .git，`core.autocrlf=input` 已配） | ✓ |
 | Homebrew | 7.0.9 `/opt/homebrew` | ✓（不在默认 PATH，ssh/脚本里先 `export PATH=/opt/homebrew/bin:$PATH`） |
@@ -57,7 +57,7 @@ kdoctor                       # brew 可装，环境体检（可选但推荐）
 - spike 代码**不进 `:app`**、不改 Android 源码；每 spike 一个独立 commit（scope `spike:`）
 - 每 spike 结束写 `docs/spikes/Sx-report.md`：版本号全记录（Xcode/Kotlin/CMP/模拟器）、执行过的命令+原始输出、结论（过/不过/降级）、截图证据
 - **禁止越权进入 Phase 1**（commonMain 迁移）——G0 门裁决归主会话
-- 服务端联调可用测试实例（主会话在用 `http://192.168.31.83:32100`）；S2 需要 `file_` 曲 + DOWNLOAD_TOKEN 部署场景，必要时在 server 仓起临时实例
+- 服务端联调可用测试实例（主会话在用 `http://<LAN_HOST>:32100`）；S2 需要 `file_` 曲 + DOWNLOAD_TOKEN 部署场景，必要时在 server 仓起临时实例
 
 ## 5. 回报格式
 

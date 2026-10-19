@@ -12,7 +12,7 @@ iOS 缺口」，并回归主线矩阵（冷启/点播/MiniPlayer/进度/封面�
 - 应用包：`io.github.aimkiray.meowsync.ios`（Debug，Kotlin framework 经
   `./gradlew :app:linkDebugFrameworkIosSimulatorArm64` 构建后重链）
 - 服务端：`/Users/meow/Code/meowsync` `node server.js`，
-  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://192.168.31.95:32105`，
+  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://<LAN_HOST>:32105`，
   账号 `spike`。服务端库为 `DATA_DIR/meowsync.sqlite`（同目录 `meowsync.db` 是空壳，
   不挂会话）。
 - 取证：`xcodebuild test` + XCTAttachment（`xcresulttool export attachments`）；

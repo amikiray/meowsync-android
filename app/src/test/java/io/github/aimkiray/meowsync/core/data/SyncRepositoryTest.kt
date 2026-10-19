@@ -131,7 +131,7 @@ class SyncRepositoryTest {
     }
 
     @Test
-    fun `③ pull deleted 行 → 删本地行 + 记 tombstone(pushed=true)`() = runTest {
+    fun `③ pull deleted 行 → 删本地行 + 记 tombstone（pushed=true）`() = runTest {
         store.upsertPlaylist(
             SyncedPlaylistEntity("a", "x", null, 1, updatedAt = 100, deleted = false, rawJson = "{}"),
         )

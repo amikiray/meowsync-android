@@ -4,6 +4,7 @@ import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import io.github.aimkiray.meowsync.core.util.platformMainDispatcher
+import io.github.aimkiray.meowsync.feature.onboarding.serverSwitchKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -51,7 +52,8 @@ class PendingServerSwitchResumer(
      * 消费未完成迁移标记。
      *
      * @return true = 本次确实续做了迁移（标记被消费）；false = 无标记、
-     *         标记读失败（按无标记降级）或续做失败（标记保留待下次重试）。
+     *         标记读失败（按无标记降级）、标记非法（告警后丢弃）或续做失败
+     *         （标记保留待下次重试）。
      */
     suspend fun resumePendingServerSwitch(): Boolean {
         try {
@@ -61,6 +63,18 @@ class PendingServerSwitchResumer(
                 // StartServerUrlProbe 5s 同口径）。
                 val pending = readPendingMarker()
                 if (pending.isNullOrBlank()) return@withLock false
+                // 脏标记卫句：标记须是合法 http(s) URL（serverSwitchKey 可判等
+                // 形态）——否则告警并连同标记丢弃，绝不拿脏值置 server_url
+                //（否则会把 base URL 翻成非法串）。
+                if (serverSwitchKey(pending) == null) {
+                    platformLogWarn(
+                        TAG,
+                        "pending server switch marker is not a valid URL; discarded",
+                        IllegalStateException("invalid marker"),
+                    )
+                    clearPendingServerSwitch()
+                    return@withLock false
+                }
                 // 播放器相关步骤（queueManager.clearAll → player.stop/clear）
                 // 必须在主线程——见 ServerSwitchJanitor/QueuePlayer 线程约定。
                 // 无标记分支不进入此处：启动路径不多付一次主线程切换。

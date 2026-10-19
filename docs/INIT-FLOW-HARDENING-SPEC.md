@@ -82,4 +82,4 @@ if (previous.isNotBlank() && normalizeServerUrl(previous).url != url) {
 
 - 全量 JVM 单测绿（新增用例含 janitor 调用序、PendingNavigation、codec）
 - `compileDebugKotlinAndroid` + `lintDebug` 绿
-- 真机：poi.boats ↔ 192.168.31.83:32100 双向换址，验证 token/四表/队列/下载行清理、落点正确；离线横幅飞行模式实测；Player 空栈兜底可用深链验证
+- 真机：<LAN_HOST> ↔ <LAN_HOST>:32100 双向换址，验证 token/四表/队列/下载行清理、落点正确；离线横幅飞行模式实测；Player 空栈兜底可用深链验证

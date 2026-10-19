@@ -13,7 +13,7 @@
   `xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug
   -destination 'platform=iOS Simulator,id=562FDC9E-…' -only-testing:iosAppUITests/iosAppS5Tests/… test`
 - 服务端：`/Users/meow/Code/meowsync` `node server.js`，
-  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://192.168.31.95:32105`，
+  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://<LAN_HOST>:32105`，
   账号 `spike`
   - **数据面备忘**：任务指定的 `/tmp/meowsync-g5-data` 与实测在跑进程不一致——活动
     listener 为 g3 库（`lsof` 实证 `DATA_DIR=/tmp/meowsync-g3-data`）。g5 库存在但未被

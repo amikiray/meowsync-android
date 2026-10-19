@@ -1,6 +1,8 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.model.Track
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -9,6 +11,11 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class QueueSnapshot(
+    // version 强制落盘：全局 encodeDefaults=false 会吞掉=VERSION 的默认值——
+    // 不落盘则解码恒回填默认，restoreSnapshot 的版本闸形同虚设（异版本载荷
+    // 无法识别）。字段级 @EncodeDefault 不改 JsonUtil 全局策略。
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val version: Int = VERSION,
     val savedAt: Long,
     val items: List<SnapshotItem>,
