@@ -85,7 +85,7 @@ DATA_DIR=/tmp/meowsync-s1-data API_PORT=32101 HOST=0.0.0.0 node server.js   # �
 ```
 
 - `/Users/meow/Code/meowsync` 全程只读，未改任何文件。
-- 全新 DATA_DIR → `/auth/setup` 建号 `spike / spikes1pass`（密码 11 位 ≥8）。
+- 全新 DATA_DIR → `/auth/setup` 建号 `spike / <REDACTED-PASSWORD>`（密码 11 位 ≥8）。
 - `GET /song_url?id=33894312&level=exhigh`：经服务端动态网易代理实测返回真实
   代理 URL（`audio-proxy/t/<vault>`，br=320000，exhigh）——上游在本机网络可用。
 - 结束后 `kill` 实例；`lsof -iTCP:32101 -sTCP:LISTEN` 已确认端口释放。
@@ -95,13 +95,13 @@ curl 契约确认（原始输出节选）：
 ```
 GET  /ping          -> 200 {"ok":true}
 POST /auth/setup    -> 200 {"code":200,"data":{"username":"spike"}}
-                       set-cookie: ms_session=VVF4posYg7cmCt1jasrGlQ005vmPm--4DdYGfQEbHvw; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax
+                       set-cookie: ms_session=<REDACTED-TOKEN>; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax
 POST /auth/login    -> 200 {"code":200,"data":{"username":"spike"}}
-                       set-cookie: ms_session=k07kcuo9Hk4GiQV1My3hhMRHG9J4g8sweK6LnDJxVeA; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax
+                       set-cookie: ms_session=<REDACTED-TOKEN>; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax
 GET  /auth/me 无cookie -> 401 {"code":401,"message":"未登录"}
 GET  /auth/me 带cookie -> 200 {"code":200,"data":{"username":"spike","role":"admin"}}
 GET  /song_url 无cookie -> 401 {"code":401,"message":"未登录"}   # 门控确认
-GET  /song_url 带cookie -> 200 {"code":200,"data":[{"id":33894312,"url":"http://127.0.0.1:32101/audio-proxy/t/IchFvBiOfNrCG8aKfbTjQvvkcRpwv7CN","br":320000,...}]}
+GET  /song_url 带cookie -> 200 {"code":200,"data":[{"id":33894312,"url":"http://127.0.0.1:32101/audio-proxy/t/<REDACTED-TOKEN>","br":320000,...}]}
 ```
 
 ## 4. 构建验证
@@ -151,11 +151,11 @@ App 容器 `Documents/s1-run.log` 全量原文（三段冷启动追加在同一�
 #1 === S1 CMP 冒烟冷启动 ===
 #2 启动时持久化 ms_session: 无 | SPIKE_AUTO=all | runLog=…/0F66143F-…/Documents/s1-run.log
 #3 GET /ping -> 200 body={"ok":true}
-#4 POST /auth/login -> 200 body={"code":200,"data":{"username":"spike"}} | Set-Cookie: ms_session=pNhlG9Npzeny0oZiTxH8RW-xirjBfW1DdGU9_7UM1oM; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax | NSUserDefaults持久化=true
-#5 GET /song_url -> 200 body={"code":200,"data":[{"id":33894312,"url":"http://192.168.31.95:32101/audio-proxy/t/duIdMgksz5SygPAYLwjxIgAekcp2p-p8","br":320000,"size":10691439,"md5":"a8772889f38dfcb91c04da915b301617","code":200,"ex
+#4 POST /auth/login -> 200 body={"code":200,"data":{"username":"spike"}} | Set-Cookie: ms_session=<REDACTED-TOKEN>; Max-Age=7776000; Path=/; HttpOnly; SameSite=Lax | NSUserDefaults持久化=true
+#5 GET /song_url -> 200 body={"code":200,"data":[{"id":33894312,"url":"http://<LAN_HOST>:32101/audio-proxy/t/<REDACTED-TOKEN>","br":320000,"size":10691439,"md5":"a8772889f38dfcb91c04da915b301617","code":200,"ex
 #6 GET /auth/me -> 200 body={"code":200,"data":{"username":"spike","role":"admin"}}
 #1 === S1 CMP 冒烟冷启动 ===
-#2 启动时持久化 ms_session: 存在(pNhlG9Npzeny…) | SPIKE_AUTO=me | runLog=…/0F66143F-…/Documents/s1-run.log
+#2 启动时持久化 ms_session: 存在(<REDACTED-TOKEN>…) | SPIKE_AUTO=me | runLog=…/0F66143F-…/Documents/s1-run.log
 #3 GET /auth/me -> 200 body={"code":200,"data":{"username":"spike","role":"admin"}}
 ```
 
@@ -163,7 +163,7 @@ App 容器 `Documents/s1-run.log` 全量原文（三段冷启动追加在同一�
 
 ```
 $ plutil -p <container>/Library/Preferences/meow.meowsync.spike.cmpsmoke.plist
-  "ms_session" => "pNhlG9Npzeny…"
+  "ms_session" => "<REDACTED-TOKEN>…"
 ```
 
 截图证据（`xcrun simctl io <udid> screenshot`，iPhone 17 1206×2622）：
@@ -178,9 +178,9 @@ $ plutil -p <container>/Library/Preferences/meow.meowsync.spike.cmpsmoke.plist
 |---|---|---|
 | 1 | `spikes/cmp-smoke/` 自包含（自带 settings.gradle.kts，不被根 include，不依赖根模块） | **过** — 独立 settings/`cmp-smoke`；根 `settings.gradle.kts` 未动；模块零根依赖；wrapper 自带副本 |
 | 2 | iOS-only 目标声明 | **过** — 仅 `iosArm64()`+`iosSimulatorArm64()`，无 androidTarget/无 android 依赖 |
-| 3 | 单屏 UI：baseURL 预填 + 三按钮 + 结果区 + 冷启动门控动作 | **过** — 预填 `http://192.168.31.95:32101`；Ping/Login/SongUrl/AuthMe门控/RunAll/ClearSession 六按钮 + 等宽日志区 |
-| 4 | 三端点实测全成功 | **过** — `/ping` 200；`/auth/login` 200 且 `Set-Cookie: ms_session=…; HttpOnly`；`/song_url` 200 且返回真实代理 URL |
-| 5 | cookie 跨进程重启存活 | **过** — login 持久化→`simctl terminate`→relaunch→`存在(pNhlG9Npzeny…)`→`/auth/me` 200 免重登；含①负向对照（无 cookie→401）与 plist 盘上证 |
+| 3 | 单屏 UI：baseURL 预填 + 三按钮 + 结果区 + 冷启动门控动作 | **过** — 预填 `http://<LAN_HOST>:32101`；Ping/Login/SongUrl/AuthMe门控/RunAll/ClearSession 六按钮 + 等宽日志区 |
+| 4 | 三端点实测全成功 | **过** — `/ping` 200；`/auth/login` 200 且 `Set-Cookie: ms_session=<REDACTED-TOKEN>; HttpOnly`；`/song_url` 200 且返回真实代理 URL |
+| 5 | cookie 跨进程重启存活 | **过** — login 持久化→`simctl terminate`→relaunch→`存在(<REDACTED-TOKEN>…)`→`/auth/me` 200 免重登；含①负向对照（无 cookie→401）与 plist 盘上证 |
 | 6 | 本报告 + 截图 + 命令输出 | **过** — 本文档；assets/s1-0*.png 三张 |
 
 ## 7. 过程事件记录（对后续 spike 有参考价值）

@@ -1,7 +1,7 @@
 # IOS-G3 实跑取证报告
 
 **目标**：iOS 壳（MainViewController → AppScaffold → MeowSyncNavHost）+ 全 DI 图在真模拟器上对 Android 行为契约逐屏取证。
-**环境**：iPhone 17 模拟器（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26，arm64），worktree `/Users/meow/.wt/p3g3`（base `9ce1b41`），服务端 `meowsync` 本地实例 `npm run dev -- --port 32105`（LAN `http://192.168.31.95:32105`，账号 `spike/spikes1pass`，authEnabled=true、setupRequired=false）。
+**环境**：iPhone 17 模拟器（UDID `562FDC9E-CEEA-4F4F-BE8E-AC7DC54AD211`，iOS 26，arm64），worktree `/Users/meow/.wt/p3g3`（base `9ce1b41`），服务端 `meowsync` 本地实例 `npm run dev -- --port 32105`（LAN `http://<LAN_HOST>:32105`，账号 `spike/<REDACTED-PASSWORD>`，authEnabled=true、setupRequired=false）。
 **方法**：`xcodebuild test` 驱动 XCUITest（仿 `spikes/cmp-smoke` S3 先例——`simctl` 无 tap 能力）；逐步截图落 XCTAttachment；`simctl spawn log show/stream` 捞 `iosApp` 进程统一日志与 CFNetwork 流量。
 
 ## 一、运行期缺陷修复（实跑暴露，两例均为 iOS 特有）
@@ -52,7 +52,7 @@ xcodebuild … -resultBundlePath /tmp/g3-*.xcresult test  # testA/B/C 全 SUCCEE
 | g3-00-cold-boot | 首装冷启探针屏（像素字 GameBoy 皮肤正常） | LoadingBox+底色一致 |
 | g3-01-seeded-login | `server_url` 已配冷启 → 直落 login（含"当前服务器：…"） | decideStartDestination 三态一致 |
 | g3-10-boot | onboarding（服务器地址框+连接并保存） | 首装 startDestination |
-| g3-11-server-typed | 键入 `192.168.31.95:32105`（无 scheme 补 `http://` 预览） | normalizeServerUrl 同口径 |
+| g3-11-server-typed | 键入 `<LAN_HOST>:32105`（无 scheme 补 `http://` 预览） | normalizeServerUrl 同口径 |
 | g3-12-after-connect | ping 200 → **login 屏**（用户名/密码/显示密码/更换服务器） | ping→authStatus→login 链通 |
 | g3-13-login-filled | 凭据已填 | — |
 | g3-14-after-login | `/auth/login` 200 → **home**（歌单库/服务端歌单双 tab、搜索/下载/历史快捷入口、本地下载伪单） | 登录态 + 清栈 |

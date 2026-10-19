@@ -10,7 +10,7 @@
 | 播放链 | 定案路径 | 实测 |
 |---|---|---|
 | **provider 流**（youtube/netease/bilibili/qq） | **② resolver 追 302 → vault 终链裸喂 AVPlayer（免注入）** | ✅ iOS 实测播放+seek（youtube 426s 音频、netease 326s FLAC 均过） |
-| **`file_` 与 token 门控路径** | **③ `AVURLAssetHTTPHeaderFieldsKey` 注入 —— 首选定案** | ✅ iOS 实测：`Cookie: ms_session=` 与 `x-download-token` 两路均播放+seek 通过 |
+| **`file_` 与 token 门控路径** | **③ `AVURLAssetHTTPHeaderFieldsKey` 注入 —— 首选定案** | ✅ iOS 实测：`Cookie: ms_session=<REDACTED-TOKEN>` 与 `x-download-token` 两路均播放+seek 通过 |
 | ④ `AVAssetResourceLoaderDelegate` | **官方兜底已跑通**——非纸面评估，最小实现 iOS 实测播放+seek 全过 | ✅ 可作为 ③ 失效时的替换件（~115 行核心，`resource-probe.swift:70-184`） |
 | vault 失效恢复 | 重启后旧终链 404 `stream token expired` → AVPlayer `NSURLErrorDomain#-1100` → 重解析恢复 | ✅ iOS 实测全链 |
 
@@ -21,8 +21,8 @@
 
 | 项 | 值 |
 |---|---|
-| server | `/Users/meow/Code/meowsync` `node server.js`（只读使用）；`API_PORT=32102 HOST=0.0.0.0 DOWNLOAD_TOKEN=spike-dl-token-2026 DATA_DIR=/tmp/meowsync-s2-data` |
-| 登录态 | `/auth/setup` 建 `spike2` → `/auth/login` 得 `ms_session=U6cNzq5j3FfgzULVrO5c148Ajd96aHrwP5wTJc60Kxs`（会话持久化于 DATA_DIR SQLite，重启不失） |
+| server | `/Users/meow/Code/meowsync` `node server.js`（只读使用）；`API_PORT=32102 HOST=0.0.0.0 DOWNLOAD_TOKEN=<REDACTED-TOKEN> DATA_DIR=/tmp/meowsync-s2-data` |
+| 登录态 | `/auth/setup` 建 `spike2` → `/auth/login` 得 `ms_session=<REDACTED-TOKEN>`（会话持久化于 DATA_DIR SQLite，重启不失） |
 | file_ 夹具 | `say`+`afconvert` 产 41.7s AAC/m4a 166635B → `POST /uploads?kind=audio` → `songId=file_mv3zdnyj46e86c2d`；终链 `/downloads/songs/<id>/file?playlistId=local_uploads&kind=audio` |
 | provider 夹具 | youtube `v=dQw4w9WgXcQ`；bilibili `bvid=BV1GJ411x7h7`；netease `id=347230&level=exhigh`；qq `mid=0039SuNz07GpVl`（非 VIP） |
 | iOS 复验 | `xcrun simctl create S2Probe "iPhone 17"` → UDID `21DDAE81-8976-42AC-892E-93EE5411D530`，`simctl spawn` 跑 `/tmp/s2/{probe,resource-probe}-ios`（`xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator` 编译） |
@@ -58,7 +58,7 @@
 ### 3.1 门控语义（HTTP层，证据 s2-curl-file-gated.txt / s2-curl-provider.txt）
 
 - `file_` 裸 GET → `401` + `x-ms-auth: required` + JSON 体——**无 302、不进 vault**（`/downloads` 在 `api-path` API 前缀、`PUBLIC_GET_PREFIXES` 仅 `/audio-proxy/t/`）。
-- `file_` + `Cookie: ms_session=…` → `200 audio/mp4` + `accept-ranges: bytes`；+ `x-download-token` → `200`；Range `bytes=100000-150000` → `206` + `content-range`。
+- `file_` + `Cookie: ms_session=<REDACTED-TOKEN>` → `200 audio/mp4` + `accept-ranges: bytes`；+ `x-download-token` → `200`；Range `bytes=100000-150000` → `206` + `content-range`。
 - provider `/stream`（bvid/mid/v 参数）与 `/song_url` 裸 GET → 全 `401`；+ token → bilibili/youtube/qq `302 Location: /audio-proxy/t/<token>`（相对 Location，AVPlayer 跟随无碍）、netease `200` JSON 内嵌 vault URL。
 - vault `/audio-proxy/t/<token>` 裸 GET `Range` → `206`（PUBLIC_GET 免鉴权成立）。
 
@@ -77,7 +77,7 @@
 
 ```swift
 AVURLAsset(url: u, options: ["AVURLAssetHTTPHeaderFieldsKey": [
-    "Cookie": "ms_session=\(token)",          // 会话形态
+    "Cookie": "ms_session=<REDACTED-TOKEN>",          // 会话形态（运行时注入 token）
     "x-download-token": dlToken             // token 形态（二者按部署择一/并给）
 ]])
 ```

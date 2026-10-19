@@ -12,6 +12,7 @@ import io.github.aimkiray.meowsync.core.data.FakeSyncMetaDao
 import io.github.aimkiray.meowsync.core.data.FakeSyncStore
 import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
 import io.github.aimkiray.meowsync.core.data.FakeSyncedPlaylistDao
+import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.PlaylistTombstoneEntity
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -52,6 +53,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -512,6 +514,63 @@ class OnboardingViewModelTest {
         assertTrue(store.data.first().contains(corruptKey))    // 标记未被误清
         assertEquals("tok-old", settings.downloadToken.first())  // 未触发清域
         assertEquals(0, tombstoneDao.clearCalls)
+    }
+
+    // ── S3 启动期续做：壳层启动钩子与 VM 共用同一实现 ─────────────
+
+    @Test
+    fun `startup resumer completes interrupted migration and clears marker`() = runTest {
+        // 启动决策点（MainActivity/MainViewController）不构造 OnboardingViewModel：
+        // 有标记 → 同一续做函数重放 flip+清域 → 清标记；否则标记永不被消费。
+        val settings = fakeSettingsRepository()
+        val target = "http://new.lan:3101/"
+        settings.setServerUrl(target)
+        settings.setPendingServerSwitch(target)
+        settings.setDownloadToken("tok-old")
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
+        val resumer = PendingServerSwitchResumer(
+            settings = settings,
+            janitor = newJanitor(settings, sessionManager),
+            cookieJar = SessionCookieJar(cookieStore),
+        )
+
+        val resumed = resumer.resumePendingServerSwitch()
+
+        assertTrue(resumed)
+        assertNull(settings.pendingServerSwitch.first())     // 续做成功 → 清标记
+        assertNull(settings.downloadToken.first())           // 旧部署写密钥已清
+        assertEquals(1, tombstoneDao.clearCalls)             // 清域实跑
+        assertNull(cookieStore.stored)                       // 旧会话凭据已清
+        assertEquals(target, settings.serverUrl.first())
+    }
+
+    @Test
+    fun `startup resumer without marker changes nothing`() = runTest {
+        // 无标记：启动钩子只做一次本地读，不清域、不动凭据、不改地址。
+        val settings = fakeSettingsRepository()
+        settings.setServerUrl("http://old.lan:3101/")
+        settings.setDownloadToken("tok")
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
+        val resumer = PendingServerSwitchResumer(
+            settings = settings,
+            janitor = newJanitor(settings, sessionManager),
+            cookieJar = SessionCookieJar(cookieStore),
+        )
+        tombstoneDao.upsert(PlaylistTombstoneEntity("p1", deletedAt = 1, pushed = false))
+
+        val resumed = resumer.resumePendingServerSwitch()
+
+        assertFalse(resumed)
+        assertNull(settings.pendingServerSwitch.first())
+        assertEquals("tok", settings.downloadToken.first())          // 未触发清域
+        assertEquals(0, tombstoneDao.clearCalls)
+        assertEquals(1, tombstoneDao.rows.size)
+        assertEquals("[]", cookieStore.stored)                       // 未清凭据
+        assertEquals("http://old.lan:3101/", settings.serverUrl.first())
     }
 }
 

@@ -1,14 +1,14 @@
 #!/bin/bash
 # meowsync S2 探针矩阵复跑脚本
 # 用法: PLATFORM=macos|ios ./run-matrix.sh
-# 依赖: 临时 server（API_PORT=32102 DOWNLOAD_TOKEN=spike-dl-token-2026 DATA_DIR=/tmp/meowsync-s2-data）
+# 依赖: 临时 server（API_PORT=32102 DOWNLOAD_TOKEN=<REDACTED-TOKEN> DATA_DIR=/tmp/meowsync-s2-data）
 #       iOS: 编译出的 /tmp/s2/probe-ios /tmp/s2/resource-probe-ios + 已 boot 的 S2Probe 模拟器
 set -u
 PLATFORM=${PLATFORM:-macos}
 SIM=${SIM:-21DDAE81-8976-42AC-892E-93EE5411D530}
 BASE=${BASE:-http://127.0.0.1:32102}
-TOKEN=${TOKEN:-spike-dl-token-2026}
-SESSION=${SESSION:-ms_session=U6cNzq5j3FfgzULVrO5c148Ajd96aHrwP5wTJc60Kxs}
+TOKEN=${TOKEN:-"<REDACTED-TOKEN>"}
+SESSION=${SESSION:-"ms_session=<REDACTED-TOKEN>"}
 FILE_ID=${FILE_ID:-file_mv3zdnyj46e86c2d}
 BVID=${BVID:-BV1GJ411x7h7}
 YTV=${YTV:-dQw4w9WgXcQ}

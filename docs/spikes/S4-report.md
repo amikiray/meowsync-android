@@ -108,8 +108,8 @@ $ xcrun simctl boot AF2D4AAD-… && xcrun simctl spawn AF2D4AAD-… \
 [ROOM] roundtrip byId('pl-001') = SyncedPlaylistEntity(playlistId=pl-001, name=S4歌单, coverImgUrl=null, trackCount=3, updatedAt=1760000000000, deleted=false, rawJson={"trackCount":3})
 [ROOM] aliveCount = 1
 [SQLITE-RAW] BundledSQLiteDriver 独立复查 tables = [downloads, playlist_tombstone, queue_snapshot, room_master_table, sync_meta, synced_kv, synced_playlist]
-[SYNC-READ] request-build path: ApiHeaders.cookieHeader() -> 'ms_session=s4-sync-cookie-token-2026' (callThread=main, 同步返回无回调)
-[SYNC-READ] store=NSUserDefaults load() -> 's4-sync-cookie-token-2026' (callThread=main)
+[SYNC-READ] request-build path: ApiHeaders.cookieHeader() -> 'ms_session=<REDACTED-TOKEN>' (callThread=main, 同步返回无回调)
+[SYNC-READ] store=NSUserDefaults load() -> '<REDACTED-TOKEN>' (callThread=main)
 [KEYCHAIN] SecItemAdd status=-34018 (0=errSecSuccess)
 [KEYCHAIN] SecItemCopyMatching status=-34018（非0=未取到；调用仍同步返回）
 [SYNC-READ] store=Keychain load() -> 'null' (callThread=main)

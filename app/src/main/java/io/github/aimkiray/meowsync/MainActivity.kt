@@ -18,16 +18,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
+import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.ServerUrlStore
+import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
@@ -71,6 +75,16 @@ class MainActivity : ComponentActivity() {
     private val json: Json by inject()
     private val downloadedCovers: DownloadedCoverIndex by inject()
     private val themePackStore: ThemePackStore by inject()
+    private val serverSwitchJanitor: ServerSwitchJanitor by inject()
+    private val cookieJar: SessionCookieJar by inject()
+
+    /**
+     * S3 截断续做唯一实现（与 `OnboardingViewModel.init` 共用）——启动钩子
+     * 覆盖「进程被杀/返回键退出后重启直达 Home/Login、不构造 onboarding VM」
+     * 的主场景。
+     */
+    private val pendingServerSwitchResumer =
+        PendingServerSwitchResumer(settings, serverSwitchJanitor, cookieJar)
 
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)
@@ -91,39 +105,57 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         consumeNavigateExtra(intent)
 
+        // S3 启动期续做（与 OnboardingViewModel.init 同一实现）：换服迁移在
+        // [flip→清域] 被进程死亡/返回键截断时，重启后 serverUrl 已非空 →
+        // 直达 Home/Login，不会构造 onboarding VM。此处先消费标记（IO 上下文，
+        // 不阻塞 UI 主线程）；无标记时仅一次本地 DataStore 读——无网络请求、
+        // 不改起始目的地判定。
+        val resumeServerSwitch = lifecycleScope.launch(platformIoDispatcher) {
+            pendingServerSwitchResumer.resumePendingServerSwitch()
+        }
+
         val restoredDest = savedInstanceState
             ?.getString(KEY_START_DESTINATION)
             ?.let(StartDestinationCodec::decode)
         if (restoredDest != null) {
-            // config change/回收重建：复用已决路由，不重复 authStatus 探针。
-            // icicle 残留而进程已杀（HyperOS 后台回收）时通知 tap 亦走此分支。
-            // 注意：改写 startDestination 为 PI 目标无效——rememberNavController
-            // 恢复的 back stack 会遮蔽它（onGraphCreated 忽略 startDestination），
-            // 故鉴权后路径把 PI 目标挂起到 PendingNavigation，由 AppScaffold
-            // collector 订阅激活时 drain，navigate 叠在恢复栈顶（可 back 回恢复屏）
-            val pending = pendingNavigateTo
-            pendingNavigateTo = null   // 消费即清，防残留目标在后续重建中被二次消费
-            startDestination.value = restoredDest
-            // auth 门槛（与 decideStartDestination 同义：未认证落地不劫持）取
-            // SessionManager 活态而非 restoredDest——后者只是启动时刻决策的
-            // icicle 残影：冷启未登录存 "login" → 用户登录（Login 已弹出栈）
-            // → 被杀重建后恢复路由仍解码为 Login，旧门槛误拦 PI（S3 假阴性）。
-            // OPEN/LOGGED_IN 放行；SETUP_REQUIRED/LOGGED_OUT 拦截；UNKNOWN
-            // （进程被杀重建、本帧尚无探针结果——onCreate 不能挂起补探）回退
-            // restoredDest 代理门槛，保守宁丢 PI 不把 PI 目标叠上未认证栈。
-            val sessionAuthed = when (sessionManager.state.value) {
-                SessionManager.SessionState.OPEN,
-                SessionManager.SessionState.LOGGED_IN -> true
-                SessionManager.SessionState.SETUP_REQUIRED,
-                SessionManager.SessionState.LOGGED_OUT -> false
-                SessionManager.SessionState.UNKNOWN ->
-                    restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
-            }
-            if (sessionAuthed) {
-                PendingNavigation.routeFor(pending)?.let(PendingNavigation::holdForRestore)
+            lifecycleScope.launch {
+                // 有标记须先续做（flip 写新址 + 清域 + 会话复位）再落恢复路由：
+                // 否则 Home 首趟同步会在清域前把旧域数据推往新服（icicle 恢复
+                // 也是「进程被杀后重启」的一种，不能绕过启动钩子）。
+                resumeServerSwitch.join()
+                // config change/回收重建：复用已决路由，不重复 authStatus 探针。
+                // icicle 残留而进程已杀（HyperOS 后台回收）时通知 tap 亦走此分支。
+                // 注意：改写 startDestination 为 PI 目标无效——rememberNavController
+                // 恢复的 back stack 会遮蔽它（onGraphCreated 忽略 startDestination），
+                // 故鉴权后路径把 PI 目标挂起到 PendingNavigation，由 AppScaffold
+                // collector 订阅激活时 drain，navigate 叠在恢复栈顶（可 back 回恢复屏）
+                val pending = pendingNavigateTo
+                pendingNavigateTo = null   // 消费即清，防残留目标在后续重建中被二次消费
+                startDestination.value = restoredDest
+                // auth 门槛（与 decideStartDestination 同义：未认证落地不劫持）取
+                // SessionManager 活态而非 restoredDest——后者只是启动时刻决策的
+                // icicle 残影：冷启未登录存 "login" → 用户登录（Login 已弹出栈）
+                // → 被杀重建后恢复路由仍解码为 Login，旧门槛误拦 PI（S3 假阴性）。
+                // OPEN/LOGGED_IN 放行；SETUP_REQUIRED/LOGGED_OUT 拦截；UNKNOWN
+                // （进程被杀重建、本帧尚无探针结果——onCreate 不能挂起补探）回退
+                // restoredDest 代理门槛，保守宁丢 PI 不把 PI 目标叠上未认证栈。
+                val sessionAuthed = when (sessionManager.state.value) {
+                    SessionManager.SessionState.OPEN,
+                    SessionManager.SessionState.LOGGED_IN -> true
+                    SessionManager.SessionState.SETUP_REQUIRED,
+                    SessionManager.SessionState.LOGGED_OUT -> false
+                    SessionManager.SessionState.UNKNOWN ->
+                        restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
+                }
+                if (sessionAuthed) {
+                    PendingNavigation.routeFor(pending)?.let(PendingNavigation::holdForRestore)
+                }
             }
         } else {
             lifecycleScope.launch {
+                // 有标记须先续做（flip 写新址 + 清域 + 会话复位）再做启动决策，
+                // 否则 authStatus 会探到旧服、起始目的地与会话态错配。
+                resumeServerSwitch.join()
                 startDestination.value = decideStartDestination()
             }
         }

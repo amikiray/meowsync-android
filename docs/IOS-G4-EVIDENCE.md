@@ -11,8 +11,8 @@ Files.app 可见性 → 备份排除」整链做可审计实跑取证——不�
   `xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug
   -destination 'platform=iOS Simulator,id=562FDC9E-…' test`
 - 服务端：本机 `meowsync`（`/Users/meow/Code/meowsync`，`node server.js`，
-  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://192.168.31.95:32105`，
-  账号 `spike/spikes1pass`）
+  `DATA_DIR=/tmp/meowsync-g3-data API_PORT=32105`，LAN `http://<LAN_HOST>:32105`，
+  账号 `spike/<REDACTED-PASSWORD>`）
 - 取证：`xcodebuild test` 驱动 XCUITest（截图落 XCTAttachment → `xcresulttool export
   attachments`）；`simctl spawn … log show` 捞 `iosApp` / `iosAppUITests-Runner` 统一日志；
   `simctl get_app_container` + `sqlite3` 直读容器库表与文件系统；`xattr`/`ls -l@` 查备份排除。
@@ -112,7 +112,7 @@ FLAC 时长按 STREAMINFO 解码与库内 `dt` 逐曲吻合（如 150432 292.67s
 离线段（17:45 窗口）：
 
 ```
-Task … url=http://192.168.31.95:32105/ping?_t=… finished with error [-1004] Could not connect
+Task … url=http://<LAN_HOST>:32105/ping?_t=… finished with error [-1004] Could not connect
 NowPlayingItem: 普通朋友(rate 0) → 月亮代表谁的心(rate 0)   ← 未下载曲点按：切了 current，播不起来
 Task … song_url?id=150408&purpose=playback … error -1004   ← 解析层快败
 FigAudioQueueTimingShimStop / AudioQueueStop              ← 原播放停

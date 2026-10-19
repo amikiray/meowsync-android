@@ -17,7 +17,7 @@ private val expectedTables =
         "sync_meta",
     )
 
-private const val COOKIE_FIXTURE = "s4-sync-cookie-token-2026"
+private const val COOKIE_FIXTURE = "<REDACTED-TOKEN>"
 
 /**
  * S4 探针主流程——三段取证：
@@ -100,7 +100,7 @@ suspend fun runProbe() {
 
     println(
         "[S4] VERDICT koinResolve=ok sixTables=${missing.isEmpty()} " +
-            "syncRead=${header == "ms_session=$COOKIE_FIXTURE"}",
+            "syncRead=${header == "ms_session=<REDACTED-TOKEN>"}",
     )
     println("[S4] probe done")
 }
