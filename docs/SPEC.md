@@ -438,7 +438,7 @@ room { schemaDirectory("$projectDir/schemas") }
 
 `GET /ping` → `{"ok":true}`。**该端点不随 base-path 前缀挂载**（服务端在根级豁免），因此 ping 用 `scheme://host[:port]/ping`（剥离用户路径前缀）探测可达性，API 才用带前缀的 base URL。
 
-`PingRepository.ping` 归一回 `PingResult`（`core/network/PingRepository.kt:7-38`）：`Ok` 仅当 HTTP 2xx 且 body `{"ok":true}`；失败分 `InvalidUrl`/`Timeout`/`Tls`/`CleartextBlocked`/`Unreachable`/`Http`/`BadResponse` 七类，UI 文案由 `pingErrorMessage` 统一映射（`feature/onboarding/OnboardingViewModel.kt:47-63`，onboarding/settings 共用）。
+`PingRepository.ping` 归一回 `PingResult`（`commonMain` `core/network/PingRepository.kt:7-38`）：`Ok` 仅当 HTTP 2xx 且 body `{"ok":true}`；失败分 `InvalidUrl`/`Timeout`/`Tls`/`CleartextBlocked`/`Unreachable`/`Http`/`BadResponse` 七类，UI 文案由 `pingErrorMessage` 统一映射（`feature/onboarding/OnboardingViewModel.kt:47-63`，onboarding/settings 共用）。
 
 - **iOS ATS 明文收窄（实线）**：`iosApp/iosApp/Info.plist` 的 `NSAppTransportSecurity` **仅**声明 `NSAllowsLocalNetworking`（`Info.plist:37-44`）——私网/IP 字面量明文放行，**公网明文 http 被 ATS 拒绝**（`NSURLErrorAppTransportSecurityRequiresSecureConnection` = -1022），iOS ping 归因为 `CleartextBlocked`（`iosMain` `core/network/NetworkPlatform.ios.kt:40-42`、`PingRepository.ios.kt:74-90`），文案「公网明文 http 被 iOS 安全策略拒绝——请改用 https:// 或局域网地址」（`OnboardingViewModel.kt:54-55`）。Android 侧 `usesCleartextTraffic=true` 不拦明文，不出产该归因（§3.5、§18）。
 
@@ -1461,7 +1461,7 @@ player.seekTo(target, 0)
     // @EncodeDefault(ALWAYS) 强制落盘——JsonUtil 全局 encodeDefaults=false
     // 会吞掉 =VERSION 的默认值，不落盘则下方版本闸失效
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
-    val version: Int = 1,
+    val version: Int = VERSION,
     val savedAt: Long,
     val items: List<SnapshotItem>,          // {queueId, seq, track, source}（track 为完整序列化）
     val currentIndex: Int, val nextUpCount: Int,
@@ -1598,7 +1598,7 @@ class TrackDownloadManager(
 ```
 
 - 内部 `Channel`/`Mutex` 串行消费（并发度 2——`Dispatchers.IO` bounded parallelism），每任务写 `.part` 文件 → 完成 `rename` 原子落位。
-- **传输层实线分平台**：`DownloadTransport` 契约即 `.part`+`Range` 续传口径（206 起偏校验/416·错位清档重试/200 截断重写，`core/download/DownloadTransport.kt:23-48`）——Android actual `OkHttpDownloadTransport` 薄包 `OkHttpDownloader`（`DownloadAdapters.kt:41-73`）；iOS actual `IosUrlSessionDownloadTransport` 凭据分轨双会话（§11.6）。
+- **传输层实线分平台**：`DownloadTransport` 契约即 `.part`+`Range` 续传口径（206 起偏校验/416·错位清档重试/200 截断重写，`core/download/DownloadTransport.kt:23-48`）——Android actual `OkHttpDownloadTransport` 薄包 `OkHttpDownloader`（`DownloadAdapters.kt:47-82`）；iOS actual `IosUrlSessionDownloadTransport` 凭据分轨双会话（§11.6）。
 - Android `DownloadExecutorService`（manifest 已注册，`dataSync` FGS）：活跃任务 >0 时 `startForeground` 挂进度通知，队列清空 `stopSelf`——进程死亡场景的任务在下次冷启动由 `recoverStaleStates`（Room `RUNNING→QUEUED`）续跑；iOS 无 FGS 等价——净荷轨由 NSURLSession daemon 代管、凭据轨走同一条 `RUNNING→QUEUED` 恢复（§11.6）。
 - 通知：channel `meowsync_downloads`，聚合进度条（`通知 = "正在下载 x/y"`，点击跳 downloads 路由）。
 - Wi-Fi only：`settings.wifiOnly.first()` 为 true 且当前非 unmetered → 任务停留在 `QUEUED`，注册 `NetworkCallback` 监听切 Wi-Fi 恢复。
@@ -1649,7 +1649,7 @@ iOS 侧 `DownloadTransport` 实线为 `IosUrlSessionDownloadTransport`（`iosMai
 
 - **凭据轨**：返回**非空**（本请求将携带会话凭据）→ 默认（前台）会话 `dataTask`（`sessionFg`，`IosUrlSessionDownloadTransport.kt:224-229`）。`willPerformHTTPRedirection` 只在前台会话逐跳回调——跨域 302 时 `mutableCopy` 摘除 `Cookie`/`x-download-token`/`Authorization` 后放行（`IosUrlSessionDownloadTransport.kt:1343-1372`、`SESSION_CREDENTIAL_HEADERS` 定义 `IosUrlSessionDownloadTransport.kt:1419`），同域原样放行；续传面 = `.part`+`Range`（与 `OkHttpDownloader` 同口径：206 `Content-Range` 起偏校验/416·错位清档重试一次/200 截断重写）。
 - **净荷轨**：返回**空**（外部 provider 直链/免鉴权路径）→ 后台会话 `downloadTask`（`sessionBg`，`backgroundSessionConfigurationWithIdentifier`，`IosUrlSessionDownloadTransport.kt:237-245`；生产 identifier `IOS_BACKGROUND_DOWNLOAD_SESSION_ID`，`di/IosBackgroundSessionBridge.kt:15`）。Apple 明文 background 会话恒自动跟跳重定向、不回调凭据门——「daemon 永不持会话凭据」由构造保证：注入表为空，出站再经 `withoutSessionCredentials` 机械摘帽一遍防注入面回归（`IosUrlSessionDownloadTransport.kt:485-500`）。`backgroundSessionIdentifier` 缺位（非生产注入）则无净荷轨，全部走凭据轨。
-- **挂起代管边界**：凭据轨挂起后**不由 daemon 代管**——按失败收口、引擎 PAUSED+`.part`+Range 续传（=启用后台会话前的既有语义，与 Android 现行口径对齐）；净荷轨挂起/杀进程由 daemon 代管，事件回放经 `handleEventsForBackgroundSession`（`IosUrlSessionDownloadTransport.kt:298-336`）+ Swift 壳 `handleEventsForBackgroundURLSession`（`IosBackgroundSessionBridge.kt:45-65`、`iosApp/iOSApp.swift:27-36`）收口。两轨 delegate 事件按会话分表（`taskIdentifier` 仅会话内唯一，`IosUrlSessionDownloadTransport.kt:247-261`）。
+- **挂起代管边界**：凭据轨挂起后**不由 daemon 代管**——按失败收口：引擎仅断网态记 `PAUSED`（`!connectivity.isOnlineNow()`，`TrackDownloadManager.kt:738-743`），在线态挂起归 `FAILED`；两态 `.part` 续传凭据均保留（FAILED 行 `.part` 在 `protectedNames` 内，`TrackDownloadManager.kt:174-193`），`.part`+Range 续传口径不变（=启用后台会话前的既有语义，与 Android 现行口径对齐）；净荷轨挂起/杀进程由 daemon 代管，事件回放经 `handleEventsForBackgroundSession`（`IosUrlSessionDownloadTransport.kt:298-336`）+ Swift 壳 `handleEventsForBackgroundURLSession`（`IosBackgroundSessionBridge.kt:45-65`、`iosApp/iOSApp.swift:27-36`）收口。两轨 delegate 事件按会话分表（`taskIdentifier` 仅会话内唯一，`IosUrlSessionDownloadTransport.kt:247-261`）。
 - **续传凭据分件**：凭据轨 `.part`+Range 原口径（无 resumeData 机制）；净荷轨 `.part` 只在成功收口时产出，中断续传由 resumeData 承载——捕获走 `cancelByProducingResumeData`/`didCompleteWithError` 的 `NSURLSessionDownloadTaskResumeData` userInfo（`IosUrlSessionDownloadTransport.kt:515-523`、`IosUrlSessionDownloadTransport.kt:631-642`），原子落盘 `.tmp/<safe>.resume` 且带 `S1B_RESUME_MAGIC` 信封前缀（`IosUrlSessionDownloadTransport.kt:724`、魔数定义 `IosUrlSessionDownloadTransport.kt:1429`）；消费侧信封门——无魔数的旧版件按死信删除整下，不把内嵌凭据的旧请求喂回自动跟跳的 daemon（`IosUrlSessionDownloadTransport.kt:754-773`）。`.resume`（`<part 名去 .part>.resume`，`resumePathFor`）纳入 `reapOrphanParts` 清扫面且非终态行同名件受 `protectedNames` 保护；`.staged.part` 以 `.part` 后缀入同一清扫面但刻意不入 protectedNames（中止残留按孤儿超龄清——`IosUrlSessionDownloadTransport.kt:1445-1470`、`commonMain` `core/download/DownloadLayout.kt:64-78,112-134`、`TrackDownloadManager.kt:174-193`）。
 - **杀进程兜底**：净荷轨 daemon 事件回放入空表早返（daemon tmp 被弃）——已捕获 `.resume` 的走 `downloadTaskWithResumeData` byte 级续传，未捕获窗口由引擎 DB 行 `RUNNING→QUEUED` 恢复兜底全量重下；凭据轨与 Android 同走 `.part`+Range 兜底。裸 NSURLSession 不经 ktor 插件链，server host:port 应答/IO 失败由传输层自行回灌 `ServerReachability.noteContact`/`noteFailure`（`ServerContactInterceptor` 等价口径——任意 HTTP 应答证活、非取消传输层错误记账，`IosUrlSessionDownloadTransport.kt:818-857`）。
 
@@ -1821,7 +1821,7 @@ sealed interface ScreenState<out T> {
 
 | 项 | 类型 | 行为 |
 |---|---|---|
-| 服务器地址 | 文本 + 「测试连接」 | 保存前 ping 验证（§4.3）；改地址判等用 `serverSwitchKey` 请求口径归一键（scheme/host 小写+默认端口折叠+尾斜杠折叠一档，`core/data/ServerSwitchKeys.kt:22-36`——resumer 脏标记卫句与 submit 判等共用同一实现）——**异址或存在滞留 `pending_server_switch_url` 标记**（同址/首配提交也先消费滞留标记，防冷启续做把地址翻回旧目标，`OnboardingViewModel.kt:234-237`）→ `ServerSwitchJanitor.migrate` 在 `serverSwitchMigrationMutex` 临界区内「落迁移标记 → flip（写 server_url+清 CookieJar）→ 全量清域（download_token/qq 态/同步四表/队列快照+内存队列/下载行/歌词缓存/会话态复位）→ 清标记」（`ServerSwitchJanitor.kt:73-86`、`OnboardingViewModel.kt:246-279`；清标记委托续做器唯一实现 `PendingServerSwitchResumer.kt:130-143`/`OnboardingViewModel.kt:181-182`）；截断由 §13.1 启动钩子幂等续做，之后提示重新登录 |
+| 服务器地址 | 文本 + 「测试连接」 | 保存前 ping 验证（§4.3）；改地址判等用 `serverSwitchKey` 请求口径归一键（scheme/host 小写+默认端口折叠+尾斜杠折叠一档，`core/data/ServerSwitchKeys.kt:22-36`——resumer 脏标记卫句与 submit 判等共用同一实现）——**异址或存在滞留 `pending_server_switch_url` 标记**（同址/首配提交也先消费滞留标记，防冷启续做把地址翻回旧目标，`OnboardingViewModel.kt:234-237`）→ `ServerSwitchJanitor.migrate` 在 `serverSwitchMigrationMutex` 临界区内「落迁移标记 → flip（写 server_url+清 CookieJar）→ 全量清域（download_token/qq 态/同步四表/队列快照+内存队列/下载行/歌词缓存/会话态复位）→ 清标记」（`ServerSwitchJanitor.kt:73-86`、`OnboardingViewModel.kt:246-269`；清标记委托续做器唯一实现 `PendingServerSwitchResumer.kt:130-143`/`OnboardingViewModel.kt:181-182`）；截断由 §13.1 启动钩子幂等续做，之后提示重新登录 |
 | 账号 | 信息行 + 「退出登录」 | 显示 `auth/me` username；`logout` → 回 login；开放部署显示「未启用鉴权」 |
 | 默认音质 | 单选 | `320000`（高音质）/`192000`（标准）→ `br` 参数与 `prefer=best` 映射 |
 | 仅 Wi-Fi 下载 | 开关 | §11.2 |
