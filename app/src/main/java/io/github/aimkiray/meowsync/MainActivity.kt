@@ -31,7 +31,6 @@ import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
-import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
@@ -107,10 +106,13 @@ class MainActivity : ComponentActivity() {
 
         // S3 启动期续做（与 OnboardingViewModel.init 同一实现）：换服迁移在
         // [flip→清域] 被进程死亡/返回键截断时，重启后 serverUrl 已非空 →
-        // 直达 Home/Login，不会构造 onboarding VM。此处先消费标记（IO 上下文，
-        // 不阻塞 UI 主线程）；无标记时仅一次本地 DataStore 读——无网络请求、
-        // 不改起始目的地判定。
-        val resumeServerSwitch = lifecycleScope.launch(platformIoDispatcher) {
+        // 直达 Home/Login，不会构造 onboarding VM。线程分段归 resumer 内部：
+        // 读标记落 IO（不阻塞 UI 主线程），janitor.migrate 落主线程
+        // （QueuePlayer/ExoPlayer 应用 looper 契约）——此处**不得**再包 IO
+        // 上下文，否则迁移的播放器 stop/clear 会在 worker 线程被 ExoPlayer 拒绝。
+        // 无标记时仅一次本地 DataStore 读（IO 后直接返回，不多切主线程）——
+        // 无网络请求、不改起始目的地判定。
+        val resumeServerSwitch = lifecycleScope.launch {
             pendingServerSwitchResumer.resumePendingServerSwitch()
         }
 

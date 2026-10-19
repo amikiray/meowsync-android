@@ -18,6 +18,7 @@ import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncApplier
 import io.github.aimkiray.meowsync.core.data.SyncRepository
+import io.github.aimkiray.meowsync.core.data.serverSwitchMigrationMutex
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
 import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
@@ -42,9 +43,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -61,6 +63,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * §13.1 onboarding → §4.2 三态决策路由：
@@ -78,11 +81,13 @@ class OnboardingViewModelTest {
     private lateinit var api: FakeMeowSyncApi
     private lateinit var sessionManager: SessionManager
     private lateinit var tombstoneDao: FakePlaylistTombstoneDao
+    private lateinit var mainScheduler: TestCoroutineScheduler
     private var dlCounter = 0
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(StandardTestDispatcher())
+        mainScheduler = TestCoroutineScheduler()
+        Dispatchers.setMain(StandardTestDispatcher(mainScheduler))
         server = MockWebServer()
         server.start()
         cookieStore = FakeCookieStore()
@@ -91,6 +96,15 @@ class OnboardingViewModelTest {
 
     @After
     fun tearDown() {
+        // S3 续做的标记读已落真实 IO（不阻塞主线程）：个别 test 结束时 init
+        // 协程可能仍在 IO 上、随后要回主线程跑迁移。若直接 resetMain，该协程
+        // 会永久卡在 Main 派发上并锁死进程级 serverSwitchMigrationMutex，
+        // 污染后续测试；此处先泵虚拟主线程等临界区收场，再撤 Main。
+        val deadline = System.nanoTime() + ORPHAN_DRAIN_TIMEOUT_NS
+        while (serverSwitchMigrationMutex.isLocked && System.nanoTime() < deadline) {
+            mainScheduler.advanceUntilIdle()
+            Thread.sleep(2)
+        }
         server.shutdown()
         Dispatchers.resetMain()
     }
@@ -405,15 +419,19 @@ class OnboardingViewModelTest {
         val settings = fakeSettingsRepository()
         settings.setServerUrl("http://a:3101/")
         val (vm, _) = newViewModel(settings)
-        advanceUntilIdle()
+        // S3 续做的标记读落真实 IO（不阻塞主线程）：等 init 协程（续做+回填）跑完
+        awaitRealCondition { vm.uiState.value.input == "http://a:3101/" }
         assertEquals("http://a:3101/", vm.uiState.value.input)
     }
 
     @Test
     fun `does not prefill when store empty`() = runTest {
         // 首装无地址——input 留空，placeholder 提示保持原样
-        val (vm, _) = newViewModel()
-        advanceUntilIdle()
+        val store = CountingDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        val (vm, _) = newViewModel(settings)
+        // 续做「IO 读标记」+ 回填协程跑完的确定性信号：init 共两次 DataStore 读
+        awaitRealCondition { store.readCount >= 2 }
         assertEquals("", vm.uiState.value.input)
     }
 
@@ -421,11 +439,12 @@ class OnboardingViewModelTest {
     fun `prefill does not overwrite user input`() = runTest {
         // §14 回填守卫：用户先动手输入（不 advance，让回填协程排在输入
         // 之后跑）→ init 预填不得覆盖
-        val settings = fakeSettingsRepository()
+        val store = CountingDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
         settings.setServerUrl("http://a:3101/")
         val (vm, _) = newViewModel(settings)
         vm.onInputChange("http://x:9/")
-        advanceUntilIdle()
+        awaitRealCondition { store.readCount >= 2 }
         assertEquals("http://x:9/", vm.uiState.value.input)
     }
 
@@ -439,7 +458,7 @@ class OnboardingViewModelTest {
         val stored = server.url("/").toString().removeSuffix("/")
         settings.setServerUrl(stored)
         val (vm, _) = newViewModel(settings)
-        advanceUntilIdle()                              // init 回填 input
+        awaitRealCondition { vm.uiState.value.input == stored }   // init 回填 input
         assertEquals(stored, vm.uiState.value.input)
         cookieStore.stored = "[]"
         cookieStore.saves.clear()
@@ -487,8 +506,10 @@ class OnboardingViewModelTest {
         cookieStore.stored = "[]"
         cookieStore.saves.clear()
 
-        newViewModel(settings)
-        advanceUntilIdle()
+        val (vm, _) = newViewModel(settings)
+        // 续做「IO 读标记 → 主线程迁移 → 清标记」跑完后再断言（读标记不再占
+        // 主线程，故不能靠 advanceUntilIdle 等真实 IO）；回填即 resume 已返回
+        awaitRealCondition { vm.uiState.value.input.isNotBlank() }
 
         assertNull(settings.pendingServerSwitch.first())     // 续做成功 → 清标记
         assertNull(settings.downloadToken.first())           // 旧部署写密钥已清
@@ -508,8 +529,10 @@ class OnboardingViewModelTest {
         val corruptKey = booleanPreferencesKey("pending_server_switch_url")
         store.updateData { it.toMutablePreferences().apply { this[corruptKey] = true } }
 
-        newViewModel(settings)
-        advanceUntilIdle()
+        val (vm, _) = newViewModel(settings)
+        // 损坏标记读失败也走真实 IO（读不再占主线程）：回填即 resume 已返回，
+        // 此后不再有任何清域动作——断言才有意义
+        awaitRealCondition { vm.uiState.value.input.isNotBlank() }
 
         assertTrue(store.data.first().contains(corruptKey))    // 标记未被误清
         assertEquals("tok-old", settings.downloadToken.first())  // 未触发清域
@@ -572,6 +595,11 @@ class OnboardingViewModelTest {
         assertEquals("[]", cookieStore.stored)                       // 未清凭据
         assertEquals("http://old.lan:3101/", settings.serverUrl.first())
     }
+
+    private companion object {
+        /** tearDown 里等「在途续做」收场的上限（真实时钟；正常 1 个 IO 往返） */
+        const val ORPHAN_DRAIN_TIMEOUT_NS = 5_000_000_000L
+    }
 }
 
 /**
@@ -595,4 +623,23 @@ private class RecordingDataStore(
         }
         return inner.updateData { after }
     }
+}
+
+/**
+ * `data` 发射计数包装——S3 启动期续做的标记读已改落真实 IO（不阻塞主线程），
+ * 虚拟钟 `advanceUntilIdle` 不再能等到它；[readCount] 给测试一个确定性的
+ * 「init 协程已读完标记并回填」信号（init 共两次 DataStore 读：pending 标记 +
+ * serverUrl）。
+ */
+private class CountingDataStore(
+    private val inner: MapDataStore = MapDataStore(),
+) : DataStore<Preferences> {
+    private val reads = AtomicInteger()
+
+    override val data: Flow<Preferences> = inner.data.onEach { reads.incrementAndGet() }
+
+    val readCount: Int get() = reads.get()
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+        inner.updateData(transform)
 }
