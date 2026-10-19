@@ -11,6 +11,7 @@ import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.network.PingResult
+import io.github.aimkiray.meowsync.core.network.platformParseHttpUrl
 import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 /**
@@ -92,6 +95,35 @@ internal fun normalizeServerUrl(raw: String): UrlNormalization {
 }
 
 /**
+ * S1 换服判等键——与「实际请求 URL」同一归一口径，而不是平台序列化串逐字比较：
+ * - scheme / host 小写（`ParsedHttpUrl.host` 两侧 actual 均按 okhttp
+ *   `HttpUrl.host` 口径归一，iOS actual 显式 `lowercase()`）；
+ * - 默认端口折叠（http:80 / https:443）——显式与省略等价；
+ * - base path 去掉**一个**尾斜杠，与 `MeowSyncTransport.onRequest` 的
+ *   `base.encodedPath.removeSuffix("/") + API path` 拼接逐字同口径；
+ *   path 前缀层级/大小写原样保留（path 大小写敏感，不折叠）。
+ *
+ * 复用既有平台解析入口 `platformParseHttpUrl`（android=okhttp `HttpUrl`，
+ * iosMain=ktor `Url`），不新造平台归一化实现。非法/非 http(s)/缺 host →
+ * null（无法判等，调用方按「不同地址」处理）。
+ */
+internal fun serverSwitchKey(url: String?): String? {
+    val parsed = url?.takeIf { it.isNotBlank() }?.let { platformParseHttpUrl(it) } ?: return null
+    return buildString {
+        append(parsed.scheme.lowercase())
+        append("://")
+        append(parsed.host.lowercase())
+        if (!parsed.isDefaultPort()) {
+            append(':')
+            append(parsed.port)
+        }
+        // 仅折叠一个尾斜杠（同 removeSuffix("/")）；`/meowsync//` 与
+        // `/meowsync` 拼出的请求 URL 不同，键也必须不同
+        append(parsed.encodedPath.removeSuffix("/"))
+    }
+}
+
+/**
  * §13.1 onboarding：server URL 输入 → `PingRepository` 根级探活 →
  * `SettingsRepository.setServerUrl`（内部双写 `SharedPrefsServerUrlStore`，
  * 拦截器即刻可见）→ 复用启动路由决策（authStatus 三态）导航。
@@ -130,14 +162,83 @@ class OnboardingViewModel(
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
+    /**
+     * S3 迁移临界区（本 VM 内）：`submit` 换服与 init 续做互斥——两者都写同
+     * 一枚标记并重放 janitor 清域；无此锁时「init 读标记→submit 完成新迁移→
+     * init 按旧标记续做」会把地址翻回旧目标。
+     */
+    private val switchMutex = Mutex()
+
     init {
+        // S3 先续做被截断的迁移（若有），再回填——回填的必须是恢复后的地址。
         // §14 改地址再入回填：已配置地址时预填输入框（登录页/设置页跳来皆
         // "编辑"而非重填）；首装 serverUrl 为空串则不动——placeholder 提示保持原样
         viewModelScope.launch {
+            resumePendingServerSwitch()
             val cur = settings.serverUrl.first()
             if (cur.isNotBlank()) {
                 _uiState.update { if (it.input.isBlank()) it.copy(input = cur) else it }
             }
+        }
+    }
+
+    /**
+     * S3 截断续做：`pending_server_switch_url` 非空 = 上次换服 flip 已落盘、
+     * 清域可能被返回键/进程死亡截断。幂等重放「flip（写目标址 + 清 cookie）→
+     * 全量清域 → 清标记」——清域集合与顺序完全交给 [ServerSwitchJanitor]。
+     *
+     * 降级：标记**读失败**按「无未完成迁移」处理并告警（不阻塞登录/不误清域）；
+     * 续做失败保留标记，下次再试。协程取消照常传播。
+     */
+    private suspend fun resumePendingServerSwitch() {
+        try {
+            switchMutex.withLock {
+                val pending = try {
+                    settings.pendingServerSwitch.first()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    platformLogWarn(
+                        TAG,
+                        "read pending server switch marker failed; treat as none",
+                        e,
+                    )
+                    return
+                }
+                if (pending.isNullOrBlank()) return
+                janitor.migrate {
+                    settings.setServerUrl(pending)
+                    cookieJar.clear()
+                }
+                clearPendingServerSwitch()
+            }
+        } catch (e: CancellationException) {
+            throw e    // 协程取消不可吞
+        } catch (e: Throwable) {
+            // 标记保留——下次构造重试（清域逐项 best-effort，标记语义是「未跑完」）
+            platformLogWarn(TAG, "resume pending server switch failed; marker kept", e)
+        }
+    }
+
+    /** S3 标记写：失败只告警不阻断迁移（最坏退回旧行为：截断后无恢复线索） */
+    private suspend fun markPendingServerSwitch(target: String) {
+        try {
+            settings.setPendingServerSwitch(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            platformLogWarn(TAG, "write pending server switch marker failed", e)
+        }
+    }
+
+    /** S3 标记清：失败只告警——下次启动幂等重放一遍迁移（无害，仅多清一次域） */
+    private suspend fun clearPendingServerSwitch() {
+        try {
+            settings.setPendingServerSwitch(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            platformLogWarn(TAG, "clear pending server switch marker failed", e)
         }
     }
 
@@ -180,22 +281,41 @@ class OnboardingViewModel(
                 return@launch
             }
             val previous = settings.serverUrl.first()
-            // §14 改地址判等先归一化存量串——历史/SP 兜底写入的非归一形态
-            //（如 "http://a:3101" 缺尾斜杠）不应误判为地址变更而误清 cookie；
-            // 存量无法归一（非法串）时视为不同地址，照常清
-            if (previous.isNotBlank() && normalizeServerUrl(previous).url != url) {
+            // §14 改地址判等用请求口径归一键（S1：非序列化串逐字比较）——
+            // `http://h:8080`、`http://h:8080/`、`HTTP://H:8080` 及
+            // `/meowsync/` vs `/meowsync` 均判同址，不误清 cookie/域；
+            // 存量无法归一（非法串）时键为 null，与有效目标键不等 → 照常清
+            val targetKey = serverSwitchKey(url)
+            if (previous.isNotBlank() && serverSwitchKey(previous) != targetKey) {
                 // S1 换服迁移：flip 与清域同锁（获锁→翻址→清域→释锁）——
                 // setServerUrl 的 SP 提交即刻对拦截器可见，锁外先翻址会在
                 // [翻址→获锁] 窗口放进在途 sync，携旧墓碑/dirty lib:index/旧
                 // token 打向新服；会话凭据（旧 host 残留 cookie）同窗口清
-                runCatching {
-                    janitor.migrate {
-                        settings.setServerUrl(url)
-                        cookieJar.clear()
+                //
+                // S3 原子性：flip 前先落「迁移未完成」标记（flip 内第一步），
+                // 清域全部跑完才清标记——[flip→清域] 被返回键/进程死亡截断时，
+                // 下次 OnboardingViewModel 构造按标记幂等续做（含重放 flip）。
+                val switchError = try {
+                    switchMutex.withLock {
+                        janitor.migrate {
+                            markPendingServerSwitch(url)
+                            settings.setServerUrl(url)
+                            cookieJar.clear()
+                        }
+                        clearPendingServerSwitch()
                     }
-                }.onFailure { e ->
+                    null
+                } catch (e: CancellationException) {
+                    throw e    // 协程取消不可吞
+                } catch (e: Throwable) {
+                    e
+                }
+                if (switchError != null) {
                     _uiState.update {
-                        it.copy(checking = false, error = "保存地址失败：${e.message ?: "未知错误"}")
+                        it.copy(
+                            checking = false,
+                            error = "保存地址失败：${switchError.message ?: "未知错误"}",
+                        )
                     }
                     return@launch
                 }
@@ -254,4 +374,6 @@ class OnboardingViewModel(
           }
         }
     }
+
+    private companion object { const val TAG = "OnboardingViewModel" }
 }

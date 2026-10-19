@@ -2,6 +2,7 @@
 
 package io.github.aimkiray.meowsync.core.data
 
+import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.URLProtocol
 import okio.Path
@@ -94,12 +95,18 @@ internal actual fun isHttpUrl(raw: String): Boolean {
 }
 
 internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
-    // 与上方 isHttpUrl 同判据集；序列化形对齐 okhttp `HttpUrl.toString()`——
-    // okhttp 空 path 输出尾斜杠（"http://host/"），ktor Url 空 encodedPath
-    // 序列化无尾斜杠，此处补齐；path 非空时两解析器均原样回写。
+    // 与上方 isHttpUrl 同判据集；序列化形对齐 okhttp `HttpUrl.toString()`：
+    // - scheme / host 小写（S2：ktor `Url.toString()` 保留 host 原大小写，
+    //   实测 `HTTP://EXAMPLE.COM` → `http://EXAMPLE.COM/`，而 okhttp →
+    //   `http://example.com/`）；
+    // - 默认端口折叠（ktor `URLBuilder.buildString()` 同 okhttp 口径省略）；
+    // - 空 path 补尾斜杠（ktor 无尾斜杠）；path 非空时原样保留（不折叠
+    //   大小写/层级——path 的大小写是服务端路由语义的一部分）。
     val url = runCatching { Url(raw) }.getOrNull() ?: return null
     val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
     if (!schemeOk || url.host.isBlank()) return null
-    val s = url.toString()
-    return if (url.encodedPath.isEmpty()) "$s/" else s
+    val rebuilt = runCatching {
+        URLBuilder(url).apply { host = url.host.lowercase() }.buildString()
+    }.getOrNull() ?: return null
+    return if (url.encodedPath.isEmpty()) "$rebuilt/" else rebuilt
 }

@@ -32,6 +32,14 @@ class SettingsRepository(
     // ── 键清单 §7.2 ──
     companion object {
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
+
+        /**
+         * 换服迁移未完成标记（S3）：非空 = 迁移目标地址。语义见
+         * [pendingServerSwitch]/[setPendingServerSwitch]——不承载任何用户设置，
+         * 迁移成功即清除；独立键避免复用 server_url/download_token 等有主键
+         * 造成「标记即改配置」的副作用。
+         */
+        val KEY_PENDING_SERVER_SWITCH = stringPreferencesKey("pending_server_switch_url")
         val KEY_AUDIO_QUALITY = intPreferencesKey("audio_quality")
         val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -93,6 +101,30 @@ class SettingsRepository(
         p[KEY_SERVER_URL]?.takeIf { it.isNotBlank() }
             ?: kv.getString(SP_KEY_SERVER_URL)?.trim()?.takeIf { it.isNotBlank() }
             ?: ""
+    }
+
+    /**
+     * S3 换服迁移未完成标记读口：非空 = 目标 base URL（已完成 flip、清域可能
+     * 被返回键/进程死亡截断）。读不到（上游异常）由消费方按「无未完成迁移」
+     * 降级并告警——不阻塞登录。
+     */
+    val pendingServerSwitch: Flow<String?> = dataStore.data.map { p ->
+        p[KEY_PENDING_SERVER_SWITCH]?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * S3 迁移标记写口（幂等）：null/blank = 清除；重复写同一值无额外语义。
+     * 只落 DataStore（恢复判断在读网前完成，无需拦截器同步读口双写）。
+     */
+    suspend fun setPendingServerSwitch(targetUrl: String?) {
+        val normalized = targetUrl?.trim()?.takeIf { it.isNotBlank() }
+        dataStore.edit { p ->
+            if (normalized == null) {
+                p.remove(KEY_PENDING_SERVER_SWITCH)
+            } else {
+                p[KEY_PENDING_SERVER_SWITCH] = normalized
+            }
+        }
     }
 
     /** `br` 参数映射：320000 高音质 / 192000 标准 */

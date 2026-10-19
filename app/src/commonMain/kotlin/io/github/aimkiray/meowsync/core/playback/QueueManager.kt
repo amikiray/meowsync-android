@@ -494,12 +494,19 @@ class QueueManager(
             return@withLock
         }
         val positionMs = player?.positionMs ?: lastPositionMs
+        // 整列重排前按 queueId 固定 NextUp 身份：重排后同一批曲必须仍紧随当前曲，
+        // nextUpCount 才不会错误指向恰好落在该窗口的其它曲目（§9.4）。不新增字段——
+        // 身份集合由重排前 `s.nextUp` 派生，重建后计数即其大小。
+        val nextUpIds = s.nextUp.mapTo(LinkedHashSet()) { it.queueId }
         when (order) {
             PlaybackOrder.SHUFFLED -> {
-                val newItems = QueueOps.shuffledOrder(s.items, s.currentIndex, s.nextUpCount, Random)
+                val newItems = QueueOps.shuffledOrder(
+                    s.items, s.currentIndex, nextUpIds.size, Random,
+                )
                 _queueState.value = s.copy(
                     items = newItems,
                     currentIndex = 0,
+                    nextUpCount = nextUpIds.size,
                     order = order,
                     revision = s.revision + 1,
                 )
@@ -507,12 +514,17 @@ class QueueManager(
             }
             PlaybackOrder.LINEAR -> {
                 val current = s.current ?: return@withLock
-                val newItems = QueueOps.linearOrder(s.items)
+                // previous/main 按 seq 还原插入序；NextUp 身份集合同步重新锚定到
+                // 当前曲之后（仅按 seq 排序会把后点播曲目推到队尾）。
+                val newItems = QueueOps.anchorNextUp(
+                    QueueOps.linearOrder(s.items), current.queueId, nextUpIds,
+                )
                 val newIndex = newItems.indexOfFirst { it.queueId == current.queueId }
                     .takeIf { it >= 0 } ?: s.currentIndex
                 _queueState.value = s.copy(
                     items = newItems,
                     currentIndex = newIndex,
+                    nextUpCount = nextUpIds.size,
                     order = order,
                     revision = s.revision + 1,
                 )

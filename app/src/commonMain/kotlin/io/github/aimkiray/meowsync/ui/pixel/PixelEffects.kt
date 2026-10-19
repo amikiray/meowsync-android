@@ -369,10 +369,34 @@ private fun DrawScope.drawDecorCover(
 }
 
 /**
+ * S2 九点固定段缩放：`density ÷ (densityScale × inSampleRatio)`。
+ *
+ * divs 已按 [inSampleRatio]（painter 内禀 ÷ spec 源尺寸）重标定到 painter
+ * 像素坐标，固定段源长也是 painter px——原式只除 `densityScale` 漏掉了
+ * in-sample 比，painter 被 coil 抽样缩小 `rx` 倍时固定段会再缩 `rx` 倍
+ * （评审实测：固定段应 252px、实绘 126px）。
+ *
+ * 防御：`densityScale × inSampleRatio`（或 [density] 自身）非有限 / ≤0 →
+ * 返回 null，调用方跳过分段绘制、回落 `drawDecorCover(fillBounds=true)`，
+ * 不产生除零 / NaN 几何。
+ */
+internal fun ninePatchFixedScale(
+    density: Float,
+    densityScale: Float,
+    inSampleRatio: Float,
+): Float? {
+    if (!density.isFinite() || density <= 0f) return null
+    val divisor = densityScale * inSampleRatio
+    if (!divisor.isFinite() || divisor <= 0f) return null
+    return density / divisor
+}
+
+/**
  * v7 nav_bg npTc 九点分段绘制（P-3 [canonical]）：`clipToBounds().drawBehind{}`
  * 零测量路径（与 [paintDecorBackground] 同族，`Modifier.paint` 禁令不破）。
- * [spec] 在场 → divs 分片逐格绘制：固定段按源段长 × fixedScale（屏 density
- * ÷ spec.densityScale）自然高——**固定段永不缩放**（冠不压缩条款 P-2-3，
+ * [spec] 在场 → divs 分片逐格绘制：固定段按（重标定后）源段长 × fixedScale
+ * （屏 density ÷ (spec.densityScale × rx)，见 [ninePatchFixedScale]）自然高
+ * ——**固定段永不缩放**（冠不压缩条款 P-2-3，
  * 超界交 clipToBounds 裁渐层尾非蕾丝实纹）；拉伸段吸收余量。aapt 成品
  * 位图无引导环 → 分段路径**零 contentInset**（R-a）；1px 引导环内缩只属于
  * 回落支路（raw .9.png 才可能带环）。
@@ -410,10 +434,12 @@ fun Modifier.paintDecorNinePatch(
     // iw/spec.srcWidth、ih/spec.srcHeight 重标定到 painter 坐标（等比语义不变）
     val rx = iw / spec.srcWidth
     val ry = ih / spec.srcHeight
-    val fixedScale = density / spec.densityScale
-    if (!rx.isFinite() || !ry.isFinite() || rx <= 0f || ry <= 0f ||
-        !fixedScale.isFinite() || fixedScale <= 0f
-    ) {
+    // S2：固定段 scale 必须同时折算 in-sample 比 rx——divs 与固定段源长都已
+    // 重标定到 painter 坐标；只除 spec.densityScale 会漏乘 rx，painter 内禀
+    // 尺寸 ≠ spec 源尺寸时固定段被额外缩小 rx 倍（评审实测 126px vs 252px）。
+    // densityScale×rx 非有限/≤0 → null → 跳过分段、回落 fillBounds。
+    val fixedScale = ninePatchFixedScale(density, spec.densityScale, rx)
+    if (!rx.isFinite() || !ry.isFinite() || rx <= 0f || ry <= 0f || fixedScale == null) {
         fallback()
         return@drawBehind
     }

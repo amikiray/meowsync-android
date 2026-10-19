@@ -1,4 +1,4 @@
-##### S2 file_ 门控矩阵 curl -v 取证（server: 127.0.0.1:32102, DATA_DIR=/tmp/meowsync-s2-data, DOWNLOAD_TOKEN=spike-dl-token-2026）
+##### S2 file_ 门控矩阵 curl -v 取证（server: 127.0.0.1:32102, DATA_DIR=/tmp/meowsync-s2-data, DOWNLOAD_TOKEN=<REDACTED-TOKEN>）
 ##### fixture: POST /uploads?kind=audio -> songId=file_mv3zdnyj46e86c2d (m4a aac 41.7s 166635B)
 
 ========== A) 裸 GET（无凭据）==========
@@ -41,7 +41,7 @@
 > Host: 127.0.0.1:32102
 > User-Agent: curl/8.7.1
 > Accept: */*
-> Cookie: ms_session=U6cNzq5j3FfgzULVrO5c148Ajd96aHrwP5wTJc60Kxs
+> Cookie: ms_session=<REDACTED>
 > 
 * Request completely sent off
 < HTTP/1.1 200 OK
@@ -76,7 +76,7 @@
 > Host: 127.0.0.1:32102
 > User-Agent: curl/8.7.1
 > Accept: */*
-> x-download-token: spike-dl-token-2026
+> x-download-token: <REDACTED-TOKEN>
 > 
 * Request completely sent off
 < HTTP/1.1 200 OK
@@ -111,7 +111,7 @@
 > Host: 127.0.0.1:32102
 > User-Agent: curl/8.7.1
 > Accept: */*
-> x-download-token: spike-dl-token-2026
+> x-download-token: <REDACTED-TOKEN>
 > Range: bytes=100000-150000
 > 
 * Request completely sent off

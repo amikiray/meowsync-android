@@ -50,6 +50,7 @@ import androidx.navigation.compose.rememberNavController
 import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.feature.home.HomeNavRail
 import io.github.aimkiray.meowsync.feature.home.HomeTab
 import io.github.aimkiray.meowsync.feature.home.HomeTabBar
@@ -73,7 +74,11 @@ import io.github.aimkiray.meowsync.ui.pixel.paintDecorNinePatch
 import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 
 /**
  * §13.2/§6.17 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）
@@ -155,12 +160,26 @@ fun AppScaffold(
         }
     }
 
-    // §8.8 播放错误统一出口
+    // §8.8 播放错误统一出口（S1 修复）：「取值 + 立即清」压进同一无挂起块，
+    // 再经无界 Channel 串行喂 snackbar——展示窗口（Short=4s）内后到的错误由
+    // StateFlow 下一次发射再次摘取入队，不再被展示尾部的盲清连带抹掉。
+    // 旧式 `showSnackbar(it); clearError()` 在挂起期间让后到错误 conflate 进
+    // 状态，醒后无参 clearError 盲清当前值 → §8.8 连续失败停播终态通知被吞。
     LaunchedEffect(playbackController) {
-        playbackController.playback.collect { p ->
-            p.error?.let {
-                snackbarHostState.showSnackbar(it)
-                playbackController.clearError()
+        val errors = Channel<String>(Channel.UNLIMITED)
+        coroutineScope {
+            launch {
+                playbackController.playback.collect { state ->
+                    drainPlaybackError(
+                        state = state,
+                        clearError = playbackController::clearError,
+                        channel = errors,
+                    )
+                }
+            }
+            launch {
+                // 串行展示：一条播完再取下一条；采集点不阻塞在 showSnackbar 上
+                for (error in errors) snackbarHostState.showSnackbar(error)
             }
         }
     }
@@ -458,6 +477,29 @@ fun AppScaffold(
             }
         }
     }
+}
+
+/**
+ * S1 播放错误泵：把「读取 [state].error + 调用 [clearError]」压进同一
+ * **无挂起**块，再非阻塞投递到 [channel] 交展示端串行消费。
+ *
+ * 原子性口径：[clearError] 是 `PlaybackController` 唯一清源出口且无参数
+ * （盲清当前值）；本函数在读与清之间不交还调度器——错误发布（主线程约定）
+ * 无法插入其间，展示窗口内后到的错误不会被本次清除。后到错误由 StateFlow
+ * 下一次发射再次摘取；`Channel.UNLIMITED` 保证采集点永不阻塞在 snackbar
+ * 展示上，连续多条错误全部入队、按序展示。
+ *
+ * @return 本次摘取的文案；无错误 → null（不触碰 [clearError]）。
+ */
+internal fun drainPlaybackError(
+    state: PlaybackUiState,
+    clearError: () -> Unit,
+    channel: SendChannel<String>,
+): String? {
+    val error = state.error ?: return null
+    clearError()
+    channel.trySend(error)
+    return error
 }
 
 /**

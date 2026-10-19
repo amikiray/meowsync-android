@@ -98,7 +98,7 @@ class ThemePackParserTest {
     // ── v3 §1 终表样例走查：15 槽逐断言 ──
 
     @Test
-    fun `fixture-6048 全键 - 15 槽逐断言对齐 v3 §1 走查值`() {
+    fun `fixture-6048 全键 - 15 槽逐断言对齐 v3-1 走查值`() {
         val pack = writeOuter(TestZipBuilder.qqPack(config6048()), "10006048.zip")
         val d = parseOk(pack, "10006048.zip")
 
@@ -184,7 +184,7 @@ class ThemePackParserTest {
     // ── 缺键矩阵（代表性链路） ──
 
     @Test
-    fun `缺键 - floor 缺席走 listitem@pxBg 染层`() {
+    fun `缺键 - floor 缺席走 listitem-at-pxBg 染层`() {
         val cfg = TestZipBuilder.configTxt(
             "back_color" to "#000000",
             "skin_common_listitem_bg_color" to "#805b3e77",  // α=0x80 over 黑底
@@ -207,7 +207,7 @@ class ThemePackParserTest {
     }
 
     @Test
-    fun `缺键 - 全暗包双轴同暗退化为单轴（§8-8）`() {
+    fun `缺键 - 全暗包双轴同暗退化为单轴（S8-8）`() {
         val cfg = TestZipBuilder.configTxt(
             "back_color" to "#000000",
             "skin_floor_color" to "#101010",          // 面板亦暗 → panelIsDark=true

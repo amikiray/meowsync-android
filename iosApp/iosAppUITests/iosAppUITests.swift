@@ -1,6 +1,6 @@
 import XCTest
 
-/// G3 屏级取证驱动：onboarding（输服务器地址）→ login（spike/spikes1pass）→
+/// G3 屏级取证驱动：onboarding（输服务器地址）→ login（spike/<REDACTED_PASSWORD>）→
 /// home → 设置/下载/搜索/历史/tab 逐屏截图。
 ///
 /// 方法学（沿用 S3 先例，实测修正）：
@@ -14,9 +14,9 @@ import XCTest
 /// - 每步 XCUIScreen 截图存 XCTAttachment，xcresulttool export 归档。
 final class iosAppUITests: XCTestCase {
 
-    private let serverURL = "192.168.31.95:32105"
+    private let serverURL = "<LAN_HOST>:<PORT>"
     private let user = "spike"
-    private let pass = "spikes1pass"
+    private let pass = "<REDACTED_PASSWORD>"
 
     @MainActor
     private func shot(_ name: String) {
@@ -613,9 +613,9 @@ final class iosAppUITests: XCTestCase {
 /// 矩阵映射见 docs/IOS-SMOKE-EVIDENCE.md。
 final class iosAppS5Tests: XCTestCase {
 
-    private let serverURL = "192.168.31.95:32105"
+    private let serverURL = "<LAN_HOST>:<PORT>"
     private let user = "spike"
-    private let pass = "spikes1pass"
+    private let pass = "<REDACTED_PASSWORD>"
 
     @MainActor
     private func shot(_ name: String) {
@@ -1324,9 +1324,9 @@ final class iosAppS5Tests: XCTestCase {
 /// 截图命名 s6-NN-*，NSLog 前缀 S6TREE。矩阵映射见 docs/IOS-SMOKE-S6-EVIDENCE.md。
 final class iosAppS6Tests: XCTestCase {
 
-    private let serverURL = "192.168.31.95:32105"
+    private let serverURL = "<LAN_HOST>:<PORT>"
     private let user = "spike"
-    private let pass = "spikes1pass"
+    private let pass = "<REDACTED_PASSWORD>"
 
     @MainActor
     private func shot(_ name: String) {

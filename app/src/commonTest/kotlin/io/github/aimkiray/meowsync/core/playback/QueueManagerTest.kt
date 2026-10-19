@@ -230,7 +230,7 @@ class QueueManagerTest {
     }
 
     @Test
-    fun `togglePlaybackOrder - shuffle 后 unshuffle 还原插入序`() = runTest {
+    fun `togglePlaybackOrder - shuffle 后 unshuffle 还原插入序并保持 NextUp 紧随当前曲`() = runTest {
         qm = newManager()
         qm.playQueue(tracks("n", 6), startIndex = 2, source = src)
         qm.addNext(listOf(track("x1"), track("x2")))        // NextUp=[x1,x2]
@@ -240,15 +240,89 @@ class QueueManagerTest {
         assertEquals(0, s.currentIndex)
         assertEquals("n3", s.current?.track?.id)
         assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })   // NextUp 锚定保序
+        assertEquals(2, s.nextUpCount)
         assertEquals(5, s.mainQueue.size)   // 8 项 = current1 + nextUp2 + main5
-        // 还原
+        // 还原：previous/main 按 seq 还原插入序，但 NextUp 身份不丢——仍紧随当前曲
         qm.setPlaybackOrder(PlaybackOrder.LINEAR)
         s = qm.queueState.value
         assertEquals(PlaybackOrder.LINEAR, s.order)
-        // 插入序：n1..n6 在前（seq 递增），x1/x2 后插入 seq 在后
-        assertEquals(listOf("n1", "n2", "n3", "n4", "n5", "n6", "x1", "x2"), s.ids())
+        assertEquals(listOf("n1", "n2", "n3", "x1", "x2", "n4", "n5", "n6"), s.ids())
         assertEquals(2, s.currentIndex)
         assertEquals("n3", s.current?.track?.id)
+        assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })
+        assertEquals(2, s.nextUpCount)
+        assertEquals(listOf("n4", "n5", "n6"), s.mainQueue.map { it.track.id })
+    }
+
+    // ── Round 2：setPlaybackOrder 整列重排后 NextUp 身份不变量（queueId 锚定）──
+
+    @Test
+    fun `setPlaybackOrder - LINEAR 重排后 NextUp 身份保持且紧随当前曲`() = runTest {
+        qm = newManager()
+        // 乱序态下入队：current=n1，随后点播 x1/x2 成为 NextUp
+        qm.playQueue(tracks("n", 5), startIndex = 0, source = src, order = PlaybackOrder.SHUFFLED)
+        qm.addNext(listOf(track("x1"), track("x2")))
+        var s = qm.queueState.value
+        assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })
+
+        val revBefore = s.revision
+        qm.setPlaybackOrder(PlaybackOrder.LINEAR)
+
+        s = qm.queueState.value
+        assertEquals(PlaybackOrder.LINEAR, s.order)
+        assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })   // 同一批曲仍属 NextUp
+        assertEquals(2, s.nextUpCount)                                   // 计数与身份集合同步
+        assertEquals(listOf("n1", "x1", "x2", "n2", "n3", "n4", "n5"), s.ids())
+        assertEquals("n1", s.current?.track?.id)
+        assertEquals(listOf("n2", "n3", "n4", "n5"), s.mainQueue.map { it.track.id })
+        assertEquals(revBefore + 1, s.revision)                          // revision 语义不变
+        assertTrue(player.ops.any { it.startsWith("setQueue(7,0,") })    // 整列重建仍下发播放器
+    }
+
+    @Test
+    fun `clearNextUp - LINEAR 重排后只清原 NextUp 不误删主队列`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 5), startIndex = 0, source = src, order = PlaybackOrder.SHUFFLED)
+        qm.addNext(listOf(track("x1"), track("x2")))
+        qm.setPlaybackOrder(PlaybackOrder.LINEAR)
+
+        qm.clearNextUp()
+
+        val s = qm.queueState.value
+        assertEquals(listOf("n1", "n2", "n3", "n4", "n5"), s.ids())      // x1/x2 被清，n4/n5 保留
+        assertEquals(0, s.nextUpCount)
+        assertEquals(listOf("n2", "n3", "n4", "n5"), s.mainQueue.map { it.track.id })
+        assertTrue(player.ops.contains("removeItems(1,2)"))
+    }
+
+    @Test
+    fun `setPlaybackOrder - SHUFFLED 往返后 NextUp 身份不丢`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 5), startIndex = 0, source = src)
+        qm.addNext(listOf(track("x1"), track("x2")))
+
+        qm.setPlaybackOrder(PlaybackOrder.SHUFFLED)
+        var s = qm.queueState.value
+        assertEquals(PlaybackOrder.SHUFFLED, s.order)
+        assertEquals(0, s.currentIndex)
+        assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })
+        assertEquals(2, s.nextUpCount)
+
+        // 往返：乱序 → 线性 → 乱序，NextUp 仍是同一批曲（线性重排不得污染身份）
+        qm.setPlaybackOrder(PlaybackOrder.LINEAR)
+        qm.setPlaybackOrder(PlaybackOrder.SHUFFLED)
+        s = qm.queueState.value
+        assertEquals(PlaybackOrder.SHUFFLED, s.order)
+        assertEquals(0, s.currentIndex)
+        assertEquals("n1", s.current?.track?.id)
+        assertEquals(listOf("x1", "x2"), s.nextUp.map { it.track.id })
+        assertEquals(2, s.nextUpCount)
+        assertEquals(7, s.items.size)
+
+        qm.clearNextUp()
+        s = qm.queueState.value
+        assertEquals(setOf("n1", "n2", "n3", "n4", "n5"), s.ids().toSet())
+        assertEquals(0, s.nextUpCount)
     }
 
     @Test

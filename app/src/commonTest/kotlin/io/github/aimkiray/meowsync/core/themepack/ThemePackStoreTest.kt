@@ -677,7 +677,7 @@ class ThemePackStoreTest {
     }
 
     @Test
-    fun `themeId 脏值自愈 - 钉形白名单证据（§6-10）`() = runTest {
+    fun `themeId 脏值自愈 - 钉形白名单证据（S6-10）`() = runTest {
         for (dirty in listOf("pack:bogus!!", "pack:不存在", "bogus", "pack:QQ10006048", "pack:qq1")) {
             val repo = testSettingsRepository(
                 preferencesOf(SettingsRepository.KEY_THEME_ID to dirty),

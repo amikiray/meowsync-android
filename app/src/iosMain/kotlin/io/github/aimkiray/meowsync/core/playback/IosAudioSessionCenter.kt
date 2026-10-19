@@ -18,7 +18,9 @@ import platform.darwin.NSObjectProtocol
  *   （另须宿主工程 Info.plist 声明 `UIBackgroundModes=audio`）。
  * - interruption：began → 记录播放意图并 `pause`（`AUDIOFOCUS_LOSS_TRANSIENT`
  *   语义；duck 降音量分支 v1 不落——`QueuePlayer` 接口无 volume 通道）；
- *   ended + `ShouldResume` → 恢复 `play`（对齐 handleAudioFocus 的自动续播）。
+ *   ended + `ShouldResume` → `reactivate()` 重建会话后 `play`
+ *   （对齐 handleAudioFocus 的自动续播）。
+ * - `MediaServicesWereReset` → 复位 `active` 并按播放意图重建会话续播。
  * - routeChange：旧输出设备不可用（拔耳机/蓝牙断开）→ `pause`
  *   （becoming-noisy 等价语义）。
  *
@@ -49,18 +51,35 @@ class IosAudioSessionCenter(
             }
         ) return
         if (!sessionCall("setActive(true)") { err -> session.setActive(true, err) }) return
-        val center = NSNotificationCenter.defaultCenter
-        observerTokens += center.addObserverForName(
-            name = AVAudioSessionInterruptionNotification,
-            `object` = null,
-            queue = NSOperationQueue.mainQueue,
-        ) { note -> onInterruption(note) }
-        observerTokens += center.addObserverForName(
-            name = AVAudioSessionRouteChangeNotification,
-            `object` = null,
-            queue = NSOperationQueue.mainQueue,
-        ) { note -> onRouteChange(note) }
+        registerObservers()
         active = true
+    }
+
+    /**
+     * 重新激活（**不**走 `active` 幂等早退）：系统在打断开始或媒体服务重置时
+     * 已停用本 app 的会话，但 `active` 位仍为 true——此时仅 `play()` 会无声或
+     * 永久 BUFFERING。本入口先重新 `setCategory` + `setActive(true)` 重建会话，
+     * 成功后再 `play()` 续播。
+     *
+     * 任一步失败即把 `active` 置 false：`IosPlaybackHost` 的 `playWhenReady`
+     * 下一 true 边沿会再走 `activate()` 重试，`active` 不会被永久钉成 true。
+     */
+    fun reactivate() {
+        val session = AVAudioSession.sharedInstance()
+        if (!sessionCall("setCategory(.playback)") { err ->
+                session.setCategory(AVAudioSessionCategoryPlayback, err)
+            }
+        ) {
+            active = false
+            return
+        }
+        if (!sessionCall("setActive(true)") { err -> session.setActive(true, err) }) {
+            active = false
+            return
+        }
+        registerObservers()
+        active = true
+        queueManager.play()
     }
 
     /** 反注册观察并停用会话（宿主 teardown） */
@@ -74,6 +93,27 @@ class IosAudioSessionCenter(
             }
             active = false
         }
+    }
+
+    /** 注册系统通知（幂等：`reactivate()` 复用；已有 token 时不重复注册） */
+    private fun registerObservers() {
+        if (observerTokens.isNotEmpty()) return
+        val center = NSNotificationCenter.defaultCenter
+        observerTokens += center.addObserverForName(
+            name = AVAudioSessionInterruptionNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { note -> onInterruption(note) }
+        observerTokens += center.addObserverForName(
+            name = AVAudioSessionRouteChangeNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { note -> onRouteChange(note) }
+        observerTokens += center.addObserverForName(
+            name = AVAudioSessionMediaServicesWereResetNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { onMediaServicesWereReset() }
     }
 
     private fun onInterruption(note: NSNotification?) {
@@ -94,10 +134,30 @@ class IosAudioSessionCenter(
                     (options and AVAudioSessionInterruptionOptionShouldResume) != 0uL
                 // 已知边界：打断期间用户手动暂停与程序 pause 不可分，此分支仍会
                 // 按打断前意图续播（media3 handleAudioFocus 语义亦近似）
-                if (resumeAfterInterruption && shouldResume) queueManager.play()
+                if (resumeAfterInterruption && shouldResume) {
+                    // 系统在打断期间已停用本 app 的会话：`activate()` 的 active
+                    // 幂等早退在此不可用，必须先重建会话再 play，否则无声/永久
+                    // BUFFERING
+                    reactivate()
+                } else {
+                    // 不续播：会话同样已被系统停用——复位幂等位，让下一个
+                    // playWhenReady 边沿经 activate() 重新 setCategory/setActive
+                    active = false
+                }
                 resumeAfterInterruption = false
             }
         }
+    }
+
+    /**
+     * `AVAudioSessionMediaServicesWereResetNotification`：媒体服务进程崩溃重启，
+     * 会话被系统回收（类别等属性与 `active` 位均不可信）。复位幂等位后若仍有
+     * 播放意图则立即重建会话续播；否则留待下一个 `playWhenReady` 边沿经
+     * `activate()` 重试。
+     */
+    private fun onMediaServicesWereReset() {
+        active = false
+        if (queueManager.playback.value.playingIntent) reactivate()
     }
 
     private fun onRouteChange(note: NSNotification?) {

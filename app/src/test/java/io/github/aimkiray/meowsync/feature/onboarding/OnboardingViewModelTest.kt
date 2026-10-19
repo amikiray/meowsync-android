@@ -1,5 +1,8 @@
 package io.github.aimkiray.meowsync.feature.onboarding
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import app.cash.turbine.test
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
@@ -30,10 +33,13 @@ import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.FakeCookieStore
 import io.github.aimkiray.meowsync.feature.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.feature.MapDataStore
+import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import io.github.aimkiray.meowsync.feature.awaitRealCondition
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -293,6 +299,51 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun `base path trailing slash is the same server`() = runTest {
+        // S1：`/meowsync/` 与 `/meowsync` 拼出的 API URL 逐字相同
+        //（MeowSyncTransport 的 base.encodedPath.removeSuffix("/")）——
+        // 不得判为换服清域
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val settings = fakeSettingsRepository()
+        val (vm, _) = newViewModel(settings)
+        val port = server.port
+        settings.setServerUrl("http://127.0.0.1:$port/meowsync/")
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+
+        vm.navEvents.test {
+            vm.onInputChange("http://127.0.0.1:$port/meowsync")
+            vm.submit()
+            awaitItem()                                 // home
+        }
+        assertEquals("[]", cookieStore.stored)          // 未清凭据
+        assertEquals(0, tombstoneDao.clearCalls)        // 未清域
+    }
+
+    @Test
+    fun `scheme host case and root trailing slash are the same server`() = runTest {
+        // S1/S2 判等幂等：`http://h:port`、`http://h:port/`、`HTTP://H:port`
+        // 三种写法是同一服务端
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val settings = fakeSettingsRepository()
+        val (vm, _) = newViewModel(settings)
+        val port = server.port
+        settings.setServerUrl("http://127.0.0.1:$port")
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+
+        vm.navEvents.test {
+            vm.onInputChange("HTTP://127.0.0.1:$port/")
+            vm.submit()
+            awaitItem()
+        }
+        assertEquals("[]", cookieStore.stored)
+        assertEquals(0, tombstoneDao.clearCalls)
+    }
+
+    @Test
     fun `same url does not invoke janitor`() = runTest {
         enqueuePing(ok = true)
         api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
@@ -396,5 +447,93 @@ class OnboardingViewModelTest {
             awaitItem()                                 // home——探活/保存/决策跑完
         }
         assertEquals("[]", cookieStore.stored)          // 未 clear
+    }
+
+    // ── S3 换服迁移原子性：未完成标记 + 下次构造续做 ─────────────
+
+    @Test
+    fun `switch marker is persisted before the server url flip`() = runTest {
+        // 标记必须先于 flip 落盘——否则 [flip→清域] 之间进程死亡后
+        // 新址配旧域残留且无恢复线索
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val store = RecordingDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        settings.setServerUrl("http://old.lan:3101/")
+        val (vm, _) = newViewModel(settings)
+        val target = server.url("/").toString()
+
+        vm.navEvents.test {
+            vm.onInputChange(target)
+            vm.submit()
+            awaitItem()
+        }
+        // 记录的是 server_url 写入那一刻 DataStore 里的标记值——必须已是目标址
+        assertEquals(target, store.markerWhenServerUrlWrites)
+        // 迁移完整跑完后标记清除（幂等清除）
+        assertNull(settings.pendingServerSwitch.first())
+    }
+
+    @Test
+    fun `interrupted migration is resumed on next view model construction`() = runTest {
+        // 截断现场：flip 已写新址（标记也已在），清域未跑完 → 下次构造 VM 续做
+        val settings = fakeSettingsRepository()
+        val target = "http://new.lan:3101/"
+        settings.setServerUrl(target)
+        settings.setPendingServerSwitch(target)
+        settings.setDownloadToken("tok-old")
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+
+        newViewModel(settings)
+        advanceUntilIdle()
+
+        assertNull(settings.pendingServerSwitch.first())     // 续做成功 → 清标记
+        assertNull(settings.downloadToken.first())           // 旧部署写密钥已清
+        assertEquals(1, tombstoneDao.clearCalls)             // 清域实跑（幂等重放）
+        assertNull(cookieStore.stored)                       // 旧会话凭据已清
+        assertEquals(target, settings.serverUrl.first())
+    }
+
+    @Test
+    fun `unreadable pending marker is treated as no pending migration`() = runTest {
+        // 标记读失败（损坏值：String 键下存了 Boolean → 读取抛 ClassCastException）：
+        // 按「无未完成迁移」降级（告警）——不阻塞登录、不清域、不误清标记
+        val store = MapDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        settings.setServerUrl("http://new.lan:3101/")
+        settings.setDownloadToken("tok-old")
+        val corruptKey = booleanPreferencesKey("pending_server_switch_url")
+        store.updateData { it.toMutablePreferences().apply { this[corruptKey] = true } }
+
+        newViewModel(settings)
+        advanceUntilIdle()
+
+        assertTrue(store.data.first().contains(corruptKey))    // 标记未被误清
+        assertEquals("tok-old", settings.downloadToken.first())  // 未触发清域
+        assertEquals(0, tombstoneDao.clearCalls)
+    }
+}
+
+/**
+ * `updateData` 记录「server_url 变更那一刻」DataStore 内的迁移标记值——
+ * 用来钉 S3「标记先于 flip 落盘」的顺序不变量。
+ */
+private class RecordingDataStore(
+    private val inner: MapDataStore = MapDataStore(),
+) : DataStore<Preferences> {
+    override val data: Flow<Preferences> = inner.data
+
+    var markerWhenServerUrlWrites: String? = null
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+        val before = inner.data.first()
+        val after = transform(before)
+        val urlChanged = before[SettingsRepository.KEY_SERVER_URL] !=
+            after[SettingsRepository.KEY_SERVER_URL]
+        if (urlChanged && after[SettingsRepository.KEY_SERVER_URL].orEmpty().isNotBlank()) {
+            markerWhenServerUrlWrites = after[SettingsRepository.KEY_PENDING_SERVER_SWITCH]
+        }
+        return inner.updateData { after }
     }
 }

@@ -22,22 +22,30 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<!-- Phase-4 D2（可选件，对齐 Finamp）：Files.app/iTunes 文件共享暴露
-	     Documents——下载工件（Documents/downloads/）随目录可见可拷出。
-	     两键缺一不可：UIFileSharingEnabled 开共享，
-	     LSSupportsOpeningDocumentsInPlace 允许第三方原地打开。
-	     注意：非下载件（meowsync.db / settings.preferences_pb）已迁
-	     Application Support 不在暴露面（Phase 4 记档）——Documents
-	     仅余下载工件可见可删。 -->
+	<!-- Phase-5 R2 安全收口：关闭 Files.app/iTunes 文件共享（两键均 false）。
+	     Documents 实际含 downloads/（.tmp/*.resume 为 resumeData 原样落盘，
+	     内含已注入的 Cookie / x-download-token）与 themes/；开共享即整棵
+	     可被 Files.app 与第三方浏览/拷出 = 私有数据外泄面，故收窄为不共享。
+	     注：db（meowsync.db）与 settings.preferences_pb 已落 Application Support，
+	     不在此暴露面；但「Documents 仅余下载工件」不成立（themes/ 亦在 Documents）。
+	     后续建议（不在本轮范围，属代码改动）：把 downloads/ 与 themes/ 移出
+	     Documents 后，再评估重开共享。 -->
 	<key>UIFileSharingEnabled</key>
-	<true/>
+	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<true/>
+	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- Phase-5 R2：iOS 14+ 本地网络隐私授权用途描述——App 需访问用户自建
+	     局域网内的 MeowSync 服务端（用户输入的 LAN base URL，如 192.168.x.x）。
+	     用户拒绝后 LAN 请求失败（errno 65），需引导到系统设置开启。
+	     未声明 NSBonjourServices：代码无 Bonjour/NSNetService/NWBrowser 发现，
+	     仅按用户输入的 base URL 直连，故不申请该权限。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MeowSync 需要访问您所在局域网内的自建 MeowSync 服务端（如 NAS 或个人电脑），以同步音乐库、播放列表并下载歌曲。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIBackgroundModes</key>
