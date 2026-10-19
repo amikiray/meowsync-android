@@ -37,6 +37,7 @@ import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSLock
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSPOSIXErrorDomain
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLResponse
@@ -51,6 +52,10 @@ import platform.Foundation.NSURLSessionResponseAllow
 import platform.Foundation.NSURLSessionResponseCancel
 import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSURLErrorCancelled
+import platform.Foundation.NSURLErrorCannotCreateFile
+import platform.Foundation.NSURLErrorCannotMoveFile
+import platform.Foundation.NSURLErrorCannotWriteToFile
+import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.dataWithBytes
 import platform.Foundation.fileHandleForWritingToURL
 import platform.Foundation.setValue
@@ -72,6 +77,9 @@ import kotlin.coroutines.resumeWithException
  * - `onStart`：响应头到达、写盘前挂起回调预期总长——data task 路径经
  *   `didReceiveResponse` disposition 门实现：门内起跑子协程跑 `onStart`，
  *   成功开 okio sink 后 `completionHandler(Allow)`，失败/取消 `Cancel`。
+ *   G5：二参 overload 实报 `(预期总长, 尚需写入字节)`——尚需写入=本次
+ *   响应 Content-Length（206 续传余量/200 全长，与 `OkHttpDownloader`
+ *   `onStart(total, contentLength)` 同口径，D4 存储门按余量判）。
  * - `onProgress`：每 `didReceiveData` 写盘+flush 后投 `(已落盘字节,
  *   预期总长)` 进 `Channel`，单消费协程保序执行（对齐 okhttp 行内
  *   回调序；落库节流归引擎 `persistProgress`）。
@@ -277,10 +285,20 @@ class IosUrlSessionDownloadTransport(
 
     // ── DownloadTransport ──
 
+    // G5：一参旧口桥进二参实现——remainingBytes 对一参调用方不可见，
+    // 语义与拆分前逐位不变（契约默认桥 remaining=total 的反向）
     override suspend fun download(
         url: String,
         partFile: PlatformFile,
         onStart: suspend (totalBytes: Long?) -> Unit,
+        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
+    ): DownloadResult =
+        download(url, partFile, { total, _ -> onStart(total) }, onProgress)
+
+    override suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
     ): DownloadResult {
         // 复刻 OkHttpDownloader.download：已落盘字节→Range；416/错位 206
@@ -305,8 +323,10 @@ class IosUrlSessionDownloadTransport(
                 }
                 throw e
             } catch (e: RangeMismatchException) {
-                // 错位 206——同 416 语义：清档无 Range 整下
-                if (resumeFrom > 0 && !rangeRetried) {
+                // 错位 206——同 416 语义：清档无 Range 整下；
+                // G5：resumeFrom==0 的野生 206 同路径重发一次（同请求再发，
+                // 惯性错响第二次即抛；partFile.delete() 对 0 字节件为 no-op）
+                if (!rangeRetried) {
                     rangeRetried = true
                     partFile.delete()
                     resumeFrom = 0
@@ -327,7 +347,7 @@ class IosUrlSessionDownloadTransport(
         url: String,
         partFile: PlatformFile,
         resumeFrom: Long,
-        onStart: suspend (Long?) -> Unit,
+        onStart: suspend (Long?, Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
     ): DownloadResult = coroutineScope {
         val scope = this
@@ -656,9 +676,34 @@ class IosUrlSessionDownloadTransport(
             // 此处的 Cancelled 只剩外部/系统取消——先映射协程取消语义，
             // finish() 按 `!aborted` 再判定改映射 IOException（N2 归因）
             CancellationException("download task cancelled")
+        } else if (isDiskFullError()) {
+            // G5：daemon 写盘失败（downloadTask 体由 daemon 落 tmp、didFinish
+            // 移件）——本地化文案不含 "ENOSPC"/"No space left"，显式注入
+            // 归因串对齐引擎 `isStorageFull` 口径（→INSUFFICIENT_STORAGE
+            // 而非通用 FAILED；InsufficientStorageException 引擎私有不可见）
+            IOException("NSURLSession error $code ($domain): ENOSPC: $localizedDescription")
         } else {
             IOException("NSURLSession error $code ($domain): $localizedDescription")
         }
+
+    /**
+     * G5：磁盘满判定——file-op 错误码（`NSURLErrorCannotCreateFile`/
+     * `CannotWriteToFile`/`CannotMoveFile`：daemon 建 tmp、写体、移件
+     * 失败面）或 `NSUnderlyingErrorKey` 链上任一级 `NSPOSIXErrorDomain`
+     * `ENOSPC`(28——底层 errno 原样上卷)。
+     */
+    private fun NSError.isDiskFullError(): Boolean {
+        if (code == NSURLErrorCannotCreateFile ||
+            code == NSURLErrorCannotWriteToFile ||
+            code == NSURLErrorCannotMoveFile
+        ) return true
+        var cur: NSError? = this
+        while (cur != null) {
+            if (cur.domain == NSPOSIXErrorDomain && cur.code == POSIX_ENOSPC) return true
+            cur = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
 
     // ── §7.5 可达性记账（`ServerContactInterceptor` 等价——裸 NSURLSession 不
     //    经 ktor 插件链，下载流量须自行回灌）──
@@ -739,9 +784,11 @@ class IosUrlSessionDownloadTransport(
             }
         }
         val partial = code == HTTP_PARTIAL.toLong()
-        if (partial && t.resumeFrom > 0) {
+        if (partial && !t.usedResumeData) {
             // 续传校验：Content-Range 起始偏移必须 == resumeFrom，
-            // 错位/缺失一律按不可信处理（RangeMismatch → 清档重下）
+            // 错位/缺失一律按不可信处理（RangeMismatch → 清档重下）。
+            // G5：未发 Range（resumeFrom==0）却收 206 同样校验——该体若
+            // 只是资源后缀段，当全量写即产出截断文件入库（N-d 同口径）
             val start = CONTENT_RANGE_RE
                 .find(resp.valueForHTTPHeaderField("Content-Range") ?: "")
                 ?.groupValues?.get(1)
@@ -753,8 +800,15 @@ class IosUrlSessionDownloadTransport(
                 )
                 return RangeMismatchException(start ?: -1L, t.resumeFrom)
             }
-            iosNsLog("DLTransport: 206 续传命中 start=$start")
-            t.prefix = t.resumeFrom
+            // G5：校验后 start 必 == resumeFrom——>0 续写前缀；resumeFrom==0
+            // 的 206（start==0 才过校验）体即全件，prefix 恒 0 全量写
+            //（`OkHttpDownloader` `append = partial && resumeFrom > 0` 同口径）
+            if (t.resumeFrom > 0) {
+                iosNsLog("DLTransport: 206 续传命中 start=$start")
+                t.prefix = t.resumeFrom
+            } else {
+                iosNsLog("DLTransport: 未发 Range 收 206 start=0——按全量写")
+            }
         } else if (partial && t.usedResumeData) {
             // N1 resumeData 路径：staged tmp 即整件（daemon 已下前缀与新增
             // 字节并入同一落盘）——prefix 恒 0（atomicMove 语义）；206 的
@@ -784,6 +838,10 @@ class IosUrlSessionDownloadTransport(
             }
         }
         val contentLength = resp.expectedContentLength.takeIf { it >= 0 }
+        // G5：remainingBytes = 本次响应 Content-Length 原值——206 续传为
+        // 余量、200 为全长（D4，`OkHttpDownloader` `onStart` 第二参同口径）；
+        // 缺失（chunked）为 null——引擎存储门回落 DB totalBytes 旧语义
+        t.remainingBytes = contentLength
         // contentLength 缺失（chunked）不覆写——resume task 的
         // didResumeAtOffset 可能已先置 expectedTotal（resource 全长）
         if (contentLength != null) {
@@ -827,7 +885,7 @@ class IosUrlSessionDownloadTransport(
         val requestUrl: String,
         val resumeFrom: Long,
         val isDownloadTask: Boolean,
-        val onStart: suspend (Long?) -> Unit,
+        val onStart: suspend (Long?, Long?) -> Unit,
         val scope: CoroutineScope,
         val progressChan: Channel<Pair<Long, Long?>>,
         val cont: CancellableContinuation<DownloadResult>,
@@ -854,6 +912,7 @@ class IosUrlSessionDownloadTransport(
         var prefix = 0L
         var written = 0L
         var expectedTotal: Long? = null
+        var remainingBytes: Long? = null   // G5：本次响应 Content-Length（D4 余量口径）
         var contentType: String? = null
         var contentDisposition: String? = null
 
@@ -903,7 +962,11 @@ class IosUrlSessionDownloadTransport(
                 var ok = false
                 try {
                     if (!aborted()) {
-                        onStart(locked { expectedTotal })
+                        // G5：D4 二参口径（对齐 `OkHttpDownloader`
+                        // `onStart(total, contentLength)`）——206 续传总长
+                        // 含盘上 prefix/resumedOffset，余量仅本次 Content-Length
+                        val (total, remaining) = locked { expectedTotal to remainingBytes }
+                        onStart(total, remaining)
                         if (!isDownloadTask) openSink()
                         ok = true
                     }
@@ -1226,6 +1289,9 @@ class IosUrlSessionDownloadTransport(
     private companion object {
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
+
+        /** G5：`NSPOSIXErrorDomain` 底层 errno——`ENOSPC`=28（Darwin 全平台同值） */
+        const val POSIX_ENOSPC = 28L
 
         // D8 §6.6 会话失效判定头（与 SessionExpiryInterceptor /
         // OkHttpDownloader / common MeowSyncTransport 同名同值）
