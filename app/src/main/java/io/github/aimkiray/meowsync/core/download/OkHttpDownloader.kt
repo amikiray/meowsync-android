@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.network.SESSION_AUTH_HEADER
+import io.github.aimkiray.meowsync.core.network.isSessionAuthMarked
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -29,32 +31,19 @@ open class OkHttpDownloader(client: OkHttpClient) {
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    /** 一次下载的最终事实 */
-    data class Result(
-        val bytes: Long,                // .part 落盘总字节（含续传前缀）
-        val totalBytes: Long?,          // 预期总长（Content-Length+续传前缀换算；chunked 为 null）
-        val contentType: String?,       // 供 §11.3 ext 推导
-        val contentDisposition: String?,
-        val url: String,                // 重定向后的最终请求 URL
-    )
-
     /**
-     * 非 2xx（且非可恢复 416）终败；`code` 供 manager 归因（401→AUTH 等）。
+     * 非 2xx（且非可恢复 416）终败——F-01 收敛为 common
+     * `DownloadHttpException` 薄别名（子类），`code`/`authMarked` 双带供
+     * manager 归因（401→AUTH 等），`retryable` 随基类按 code 派生；
+     * `OkHttpDownloadTransport` 不再做异常翻译直通上抛。
      * [authMarked]：响应带 `x-ms-auth: required`（D8——SPEC §6.6 会话失效
      * 判定面；裸 401 无此头不归 AUTH）。
      */
     class HttpFailure(
-        val code: Int,
+        code: Int,
         message: String,
-        val authMarked: Boolean = false,
-    ) : IOException("HTTP $code: $message")
-
-    /**
-     * 206 Content-Range 起始偏移 ≠ 请求的 resumeFrom——错位续传若直接
-     * 追加写会静默拼损坏数据；与 416 同走「清档无 Range 重试一次」恢复。
-     */
-    private class RangeMismatchException(start: Long, expected: Long) :
-        IOException("Content-Range start=$start != resumeFrom=$expected")
+        authMarked: Boolean = false,
+    ) : DownloadHttpException(code, message, authMarked)
 
     /**
      * 把 [url] 流式写入 [partFile]。
@@ -76,7 +65,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
         partFile: File,
         onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit = { _, _ -> },
         onProgress: suspend (bytes: Long, total: Long?) -> Unit = { _, _ -> },
-    ): Result = withContext(Dispatchers.IO) {
+    ): DownloadResult = withContext(Dispatchers.IO) {
         var resumeFrom = partFile.length().coerceAtLeast(0)
         var rangeRetried = false
         while (true) {
@@ -91,7 +80,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
                     continue
                 }
                 throw e
-            } catch (e: RangeMismatchException) {
+            } catch (e: DownloadRangeMismatchException) {
                 // 错位 206——同 416 语义：清档无 Range 整下；
                 // resumeFrom==0 时同路径重发一次（同请求再发，惯性错响第二次即抛）
                 if (!rangeRetried) {
@@ -113,7 +102,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
         resumeFrom: Long,
         onStart: suspend (Long?, Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
-    ): Result {
+    ): DownloadResult {
         val request = Request.Builder().url(url).apply {
             if (resumeFrom > 0) header("Range", "bytes=$resumeFrom-")
         }.build()
@@ -140,7 +129,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
                         ?.groupValues?.get(1)
                         ?.toLongOrNull()
                     if (start != resumeFrom) {
-                        throw RangeMismatchException(start ?: -1L, resumeFrom)
+                        throw DownloadRangeMismatchException(start ?: -1L, resumeFrom)
                     }
                 }
                 // 校验通过后 206 的 start 必 == resumeFrom；>0 才续写，=0 全量写
@@ -165,7 +154,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
                     }
                     out.fd.sync()
                 }
-                return Result(
+                return DownloadResult(
                     bytes = prefix + written,
                     totalBytes = total,
                     contentType = resp.header("Content-Type"),
@@ -178,17 +167,14 @@ open class OkHttpDownloader(client: OkHttpClient) {
         }
     }
 
-    /** D8：会话失效标记——`x-ms-auth: required`（头名/值均大小写不敏感，§6.6 同口径） */
+    /** D8：会话失效标记——`x-ms-auth: required`（头名/值均大小写不敏感，谓词本体见 common `isSessionAuthMarked`，§6.6 同口径） */
     private fun okhttp3.Response.isAuthMarked(): Boolean =
-        header(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+        isSessionAuthMarked(header(SESSION_AUTH_HEADER))
 
     private companion object {
         const val CHUNK = 64 * 1024
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
-        // §6.6 会话失效判定头（与 SessionExpiryInterceptor 同名同值）
-        const val AUTH_HEADER = "x-ms-auth"
-        const val AUTH_REQUIRED = "required"
         // Content-Range: bytes <start>-<end>/<total|*>
         val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
     }
