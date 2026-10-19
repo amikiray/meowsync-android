@@ -201,7 +201,7 @@ iosApp/         ← Xcode 工程（Info.plist、entitlements、图标、启动�
 | `QueuePlayer` | `ExoQueuePlayer`（现成） | `IosQueuePlayer`（AVPlayer） |
 | `KeyValueStore`（同步读契约） | SharedPreferences | NSUserDefaults（+Keychain 凭证档） |
 | `PlatformFileSystem`/`LocalFileLocator` | java.io.File | okio + NSFileManager，`NSURLIsExcludedFromBackupKey` |
-| `Downloader` | OkHttpDownloader | NSURLSession background delegate |
+| `Downloader` | OkHttpDownloader | NSURLSession background delegate（净荷轨；凭据轨走前台 dataTask——分轨实线见 §7.5/SPEC §11.6） |
 | `ConnectivityObserver` | ConnectivityManager VALIDATED | NWPathMonitor（语义差异见 §7.5） |
 | `PlatformNotifier`（下载完成/失败） | NotificationManager | UNUserNotificationCenter（本地通知） |
 | `ReducedMotionProvider` | Settings.Global | UIAccessibilityIsReduceMotionEnabled |
@@ -309,7 +309,7 @@ iosApp/         ← Xcode 工程（Info.plist、entitlements、图标、启动�
 
 > **实线修订（D1 落地形态）**：单 background 会话设计收窄为**凭据分轨双会话**——background `downloadTask` 只接零凭据净荷轨（daemon 自动跟跳重定向、构造上永不持凭据）；携 `Cookie`/`x-download-token` 的请求走前台 `dataTask` 凭据轨（跨域重定向摘帽门 live，挂起不由 daemon 代管，`.part`+Range 续传与 Android 同口径）。下方「前台下载降级」止损路径实线未触发。全貌见 §7.5 实线收敛注与 SPEC §11.6。
 
-**退出门 G4**：后台下载杀进程续传验证通过（`.part` 断点恢复）；离线播放整链通；三件式工件齐。
+**退出门 G4**：后台下载杀进程续传验证通过（净荷轨 `.resume` resumeData/DB `RUNNING→QUEUED` 兜底，凭据轨 `.part` 断点恢复——§7.5/SPEC §11.6 分轨口径）；离线播放整链通；三件式工件齐。
 
 **G4 不过怎么办**：
 - NSURLSession 后台语义难对齐（completionHandler 时限/事件回放窗口）→ **缩范围**：v1 只做前台下载 + `idleTimerDisabled` 防屏锁提示，后台续传后置 v1.1。

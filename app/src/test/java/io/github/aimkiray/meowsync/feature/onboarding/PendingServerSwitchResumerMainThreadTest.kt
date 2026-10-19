@@ -277,8 +277,12 @@ class PendingServerSwitchResumerMainThreadTest {
         withTimeout(RESUME_TIMEOUT_MS) { serverSwitchMigrationMutex.lock() }
         val first = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
         val second = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
-        delay(200)   // 真实时钟：等两协程派发到 IO 并挂上锁队列再释锁
-        serverSwitchMigrationMutex.unlock()
+        try {
+            delay(200)   // 真实时钟：等两协程派发到 IO 并挂上锁队列再释锁
+        } finally {
+            // 进程级单例锁——取消/异常路径也必须释锁，否则泄漏态污染同 fork 后续测例
+            serverSwitchMigrationMutex.unlock()
+        }
 
         val results = withTimeout(RESUME_TIMEOUT_MS) {
             listOf(first.await(), second.await())
