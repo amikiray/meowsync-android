@@ -1,6 +1,6 @@
 # LYRIC-FIX-SPEC — 歌词加载/译文/高亮居中修复
 
-实机证据（200d1af8, poi.boats:31001）：
+实机证据（<DEVICE_ID>, <LAN_HOST>:31001）：
 
 - netease 曲 `/lyric` → lrc+tlyric+romalrc 正常，译文/罗马音渲染正常；
   但 `animateScrollToItem` 把当前行钉在列表**顶缘**而非视口中央（截图 lyr_ne2.png）。
@@ -71,5 +71,5 @@ qq/file_ 链不变。
 
 ## 验收
 - 构建+lint+单测绿（JDK17，`:app:assembleDebug`/`:app:lintDebug`/`:app:testDebugUnitTest`）。
-- 真机 200d1af8：netease 曲当前行视觉居中（截图取证）；译文三行态保持；
+- 真机 <DEVICE_ID>：netease 曲当前行视觉居中（截图取证）；译文三行态保持；
   yt_ 曲二次进屏词秒出（缓存）；外语曲无译文时 AI 译文后贴出现（若服务端 AI 开）。

@@ -72,6 +72,48 @@ class PlaybackErrorPumpTest {
     }
 
     @Test
+    fun `同文案短窗内去重 - 清源照做 不同文案或超窗仍入队`() {
+        var now = 0L
+        val dedup = PlaybackErrorDedup(nowMs = { now })
+        var clears = 0
+        val queue = Channel<String>(Channel.UNLIMITED)
+        var state = PlaybackUiState()
+
+        fun pump(error: String, atMs: Long) {
+            now = atMs
+            state = state.copy(error = error)
+            drainPlaybackError(
+                state = state,
+                clearError = {
+                    clears++
+                    state = state.copy(error = null)
+                },
+                channel = queue,
+                dedup = dedup,
+            )
+        }
+
+        pump("网络中断，稍后自动重试", atMs = 0)
+        // combine 心跳/PAUSE_NETWORK 重试在窗内重发同文案 → 清源照做、跳过入队
+        pump("网络中断，稍后自动重试", atMs = 500)
+        pump("网络中断，稍后自动重试", atMs = 999)
+        // 窗内不同文案照入队
+        pump("已停止播放", atMs = 1000)
+        // 同文案超窗（距上次入队 ≥1s）→ 再次入队
+        pump("已停止播放", atMs = 2100)
+
+        val enqueued = generateSequence { queue.tryReceive().getOrNull() }.toList()
+        assertEquals(
+            listOf("网络中断，稍后自动重试", "已停止播放", "已停止播放"),
+            enqueued,
+        )
+        // 去重只压入队：5 次摘取全部清源
+        assertEquals(5, clears)
+        assertNull(state.error)
+        queue.close()
+    }
+
+    @Test
     fun `无错误不触发清源 - 清源只随已采集错误发生`() {
         val state = PlaybackUiState(isPlaying = true)
         var clears = 0

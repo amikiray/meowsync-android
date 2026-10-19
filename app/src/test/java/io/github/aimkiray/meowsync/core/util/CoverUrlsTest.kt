@@ -52,13 +52,13 @@ class CoverUrlsTest {
     }
 
     @Test
-    fun `B站 hdslb 封面改 @w_h 缩略`() {
+    fun `B站 hdslb 封面改 -at-w_h 缩略`() {
         val t = Track(id = "1", picUrl = "https://i0.hdslb.com/bfs/xx.jpg")
         assertEquals("https://i0.hdslb.com/bfs/xx.jpg@96w_96h_1c.jpg", t.coverUrl(null, 96))
     }
 
     @Test
-    fun `hdslb 带 query——@WxH 后缀插在 query 前`() {
+    fun `hdslb 带 query——-at-WxH 后缀插在 query 前`() {
         assertEquals(
             "https://i0.hdslb.com/bfs/x.jpg@96w_96h_1c.jpg?foo=1",
             coverThumbUrl("https://i0.hdslb.com/bfs/x.jpg?foo=1", 96, httpUrlNull),

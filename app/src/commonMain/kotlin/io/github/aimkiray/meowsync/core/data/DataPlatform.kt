@@ -30,7 +30,8 @@ expect class KeyValueStore {
  * §7.2 `settings.preferences_pb` 文件路径（okio `Path`）。
  * - androidMain：`applicationContext.filesDir/datastore/settings.preferences_pb`
  *   ——与原 `preferencesDataStore(name = "settings")` 委托产物逐字同位（存量设置不丢）；
- * - iosMain：`NSDocumentDirectory/settings.preferences_pb`。
+ * - iosMain：`NSApplicationSupportDirectory/settings.preferences_pb`（Phase-4
+ *   D2 起自 Documents 迁入——Documents 开 UIFileSharing 后整棵可见）。
  *
  * `context`：Android 必传 `Context`；iOS 忽略（传 null）。
  */

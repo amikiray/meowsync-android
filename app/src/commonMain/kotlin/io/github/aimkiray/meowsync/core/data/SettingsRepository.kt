@@ -127,9 +127,10 @@ class SettingsRepository(
         }
     }
 
-    /** `br` 参数映射：320000 高音质 / 192000 标准 */
+    /** `br` 参数映射：320000 高音质 / 192000 标准（白名单外脏值兜底默认，同 themeMode/loopMode 口径） */
     val audioQuality: Flow<Int> = dataStore.data.map {
-        it[KEY_AUDIO_QUALITY] ?: DEFAULT_AUDIO_QUALITY
+        it[KEY_AUDIO_QUALITY]?.takeIf { v -> v == QUALITY_HIGH || v == QUALITY_STANDARD }
+            ?: DEFAULT_AUDIO_QUALITY
     }
 
     /** 蜂窝下暂停排队下载任务（§11.2） */
@@ -147,7 +148,7 @@ class SettingsRepository(
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */
     val downloadToken: Flow<String?> = dataStore.data.map { p ->
         p[KEY_DOWNLOAD_TOKEN]?.takeIf { it.isNotBlank() }
-            ?: kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.takeIf { it.isNotBlank() }
+            ?: kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     /** /qq/status 缓存（冷启兜底，§4.7 isUnplayable 凭据感知） */

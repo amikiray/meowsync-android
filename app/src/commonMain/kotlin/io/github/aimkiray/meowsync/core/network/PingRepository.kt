@@ -17,6 +17,15 @@ sealed interface PingResult {
         /** TLS 握手或证书校验失败（SSLException 族，含自签/hostname 不匹配） */
         data object Tls : Fail
 
+        /**
+         * 明文 http 被平台安全策略拦截（iOS ATS
+         * `NSURLErrorAppTransportSecurityRequiresSecureConnection` -1022：
+         * `NSAllowsLocalNetworking` 只放行私网，公网明文被拒）——语义不是
+         * 证书校验失败（不归 Tls），文案引导改用 https 或局域网地址。
+         * 现仅 iosMain 产出（android `usesCleartextTraffic=true` 不拦明文）。
+         */
+        data object CleartextBlocked : Fail
+
         /** DNS 失败/连接拒绝/网络不可达等其余 IO 失败 */
         data object Unreachable : Fail
 

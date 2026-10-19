@@ -67,8 +67,9 @@ actual class PingRepository(
 
 /**
  * iOS 探活失败归因：ktor 超时异常族 + darwin NSError `NSURLErrorDomain` 码
- * 映射（-1001 Timeout；TLS 码族经 [isTlsNsError]；其余→Unreachable）——
- * 与 android `classifyPingFailure` 的子类序同构（先超时再 TLS 再兜底）。
+ * 映射（-1001 Timeout；ATS -1022 明文拦截经 [isAtsCleartextBlocked]；
+ * TLS 码族经 [isTlsNsError]；其余→Unreachable）——与 android
+ * `classifyPingFailure` 的子类序同构（先超时再 TLS 再兜底）。
  */
 internal fun classifyIosPingFailure(e: Throwable): PingResult.Fail = when (e) {
     is HttpRequestTimeoutException,
@@ -80,6 +81,7 @@ internal fun classifyIosPingFailure(e: Throwable): PingResult.Fail = when (e) {
         when {
             ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut ->
                 PingResult.Fail.Timeout
+            ns.isAtsCleartextBlocked() -> PingResult.Fail.CleartextBlocked
             ns.isTlsNsError() -> PingResult.Fail.Tls
             else -> PingResult.Fail.Unreachable
         }

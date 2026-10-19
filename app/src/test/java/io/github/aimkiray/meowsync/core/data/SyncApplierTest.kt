@@ -103,7 +103,7 @@ class SyncApplierTest {
     }
 
     @Test
-    fun `pull 墓碑：删行 + 记 playlist_tombstone(pushed=true)`() = runTest {
+    fun `pull 墓碑：删行 + 记 playlist_tombstone（pushed=true）`() = runTest {
         store.upsertPlaylist(
             SyncedPlaylistEntity("p1", "x", null, 0, updatedAt = 100, deleted = false, rawJson = "{}"),
         )

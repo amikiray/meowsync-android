@@ -15,9 +15,11 @@ class RedactUrlForLogTest {
 
     @Test
     fun `audio-proxy URL 只留 t-与 token 前6加省略号`() {
+        // host:port 需保真穿过脱敏——用 RFC 5737 TEST-NET-3 示例段
+        //（203.0.113.0/24，文档保留不路由）替代真实 LAN IP，断言仍锁输出原文
         val token = "IchFvBiOfNrCG8aKfbTjQvvkcRpwv7CN"
-        val out = redactUrlForLog("http://<LAN_HOST>:<PORT>/audio-proxy/t/$token")
-        assertEquals("http://<LAN_HOST>:<PORT>/audio-proxy/t/IchFvB…", out)
+        val out = redactUrlForLog("http://203.0.113.95:32105/audio-proxy/t/$token")
+        assertEquals("http://203.0.113.95:32105/audio-proxy/t/IchFvB…", out)
         assertFalse(out.contains(token))
     }
 

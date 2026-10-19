@@ -37,7 +37,8 @@ data class NavTarget(val route: String, val clearBackStack: Boolean = false)
 
 /**
  * §4.3 `PingResult.Fail` → 用户可读错误文案（onboarding/settings 共用归一口径）：
- * TLS（自签/hostname 不匹配）、超时、不可达、HTTP 非 2xx、响应体断言失败、非法 URL。
+ * TLS（自签/hostname 不匹配）、明文被平台安全策略拦截（iOS ATS）、超时、
+ * 不可达、HTTP 非 2xx、响应体断言失败、非法 URL。
  */
 // 分支一律 `is` 类型判而非 object 等值判——G3 实跑取证：本 when 在 K/N 下
 // 对 Fail.Http 之外的 object 单例返回点落空抛 NoWhenBranchMatchedException
@@ -50,6 +51,8 @@ internal fun pingErrorMessage(fail: PingResult.Fail): String = when {
         "连接超时——请检查服务器负载与网络后重试"
     fail is PingResult.Fail.Tls ->
         "证书校验失败：服务器证书不受信任（自签名？），请改用 http:// 或部署受信证书"
+    fail is PingResult.Fail.CleartextBlocked ->
+        "公网明文 http 被 iOS 安全策略拒绝——请改用 https:// 或局域网地址"
     fail is PingResult.Fail.Unreachable ->
         "无法连接，检查地址、端口与网络；若经反代部署请确认 /ping 可达"
     fail is PingResult.Fail.Http ->
@@ -253,8 +256,17 @@ class OnboardingViewModel(
             // `http://h:8080`、`http://h:8080/`、`HTTP://H:8080` 及
             // `/meowsync/` vs `/meowsync` 均判同址，不误清 cookie/域；
             // 存量无法归一（非法串）时键为 null，与有效目标键不等 → 照常清
+            //
+            // S3 滞留标记消费：判等前先读 pending_server_switch——非空即
+            // 上次迁移在 [mark→flip→清域] 途中被截断、或上次续做失败留痕，
+            // 此时无论本次判等结果如何都走下方 migrate 路径（flip 到用户
+            // 本次选择的目标 + 重放清域 + 清标记）。缺此消费时同址/首配提交
+            // 走裸 setServerUrl 不清标记，下次冷启续做会把 serverUrl 静默
+            // 翻回标记里的旧目标（用户已原样重存确认过的地址被改写）。
+            val strandedPending = settings.pendingServerSwitch.first()
             val targetKey = serverSwitchKey(url)
-            if (previous.isNotBlank() && serverSwitchKey(previous) != targetKey) {
+            if (!strandedPending.isNullOrBlank() ||
+                (previous.isNotBlank() && serverSwitchKey(previous) != targetKey)) {
                 // S1 换服迁移：flip 与清域同锁（获锁→翻址→清域→释锁）——
                 // setServerUrl 的 SP 提交即刻对拦截器可见，锁外先翻址会在
                 // [翻址→获锁] 窗口放进在途 sync，携旧墓碑/dirty lib:index/旧
@@ -288,7 +300,7 @@ class OnboardingViewModel(
                     return@launch
                 }
             } else {
-                // 同址/首配：归一化值回写（trim/补 scheme/尾斜杠形态归一）
+                // 同址/首配且无滞留标记：归一化值回写（trim/补 scheme/尾斜杠形态归一）
                 runCatching { settings.setServerUrl(url) }
                     .onFailure { e ->
                         _uiState.update {

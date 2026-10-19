@@ -14,7 +14,7 @@
 
 | 项 | 实测 | 状态 |
 |---|---|---|
-| 机器 | Mac mini Apple Silicon，`meow@<LAN_HOST>` | ✓ |
+| 机器 | Mac mini Apple Silicon，`<USER>@<LAN_HOST>` | ✓ |
 | macOS | 15.8.1 | ✓ |
 | 仓库 | `~/meowsync-android`（含 .git，`core.autocrlf=input` 已配） | ✓ |
 | Homebrew | 7.0.9 `/opt/homebrew` | ✓（不在默认 PATH，ssh/脚本里先 `export PATH=/opt/homebrew/bin:$PATH`） |

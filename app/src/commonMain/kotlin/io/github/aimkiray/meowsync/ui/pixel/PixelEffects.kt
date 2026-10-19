@@ -379,6 +379,9 @@ private fun DrawScope.drawDecorCover(
  * 防御：`densityScale × inSampleRatio`（或 [density] 自身）非有限 / ≤0 →
  * 返回 null，调用方跳过分段绘制、回落 `drawDecorCover(fillBounds=true)`，
  * 不产生除零 / NaN 几何。
+ *
+ * 假定 `rx==ry`（coil 抽样解码恒等比，x/y 共用一个 [inSampleRatio]）；
+ * `rx≠ry` 时 y 轴固定段会按 `ry/rx` 失真——当前调用方不可达该形态。
  */
 internal fun ninePatchFixedScale(
     density: Float,

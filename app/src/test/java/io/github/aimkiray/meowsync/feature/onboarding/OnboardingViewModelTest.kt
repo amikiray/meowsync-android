@@ -519,6 +519,40 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun `stranded pending marker is consumed on same url submit`() = runTest {
+        // S3 滞留标记消费：标记=T2/serverUrl=T_old（上次迁移在 [mark→flip]
+        // 间截断 + 一次续做失败留痕）——用户原样重存 T_old 也必须走 migrate
+        // 路径（清域 + 清标记）。缺消费时标记滞留，下次冷启续做会把
+        // serverUrl 静默翻回 T2。
+        enqueuePing(ok = true)
+        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
+        val settings = fakeSettingsRepository()
+        val url = server.url("/").toString()
+        settings.setServerUrl(url)
+        val (vm, _) = newViewModel(settings)
+        // 滞留现场须在 init 续做跑完后造——构造前置标记会被 init 续做先行
+        // 消费（回填即 resume 已返回的确定性信号）
+        awaitRealCondition { vm.uiState.value.input == url }
+        settings.setPendingServerSwitch("http://new.lan:3101/")
+        settings.setDownloadToken("tok-old")
+        tombstoneDao.upsert(PlaylistTombstoneEntity("p1", deletedAt = 1, pushed = false))
+        cookieStore.stored = "[]"
+        cookieStore.saves.clear()
+
+        vm.navEvents.test {
+            vm.onInputChange(url)
+            vm.submit()
+            awaitItem()                                    // home
+        }
+        assertNull(settings.pendingServerSwitch.first())   // 滞留标记已消费
+        assertEquals(1, tombstoneDao.clearCalls)           // 清域实跑（migrate 路径）
+        assertNull(settings.downloadToken.first())         // 旧部署写密钥已清
+        assertNull(cookieStore.stored)                     // flip 内会话凭据已清
+        // 最终地址 = 用户本次提交值，不被标记里的旧目标翻走
+        assertEquals(url, settings.serverUrl.first())
+    }
+
+    @Test
     fun `unreadable pending marker is treated as no pending migration`() = runTest {
         // 标记读失败（损坏值：String 键下存了 Boolean → 读取抛 ClassCastException）：
         // 按「无未完成迁移」降级（告警）——不阻塞登录、不清域、不误清标记

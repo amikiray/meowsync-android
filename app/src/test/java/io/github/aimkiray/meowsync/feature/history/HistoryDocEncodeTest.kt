@@ -110,7 +110,7 @@ class HistoryDocEncodeTest {
     }
 
     @Test
-    fun `slimTrack：裸字符串 ar 成员编码为 {name}`() {
+    fun `slimTrack：裸字符串 ar 成员编码为 ｛name｝`() {
         val t = track("""{"id":"1","ar":["x","y"]}""")
         val slim = HistoryDocCodec.slimTrack(t, json)
         assertEquals("""[{"name":"x"},{"name":"y"}]""", slim["ar"].toString())

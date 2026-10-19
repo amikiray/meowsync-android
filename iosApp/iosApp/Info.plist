@@ -34,6 +34,9 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<!-- Phase-5 R2 安全收口：有意收窄——仅 NSAllowsLocalNetworking 放行私网
+	     明文，公网明文 http 由 ATS 拒绝（-1022），对齐安全口径；连接失败
+	     文案已引导用户改用 https:// 或局域网地址。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

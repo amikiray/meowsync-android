@@ -34,9 +34,9 @@ data class SyncChange(
 )
 
 /**
- * §5.6 push 响应——按**实线**形态建模（契约核查：服务端实际回包
- * `applied` 是 key 字符串数组，`conflicts` 是 `{key, item:SyncItem}`
- * 嵌套形；与 §5.6 文档声明的 `List<SyncItem>` 平铺形态不符，以实线为准）。
+ * §5.6 push 响应——按**实线**形态建模（服务端实际回包 `applied` 是 key
+ * 字符串数组，`conflicts` 是 `{key, item:SyncItem}` 嵌套形；旧稿 §5.6 曾
+ * 误记 `List<SyncItem>` 平铺形态，已回写更正，本实现与服务端实线一致）。
  * conflicts 采纳一律以外层 `key` 为准铺平 item（参照 Web `sync.js`）。
  */
 @Serializable

@@ -102,7 +102,7 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun `默认值面（§7-2 表）`() = runTest {
+    fun `默认值面（S7-2 表）`() = runTest {
         assertEquals("", repo.serverUrl.first())
         assertEquals(320000, repo.audioQuality.first())
         assertTrue(repo.wifiOnly.first())

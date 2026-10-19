@@ -79,6 +79,7 @@ import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import kotlin.time.TimeSource
 
 /**
  * §13.2/§6.17 壳层：`Scaffold.bottomBar` = `MiniPlayerSlot` +（仅 home 路由）
@@ -167,6 +168,11 @@ fun AppScaffold(
     // 状态，醒后无参 clearError 盲清当前值 → §8.8 连续失败停播终态通知被吞。
     LaunchedEffect(playbackController) {
         val errors = Channel<String>(Channel.UNLIMITED)
+        // B-1/B-3 采集侧最小去重槽（每 collector 一枚）：combine 心跳可能在
+        // clearError 写回前重发射同一条 error、PAUSE_NETWORK 退避重试亦连发
+        // 同文案——同文案且距上条入队 <1s 时清源照做、跳过入队，防串行
+        // snackbar 堆叠陈旧文案
+        val dedup = PlaybackErrorDedup()
         coroutineScope {
             launch {
                 playbackController.playback.collect { state ->
@@ -174,6 +180,7 @@ fun AppScaffold(
                         state = state,
                         clearError = playbackController::clearError,
                         channel = errors,
+                        dedup = dedup,
                     )
                 }
             }
@@ -489,17 +496,70 @@ fun AppScaffold(
  * 下一次发射再次摘取；`Channel.UNLIMITED` 保证采集点永不阻塞在 snackbar
  * 展示上，连续多条错误全部入队、按序展示。
  *
- * @return 本次摘取的文案；无错误 → null（不触碰 [clearError]）。
+ * [dedup] 非 null 时做采集侧最小去重（评审 B-1/B-3）：与上一条**已入队**
+ * 文案相同且距其入队时刻 < [dedupWindowMs] → 清源照做、跳过入队。覆盖两
+ * 个重复源——combine 心跳在 clearError 写回前重发射同一条 error、
+ * PAUSE_NETWORK 退避重试连发同文案（「网络中断，稍后自动重试」×N）——
+ * 避免串行 snackbar 堆叠陈旧文案。去重只压展示侧入队：读清原子块不变、
+ * 全程无挂起点。
+ *
+ * @param dedupWindowMs 去重窗（默认 1s），测试可注入
+ * @return 本次摘取的文案（含去重跳过的——清源事实仍成立）；无错误 → null
+ * （不触碰 [clearError]）。
  */
 internal fun drainPlaybackError(
     state: PlaybackUiState,
     clearError: () -> Unit,
     channel: SendChannel<String>,
+    dedup: PlaybackErrorDedup? = null,
+    dedupWindowMs: Long = PLAYBACK_ERROR_DEDUP_WINDOW_MS,
 ): String? {
     val error = state.error ?: return null
     clearError()
+    if (dedup != null && !dedup.shouldEnqueue(error, dedupWindowMs)) return error
     channel.trySend(error)
     return error
+}
+
+/**
+ * [drainPlaybackError] 默认去重窗：同文案距上条入队不足 1s → 跳过入队。
+ */
+private const val PLAYBACK_ERROR_DEDUP_WINDOW_MS = 1_000L
+
+/**
+ * 播放错误泵采集端去重簿记——每 collector 持一枚，记录上一条**已入队**
+ * 文案与入队时刻（毫秒）。非线程安全——调用约定同采集协程（单点调用）。
+ *
+ * @param nowMs 时钟注入——默认 `TimeSource.Monotonic` 单调钟（只关心跨调用
+ *   差值；注入面与 `TransientRetryTracker` 的 `nowMs` 同型，测试喂假时钟
+ *   断言超窗路径）。
+ */
+internal class PlaybackErrorDedup(
+    private val nowMs: () -> Long = defaultDedupClock(),
+) {
+    private var lastText: String? = null
+    private var lastAtMs: Long = Long.MIN_VALUE
+
+    /**
+     * 与上一条已入队文案相同且距其入队 < [windowMs] → false（跳过入队）；
+     * 否则更新簿记（文案+入队时刻）并放行。
+     */
+    fun shouldEnqueue(text: String, windowMs: Long): Boolean {
+        val now = nowMs()
+        if (text == lastText && now - lastAtMs < windowMs) return false
+        lastText = text
+        lastAtMs = now
+        return true
+    }
+
+    private companion object {
+        // 单调钟：锚定构造时刻取 elapsedNow——簿记只用差值（1s 窗）
+        fun defaultDedupClock(): () -> Long {
+            val mark = TimeSource.Monotonic.markNow()
+            val clock: () -> Long = { mark.elapsedNow().inWholeMilliseconds }
+            return clock
+        }
+    }
 }
 
 /**
