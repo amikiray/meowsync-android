@@ -104,13 +104,26 @@ import kotlin.coroutines.resumeWithException
  * `IosQueuePlayer` 同源逻辑提取）；host 门控外终链只带 `User-Agent`
  * （对齐 android okhttp 链全局 UA 注入——外部 provider 直链同样带 UA）。
  *
- * **重定向凭据门（S1）**：服务端 `/stream`、`/audio-proxy/t/<token>` 以 302
- * 跳外部 CDN，`NSURLSession` 默认把原请求头（含上述 Cookie/x-download-token）
- * 原样转带到重定向目标。本类实现
- * `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`：
- * 目标 host 与原始 host（`task.originalRequest` 优先，`transfers` 表
- * requestUrl 兜底）不同时，从 mutable copy 摘除会话凭据头后放行；同 host
- * （服务端内部跳转）原样放行——凭据不出本仓 host。
+ * **重定向凭据隔离（S1b——S1 的生产修复）**：服务端 `/stream`、
+ * `/audio-proxy/t/<token>`、尾段 `/img-proxy` 以 302 跳外部 CDN，`NSURLSession`
+ * 默认把原请求头（含上述 Cookie/x-download-token）原样转带到重定向
+ * 目标。S1 的拦截件——delegate `willPerformHTTPRedirection` 按 host 摘
+ * 帽——只在**前台会话**生效：Apple 明文 background 会话恒自动跟跳、
+ * 该回调永不触发（生产恒注入 [backgroundSessionIdentifier]，S1 门在
+ * daemon 路径上是死代码，跨域 302 即泄凭据）。S1b 改为**会话级分轨**：
+ * - **凭据轨**（[sessionFg]，默认会话 dataTask）：`serverCredentialHeaders`
+ *   判定将注入凭据的请求一律走此——前台会话逐跳回调 S1 门，跨域摘帽
+ *  （mutable copy 摘除会话凭据头后放行）、同域原样放行语义逐位不变；
+ *   `.part`+Range 续传与 android `OkHttpDownloader` 原口径同件。
+ * - **净荷轨**（[sessionBg]，后台会话 downloadTask）：判定零凭据的请求
+ *  （外部 provider 直链/免鉴权路径）——daemon 自动跟跳亦无可泄头；
+ *   resumeData/staged 续传面不变。「daemon 永不持会话凭据」由构造保证：
+ *   净荷轨请求注入表为空、出站再经 `withoutSessionCredentials` 机械
+ *   摘帽一遍（防注入面回归），而非仅靠路由判定。
+ * 路由谓词即注入谓词（同一 `serverCredentialHeaders` 返回值）——「将携
+ * 带秘密」与「交给 daemon」由单一口径裁决互斥，无第二判定面漂移。
+ * [backgroundSessionIdentifier] 缺位（单测/非生产注入）则无净荷轨，全部
+ * 走凭据轨——与旧「无 identifier=default+dataTask」语义逐位一致。
  *
  * §7.5 可达性记账（`ServerContactInterceptor` 等价）：裸 NSURLSession 绕
  * 开 ktor 插件链——server host:port 的任意 HTTP 应答（含非 2xx）→
@@ -118,16 +131,21 @@ import kotlin.coroutines.resumeWithException
  *（`onComplete` 归因点）；`sameServerAs` host+port 口径与 `/ping` 豁免
  * 同拦截器，取消非失联证据不计（`!isCanceled` 等价）。
  *
- * **后台会话（§3 尽力而为）**：[backgroundSessionIdentifier] 非空即用
- * `backgroundSessionConfigurationWithIdentifier` 建会话并改走
- * `downloadTaskWithRequest`（后台会话禁用 data task）——体由系统先落
- * 临时文件：`didWriteData` 首调时经 `task.response` 走同一分类器并起跑
- * onStart 门，`didFinishDownloadingToURL` 内先把 tmp 改名进 `.tmp`
+ * **后台会话（§3 尽力而为——S1b 净荷轨）**：[backgroundSessionIdentifier]
+ * 非空即用 `backgroundSessionConfigurationWithIdentifier` 建 [sessionBg]
+ * 并改走 `downloadTaskWithRequest`（后台会话禁用 data task）——体由系统
+ * 先落临时文件：`didWriteData` 首调时经 `task.response` 走同一分类器并
+ * 起跑 onStart 门，`didFinishDownloadingToURL` 内先把 tmp 改名进 `.tmp`
  * 暂存（`<safe>.staged.part`——改名免费且保回调返回后存活），收口统一
  * 走 `maybeFinalize` 单认领：接受→按 append/截断语义并入 `.part`+fsync→
  * resume；中止→清暂存→失败归因。delegate 事件按 `taskIdentifier`→
- * `Transfer` 表喂回挂起协程；[handleEventsForBackgroundSession] 供
+ * `Transfer` 分表喂回挂起协程（S1b：taskIdentifier 仅会话内唯一，两会话
+ * 各自编号会撞键，按会话分表）；[handleEventsForBackgroundSession] 供
  * AppDelegate `handleEventsForBackgroundURLSession` 接线。
+ * S1b 边界：净荷轨只接零凭据 URL（daemon 自动跟跳无凭据可泄）——挂起
+ * 代管收益保留在外部直链/免鉴权路径上；凭据轨（server host 门控路径）
+ * 走 [sessionFg] 前台 dataTask，挂起时按失败→引擎 PAUSED+`.part`+Range
+ * 续传收口（= P5a 前既有语义，中断不丢已落盘字节）。
  *
  * **downloadTask 路径的中断续传（N1）**：`.part` 只在成功收口时产出，
  * 中断（pause/断网/失败）期间体在 daemon tmp——续传语义改由 resumeData
@@ -137,8 +155,10 @@ import kotlin.coroutines.resumeWithException
  *   data 可 null（未起传/服务端不可续——ETag/Last-Modified 缺位）→ 不产件整下。
  * - 持久化：`.tmp/<safe>.resume`（`stagedPathFor` 同目录规范，原子写
  *   `.wip`→atomicMove）；进程存活期续传与跨进程续传同吃这一件。
+ *   S1b：落盘体带魔数信封——自证产自净荷轨零凭据请求。
  * - 消费：`download()` 的 downloadTask 分支 `partFile.size()==0 &&
- *   .resume 在` → `downloadTaskWithResumeData`（消费即删）；`.part>0`
+ *   .resume 在` → `downloadTaskWithResumeData`（消费即删；S1b 信封门——
+ *   无魔数的旧版凭据态残件按死信整下，不喂 daemon）；`.part>0`
  *   的既有 Range-append 路径优先（老 .part 兼容面保留）；resume task
  *   成功/200 全量重写后清 `.resume`。
  * - 清扫：`.resume` 纳入 `reapOrphanParts` 清扫面（孤儿超龄清），
@@ -153,8 +173,12 @@ import kotlin.coroutines.resumeWithException
  *   事件回放入 `transfers` 空表早返、daemon tmp 被弃）引擎全量重下，
  *   即「DB 行恢复兜底」——不再由 `.part` Range 兜底（downloadTask
  *   路径 `.part` 恒 0）。
- * - data task 路径（无 backgroundSessionIdentifier）无 resumeData
- *   机制——`.part`+Range 原语义不动。
+ * - data task 路径（S1b 凭据轨，含无 backgroundSessionIdentifier 部署）
+ *   无 resumeData 机制——`.part`+Range 原语义不动；中断即盘内残件
+ *   续传，杀进程后 DB 行恢复+Range 同兜底。
+ * - S1b 升级边界：旧版生产的 `.resume` 凭据态工件（凭据轨 URL 曾在
+ *   daemon 上跑的残留）因同 URL 改走凭据轨不再被消费——陈旧件按
+ *   `reapOrphanParts` 超龄清扫，不会把内嵌凭据重新喂给 daemon。
  */
 class IosUrlSessionDownloadTransport(
     private val serverUrlProvider: ServerUrlProvider,
@@ -181,32 +205,60 @@ class IosUrlSessionDownloadTransport(
 
     private val delegate = SessionDelegate()
 
-    private val session: NSURLSession = NSURLSession.sessionWithConfiguration(
-        configuration = (
-            if (backgroundSessionIdentifier != null) {
-                NSURLSessionConfiguration
-                    .backgroundSessionConfigurationWithIdentifier(backgroundSessionIdentifier)
-            } else {
-                NSURLSessionConfiguration.defaultSessionConfiguration()
-            }
-            ).apply {
-                // 媒体流不缓存（okhttp 无缓存同口径）；cookie/credential 手动注入
-                URLCache = null
-                HTTPCookieStorage = null
-                HTTPShouldSetCookies = false
-                // 离线快速失败——引擎 watcher 恢复后重排（对齐 okhttp 无等待语义）
-                waitsForConnectivity = false
-            },
+    /** 两会话共用配置口径（S1b 提取——与原单会话 apply 块逐位同语义） */
+    private fun NSURLSessionConfiguration.applyDownloadPolicy(): NSURLSessionConfiguration = apply {
+        // 媒体流不缓存（okhttp 无缓存同口径）；cookie/credential 手动注入
+        URLCache = null
+        HTTPCookieStorage = null
+        HTTPShouldSetCookies = false
+        // 离线快速失败——引擎 watcher 恢复后重排（对齐 okhttp 无等待语义）
+        waitsForConnectivity = false
+    }
+
+    /**
+     * S1b 凭据轨：默认（前台）会话 dataTask——`willPerformHTTPRedirection`
+     * 在前台会话上逐跳回调，S1 凭据门实时生效；所有将携带会话凭据的请求
+     * 走此轨（`.part`+Range 续传面，android `OkHttpDownloader` 同件）。
+     * [backgroundSessionIdentifier] 缺位时本轨即唯一会话（旧语义不变）。
+     */
+    private val sessionFg: NSURLSession = NSURLSession.sessionWithConfiguration(
+        configuration = NSURLSessionConfiguration.defaultSessionConfiguration()
+            .applyDownloadPolicy(),
         delegate = delegate,
         delegateQueue = delegateQueue,
     )
 
     /**
-     * taskIdentifier → 传输态。delegate 队列（串行）与协程线程都会触达——
-     * 全表与各 `Transfer` 可变字段统一由 [stateLock] 守卫。
+     * S1b 净荷轨：后台（daemon 代管）会话 downloadTask——**只接零凭据请求**
+     *（daemon 自动跟跳重定向不回调 S1 门；零凭据=结构性无泄面）。
+     * [backgroundSessionIdentifier] 缺位为 null——凭据轨兜底全部流量；
+     * 杀进程后事件回放经 [handleEventsForBackgroundSession] 收口。
+     */
+    private val sessionBg: NSURLSession? = backgroundSessionIdentifier?.let {
+        NSURLSession.sessionWithConfiguration(
+            configuration = NSURLSessionConfiguration
+                .backgroundSessionConfigurationWithIdentifier(it)
+                .applyDownloadPolicy(),
+            delegate = delegate,
+            delegateQueue = delegateQueue,
+        )
+    }
+
+    /**
+     * taskIdentifier → 传输态（按会话分表——S1b：taskIdentifier 仅会话内
+     * 唯一，凭据轨/净荷轨各自从 1 编号会撞键）。delegate 队列（串行）与
+     * 协程线程都会触达——全表与各 `Transfer` 可变字段统一由 [stateLock] 守卫。
      */
     private val stateLock = NSLock()
-    private val transfers = HashMap<ULong, Transfer>()
+    private val transfersFg = HashMap<ULong, Transfer>()
+    private val transfersBg = HashMap<ULong, Transfer>()
+
+    /**
+     * S1b：task 所属会话的分表——`session === sessionBg` 判净荷轨
+     *（sessionBg 缺位时恒凭据轨表；delegate 回调的 `session` 实参即路由依据）。
+     */
+    private fun transfersFor(session: NSURLSession): HashMap<ULong, Transfer> =
+        if (session === sessionBg) transfersBg else transfersFg
 
     /** §3：后台会话事件流收尾回调（`URLSessionDidFinishEventsForBackgroundURLSession` → 应用侧 handler） */
     private var backgroundEventsHandler: (() -> Unit)? = null
@@ -358,12 +410,24 @@ class IosUrlSessionDownloadTransport(
         }
         try {
             suspendCancellableCoroutine { cont ->
-                val request = buildRequest(url, resumeFrom)
+                // S1b 分轨判定：路由谓词=注入谓词——`serverCredentialHeaders`
+                // 返回非空（本请求将携带会话凭据）→ 凭据轨 sessionFg dataTask
+                //（前台会话 S1 门 live）；空（外部直链/免鉴权路径）→ 净荷轨
+                // sessionBg downloadTask（daemon 自动跟跳亦无凭据可泄）。
+                // sessionBg 缺位恒凭据轨——无 identifier 部署语义不变。
+                val credentialHeaders =
+                    serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, url)
+                val viaBackground = sessionBg != null && credentialHeaders.isEmpty()
+                iosNsLog(
+                    "DLTransport: 分轨 ${if (viaBackground) "净荷轨 sessionBg downloadTask" else "凭据轨 sessionFg dataTask"} " +
+                        "url=${redactUrlForLog(url)}",
+                )
+                val request = buildRequest(url, resumeFrom, credentialHeaders, viaBackground)
                 val transfer = Transfer(
                     partFile = partFile,
                     requestUrl = url,
                     resumeFrom = resumeFrom,
-                    isDownloadTask = sessionIdentifier != null,
+                    isDownloadTask = viaBackground,
                     onStart = onStart,
                     scope = scope,
                     progressChan = progressChan,
@@ -373,7 +437,12 @@ class IosUrlSessionDownloadTransport(
                     if (transfer.isDownloadTask) {
                         // N1 消费点：.part 恒 0 且有 .resume → resumeData
                         // 续传（daemon 已下字节不丢）；resumeFrom>0 走既有
-                        // Range-append 路径（老 .part 兼容面保留）
+                        // Range-append 路径（老 .part 兼容面保留）。
+                        // S1b：.resume 工件由净荷轨自产自销——内嵌原始请求
+                        // 零凭据，跟跳无泄；凭据轨 URL 恒不产/不消费 .resume
+                        val bg = requireNotNull(sessionBg) {
+                            "净荷轨缺 sessionBg（viaBackground 判定不一致）"
+                        }
                         val resumeData =
                             if (resumeFrom == 0L) consumeResumeData(transfer.resumeFile) else null
                         if (resumeData != null) {
@@ -381,15 +450,22 @@ class IosUrlSessionDownloadTransport(
                             iosNsLog(
                                 "DLTransport: resumeData 续传 file=${partFile.getName()}"
                             )
-                            session.downloadTaskWithResumeData(resumeData)
+                            bg.downloadTaskWithResumeData(resumeData)
                         } else {
-                            session.downloadTaskWithRequest(request)
+                            bg.downloadTaskWithRequest(request)
                         }
                     } else {
-                        session.dataTaskWithRequest(request)
+                        sessionFg.dataTaskWithRequest(request)
                     }
-                transfer.task = task
-                locked { transfers[task.taskIdentifier] = transfer }
+                // S1b：分表键位——taskIdentifier 仅会话内唯一，凭据轨/净荷轨
+                // 各自编号会撞键，按轨入对应分表（delegate 回调以 session 实参
+                // 经 transfersFor 同径回查）。transfer.task 同锁赋值——Transfer
+                // 可变字段统一 stateLock 守卫不变式（D-F6）。
+                val table = if (transfer.isDownloadTask) transfersBg else transfersFg
+                locked {
+                    transfer.task = task
+                    table[task.taskIdentifier] = transfer
+                }
                 cont.invokeOnCancellation { onCallerCancel(transfer, task) }
                 task.resume()
             }
@@ -399,15 +475,28 @@ class IosUrlSessionDownloadTransport(
         }
     }
 
-    private fun buildRequest(url: String, resumeFrom: Long): NSURLRequest {
+    /**
+     * 请求构造（S1b）：[credentialHeaders] 由调用点一次算定并兼作分轨谓词；
+     * [forDaemon]=true 的净荷轨请求出站再经 `withoutSessionCredentials`
+     * 机械摘帽一遍——「daemon 永不持会话凭据」由构造保证（分轨判定已保证
+     * 注入表为空，此处防今后注入面回归的双保险）；剥离失败亦无凭据可留，
+     * 原件兜底放行。
+     */
+    private fun buildRequest(
+        url: String,
+        resumeFrom: Long,
+        credentialHeaders: Map<String, String>,
+        forDaemon: Boolean,
+    ): NSURLRequest {
         val nsUrl = NSURL.URLWithString(url)
             ?: throw IllegalArgumentException("malformed url: $url")
         val request = NSMutableURLRequest.requestWithURL(nsUrl)
         request.setValue(userAgent, forHTTPHeaderField = "User-Agent")
         if (resumeFrom > 0) request.setValue("bytes=$resumeFrom-", forHTTPHeaderField = "Range")
-        serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, url)
-            .forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
-        return request
+        credentialHeaders.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+        if (!forDaemon) return request
+        return runCatching { request.withoutSessionCredentials() }
+            .getOrElse { request }
     }
 
     /**
@@ -441,11 +530,12 @@ class IosUrlSessionDownloadTransport(
 
     /** data task：响应门——分类→起跑 onStart 门控协程→交付 disposition */
     private fun onResponse(
+        session: NSURLSession,
         task: NSURLSessionDataTask,
         response: NSURLResponse,
         handler: (Long) -> Unit,
     ) {
-        val t = locked { transfers[task.taskIdentifier] }
+        val t = locked { transfersFor(session)[task.taskIdentifier] }
         if (t == null) {
             handler(NSURLSessionResponseCancel)
             return
@@ -465,10 +555,10 @@ class IosUrlSessionDownloadTransport(
     }
 
     /** data task：写盘块——sink 已随 Allow 开好；写失败归因+取消 */
-    private fun onData(task: NSURLSessionDataTask, data: NSData) {
+    private fun onData(session: NSURLSession, task: NSURLSessionDataTask, data: NSData) {
         // S4：查表 miss=孤儿 task（杀进程后回放入空表/旧 identifier 残留）
         // ——cancel 兜底不让 daemon 侧续传烧带宽（已完成 task cancel 为 no-op）
-        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
+        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
         val len = data.length.toInt()
         val bytes = data.bytes
         if (len <= 0 || bytes == null) return
@@ -493,10 +583,11 @@ class IosUrlSessionDownloadTransport(
 
     /** download task：首个 didWriteData 时响应已就位——惰性分类+起跑 onStart 门 */
     private fun onWriteData(
+        session: NSURLSession,
         task: NSURLSessionDownloadTask,
         totalBytesWritten: Long,
     ) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
+        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
         t.ensureStarted(task)
         val progress = locked {
             t.written = totalBytesWritten
@@ -509,8 +600,8 @@ class IosUrlSessionDownloadTransport(
      * download task：体已全落系统临时文件——改名进 `.tmp` 暂存保活
      * （系统在本回调返回后删除 tmp；收口在 maybeFinalize 统一并入 .part）。
      */
-    private fun onFinishedToFile(task: NSURLSessionDownloadTask, location: NSURL) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
+    private fun onFinishedToFile(session: NSURLSession, task: NSURLSessionDownloadTask, location: NSURL) {
+        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
         t.ensureStarted(task)   // 0 字节响应不触发 didWriteData——此处兜底分类
         val tmp = location.path?.toPath()
         if (tmp == null) {
@@ -537,8 +628,8 @@ class IosUrlSessionDownloadTransport(
         }
     }
 
-    private fun onComplete(task: NSURLSessionTask, error: NSError?) {
-        val t = locked { transfers.remove(task.taskIdentifier) }
+    private fun onComplete(session: NSURLSession, task: NSURLSessionTask, error: NSError?) {
+        val t = locked { transfersFor(session).remove(task.taskIdentifier) }
             ?: return cancelOrphan(task)
         // N1② downloadTask 失败/取消捕获：错误 userInfo 可携带
         // NSURLSessionDownloadTaskResumeData——持久化供 download() 下轮
@@ -580,13 +671,18 @@ class IosUrlSessionDownloadTransport(
      * download task：续传事件——resumeData 续跑被接受后首个回调
      *（offset=已恢复偏移，expectedTotalBytes=资源全长）。偏移入
      * [Transfer.resumedOffset] 供 classify 在 206 Content-Range 缺失时兜底。
+     * 到达序（D-F7）：didResume 通常先于首个 didWriteData；纵有反超，
+     * 残余窗口亦自愈——resumeData 续传响应恒为 206 且恒带 Content-Range，
+     * classify 以 Content-Range start 为准（resumedOffset 仅缺失兜底），
+     * expectedTotal 在 Content-Length 就位时重算收口。
      */
     private fun onResumed(
+        session: NSURLSession,
         task: NSURLSessionDownloadTask,
         offset: Long,
         expectedTotalBytes: Long,
     ) {
-        val t = locked { transfers[task.taskIdentifier] } ?: return cancelOrphan(task)
+        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
         locked {
             t.resumedOffset = offset
             if (expectedTotalBytes > 0) t.expectedTotal = expectedTotalBytes
@@ -614,6 +710,8 @@ class IosUrlSessionDownloadTransport(
      * 不充当有效续传凭据）。供两处捕获径共用：`cancelByProducingResumeData`
      * 回调（线程不定）与 `didCompleteWithError` userInfo。失败仅留痕
      * ——delegate/ObjC 回调内 Throwable 逸出=crash，按整下兜底。
+     * S1b：落盘体加 [S1B_RESUME_MAGIC] 信封——净荷轨自证「本件产自零凭据
+     * 请求」，消费侧无信封即死信（见 consumeResumeData）。
      */
     private fun persistResumeData(path: Path, data: NSData) {
         runCatching {
@@ -623,7 +721,7 @@ class IosUrlSessionDownloadTransport(
                 iosNsLog("DLTransport: resumeData 空件——不落盘（下轮整下）")
                 return
             }
-            val payload = bytes.reinterpret<ByteVar>().readBytes(len)
+            val payload = S1B_RESUME_MAGIC + bytes.reinterpret<ByteVar>().readBytes(len)
             path.parent?.let {
                 if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.createDirectories(it)
             }
@@ -646,6 +744,12 @@ class IosUrlSessionDownloadTransport(
     /**
      * `.resume` 读盘消费（消费即删——字节进 task 后由系统持有；续传失败
      * 下轮无件自然整下）。读盘失败/空件按无件处理。
+     * S1b：信封门——只消费带 [S1B_RESUME_MAGIC] 前缀的件（本版净荷轨所产，
+     * 内嵌原始请求保证零凭据）。旧版 `.resume` 无信封、且其内嵌请求可能
+     * 曾注入会话凭据（凭据轨 URL 当时也走 daemon）：若之后凭据态翻空
+     * （登出/cookie 过期），裸消费会把含凭据的旧请求重新喂给自动跟跳的
+     * daemon——故无信封件按坏件死信删除，整下兜底；升级边界仅此一次性
+     * 代价（在行续传退化为全量重下，方向安全）。
      */
     private fun consumeResumeData(path: Path): NSData? {
         if (!FileSystem.SYSTEM.exists(path)) return null
@@ -656,9 +760,15 @@ class IosUrlSessionDownloadTransport(
         }.getOrNull()
         // 消费语义：读得出即清——陈旧件不二次复用；读不出也清（坏件死信）
         runCatching { FileSystem.SYSTEM.delete(path) }
-        if (payload == null || payload.isEmpty()) return null
-        return payload.usePinned { pinned ->
-            NSData.dataWithBytes(bytes = pinned.addressOf(0), length = payload.size.toULong())
+        if (payload == null || payload.size <= S1B_RESUME_MAGIC.size) return null
+        if (!payload.copyOfRange(0, S1B_RESUME_MAGIC.size).contentEquals(S1B_RESUME_MAGIC)) {
+            // S1b：无信封=旧版凭据态残留——不喂 daemon，死信清除
+            iosNsLog("DLTransport: .resume 无 S1b 信封（旧版凭据态残留）——死信清除整下")
+            return null
+        }
+        val blob = payload.copyOfRange(S1B_RESUME_MAGIC.size, payload.size)
+        return blob.usePinned { pinned ->
+            NSData.dataWithBytes(bytes = pinned.addressOf(0), length = blob.size.toULong())
         }
     }
 
@@ -1177,7 +1287,7 @@ class IosUrlSessionDownloadTransport(
             didReceiveResponse: NSURLResponse,
             completionHandler: (Long) -> Unit,
         ) {
-            onResponse(dataTask, didReceiveResponse, completionHandler)
+            onResponse(session, dataTask, didReceiveResponse, completionHandler)
         }
 
         override fun URLSession(
@@ -1185,7 +1295,7 @@ class IosUrlSessionDownloadTransport(
             dataTask: NSURLSessionDataTask,
             didReceiveData: NSData,
         ) {
-            onData(dataTask, didReceiveData)
+            onData(session, dataTask, didReceiveData)
         }
 
         override fun URLSession(
@@ -1195,7 +1305,7 @@ class IosUrlSessionDownloadTransport(
             totalBytesWritten: Long,
             totalBytesExpectedToWrite: Long,
         ) {
-            onWriteData(downloadTask, totalBytesWritten)
+            onWriteData(session, downloadTask, totalBytesWritten)
         }
 
         override fun URLSession(
@@ -1203,7 +1313,7 @@ class IosUrlSessionDownloadTransport(
             downloadTask: NSURLSessionDownloadTask,
             didFinishDownloadingToURL: NSURL,
         ) {
-            onFinishedToFile(downloadTask, didFinishDownloadingToURL)
+            onFinishedToFile(session, downloadTask, didFinishDownloadingToURL)
         }
 
         override fun URLSession(
@@ -1212,7 +1322,7 @@ class IosUrlSessionDownloadTransport(
             didResumeAtOffset: Long,
             expectedTotalBytes: Long,
         ) {
-            onResumed(downloadTask, didResumeAtOffset, expectedTotalBytes)
+            onResumed(session, downloadTask, didResumeAtOffset, expectedTotalBytes)
         }
 
         /**
@@ -1226,6 +1336,9 @@ class IosUrlSessionDownloadTransport(
          * 优先，`transfers` 表的 requestUrl 兜底；两者皆不可知按跨域处理
          *（安全优先）。摘除失败时 `completionHandler(null)` 取消跟随——
          * 302 原文返回由 [classify] 归 HTTP 3xx 失败，不 crash 不泄漏。
+         * S1b：本门只在 [sessionFg]（前台会话）上真实触发——background
+         * 会话恒自动跟跳不回调；净荷轨请求构造期即零凭据（`buildRequest`
+         * 出站摘帽），即使本门在 daemon 上缺席亦无凭据可泄。
          */
         override fun URLSession(
             session: NSURLSession,
@@ -1235,7 +1348,7 @@ class IosUrlSessionDownloadTransport(
             completionHandler: (NSURLRequest?) -> Unit,
         ) {
             val originalHost = task.originalRequest?.URL?.host
-                ?: locked { transfers[task.taskIdentifier] }
+                ?: locked { transfersFor(session)[task.taskIdentifier] }
                     ?.let { runCatching { Url(it.requestUrl).host }.getOrNull() }
             val targetHost = newRequest.URL?.host
             val sameHost = originalHost != null && targetHost != null &&
@@ -1263,7 +1376,7 @@ class IosUrlSessionDownloadTransport(
             task: NSURLSessionTask,
             didCompleteWithError: NSError?,
         ) {
-            onComplete(task, didCompleteWithError)
+            onComplete(session, task, didCompleteWithError)
         }
 
         override fun URLSessionDidFinishEventsForBackgroundURLSession(session: NSURLSession) {
@@ -1307,6 +1420,13 @@ class IosUrlSessionDownloadTransport(
 
         // Content-Range: bytes <start>-<end>/<total|*>
         val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
+
+        /**
+         * S1b：`.resume` 信封魔数——净荷轨 resumeData 落盘体前缀。消费侧凭
+         * 此前缀自证「产自零凭据请求」；旧版无信封件按死信整下（防凭据态
+         * 翻空后把含凭据的内嵌旧请求喂回自动跟跳的 daemon）。
+         */
+        val S1B_RESUME_MAGIC = "S1b\u0001".encodeToByteArray()
 
         /**
          * S3「DidFinish 先于登记」竞序界窗：合法 wake→登记亚秒级；
