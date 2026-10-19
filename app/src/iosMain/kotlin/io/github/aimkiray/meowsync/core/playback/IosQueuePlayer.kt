@@ -2,6 +2,7 @@
 
 package io.github.aimkiray.meowsync.core.playback
 
+import io.github.aimkiray.meowsync.core.download.redactUrlForLog
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.network.serverCredentialHeaders
@@ -72,16 +73,23 @@ import platform.darwin.dispatch_time
  * 不在本类内重复预热——解析时机与 Android「open 时解析」等价懒惰，且 netease
  * `song_url` 30/min 限流决定了入队批量预解析不可取（500 首队列即打爆限流）。
  *
- * **凭据注入（S2 定案③，`docs/spikes/S2-report.md` §3.4）**：终链 host==本仓服务端
- * （`ServerUrlProvider.currentHttpUrlString()` 的 host，与 `DownloadTokenInterceptor`
- * 同 host-only 口径）且路径门控（`/downloads/`、`/audio-proxy/`、`*​/img-proxy`
- * （S5 烟测逮缺——路径即 `/img-proxy` 尾段、无下级子段，按 `endsWith` 判）、
- * `*​/stream`、`RequestPolicies.needsToken` GET 段——门表与共享件
- * `serverCredentialHeaders` KDoc 同源）→ `AVURLAssetHTTPHeaderFieldsKey` 注
- * `Cookie: ms_session=...`（`SessionCookies` 同步读）+ `x-download-token`
+ * **凭据注入（S2 定案③ + M2 收口，`docs/spikes/S2-report.md` §3.4）**：终链
+ * host==本仓服务端（`ServerUrlProvider.currentHttpUrlString()` 的 host，与
+ * `DownloadTokenInterceptor` 同 host-only 口径）且路径门控（`/downloads/`、
+ * `*​/img-proxy`（S5 烟测逮缺——路径即 `/img-proxy` 尾段、无下级子段，按
+ * `endsWith` 判）、`*​/stream`、`RequestPolicies.needsToken` GET 段——门表与
+ * 共享件 `serverCredentialHeaders` KDoc 同源）→ `AVURLAssetHTTPHeaderFieldsKey`
+ * 注 `Cookie: ms_session=...`（`SessionCookies` 同步读）+ `x-download-token`
  * （`downloadToken` 读口——iOS 即 `KeyValueStore.getString("download_token")`，
  * 与 `DownloadTokenStore` 同键载体）。外部 provider 终链（CDN 直链/vault 归一链
- * 不匹配 host）不注入。`file://` 终链直通。
+ * 不匹配 host）不注入；**`/audio-proxy/` vault 终链同 host 也不注入**（M2：
+ * 路径鉴权公开读，注入纯冗余且 AVURLAsset 头按资产非按目标 host——注入后
+ * 302 跟跳原样携带即泄）。`file://` 终链直通。
+ * **残余面记档**：gated 源路径（`*​/stream`、`/downloads/`、img-proxy）的
+ * 注入头在 AVPlayer 自动跟跳时随请求携带——若服务端对这些路径回跨源 302
+ * 凭据会落外域。现状由「vault 公开读、302 目标同 host」兜住；根除需
+ * AVAssetResourceLoader 逐跳可控接管（成本=全部 byte-range 拉取自管，
+ * S2 spike 已验证可行备选）。
  *
  * **P6 终链过期自愈**（spec §6 P6 / §8 R-15）：vault 终链滑动 2h/绝对 24h、
  * 进程重启全表作废——`AVPlayerItem` 烤死 URL 无重解析点（「暂停隔夜→恢复
@@ -953,9 +961,10 @@ class IosQueuePlayer(
      */
     private fun buildPlayerItem(stream: ResolvedStream): AVPlayerItem {
         val url = NSURL.URLWithString(stream.uri)
-            ?: throw IllegalArgumentException("malformed stream uri: ${stream.uri}")
-        // S2③ 注入门控：`serverCredentialHeaders` 共享件（`core/network/`——
-        // 终链 host==本仓服务端且路径命中媒体/受护段才注 Cookie/x-download-token）
+            ?: throw IllegalArgumentException("malformed stream uri: ${redactUrlForLog(stream.uri)}")
+        // S2③+M2 注入门控：`serverCredentialHeaders` 共享件（`core/network/`——
+        // 终链 host==本仓服务端且路径命中媒体/受护段才注 Cookie/x-download-token；
+        // /audio-proxy/ vault 路径鉴权公开读不注入，消注入头随跟跳外泄面）
         val headers = stream.headers +
             serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, stream.uri)
         val asset = AVURLAsset(

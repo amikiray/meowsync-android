@@ -2,11 +2,14 @@
 
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.network.SESSION_CREDENTIAL_HEADERS
 import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.network.epochMillisNow
+import io.github.aimkiray.meowsync.core.network.sameOrigin
 import io.github.aimkiray.meowsync.core.network.serverCredentialHeaders
+import io.github.aimkiray.meowsync.core.network.withoutSessionCredentials
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
@@ -489,7 +492,7 @@ class IosUrlSessionDownloadTransport(
         forDaemon: Boolean,
     ): NSURLRequest {
         val nsUrl = NSURL.URLWithString(url)
-            ?: throw IllegalArgumentException("malformed url: $url")
+            ?: throw IllegalArgumentException("malformed url: ${redactUrlForLog(url)}")
         val request = NSMutableURLRequest.requestWithURL(nsUrl)
         request.setValue(userAgent, forHTTPHeaderField = "User-Agent")
         if (resumeFrom > 0) request.setValue("bytes=$resumeFrom-", forHTTPHeaderField = "Range")
@@ -973,21 +976,6 @@ class IosUrlSessionDownloadTransport(
     private fun NSHTTPURLResponse.isAuthMarked(): Boolean =
         valueForHTTPHeaderField(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
 
-    /**
-     * S1：重定向请求的会话凭据净化——`mutableCopyWithZone(null)` 保留
-     * method/body/其余头（Range、User-Agent 等续传与内容协商面不动），仅
-     * 摘除 [SESSION_CREDENTIAL_HEADERS]（`setValue(nil)` 即删，头名匹配
-     * 大小写不敏感）。`serverCredentialHeaders` 只注入 Cookie 与
-     * x-download-token；Authorization 为防御项（今后若加注入面同受保护）。
-     */
-    private fun NSURLRequest.withoutSessionCredentials(): NSURLRequest {
-        val sanitized = mutableCopyWithZone(null) as NSMutableURLRequest
-        SESSION_CREDENTIAL_HEADERS.forEach {
-            sanitized.setValue(null, forHTTPHeaderField = it)
-        }
-        return sanitized
-    }
-
     // ── 单次传输态（可变字段全在 stateLock 内读写）──
 
     private inner class Transfer(
@@ -1330,12 +1318,16 @@ class IosUrlSessionDownloadTransport(
          * `URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:`）。
          * 默认实现会把原请求头原样带到重定向目标——服务端 `/stream`、
          * `/audio-proxy/t/<token>` 302 到外部 CDN 时 Cookie/x-download-token
-         * 即泄漏给第三方域。此处按 host 判定：目标 host 与原始 host 不同
-         * 才摘凭据；同 host 重定向原样放行（服务端内部跳转保会话）。
-         * 原始 host 取证：`task.originalRequest`（含 resumeData 续传 task）
-         * 优先，`transfers` 表的 requestUrl 兜底；两者皆不可知按跨域处理
-         *（安全优先）。摘除失败时 `completionHandler(null)` 取消跟随——
-         * 302 原文返回由 [classify] 归 HTTP 3xx 失败，不 crash 不泄漏。
+         * 即泄漏给第三方域。判据是 [sameOrigin] scheme+host+port 三元组
+         *（S1 加强：原仅 host——同 host 异 scheme 的 https→http 降级与
+         * 显式异 port 同属凭据不可携域）；同源重定向原样放行（服务端内部
+         * 跳转保会话）。
+         * 源侧取证：`willPerformHTTPRedirection.URL`（302 应答所属请求
+         * URL，逐跳口径比 `originalRequest` 更准——多跳链上按当前跳源
+         * 判定）优先，`task.originalRequest` 次之，`transfers` 表
+         * requestUrl 兜底；皆不可知按跨域处理（安全优先）。摘除失败时
+         * `completionHandler(null)` 取消跟随——302 原文返回由 [classify]
+         * 归 HTTP 3xx 失败，不 crash 不泄漏。
          * S1b：本门只在 [sessionFg]（前台会话）上真实触发——background
          * 会话恒自动跟跳不回调；净荷轨请求构造期即零凭据（`buildRequest`
          * 出站摘帽），即使本门在 daemon 上缺席亦无凭据可泄。
@@ -1347,13 +1339,12 @@ class IosUrlSessionDownloadTransport(
             newRequest: NSURLRequest,
             completionHandler: (NSURLRequest?) -> Unit,
         ) {
-            val originalHost = task.originalRequest?.URL?.host
+            val sourceUrl = willPerformHTTPRedirection.URL
+                ?: task.originalRequest?.URL
                 ?: locked { transfersFor(session)[task.taskIdentifier] }
-                    ?.let { runCatching { Url(it.requestUrl).host }.getOrNull() }
-            val targetHost = newRequest.URL?.host
-            val sameHost = originalHost != null && targetHost != null &&
-                originalHost.equals(targetHost, ignoreCase = true)
-            if (sameHost) {
+                    ?.let { NSURL.URLWithString(it.requestUrl) }
+            val targetUrl = newRequest.URL
+            if (sameOrigin(sourceUrl, targetUrl)) {
                 completionHandler(newRequest)
                 return
             }
@@ -1363,9 +1354,11 @@ class IosUrlSessionDownloadTransport(
                     iosNsLog("DLTransport: 重定向凭据摘除失败（取消跟随）：${it.message}")
                 }
                 .getOrNull()
-            // 仅记 host，不落任何凭据值
+            // 仅记 host+scheme，不落任何凭据值/路径
             iosNsLog(
-                "DLTransport: 跨域重定向 ${originalHost ?: "?"} -> ${targetHost ?: "?"} " +
+                "DLTransport: 跨源重定向 " +
+                    "${sourceUrl?.scheme ?: "?"}://${sourceUrl?.host ?: "?"} -> " +
+                    "${targetUrl?.scheme ?: "?"}://${targetUrl?.host ?: "?"} " +
                     "——${if (sanitized != null) "摘会话凭据头后放行" else "取消跟随"}",
             )
             completionHandler(sanitized)
@@ -1410,13 +1403,6 @@ class IosUrlSessionDownloadTransport(
         // OkHttpDownloader / common MeowSyncTransport 同名同值）
         const val AUTH_HEADER = "x-ms-auth"
         const val AUTH_REQUIRED = "required"
-
-        /**
-         * S1：跨域重定向时摘除的会话凭据头。前两项即
-         * `serverCredentialHeaders` 的全部注入面；Authorization 为防御项。
-         * `setValue(nil)` 删除头，头名匹配大小写不敏感。
-         */
-        val SESSION_CREDENTIAL_HEADERS = listOf("Cookie", "x-download-token", "Authorization")
 
         // Content-Range: bytes <start>-<end>/<total|*>
         val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")

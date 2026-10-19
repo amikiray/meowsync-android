@@ -6,6 +6,10 @@ import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.ui.pixel.NinePatchSpec
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
 import io.github.aimkiray.meowsync.ui.pixel.parseNinePatchChunk
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -30,6 +34,7 @@ import okio.Path
  * [ThemePackParser.resolveColorSlots] 重算色板并 best-effort 回写，
  * 归档件缺/坏则保旧快照照常装载（不退包不崩）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class ThemePackStore(
     private val fs: FileSystem,                   // D5：FakeFileSystem 可测
     private val themesDir: Path,                  // 由 themePacksRoot(context) 供给
@@ -37,8 +42,27 @@ class ThemePackStore(
     private val json: Json = JsonUtil.json,
     private val maxPacks: Int = MAX_PACKS,        // 8
 ) {
-    /** 单元素内存缓存（§8.6：换肤后旋转屏幕等重组路径零 IO） */
-    private var lastLoaded: Pair<String, ThemePack>? = null
+    /**
+     * 单元素内存缓存槽（§8.6：换肤后旋转屏幕等重组路径零 IO）——gen =
+     * 写入时刻的 [cacheGen] 戳。评审 S2：旧实现 `var lastLoaded` 读/写与
+     * import/delete 清缓存无同步，load「读盘 → 回填」窗口内插进覆盖导
+     * （atomicMove+清缓存）会把旧快照回填进缓存，陈旧快照服务至进程重启。
+     * 现制 = generation 戳 CAS（TrackRegistry 同族原子原语）：失效侧
+     * [invalidateLoadedCache] 先戳后清；load 读盘前戳 genAtRead、回填走
+     * [storeLoadedCache] 撞戳弃写；服务侧命中另复核槽戳仍 = 当前戳——
+     * 「先戳后清」间隙与「戳检-CAS」间隙双双收口，撞戳即回源重读。
+     */
+    private class CacheSlot(val gen: Long, val packId: String, val pack: ThemePack)
+
+    private val lastLoaded = AtomicReference<CacheSlot?>(null)
+    private val cacheGen = AtomicLong(0L)
+
+    /**
+     * 测试探针：load 缓存回填前的窗口注入点（S2 竞态钉测模拟「读盘后、
+     * 回填前插覆盖导+清缓存」）；prod 恒 null——internal 测试装/卸，
+     * 与 ThemePackParser.genericTemplateSha256Override 同例。
+     */
+    internal var beforeCacheStoreProbe: (suspend () -> Unit)? = null
 
     init {
         // `.wip-*` 暂存残件清扫（进程中断残留；okio FileSystem 为同步阻塞 API，
@@ -134,7 +158,7 @@ class ThemePackStore(
                     if (fs.exists(target)) fs.deleteRecursively(target)
                     fs.atomicMove(wip, target)
                     // 覆盖导失效单元素缓存——否则 load 回旧快照（陈旧 read-your-writes 违归）
-                    if (lastLoaded?.first == draft.packId) lastLoaded = null
+                    invalidateLoadedCache(draft.packId)
                     ThemePackImportResult.Ok(manifest)
                 } catch (e: StoreFail) {
                     runCatching { fs.deleteRecursively(wip) }
@@ -155,7 +179,7 @@ class ThemePackStore(
         try {
             if (!fs.exists(dir)) return@withContext true   // 幂等：不在即删毕
             fs.deleteRecursively(dir)
-            if (lastLoaded?.first == packId) lastLoaded = null
+            invalidateLoadedCache(packId)
             true
         } catch (e: IOException) {
             false
@@ -187,9 +211,16 @@ class ThemePackStore(
      * 文件缺失/json 坏/色板键缺 → null（读口防御，配合 theme_id 回落）。
      */
     suspend fun load(packId: String): ThemePack? = withContext(platformIoDispatcher) {
-        lastLoaded?.takeIf { it.first == packId }?.second?.let { return@withContext it }
+        // S2：命中双检——槽 packId 相符且槽戳仍 = 当前 cacheGen（失效器
+        // 「先戳后清」间隙里槽未摘但戳已撞 → 判失回源，不服务旧快照）
+        lastLoaded.load()
+            ?.takeIf { it.packId == packId && it.gen == cacheGen.load() }
+            ?.pack?.let { return@withContext it }
         if (!PACK_ID_PATTERN.matches(packId)) return@withContext null
         val dir = themesDir / packId
+        // S2：读盘前戳 gen——此后「读盘 → 回填」窗口内的落盘变更（覆盖导/
+        // 删包把 cacheGen 撞新）由回填侧撞戳弃写收口
+        val genAtRead = cacheGen.load()
         val text = try {
             fs.read(dir / THEME_JSON_NAME) { readUtf8() }
         } catch (e: IOException) {
@@ -279,13 +310,48 @@ class ThemePackStore(
             decorPaths = decorPaths,
             decorNinePatch = decorNinePatch,
             source = manifest,
-        ).also { lastLoaded = packId to it }
+        ).also { storeLoadedCache(genAtRead, packId, it) }
     }
 
     /** `.wip-*` 暂存目录清扫（init 与 import 前置调用） */
     suspend fun sweepWip() = withContext(platformIoDispatcher) { sweepWipInternal() }
 
     // ── internals ──
+
+    /**
+     * S2 缓存失效唯一口：import 覆盖导/delete 落盘变更**之后**调用——先戳
+     * 后清（序不可倒：先清会留给在途 load 一条「戳未撞、槽已空」的回填窗）。
+     * 戳无条件++：在途 load 不可见，槽此刻空/持他包都不能证明无在途写；
+     * 清槽仍按 packId 定向，他包在册快照不逐出（戳变引致的误伤仅回填弃写
+     * 一次回源，自愈）。
+     */
+    private fun invalidateLoadedCache(packId: String) {
+        cacheGen.incrementAndFetch()
+        while (true) {
+            val cur = lastLoaded.load()
+            if (cur == null || cur.packId != packId) return
+            if (lastLoaded.compareAndSet(cur, null)) return
+        }
+    }
+
+    /**
+     * S2 回填口（CAS 语义）：读盘前戳 [genAtRead] 以来 [cacheGen] 被撞
+     * → 窗口内有落盘变更、本快照可能陈旧 → 弃写（服务侧戳检同兜）；
+     * CAS 环消化并发 load 同写竞逐。CAS 与戳检的间隙被失效器插入时
+     * 槽已落死（戳旧不再被服务）——顺手摘除免得死槽驻留。
+     */
+    private suspend fun storeLoadedCache(genAtRead: Long, packId: String, pack: ThemePack) {
+        beforeCacheStoreProbe?.invoke()
+        val slot = CacheSlot(genAtRead, packId, pack)
+        while (true) {
+            val cur = lastLoaded.load()
+            if (cacheGen.load() != genAtRead) return
+            if (lastLoaded.compareAndSet(cur, slot)) {
+                if (cacheGen.load() != genAtRead) lastLoaded.compareAndSet(slot, null)
+                return
+            }
+        }
+    }
 
     private fun sweepWipInternal() {
         runCatching {
