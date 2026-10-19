@@ -243,20 +243,21 @@ class IosPlaybackErrorMapperTest {
         assertTrue(rig.player.ops.any { it == "seekToIndex(2,0)" })
     }
 
-    // ── markEndedFromFailure 单元钉（Fake 级——不依赖真链时钟）──
+    // ── endedIsFailure 单元钉（Fake 级——不依赖真链时钟）──
 
     /**
-     * iOS mapper 经 `failureReporter` 同帧先行登记 → 紧随的失败派生 ENDED
+     * iOS 失败面（`slot.failed` 等价物 `endedIsFailure`）派生的 ENDED
      * 对账不清 `shouldBePlaying`——失败≠播完：
      * 1. `retryCurrent` 意图门放行（钉住 MUST 的 QM 侧门径）；
      * 2. detach/attach 回放按存活意图落定（attach 走 `player.play()`）；
-     * 3. 标记单次消费——第二拍 ENDED（无新登记）照常清意图，滞留位不
-     *    污染自然播完的意图清理。
-     * android 对照面无本入口调用（错误落 IDLE 不产 ENDED 派生）——
-     * 本用例亦为 Android 零差分的反向钉：未登记的 ENDED 行为不变。
+     * 3. 无失败面的第二拍 ENDED（自然播完等价物）照常清意图——派生位
+     *    随态供值不滞留，不污染自然播完的意图清理（原 `markEndedFromFailure`
+     *    挂起登记的收口：`endedIsFailure` 即失败面事实源，状态驱动非单次消费）。
+     * android 对照面无失败派生面（错误落 IDLE 不产 ENDED 派生）——
+     * 本用例亦为 Android 零差分的反向钉：无失败位的 ENDED 行为不变。
      */
     @Test
-    fun `markEndedFromFailure - 失败派生ENDED保留意图且单次消费`() {
+    fun `endedIsFailure - 失败派生ENDED保留意图自然ENDED照常清`() {
         val rig = newMapperRig()
         runBlocking {
             rig.qm.playQueue(
@@ -267,8 +268,8 @@ class IosPlaybackErrorMapperTest {
         }
         assertTrue(rig.player.playWhenReady)
 
-        // iOS 失败面同帧序：登记 → ENDED 对账（slot.failed 派生等价物）
-        rig.qm.markEndedFromFailure()
+        // iOS 失败面同帧序：slot.failed 派生位 → ENDED 对账
+        rig.player.endedIsFailure = true
         rig.player.playbackState = QueuePlayer.STATE_ENDED
         rig.player.listener?.onStateChanged()
 
@@ -287,13 +288,14 @@ class IosPlaybackErrorMapperTest {
         rig.qm.attachPlayer(late)
         assertTrue(late.playWhenReady, "失败派生 ENDED 意图被清——attach 回放成暂停")
 
-        // 单次消费：登记已作废——无新登记的 ENDED（自然播完等价物）照常清
+        // 无失败面的 ENDED（自然播完等价物——late 默认 endedIsFailure=false）
+        // 照常清意图
         late.playbackState = QueuePlayer.STATE_ENDED
         late.listener?.onStateChanged()
         rig.qm.detachPlayer()
         val late2 = FakeQueuePlayer()
         rig.qm.attachPlayer(late2)
-        assertFalse(late2.playWhenReady, "标记滞留——自然 ENDED 未能清意图")
+        assertFalse(late2.playWhenReady, "派生位滞留——自然 ENDED 未能清意图")
     }
 
     // ── 真链端到端（真 IosQueuePlayer + failureReporter→mapper 真接线）──
@@ -394,7 +396,8 @@ class IosPlaybackErrorMapperTest {
      * 派生 ENDED 经真 `onStateChanged` 上行 QM。修复前该发射把
      * `shouldBePlaying` 清零，mapper 退避 `delay` 到点后 `retryCurrent`
      * 意图门（`!shouldBePlaying→return`）恒拦——退避永不落地、耗尽收口
-     * 永不触发。修复后失败派生 ENDED 经 `markEndedFromFailure` 保留意图。
+     * 永不触发。修复后失败派生 ENDED 经 `IosQueuePlayer.endedIsFailure`
+     *（失败槽面同源供值）保留意图。
      *
      * 断言链（`song_url` 调用数=重解析次数，退避落地即新 resolve）：
      * 1. 首激活解析失败 → 派生 ENDED + 「请求太频繁」提示 + 第 1 次调用；

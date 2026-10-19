@@ -6,6 +6,7 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadStates
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
+import io.github.aimkiray.meowsync.core.download.downloadErrorRetryable
 import io.github.aimkiray.meowsync.core.model.Artist
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
@@ -43,6 +44,13 @@ data class DownloadRowUi(
     val errorText: String?,
     /** COMPLETED 行的副工件备注（`cover:*`/`lrc:*`）→ 低度非错误文案 */
     val noteText: String?,
+    /**
+     * FAILED 行重试可行性位（F-03）——[downloadErrorRetryable] 在持久化
+     * `error` 词表上重判 `Throwable.isRetryableDownloadFailure`：
+     * false = 确定性败（AUTH/UNPLAYABLE/4xx），行侧不渲「重试必败」动作。
+     * 非 FAILED 行恒 true（仅 FAILED 行消费本位；PAUSED 的「继续」不经此判）。
+     */
+    val retryable: Boolean = true,
 ) {
     /** 进行中（QUEUED/RUNNING/PAUSED）——显示进度条 */
     val inFlight: Boolean
@@ -184,6 +192,9 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
             null
         },
         noteText = if (state == DownloadStates.COMPLETED) sidecarNoteLabel(error) else null,
+        // F-03：FAILED 行重试口挂可重试位——AUTH/UNPLAYABLE/4xx 确定性败
+        // 不渲「重试必败」动作；非 FAILED 恒 true（PAUSED「继续」不经此判）
+        retryable = state != DownloadStates.FAILED || downloadErrorRetryable(error),
     )
 }
 
@@ -231,6 +242,16 @@ class DownloadsViewModel(
         val loaded: Boolean = false,
     ) {
         val hasFailed: Boolean get() = rows.any { it.state == DownloadStates.FAILED }
+
+        /**
+         * F-01：批量「重试失败」入口可见位——FAILED 且行级 [DownloadRowUi.retryable]
+         * 为真才计（`downloadErrorRetryable` 词表同谓词，与
+         * `TrackDownloadManager.retryFailed` 引擎侧过滤同一函数源，行/批量
+         * 判定恒一致）；仅剩 AUTH/UNPLAYABLE/4xx 确定性败行时入口不渲——
+         * 必败重试即死入口。[hasFailed] 仍是「有失败行」纯事实面，不动。
+         */
+        val hasRetryableFailed: Boolean
+            get() = rows.any { it.state == DownloadStates.FAILED && it.retryable }
         val inFlightCount: Int get() = rows.count { it.inFlight }
     }
 

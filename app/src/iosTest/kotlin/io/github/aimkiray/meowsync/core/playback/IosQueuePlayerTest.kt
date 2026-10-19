@@ -501,6 +501,48 @@ class IosQueuePlayerTest {
         h.player.release()
     }
 
+    /**
+     * F-02 反例钉（R-queue-cluster ⑤-漏报 ii）：`removeItems` 删队尾当前项、
+     * 夹位落在**滞留 `slot.failed` 槽**上时，结构性 ENDED（`ended` 位置位）
+     * 不得被 `endedIsFailure` 误判为失败派生——否则 QueueManager 误留
+     * `shouldBePlaying`（detach→attach 陈旧意图回放/`retryCurrent` 门误放行）。
+     *
+     * 场景（本环境确定性可达——物化 item status 恒 Failed）：
+     * slot0 激活物化 → status Failed 轮询对账 → `slot.failed` + 失败派生
+     * ENDED（`endedIsFailure==true` 前置锚）；`seekToIndex(1)` 换到 slot1
+     *（`noteFailureAndSkip` 跳曲等价——结构编辑不复位 slot0.failed）；
+     * `removeItems(1,1)` 删队尾当前项 → `ended=true` + `logicalIndex` 夹回
+     * 滞留失败的 slot0——`ended` 位 ENDED 恒按自然播完清。
+     */
+    @Test
+    fun `removeItems - 队尾当前项夹位滞留失败槽 结构性ENDED非失败派生`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "slot0 未物化")
+        // 前置锚：slot0 失败面落定 → 失败派生 ENDED（滞留位供值侧先证立）
+        assertTrue(
+            await { h.player.endedIsFailure },
+            "slot0 失败面未立（本环境 item 恒 Failed——确定性路径）",
+        )
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+
+        // 换到 slot1——slot0.failed 滞留（仅 activate/startTerminalLinkHeal 复位）
+        h.player.seekToIndex(1, 0)
+        assertEquals(1, h.player.currentIndex)
+        assertTrue(await { h.av.currentItem != null }, "slot1 未物化")
+
+        h.player.removeItems(1, 1)                     // 删队尾当前项 → 夹位 slot0 + ended
+        assertEquals(0, h.player.currentIndex)
+        assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+        // 钉点：结构性 ENDED 归因不读滞留 slot.failed——非失败派生
+        assertFalse(
+            h.player.endedIsFailure,
+            "结构性 ENDED 被滞留 slot.failed 误判为失败派生",
+        )
+        h.player.release()
+    }
+
     @Test
     fun `repeatMode - 簿记直存与边沿上抛`() {
         val h = newHarness()

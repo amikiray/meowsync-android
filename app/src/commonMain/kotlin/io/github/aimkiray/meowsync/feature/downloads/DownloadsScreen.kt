@@ -149,7 +149,7 @@ fun DownloadsScreen(
                                     .filter { it.state == DownloadStates.COMPLETED }
                                     .sumOf { it.bytes },
                                 inFlight = uiState.inFlightCount,
-                                showRetry = uiState.hasFailed,
+                                showRetry = uiState.hasRetryableFailed,
                                 onRetryFailed = viewModel::retryFailed,
                                 onCancelAll = { showClearAllDialog = true },
                             )
@@ -213,7 +213,12 @@ private fun DownloadsSummary(
     completed: Int,
     completedBytes: Long,
     inFlight: Int,
-    /** 有 FAILED 行才渲「重试失败」——无失败项时灰显占位是死入口，不挂 */
+    /**
+     * 有可重试 FAILED 行才渲「重试失败」（F-01：`hasRetryableFailed`——
+     * 与行级/引擎批量过滤同一 `downloadErrorRetryable` 谓词源）；
+     * 无失败或仅剩确定性败行（AUTH/UNPLAYABLE/4xx）时入口不挂——
+     * 必败重试是死入口
+     */
     showRetry: Boolean,
     onRetryFailed: () -> Unit,
     onCancelAll: () -> Unit,
@@ -513,7 +518,12 @@ private fun StateTag(
     }
 }
 
-/** 行操作：暂停/继续/重试 + 恒在「删除」——ghost 图标钮（§5.2 boxed=false）。 */
+/**
+ * 行操作：暂停/继续/重试 + 恒在「删除」——ghost 图标钮（§5.2 boxed=false）。
+ * F-03：FAILED 且 retryable=false（AUTH/UNPLAYABLE/4xx 确定性败）不渲
+ * 「重试必败」死入口——归因其 errorText 红字文案自明，行上只留「删除」；
+ * 对位 `ScreenState.Error(retryable=false)` 不给重试钮的既有口径。
+ */
 @Composable
 private fun RowActions(
     row: DownloadRowUi,
@@ -540,12 +550,16 @@ private fun RowActions(
             )
         }
         DownloadStates.FAILED -> {
-            PixelIconButton(
-                icon = PixelIcons.Refresh,
-                onClick = onResume,
-                contentDescription = "重试 ${row.title}",
-                boxed = false,
-            )
+            // F-03：retryable=false（AUTH/UNPLAYABLE/4xx）重试必再败——
+            // 不渲 Refresh 死入口；errorLabel 归因文案已在错误行给出
+            if (row.retryable) {
+                PixelIconButton(
+                    icon = PixelIcons.Refresh,
+                    onClick = onResume,
+                    contentDescription = "重试 ${row.title}",
+                    boxed = false,
+                )
+            }
         }
     }
     PixelIconButton(

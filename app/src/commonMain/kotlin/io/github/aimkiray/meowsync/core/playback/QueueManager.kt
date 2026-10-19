@@ -65,19 +65,6 @@ class QueueManager(
     private var lastPositionMs = 0L
 
     /**
-     * 「下一拍 ENDED 对账属失败派生」挂起标记——iOS `IosQueuePlayer` 失败面
-     *（`slot.failed` 派生 ENDED / 解析失败）经 `failureReporter`→
-     * `IosPlaybackErrorMapper` 上报，先于同帧末尾的 ENDED `onStateChanged`
-     * 发射调 [markEndedFromFailure] 置位；下方 ENDED 检出据此不清
-     * `shouldBePlaying`——失败≠播完，§8.8 退避重试链（`retryCurrent`
-     * 意图门）与失败跳曲后续播意图都靠记账位存活。
-     * 单次消费：置位后第一拍对账（无论观测何态）即作废——不跨帧滞留；
-     * 队列重建边界（playQueue/clearAll/restoreSnapshot）防御清零。
-     * android 恒 false（无调用方——media3 错误落 IDLE 不产 ENDED 派生）。
-     */
-    private var endedFromFailure = false
-
-    /**
      * P2：未挂接期（service 未起/已亡）播放命令的拉起钩——`player==null` 时
      * play/pause/playAt/skip 除 `shouldBePlaying` 记账外回调本钩，由
      * `PlaybackController` 侧注入（android=MediaController `buildAsync` 触发
@@ -156,7 +143,7 @@ class QueueManager(
                     // §9.4 前进 transition 消费 NextUp：窗口随 currentIndex 前移收缩
                     s.copy(
                         currentIndex = idx,
-                        nextUpCount = nextUpAfterAdvance(s, idx),
+                        nextUpIds = nextUpAfterAdvance(s, idx),
                         revision = s.revision + 1,
                     )
                 }
@@ -171,13 +158,12 @@ class QueueManager(
             if (p.playbackState == QueuePlayer.STATE_READY) consecutiveFailures = 0
             // ENDED 检出即清播放意图——播完留 pWR=true 是平台事实而非意图，
             // 防 detach→attach 对播完队列回放陈旧意图。例外：失败派生 ENDED
-            //（iOS `IosQueuePlayer` 失败槽面，`endedFromFailure` 经
-            // `markEndedFromFailure` 先于本拍同帧置位）不清——失败≠播完，
-            // `retryCurrent` 退避重试的意图门须放行；标记单次消费——本拍
-            // 无论观测何态即作废，滞留位不得污染后续自然 ENDED 的清理。
-            if (endedFromFailure) {
-                endedFromFailure = false
-            } else if (p.playbackState == QueuePlayer.STATE_ENDED) {
+            //（`QueuePlayer.endedIsFailure`——iOS `IosQueuePlayer` 由失败槽面
+            // `slot.failed`/物化项 `status==Failed` 供值，与 ENDED 同派生源，
+            // 无需先行登记的挂起位）不清——失败≠播完，`retryCurrent` 退避重试
+            // 的意图门须放行。裁决本身走 `QueueOps.clearsPlayIntentOnEnded`
+            // 单源——本类只持平台中立的「状态对账」，不嵌 iOS 专属语义。
+            if (QueueOps.clearsPlayIntentOnEnded(p.playbackState, p.endedIsFailure)) {
                 shouldBePlaying = false
             }
             refreshPlayback()
@@ -287,20 +273,19 @@ class QueueManager(
         val (ordered, idx) = when {
             newItems.isEmpty() -> newItems to -1
             order == PlaybackOrder.SHUFFLED ->
-                QueueOps.shuffledOrder(newItems, startIdx, nextUpCount = 0, Random) to 0
+                QueueOps.shuffledOrder(newItems, startIdx, nextUpIds = emptySet(), Random) to 0
             else -> newItems to startIdx
         }
         _queueState.value = _queueState.value.copy(
             items = ordered,
             currentIndex = idx,
-            nextUpCount = 0,
+            nextUpIds = emptySet(),
             order = order,
             source = source,
             revision = _queueState.value.revision + 1,
         )
         replaceRegistryTracks(ordered)
         consecutiveFailures = 0                        // 新队列清零连失败计数（§8.8）
-        endedFromFailure = false                       // 挂起标记不随新队列滞留
         lastPositionMs = startPositionMs
         shouldBePlaying = playWhenReady && idx >= 0
         player?.let { p ->
@@ -329,7 +314,7 @@ class QueueManager(
             // 空队列（currentIndex=-1）追加：首项提升为 current（不自动播），防 items 非空
             // 而 current==null 的不可恢复态（与 insertAtLocked 空队列规则一致）
             currentIndex = if (s.currentIndex < 0 && added.isNotEmpty()) 0 else s.currentIndex,
-            nextUpCount = 0,
+            nextUpIds = emptySet(),
             source = source,
             revision = s.revision + 1,
         )
@@ -352,12 +337,12 @@ class QueueManager(
         insertAtLocked(tracks, insertAt = nextInsertIndex(), countsAsNextUp = true)
     }
 
-    /** 插到 `currentIndex+1+nextUpCount`（NextUp 尾部） */
+    /** 插到 `currentIndex+1+|nextUpIds|`（NextUp 尾部——窗口末位紧随最后成员） */
     suspend fun appendToNextUp(tracks: List<Track>) = mutex.withLock {
         if (tracks.isEmpty()) return@withLock
         ensureCapacity(tracks.size)
         val s = _queueState.value
-        insertAtLocked(tracks, insertAt = s.currentIndex + 1 + s.nextUpCount, countsAsNextUp = true)
+        insertAtLocked(tracks, insertAt = s.currentIndex + 1 + s.nextUpIds.size, countsAsNextUp = true)
     }
 
     /** 追加到末尾（Main queue 尾） */
@@ -392,7 +377,7 @@ class QueueManager(
             if (index != s.currentIndex) {
                 _queueState.value = s.copy(
                     currentIndex = index,
-                    nextUpCount = nextUpAfterAdvance(s, index),
+                    nextUpIds = nextUpAfterAdvance(s, index),
                     revision = s.revision + 1,
                 )
             }
@@ -440,9 +425,14 @@ class QueueManager(
             "moveQueueItem out of bounds: $fromIndex -> $toIndex (current=${s.currentIndex}, size=${s.items.size})"
         }
         val items = s.items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-        val nextUp = QueueOps.nextUpCountAfterMove(s.currentIndex, s.nextUpCount, fromIndex, toIndex)
+        // 拖出窗口=成员出集、拖入=成员入集（`nextUpIdsAfterMove` 集合语义）——
+        // 边界判据仍取移动前窗口末位 `currentIndex+|ids|`
+        val nextUp = QueueOps.nextUpIdsAfterMove(
+            s.currentIndex, s.nextUpIds, fromIndex, toIndex,
+            movedQueueId = s.items[fromIndex].queueId,
+        )
         player?.moveItem(fromIndex, toIndex)
-        _queueState.value = s.copy(items = items, nextUpCount = nextUp, revision = s.revision + 1)
+        _queueState.value = s.copy(items = items, nextUpIds = nextUp, revision = s.revision + 1)
         schedulePersist()
     }
 
@@ -456,14 +446,23 @@ class QueueManager(
             clearAllLocked()
             return@withLock
         }
-        val (cur, nextUp) = QueueOps.afterRemove(index, s.currentIndex, s.nextUpCount, items.size)
+        // 移除当前项时同下标后继被提升为 current——其 queueId 若是成员须出集
+        //（=旧「NextUp 头提升 count−1」的集合表达；非成员的差集幂等 no-op）
+        val promotedQueueId =
+            if (index == s.currentIndex) items.getOrNull(index)?.queueId else null
+        val (cur, nextUp) = QueueOps.afterRemove(
+            index, s.currentIndex, s.nextUpIds,
+            removedQueueId = s.items[index].queueId,
+            promotedQueueId = promotedQueueId,
+            newSize = items.size,
+        )
         // state 先行（insertAtLocked/setQueue 同惯例）——removeItems 的同步
         // transition（iOS 直发）落到已提交终态：afterRemove 与播放器侧重算
         // 同口径 → 同值 no-op，消早一拍提交的中间帧与 revision 撞值
         _queueState.value = s.copy(
             items = items,
             currentIndex = cur,
-            nextUpCount = nextUp,
+            nextUpIds = nextUp,
             revision = s.revision + 1,
         )
         player?.removeItems(index, 1)
@@ -473,11 +472,13 @@ class QueueManager(
 
     suspend fun clearNextUp() = mutex.withLock {
         val s = _queueState.value
-        if (s.nextUpCount <= 0) return@withLock
+        if (s.nextUpIds.isEmpty()) return@withLock
         val from = s.currentIndex + 1
-        val items = s.items.toMutableList().apply { subList(from, from + s.nextUpCount).clear() }
-        player?.removeItems(from, s.nextUpCount)
-        _queueState.value = s.copy(items = items, nextUpCount = 0, revision = s.revision + 1)
+        // 按身份集合删除——窗口不变式下恰为 [from, from+|ids|) 连续段
+        //（与旧位窗 subList().clear() 逐位等价）
+        val items = s.items.toMutableList().apply { removeAll { it.queueId in s.nextUpIds } }
+        player?.removeItems(from, s.nextUpIds.size)
+        _queueState.value = s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
         registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
         schedulePersist()
     }
@@ -489,7 +490,7 @@ class QueueManager(
         if (from >= s.items.size) return@withLock
         val items = s.items.take(from)
         player?.removeItems(from, s.items.size - from)
-        _queueState.value = s.copy(items = items, nextUpCount = 0, revision = s.revision + 1)
+        _queueState.value = s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
         registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
         schedulePersist()
     }
@@ -506,19 +507,19 @@ class QueueManager(
             return@withLock
         }
         val positionMs = player?.positionMs ?: lastPositionMs
-        // 整列重排前按 queueId 固定 NextUp 身份：重排后同一批曲必须仍紧随当前曲，
-        // nextUpCount 才不会错误指向恰好落在该窗口的其它曲目（§9.4）。不新增字段——
-        // 身份集合由重排前 `s.nextUp` 派生，重建后计数即其大小。
-        val nextUpIds = s.nextUp.mapTo(LinkedHashSet()) { it.queueId }
+        // NextUp 身份集合即状态字段本身（§9.4 一等公民）——重排后同一批曲必须
+        // 仍紧随当前曲：成员身份不因重排改变，窗口不变式由两分支重建，
+        // `nextUpIds` 原样沿用即成员保持。
+        val nextUpIds = s.nextUpIds
         when (order) {
             PlaybackOrder.SHUFFLED -> {
                 val newItems = QueueOps.shuffledOrder(
-                    s.items, s.currentIndex, nextUpIds.size, Random,
+                    s.items, s.currentIndex, nextUpIds, Random,
                 )
                 _queueState.value = s.copy(
                     items = newItems,
                     currentIndex = 0,
-                    nextUpCount = nextUpIds.size,
+                    nextUpIds = nextUpIds,
                     order = order,
                     revision = s.revision + 1,
                 )
@@ -536,7 +537,7 @@ class QueueManager(
                 _queueState.value = s.copy(
                     items = newItems,
                     currentIndex = newIndex,
-                    nextUpCount = nextUpIds.size,
+                    nextUpIds = nextUpIds,
                     order = order,
                     revision = s.revision + 1,
                 )
@@ -607,13 +608,15 @@ class QueueManager(
      * play≡setPlayWhenReady(true) 不动 ENDED；FakeQueuePlayer 同语义记
      * `play-ended-stuck`）——先 seek 回**队首**再播（B1 产品决策：
      * 队尾播完后按播放 = 整队从头重播，非 media3 默认的当前项/尾曲重播；
-     * iOS `activate(0,0)` 同语义；`ExoQueuePlayer.play()` 内部有
-     * 同口径分支作第二兜底防直调漏网。单曲队列 index0=同曲语义不变）。
+     * 单曲队列 index0=同曲语义不变）。回落点由 `QueueOps.endedReplayIndex`
+     * 单源裁决——iOS `play()` 的 activateAndReport 支与
+     * `ExoQueuePlayer.play()` 内部 ENDED 兜底（防直调漏网）同口径。
      */
     private fun playOrRestartEnded(p: QueuePlayer) {
-        if (p.playbackState == QueuePlayer.STATE_ENDED && p.currentIndex >= 0) {
-            p.seekToIndex(0, 0)
-        }
+        QueueOps.endedReplayIndex(
+            replayAllowed = p.playbackState == QueuePlayer.STATE_ENDED,
+            hasCurrent = p.currentIndex >= 0,
+        )?.let { p.seekToIndex(it, 0) }
         p.play()
     }
 
@@ -655,8 +658,9 @@ class QueueManager(
      * → 不反夺——陈旧重试空放。未挂接期走 P2 拉起钩（attach 按意图回放，
      * 即等价重试）。与 play()/pause() 同约定：非挂起、主线程调用。
      *
-     * iOS 失败槽派生的 ENDED 不再清记账位（`markEndedFromFailure` 同帧
-     * 先行登记）——否则本门恒拦、退避永不落地；自然播完 ENDED 照常清。
+     * iOS 失败槽派生的 ENDED 不再清记账位（`QueuePlayer.endedIsFailure`
+     * 由失败槽面同源供值）——否则本门恒拦、退避永不落地；自然播完 ENDED
+     * 照常清。
      */
     fun retryCurrent() {
         if (_queueState.value.items.isEmpty()) return
@@ -695,20 +699,6 @@ class QueueManager(
             skipByOffsetLocked(1)
             true
         }
-    }
-
-    /**
-     * 失败派生 ENDED 登记口——iOS `IosPlaybackErrorMapper`（经
-     * `IosQueuePlayer.failureReporter`，同帧先于失败 ENDED 的
-     * `onStateChanged` 发射）调用：置 `endedFromFailure`，让紧随的
-     * ENDED 检出保留 `shouldBePlaying`——失败≠播完，`retryCurrent`
-     * 退避重试的意图门与 detach→attach 回放裁定都靠记账存活。
-     * 与 `onStateChanged`/`play()` 同约定：非挂起、主线程调用。
-     * android `PlaybackErrorHandler` 不调——media3 错误落 IDLE 非
-     * ENDED，意图本就不被 ENDED 检出清（该位 Android 恒 false）。
-     */
-    internal fun markEndedFromFailure() {
-        endedFromFailure = true
     }
 
     /**
@@ -813,8 +803,13 @@ class QueueManager(
         _queueState.value = _queueState.value.copy(
             items = items,
             currentIndex = idx,
-            // NextUp 上界 = current 之后的余量（currentIndex 本身占一格）
-            nextUpCount = snap.nextUpCount.coerceIn(0, (items.size - 1 - idx).coerceAtLeast(0)),
+            // NextUp 上界 = current 之后的余量（currentIndex 本身占一格）——
+            // 快照载荷仍是计数（VERSION=1 格式不变）；恢复时按夹取后窗口
+            // 位次 [idx+1, idx+1+count) 把成员 queueId 映射回身份集合
+            nextUpIds = items.subList(
+                idx + 1,
+                idx + 1 + snap.nextUpCount.coerceIn(0, (items.size - 1 - idx).coerceAtLeast(0)),
+            ).mapTo(LinkedHashSet()) { it.queueId },
             order = snap.order,
             loopMode = _queueState.value.loopMode,   // F1：取填充后镜像——偏好
             source = snap.source,                    // 覆盖快照载荷（B2 collect/
@@ -823,7 +818,6 @@ class QueueManager(
         replaceRegistryTracks(items)
         lastPositionMs = snap.positionMs
         shouldBePlaying = false                        // 恢复后不自动播（§9.6）
-        endedFromFailure = false                       // 挂起标记不随恢复滞留
         player?.let { p ->
             p.setQueue(items, idx, snap.positionMs)
             p.repeatMode = repeatModeFor(_queueState.value.loopMode)  // 随落定镜像
@@ -858,7 +852,7 @@ class QueueManager(
                     if (target.index != s.currentIndex) {
                         _queueState.value = s.copy(
                             currentIndex = target.index,
-                            nextUpCount = nextUpAfterAdvance(s, target.index),
+                            nextUpIds = nextUpAfterAdvance(s, target.index),
                             revision = s.revision + 1,
                         )
                     }
@@ -887,17 +881,35 @@ class QueueManager(
         (_queueState.value.currentIndex + 1).coerceAtLeast(0)
 
     /**
-     * 前进到 `newIndex` 后的 NextUp 计数：delta>0 消费 `min(nextUpCount, delta)` 个
-     * NextUp（窗口收缩防主队列项被吸入）；回卷/回退 delta≤0 不动。
+     * 前进到 `newIndex` 后的 NextUp 成员集（delta==0 各调用点已先行短路）：
+     * - `delta > 0` 消费窗口前 `min(|ids|, delta)` 个成员——窗口收缩防主队列项
+     *   被吸入（集合语义 = 被消费成员 queueId 出集；窗口不变式下 `s.nextUp`
+     *   即窗口连续段，`drop(delta)` 按播放序从头出列）；
+     * - `delta < 0`（skipToPrevious/playAt 倒退/playAtQueueId/skipByOffset
+     *   负回卷/REPEAT_ALL 队尾回卷——attached 经 transition 回调、unattached
+     *   经 playAtLocked/skipByOffsetLocked 同函数）按**新窗口位次重建**：
+     *   成员 = `items[newIndex+1 .. newIndex+|ids|)` 内条目的 queueId——
+     *   回退越过、重新领先的 `items[newIndex+1 .. s.currentIndex]` 区段曲
+     *   落入窗口头者补回集，仍在窗口余段的旧成员保留，滑出窗口的旧成员出集
+     *  （=旧「窗口即计数切片」投影语义逐位恢复，F-01）。不清集合原样沿用会让
+     *   滞留成员与新 currentIndex 之间隔入非成员，破「成员=紧随 currentIndex
+     *   的连续前缀」不变式——`clearNextUp` 的 player 位段删除赖此对齐
+     *  （否则 state 身份删 / player 位段删双轨错位 → 槽位永久 desync）。
      */
-    private fun nextUpAfterAdvance(s: QueueState, newIndex: Int): Int {
+    private fun nextUpAfterAdvance(s: QueueState, newIndex: Int): Set<Long> {
         val delta = newIndex - s.currentIndex
-        return if (delta > 0) (s.nextUpCount - delta).coerceAtLeast(0) else s.nextUpCount
+        return if (delta > 0) {
+            s.nextUp.drop(delta).mapTo(LinkedHashSet()) { it.queueId }
+        } else {
+            s.items.drop(newIndex + 1).take(s.nextUpIds.size)
+                .mapTo(LinkedHashSet()) { it.queueId }
+        }
     }
 
     /**
      * 统一插入实现。空队列（currentIndex=-1）时首项提升为 current（不自动播），
-     * `countsAsNextUp` 语义下其余项留在 NextUp（nextUpCount = n-1）。
+     * `countsAsNextUp` 语义下其余项留在 NextUp（成员集 = 首项之外 n-1 个
+     * queueId——旧 `nextUpCount = n-1` 的集合表达）。
      */
     private fun insertAtLocked(tracks: List<Track>, insertAt: Int, countsAsNextUp: Boolean) {
         val s = _queueState.value
@@ -909,10 +921,16 @@ class QueueManager(
         _queueState.value = s.copy(
             items = items,
             currentIndex = if (emptyQueue) 0 else s.currentIndex,
-            nextUpCount = when {
-                !countsAsNextUp -> s.nextUpCount
-                emptyQueue -> newItems.size - 1          // 首项提升为 current
-                else -> s.nextUpCount + newItems.size
+            nextUpIds = when {
+                !countsAsNextUp -> s.nextUpIds
+                emptyQueue -> newItems.drop(1).mapTo(LinkedHashSet()) { it.queueId }
+                else -> {
+                    // 集合 `+` = 旧 `+n`——并入序按物理落点保序：窗口头插入
+                    //（addNext: at=cur+1）新块居前、尾追加居后；消费面皆按
+                    // items 序过滤，序仅保持与物理段一致的直读性
+                    val newIds = newItems.mapTo(LinkedHashSet()) { it.queueId }
+                    if (at <= s.currentIndex + 1) newIds + s.nextUpIds else s.nextUpIds + newIds
+                }
             },
             revision = s.revision + 1,
         )
@@ -926,13 +944,12 @@ class QueueManager(
         _queueState.value = _queueState.value.copy(
             items = emptyList(),
             currentIndex = -1,
-            nextUpCount = 0,
+            nextUpIds = emptySet(),
             revision = _queueState.value.revision + 1,
         )
         shouldBePlaying = false
         lastPositionMs = 0
         consecutiveFailures = 0
-        endedFromFailure = false                       // 挂起标记不随清队滞留
         registry.clear()                               // §9.5 队列清空即全清
         player?.stop()
         player?.clear()
@@ -1026,7 +1043,7 @@ class QueueManager(
             savedAt = savedAt,
             items = s.items.map { QueueSnapshot.SnapshotItem(it.queueId, it.seq, it.track, it.source) },
             currentIndex = s.currentIndex,
-            nextUpCount = s.nextUpCount,
+            nextUpCount = s.nextUpIds.size,
             order = s.order,
             loopMode = s.loopMode,
             source = s.source,

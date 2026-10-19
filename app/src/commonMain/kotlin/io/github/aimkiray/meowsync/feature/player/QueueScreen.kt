@@ -418,7 +418,7 @@ private fun QueueList(
 ) {
     val size = queue.items.size
     val nextUpStart = queue.currentIndex + 1
-    val mainStart = nextUpStart + queue.nextUpCount
+    val mainStart = nextUpStart + queue.nextUpIds.size
     val dragMin = (queue.currentIndex + 1).coerceAtMost(size - 1)
 
     // 落点按 queueId 实时解析（拖动中自动连播可能让捕获下标漂移）；

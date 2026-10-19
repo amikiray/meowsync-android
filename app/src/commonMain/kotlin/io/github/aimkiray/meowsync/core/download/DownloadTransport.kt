@@ -81,10 +81,19 @@ open class DownloadHttpException(
  * 追加写会静默拼损坏数据；传输层按「清档无 Range 重试一次」恢复，
  * 再发仍错位才上抛（引擎按 `IO:` 类归因）。
  *（自 `OkHttpDownloader` 私有件上提——iOS 传输层同义私有副本
- * `IosUrlSessionDownloadTransport.RangeMismatchException` 下批收敛。）
+ * `IosUrlSessionDownloadTransport.RangeMismatchException` 已收敛本类。）
  */
 open class DownloadRangeMismatchException(start: Long, expected: Long) :
     IOException("Content-Range start=$start != resumeFrom=$expected")
+
+/**
+ * `Content-Range: bytes <start>-<end>/<total|*>` 起始偏移解析正则——
+ * android `OkHttpDownloader` 206 校验与 iOS `contentRangeStart` 共用
+ *（两端同值私有副本收敛单源）：`(?i)` 大小写不敏感、`find` 非锚定
+ *（前导空白容忍）、`\d+` 拒负号/缺 end/缺 total 判不可信（同 iosTest
+ * `contentRangeStart` 钉面口径）。
+ */
+internal val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
 
 /**
  * 下载失败可重试性统一判别（F-03 `retryable` 建模——本批只产类型位，

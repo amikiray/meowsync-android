@@ -23,7 +23,7 @@ class QueueOpsTest {
     @Test
     fun `shuffledOrder - 当前曲锚定 index0 且 NextUp 区段保序`() {
         val list = items(8)                                   // qid 1..8
-        val result = QueueOps.shuffledOrder(list, currentIndex = 2, nextUpCount = 2, random = Random(7))
+        val result = QueueOps.shuffledOrder(list, currentIndex = 2, nextUpIds = setOf(4L, 5L), random = Random(7))
         assertEquals(8, result.size)
         assertEquals(3L, result[0].queueId)                   // items[2] 提升为播放序头
         assertEquals(listOf(4L, 5L), result.subList(1, 3).map { it.queueId })   // NextUp 不打散
@@ -36,7 +36,7 @@ class QueueOpsTest {
     @Test
     fun `shuffledOrder - NextUp 为空时仅当前曲锚定`() {
         val list = items(5)
-        val result = QueueOps.shuffledOrder(list, currentIndex = 0, nextUpCount = 0, random = Random(1))
+        val result = QueueOps.shuffledOrder(list, currentIndex = 0, nextUpIds = emptySet(), random = Random(1))
         assertEquals(1L, result[0].queueId)
         assertEquals(list.toSet(), result.toSet())
     }
@@ -44,8 +44,8 @@ class QueueOpsTest {
     @Test
     fun `shuffledOrder - currentIndex 越界原样返回`() {
         val list = items(3)
-        assertEquals(list, QueueOps.shuffledOrder(list, -1, 0))
-        assertEquals(list, QueueOps.shuffledOrder(list, 5, 0))
+        assertEquals(list, QueueOps.shuffledOrder(list, -1, emptySet()))
+        assertEquals(list, QueueOps.shuffledOrder(list, 5, emptySet()))
     }
 
     // ── shuffle 关闭：sortedBy(seq) 还原插入序 ──
@@ -136,46 +136,87 @@ class QueueOpsTest {
     }
 
     @Test
-    fun `nextUpCountAfterMove - 拖入拖出边界重算`() {
-        // currentIndex=0, nextUpCount=2 → NextUp 占 [1,2]，boundary=2
-        assertEquals(1, QueueOps.nextUpCountAfterMove(0, 2, fromIndex = 2, toIndex = 4)) // 拖出
-        assertEquals(3, QueueOps.nextUpCountAfterMove(0, 2, fromIndex = 4, toIndex = 1)) // 拖入
-        assertEquals(2, QueueOps.nextUpCountAfterMove(0, 2, fromIndex = 1, toIndex = 2)) // 区内
-        assertEquals(2, QueueOps.nextUpCountAfterMove(0, 2, fromIndex = 3, toIndex = 4)) // 区外
+    fun `nextUpIdsAfterMove - 拖入拖出边界成员出入集`() {
+        // currentIndex=0, nextUpIds={2,3} → 成员占 [1,2]，boundary=2
+        val ids = setOf(2L, 3L)
+        assertEquals(
+            setOf(2L),
+            QueueOps.nextUpIdsAfterMove(0, ids, fromIndex = 2, toIndex = 4, movedQueueId = 3L),
+        )  // 拖出 → 被拖成员出集
+        assertEquals(
+            setOf(2L, 3L, 5L),
+            QueueOps.nextUpIdsAfterMove(0, ids, fromIndex = 4, toIndex = 1, movedQueueId = 5L),
+        )  // 拖入 → 被拖成员入集
+        assertEquals(
+            ids,
+            QueueOps.nextUpIdsAfterMove(0, ids, fromIndex = 1, toIndex = 2, movedQueueId = 2L),
+        )  // 区内 → 不变
+        assertEquals(
+            ids,
+            QueueOps.nextUpIdsAfterMove(0, ids, fromIndex = 3, toIndex = 4, movedQueueId = 4L),
+        )  // 区外 → 不变
         // 拖出到边界本身仍算区内（落到 NextUp 末位）
-        assertEquals(2, QueueOps.nextUpCountAfterMove(0, 2, fromIndex = 1, toIndex = 2))
-        assertEquals(0, QueueOps.nextUpCountAfterMove(0, 0, fromIndex = 2, toIndex = 1)) // 无 NextUp
+        assertEquals(
+            ids,
+            QueueOps.nextUpIdsAfterMove(0, ids, fromIndex = 1, toIndex = 2, movedQueueId = 2L),
+        )
+        assertEquals(
+            emptySet(),
+            QueueOps.nextUpIdsAfterMove(0, emptySet(), fromIndex = 2, toIndex = 1, movedQueueId = 2L),
+        )  // 无 NextUp → 空集不变
     }
 
-    // ── removeQueueItem 下标/NextUp 重算（§9.4）──
+    // ── removeQueueItem 下标/NextUp 重算（§9.4，集合语义）──
 
     @Test
     fun `afterRemove - 移除前项 currentIndex 前移`() {
-        // cur=2, nu=1([3]), 删 0 → (1, 1)
-        assertEquals(1 to 1, QueueOps.afterRemove(0, 2, 1, newSize = 4))
+        // cur=2, nextUpIds={4}([3]), 删 0(非成员 qid1) → (1, {4})
+        assertEquals(
+            1 to setOf(4L),
+            QueueOps.afterRemove(0, 2, setOf(4L), removedQueueId = 1L, promotedQueueId = null, newSize = 4),
+        )
     }
 
     @Test
     fun `afterRemove - 移除 NextUp 区段成员`() {
-        // cur=2, nu=2([3,4]), 删 3 → (2, 1)
-        assertEquals(2 to 1, QueueOps.afterRemove(3, 2, 2, newSize = 4))
-        // 删 NextUp 末位（原 size=5 时区段为 [3,4]）同样 -1
-        assertEquals(2 to 1, QueueOps.afterRemove(4, 2, 2, newSize = 4))
-        // 删 main queue 成员（区段之后）不动 NextUp
-        assertEquals(2 to 2, QueueOps.afterRemove(5, 2, 2, newSize = 5))
+        // cur=2, nextUpIds={4,5}([3,4]), 删 3(qid4) → (2, {5})
+        assertEquals(
+            2 to setOf(5L),
+            QueueOps.afterRemove(3, 2, setOf(4L, 5L), removedQueueId = 4L, promotedQueueId = null, newSize = 4),
+        )
+        // 删 NextUp 末位（原 size=5 时区段为 [3,4]）同样出集
+        assertEquals(
+            2 to setOf(4L),
+            QueueOps.afterRemove(4, 2, setOf(4L, 5L), removedQueueId = 5L, promotedQueueId = null, newSize = 4),
+        )
+        // 删 main queue 成员（区段之后）非成员差集 no-op 不动 NextUp
+        assertEquals(
+            2 to setOf(4L, 5L),
+            QueueOps.afterRemove(5, 2, setOf(4L, 5L), removedQueueId = 6L, promotedQueueId = null, newSize = 5),
+        )
     }
 
     @Test
     fun `afterRemove - 移除当前项原 NextUp 头提升为 current`() {
-        // cur=2, nu=2([3,4]), 删 2 → 原 3 成为 current → (2, 1)
-        assertEquals(2 to 1, QueueOps.afterRemove(2, 2, 2, newSize = 4))
-        // 无 NextUp：删 2 → (2, 0)，原 main[3] 成为 current
-        assertEquals(2 to 0, QueueOps.afterRemove(2, 2, 0, newSize = 4))
+        // cur=2, nextUpIds={4,5}([3,4]), 删 2(qid3) → 原 3(qid4) 成为 current
+        // 提升项出集 → (2, {5})
+        assertEquals(
+            2 to setOf(5L),
+            QueueOps.afterRemove(2, 2, setOf(4L, 5L), removedQueueId = 3L, promotedQueueId = 4L, newSize = 4),
+        )
+        // 无 NextUp：删 2(qid3) → (2, {})，原 main[3](qid4) 提升但非成员差集 no-op
+        assertEquals(
+            2 to emptySet(),
+            QueueOps.afterRemove(2, 2, emptySet(), removedQueueId = 3L, promotedQueueId = 4L, newSize = 4),
+        )
     }
 
     @Test
     fun `afterRemove - 移除队尾当前项夹到末位`() {
-        // cur=4（末位）, 删 4 → newSize=4 → (3, 0)
-        assertEquals(3 to 0, QueueOps.afterRemove(4, 4, 0, newSize = 4))
+        // cur=4（末位）, 删 4 → newSize=4 无后继提升项 → (3, {})
+        assertEquals(
+            3 to emptySet(),
+            QueueOps.afterRemove(4, 4, emptySet(), removedQueueId = 5L, promotedQueueId = null, newSize = 4),
+        )
     }
 }

@@ -135,12 +135,13 @@ class ExoQueuePlayer(
         // IDLE 兜备：items 经 insertItems 进未备播放器（清后追加/挂接期插队）时补备，已备则短路
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
         // ENDED 复活：media3 `play()` ≡ setPlayWhenReady(true)，ENDED 态不出——
-        // B1 产品决策=回队首重播（非 media3 默认的当前项重播；iOS
-        // `activate(0,0)` 同语义）；QueueManager 命令路径另有
-        // seekToIndex(0,0) 前置，本支防直调漏网（双兜底同口径）
-        if (player.playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
-            player.seekTo(0, 0)
-        }
+        // B1 产品决策=回队首重播（非 media3 默认的当前项重播）——回落点由
+        // common `QueueOps.endedReplayIndex` 单源裁决（iOS `activate(0,0)` 与
+        // QueueManager 命令路径的 seekToIndex 前置同口径）；本支防直调漏网
+        QueueOps.endedReplayIndex(
+            replayAllowed = player.playbackState == Player.STATE_ENDED,
+            hasCurrent = player.mediaItemCount > 0,
+        )?.let { player.seekTo(it, 0) }
         player.play()
     }
     override fun pause() = player.pause()

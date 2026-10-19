@@ -175,7 +175,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
         const val CHUNK = 64 * 1024
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
-        // Content-Range: bytes <start>-<end>/<total|*>
-        val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
+        // Content-Range 正则收敛 common `DownloadTransport.kt` 顶层
+        // internal CONTENT_RANGE_RE（同包裸名直用，206 校验语义逐字不变）
     }
 }

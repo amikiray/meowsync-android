@@ -120,14 +120,13 @@ class IosPlaybackErrorMapper(
         unplayableReason: UnplayableReason? = null,
         failedUri: String? = null,
     ) {
-        // 失败面先发于 ENDED 发射——本钩经 `IosQueuePlayer.reportItemFailure`
-        // 同帧调用（随后的 reconcileAndEmit 才上抛 `slot.failed` 派生
-        // ENDED）：先行登记「ENDED 属失败派生」，QueueManager ENDED 检出
-        // 据此保留 shouldBePlaying（失败≠播完）——否则本帧的 ENDED 对账
-        // 会把意图清零，下方退避 `delay` 到点后 `retryCurrent` 意图门
-        // 恒拦，退避永不落地、耗尽收口永不触发。任何动作分发都一样：
-        // 经本入口的失败上报同帧必有失败派生 ENDED 跟随。
-        queueManager.markEndedFromFailure()
+        // 本钩经 `IosQueuePlayer.reportItemFailure` 同帧调用（随后的
+        // reconcileAndEmit 才上抛 `slot.failed` 派生 ENDED）。ENDED 的
+        // 失败派生判定已收口到 `IosQueuePlayer.endedIsFailure`——失败面
+        // 自身即事实源（`slot.failed`/物化项 Failed 即 ENDED 同派生源），
+        // QueueManager 意图对账据该位保留 shouldBePlaying（失败≠播完），
+        // 无需本钩先行登记的挂起位——否则本帧的 ENDED 对账会把意图清零，
+        // 下方退避 `delay` 到点后 `retryCurrent` 意图门恒拦，退避永不落地。
         val c = classifyIosPlaybackError(
             error, errorLog, resolveError, responseHeaders, unplayableReason,
             failedUri = failedUri,
