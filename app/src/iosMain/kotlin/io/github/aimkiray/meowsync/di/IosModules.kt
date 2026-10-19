@@ -496,6 +496,12 @@ val iosDownloadModule: Module =
          * `.part`+Range 等效件）；杀进程后 daemon 事件回放入 `transfers`
          * 空表早返（daemon tmp 被弃）——未捕获窗口由引擎 DB 行恢复兜底
          * 全量重下（`.resume` 已捕获则 byte 级续传）。
+         * S1b 凭据分轨：background 会话恒自动跟跳重定向（S1 凭据门在
+         * daemon 上是死代码）——后台会话自此只接零凭据请求（净荷轨，
+         * 外部直链/免鉴权路径）；凭据请求走默认会话 dataTask（S1 门
+         * live，`.part`+Range 面）。代管口径：凭据轨（server host 门控、
+         * 注入会话凭据的请求）挂起后不由 daemon 代管，= P5a 前语义；
+         * 净荷轨由 daemon 全量代管（挂起/杀进程续传面不变）。
          */
         single<DownloadTransport> {
             IosUrlSessionDownloadTransport(
