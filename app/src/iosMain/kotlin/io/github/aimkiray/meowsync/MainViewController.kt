@@ -20,17 +20,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
+import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
+import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.IosPlaybackHost
 import io.github.aimkiray.meowsync.core.playback.IosQueuePlayer
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.util.iosNsLog
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.di.startIosKoin
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
@@ -45,6 +49,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
@@ -129,6 +134,8 @@ private class IosShellDeps(koin: Koin) {
     val serverReachability: ServerReachability = koin.get()
     val serverUrlProvider: ServerUrlProvider = koin.get()
     val downloadedCovers: DownloadedCoverIndex = koin.get()
+    val serverSwitchJanitor: ServerSwitchJanitor = koin.get()
+    val cookieJar: SessionCookieJar = koin.get()
 }
 
 /**
@@ -149,6 +156,17 @@ private fun IosAppRoot(deps: IosShellDeps) {
     val pixelDither by deps.settings.pixelDither
         .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
     val dest by produceState<Any?>(initialValue = null, deps) {
+        // S3 启动期续做（与 OnboardingViewModel.init / android MainActivity
+        // 同一实现）：VC 冷启 = 进程冷启，直达 Home/Login 时不构造 onboarding
+        // VM；标记只能在此消费。IO 上下文清域，不阻塞 Compose 主线程；
+        // 无标记时仅一次本地 DataStore 读——无网络请求、不改起始目的地判定。
+        withContext(platformIoDispatcher) {
+            PendingServerSwitchResumer(
+                settings = deps.settings,
+                janitor = deps.serverSwitchJanitor,
+                cookieJar = deps.cookieJar,
+            ).resumePendingServerSwitch()
+        }
         value = decideStartDestination(deps)
     }
     MeowSyncTheme(

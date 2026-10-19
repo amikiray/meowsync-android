@@ -2,8 +2,8 @@
 
 - **目标仓库**：`<repo-root>`（新建独立仓库，当前为空）
 - **产出物**：一份自包含实现规格。实现工程师**无需阅读** MeowSync 服务端源码即可施工。
-- **架构参照**：Finamp（自托管 Jellyfin 播放器）。队列语义、播放器分层、离线优先思想以 Finamp 为蓝本；代码形态为 Kotlin + Jetpack Compose + Media3，而非 Flutter 移植。
-- **固定技术栈（不可推翻）**：Kotlin、Jetpack Compose Material3、Media3 ExoPlayer + `MediaSessionService`、Hilt（KSP）、Room、DataStore、Retrofit + OkHttp + kotlinx.serialization、Coil、Navigation-Compose、单 `app` 模块、`minSdk 26`、`compileSdk 35`、`targetSdk 35`、包名 `io.github.aimkiray.meowsync`。
+- **架构参照**：Finamp（自托管 Jellyfin 播放器）。队列语义、播放器分层、离线优先思想以 Finamp 为蓝本；代码形态为 Kotlin + Compose Multiplatform + Media3（Android 侧 Jetpack Compose），而非 Flutter 移植。
+- **固定技术栈（不可推翻）**：Kotlin Multiplatform（`androidTarget` + `iosArm64`/`iosSimulatorArm64`）、Compose Multiplatform 1.10.2（common UI）+ Android 侧 androidx Compose BOM 2025.09.00、Media3 ExoPlayer + `MediaSessionService`（Android 播放面）、Koin 4.2.2（KMP DI）、Room 2.7.2（KMP，KSP）、DataStore Preferences 1.1.7、Ktor 3.6.0（`ktor-client-okhttp` / `ktor-client-darwin`）+ kotlinx.serialization、Coil3 3.2.0、Navigation-Compose（JB fork 2.9.1 / androidx 2.9.4）、单 `:app` Gradle 模块（KMP 源集 `commonMain` / `main`(androidMain) / `iosMain`，iOS 壳为仓内 `iosApp/` Xcode 工程）、`minSdk 26`、`compileSdk 35`、`targetSdk 35`、包名 `io.github.aimkiray.meowsync`。
 - **语言约定**：本文档字段名/接口名/路径用英文原文；叙述用中文。
 
 ---
@@ -41,8 +41,10 @@ MeowSync Android 是自建 MeowSync 服务的原生 Android 播放器客户端�
 - Bilibili / YouTube 导入入口（`POST /uploads`、import UI、`/bilibili/favlist` 等不实现；但**既有曲目的 provider 播放要支持**，即歌单里已有的 `bv_`/`yt_`/`qq_`/`file_` 曲目可播）
 - QQ 搜索/歌单导入（`/qq/search`、`/qq/playlist` 不使用）
 - 上传（`/uploads` POST/DELETE 不实现；`local_uploads` 歌单的**读取与播放**要做）
-- AI 功能（`/ai/*`、`/lyric-align`、`/match`、`/settings` 服务端配置面不实现）
-- 服务端下载队列管理（`/downloads` POST/队列路由不实现；仅用 `GET /downloads/songs/:songId/file` 读取 `file_` 工件）
+- AI 生成/对话类功能不实现；但 **AI 歌词翻译已实现**：`GET /ai/status`（能力探测）+ `POST /ai/lyric-translate`（歌词屏后处理；端点见 §4.12）
+- 歌词对齐人工入口 `/lyric-align`、服务端配置面 `/settings` 不实现（本端无写口；`RequestPolicies` 仅保留路径段以做写保护/超时判定）
+- **`/match` 不是非目标**：UGC 曲词源绑定读写已实现——`GET /match/state`（读口幂等）+ `POST /match/retry`（重试匹配，最坏 ~55s；端点见 §4.12）
+- 服务端下载队列管理（`/downloads` POST/队列路由不实现；仅用 `GET /downloads/songs/:songId/file` 读取 `file_` 工件，以及 `DELETE /downloads/local/mirror/:localId` 清理服务端镜像副本）
 
 ### 1.3 可用但未做显式 UI 的端点
 
@@ -52,33 +54,48 @@ MeowSync Android 是自建 MeowSync 服务的原生 Android 播放器客户端�
 
 ## 2. 技术栈与版本矩阵
 
-选择原则：与 `compileSdk 35` 时代兼容的稳定版组合（新版依赖声明的 `minCompileSdk` 仍 ≤35，验证依据：`media3 1.8.0` 的 aar-metadata `minCompileSdk=35`）。**若个别依赖报 `requires compileSdk ≥ 36`，禁止上调 compileSdk，改为下调该依赖到「发布时 compileSdk=35」的最近版本。**
+**实况（以 HEAD `gradle/libs.versions.toml` / `app/build.gradle.kts` 为准）**：Kotlin Multiplatform 单 `:app` 模块双平台（Android + iOS），common UI 走 Compose Multiplatform，网络走 Ktor，DI 走 Koin。**Retrofit / Hilt / 单平台 Android 栈已废弃（见本节末表），勿照旧稿施工。**
+
+选择原则：与 `compileSdk 35` 时代兼容的稳定版组合（新版依赖声明的 `minCompileSdk` 仍 ≤35，验证依据：`media3 1.8.0` 的 aar-metadata `minCompileSdk=35`；CMP 1.12.x 的 android 变体要求 compileSdk 37，故 CMP 锁 1.10.2；Ktor 3.6.0 传递的 okhttp 5.5.0 要求 compileSdk 37，故 okhttp 钉 5.3.2）。**若个别依赖报 `requires compileSdk ≥ 36`，禁止上调 compileSdk，改为下调该依赖到「发布时 compileSdk=35」的最近版本。**
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| Gradle wrapper | **8.14.3** | 由本机 Homebrew Gradle 9.8 生成：`gradle wrapper --gradle-version 8.14.3 --distribution-type bin`（AGP 8.x 不支持 Gradle 9 运行时） |
-| Android Gradle Plugin | **8.13.0** | AGP 8 系末班车；最低要求 Gradle 8.13 |
-| Kotlin | **2.3.21** | `org.jetbrains.kotlin.android` |
+| Gradle wrapper | **8.14.3** | `gradle/wrapper/gradle-wrapper.properties`（AGP 8.x 不支持 Gradle 9 运行时） |
+| Android Gradle Plugin | **8.13.0** | `com.android.application`；AGP 8 系末班车，最低要求 Gradle 8.13 |
+| Kotlin | **2.3.21** | `org.jetbrains.kotlin.multiplatform`（无 `kotlin.android` 单栈插件） |
+| Compose Multiplatform | **1.10.2** | `org.jetbrains.compose`；runtime/ui/foundation/material3 进 `commonMain` |
+| CMP Material3 | **1.9.0** | `org.jetbrains.compose.material3:material3`（独立于 CMP 的版本线） |
+| Compose BOM（Android 侧） | **2025.09.00** | `androidx.compose:compose-bom`，与 CMP 的 android 变体共存 |
 | Compose compiler plugin | 随 Kotlin | `org.jetbrains.kotlin.plugin.compose`（Kotlin 2.x 起与语言同版） |
 | kotlinx-serialization plugin | 随 Kotlin | `org.jetbrains.kotlin.plugin.serialization` |
-| KSP | **2.3.12** | KSP 2.3.0 起版本号与 Kotlin 解耦（不再是 `<kotlin>-<ksp>` 格式）；兼容 KGP 2.2.10–2.3.x + AGP ≥8.12 |
-| Compose BOM | **2025.09.00** | Compose 1.9.x / Material3 1.4.x |
-| Media3 | **1.8.0** | `media3-exoplayer`、`media3-session`、`media3-ui` 不要，`media3-datasource-okhttp` 要 |
-| Room | **2.7.2** | `room-runtime` + `room-ktx`，KSP 编译 `room-compiler` |
-| Hilt | **2.57.2** | `hilt-android` + `hilt-android-compiler`(KSP) + `hilt-navigation-compose 1.2.0` |
-| Navigation | **2.9.4** | `androidx.navigation:navigation-compose` |
-| DataStore | **1.1.7** | `datastore-preferences` |
-| Retrofit | **3.0.0** | + `converter-kotlinx-serialization` 同版 |
-| OkHttp | **4.12.0** | `okhttp` + `logging-interceptor`（debugOnly）+ `mockwebserver`（testOnly） |
+| KSP | **2.3.12** | Room 处理器按 target 限定：`kspAndroid`/`kspIosArm64`/`kspIosSimulatorArm64` |
+| Room | **2.7.2** | KMP 运行时 `room-runtime`/`room-ktx`；`androidx.room` Gradle 插件生成 schema |
+| SQLite（KMP） | **2.5.2** | `androidx.sqlite:sqlite-bundled`（iOS/native 驱动） |
+| Ktor | **3.6.0** | common：`client-core`/`content-negotiation`/`logging`；android：`client-okhttp`；iOS：`client-darwin` |
+| Koin | **4.2.2** | `koin-core`(common) + `koin-android`/`koin-androidx-compose`/`koin-compose-viewmodel` |
+| Media3 | **1.8.0** | `media3-exoplayer`、`media3-session`、`media3-datasource-okhttp`、`media3-common`（仅 Android 播放面） |
+| OkHttp | **5.3.2** | Android 传输/Coil/ExoPlayer 共用；`constraints` 严格钉版（Ktor 3.6 传递 5.5.0 触 compileSdk 37 红线，见 §3.4） |
+| Navigation | **2.9.4 / 2.9.1** | `androidx.navigation:navigation-compose`（androidMain）+ JB fork `org.jetbrains.androidx.navigation:navigation-compose`（common） |
+| DataStore | **1.1.7** | `datastore-preferences`（KMP） |
 | kotlinx-serialization-json | **1.9.0** | |
-| kotlinx-coroutines | **1.10.2** | `core` + `android` + `test` |
-| Coil3 | **3.2.0** | `io.coil-kt.coil3:coil-compose` + `coil-network-okhttp` |
-| Lifecycle | **2.9.4** | `lifecycle-runtime-compose` + `lifecycle-viewmodel-compose` |
-| activity-compose | **1.10.1** | |
+| kotlinx-coroutines | **1.10.2** | `core`(common) + `android` + `test` |
+| Coil3 | **3.2.0** | `coil-compose`(common) + `coil-network-okhttp`(android) + `coil-network-ktor3`(iOS) |
+| Lifecycle | **2.9.4** | `lifecycle-viewmodel`/`viewmodel-savedstate`/`runtime-compose`（KMP artifact） |
+| activity-compose | **1.10.1** | `constraints` 钉版（Koin 传递请求 1.12.4 触 compileSdk 36 红线） |
 | core-ktx | **1.16.0** | |
 | JUnit | **4.13.2** | JVM 单测框架 |
 | Turbine | **1.2.1** | Flow 测试 |
-| OkHttp MockWebServer | **4.12.0** | API 层测试 |
+| Robolectric | **4.14.1** | JVM 侧重 Android 依赖测试 |
+| OkHttp MockWebServer | **5.3.2** | API 层测试（随 okhttp 版本） |
+
+**已废弃（勿照抄旧稿）**：
+
+| 已废弃方案 | 替代方案 | 漂移依据 |
+|---|---|---|
+| Retrofit 3.0.0 + `converter-kotlinx-serialization` | `MeowSyncApi` 纯 Kotlin 接口 + `KtorMeowSyncApi`（§6.5）；base URL 由传输插件重写（§6.7） | app 源码零 Retrofit 调用/零注解（`MeowSyncApi.kt:29-36`）；catalog 坐标残留但仅挂在 Android classpath |
+| Hilt 2.57.2（KSP）+ `hilt-navigation-compose` | Koin 4.2.2：`startKoin { modules(...) }` + `by inject()` / `koinViewModel()`（§3.6） | `app/src/**` 无 `@HiltAndroidApp`/`@AndroidEntryPoint`/`hiltViewModel`；`MeowSyncApp.kt:31-42` |
+| OkHttp 4.12.0 | OkHttp 5.3.2（Ktor 3.6 同族；5.5.0 触 compileSdk 37 红线） | `libs.versions.toml` `okhttp = "5.3.2"` |
+| 单平台 Android `app` 模块（`src/main` + `src/test`） | KMP 单 `:app` 模块：`commonMain`/`commonTest` + `main`(androidMain)/`test` + `iosMain`/`iosTest` + `iosApp/` Xcode 壳 | `app/build.gradle.kts:46-69` `androidTarget()` + `iosArm64()`/`iosSimulatorArm64()` |
 
 > 版本号写进 `gradle/libs.versions.toml`，implementation 侧只用 catalog 引用。首次 `assembleDebug` 若出现 `AarMetadata`/compileSdk 校验错误，按上表脚注规则降依赖版本，不改 SDK 号。
 
@@ -90,25 +107,34 @@ MeowSync Android 是自建 MeowSync 服务的原生 Android 播放器客户端�
 
 ```text
 meowsync-android/
-├── settings.gradle.kts
-├── build.gradle.kts                     # 根构建脚本：plugin alias + apply false
+├── settings.gradle.kts                  # include(":app")（内容见 §3.2）
+├── build.gradle.kts                     # 根构建脚本：plugin alias + apply false（含 kotlin.multiplatform）
 ├── gradle.properties
 ├── lint-baseline.xml                    # 由 ./gradlew lintDebug 生成后提交
 ├── gradle/
 │   ├── libs.versions.toml
 │   └── wrapper/gradle-wrapper.properties
 ├── gradlew / gradlew.bat                # wrapper 产物
+├── iosApp/                              # iOS 壳（Xcode 工程；SwiftUI 托管 MainViewController()）
+│   ├── iosApp.xcodeproj/
+│   └── iosApp/{iOSApp.swift, Info.plist, PrivacyInfo.xcprivacy, Assets.xcassets/}
+├── spikes/                              # 选型取证工程（cmp-smoke、di-db）——不参与 :app 构建
+├── tools/                               # 仓内校验脚本
+├── docs/                                # 规格与取证文档
 └── app/
     ├── build.gradle.kts
     ├── proguard-rules.pro
     └── src/
-        ├── main/
-        │   ├── AndroidManifest.xml
-        │   ├── res/values/{strings.xml,colors.xml,themes.xml}
-        │   ├── res/xml/network_security_config.xml
-        │   ├── res/drawable/, res/mipmap-*/（应用图标占位）
-        │   └── java/io/github/aimkiray/meowsync/…      # 见 §17 文件权属表
-        └── test/java/io/github/aimkiray/meowsync/…     # JVM 单测，见 §15
+        ├── commonMain/kotlin/io/github/aimkiray/meowsync/…   # 跨端业务/网络/模型/UI（见 §17 文件权属表）
+        ├── commonMain/composeResources/                      # CMP 资源（Res 类）
+        ├── commonTest/kotlin/io/github/aimkiray/meowsync/…   # 跨端可测用例（映射 JVM / K-N 测试）
+        ├── androidMain/AndroidManifest.xml                   # Android 清单（androidMain 源集，§3.5）
+        ├── main/java/io/github/aimkiray/meowsync/…           # Android 实现（AGP main 源集＝androidMain 变体）
+        ├── main/res/, main/assets/                           # Android 资源
+        ├── test/java/io/github/aimkiray/meowsync/…           # Android JVM 单测（`testDebugUnitTest`，§15）
+        ├── debug/java/io/github/aimkiray/meowsync/…          # debug-only（PixelGallery）
+        ├── iosMain/kotlin/io/github/aimkiray/meowsync/…      # iOS actual 实现 + MainViewController
+        └── iosTest/kotlin/io/github/aimkiray/meowsync/…      # iOS 用例（`iosSimulatorArm64Test`）
 ```
 
 ### 3.2 `settings.gradle.kts`
@@ -132,15 +158,19 @@ include(":app")
 agp = "8.13.0"
 kotlin = "2.3.21"
 ksp = "2.3.12"
+composeMultiplatform = "1.10.2"
+composeMaterial3 = "1.9.0"
 composeBom = "2025.09.00"
+koin = "4.2.2"
+ktor = "3.6.0"
 media3 = "1.8.0"
 room = "2.7.2"
-hilt = "2.57.2"
-hiltNavCompose = "1.2.0"
+sqlite = "2.5.2"
+okhttp = "5.3.2"
 navigation = "2.9.4"
+navigationComposeJb = "2.9.1"
+uiBackhandler = "1.10.2"
 datastore = "1.1.7"
-retrofit = "3.0.0"
-okhttp = "4.12.0"
 kotlinxSerialization = "1.9.0"
 coroutines = "1.10.2"
 coil = "3.2.0"
@@ -149,62 +179,86 @@ activityCompose = "1.10.1"
 coreKtx = "1.16.0"
 junit = "4.13.2"
 turbine = "1.2.1"
+robolectric = "4.14.1"
+okio = "3.10.2"
 
 [libraries]
+# ── commonMain（跨端）──
+compose-mp-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform" }
+compose-mp-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "composeMultiplatform" }
+compose-mp-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "composeMultiplatform" }
+compose-mp-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMaterial3" }
+compose-mp-components-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "composeMultiplatform" }
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-content-negotiation = { module = "io.ktor:ktor-client-content-negotiation", version.ref = "ktor" }
+ktor-serialization-kotlinx-json = { module = "io.ktor:ktor-serialization-kotlinx-json", version.ref = "ktor" }
+ktor-client-logging = { module = "io.ktor:ktor-client-logging", version.ref = "ktor" }
+koin-core = { module = "io.insert-koin:koin-core", version.ref = "koin" }
+koin-compose-viewmodel = { module = "io.insert-koin:koin-compose-viewmodel", version.ref = "koin" }
+room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
+lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
+lifecycle-viewmodel-savedstate = { module = "androidx.lifecycle:lifecycle-viewmodel-savedstate", version.ref = "lifecycle" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+navigation-compose-jb = { module = "org.jetbrains.androidx.navigation:navigation-compose", version.ref = "navigationComposeJb" }
+ui-backhandler = { module = "org.jetbrains.compose.ui:ui-backhandler", version.ref = "uiBackhandler" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
+# ── androidMain ──
+ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+koin-android = { module = "io.insert-koin:koin-android", version.ref = "koin" }
+koin-androidx-compose = { module = "io.insert-koin:koin-androidx-compose", version.ref = "koin" }
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
-hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
-hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.ref = "hilt" }
-hilt-navigation-compose = { module = "androidx.hilt:hilt-navigation-compose", version.ref = "hiltNavCompose" }
 navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
-retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }
-retrofit-kotlinx = { module = "com.squareup.retrofit2:converter-kotlinx-serialization", version.ref = "retrofit" }
-okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
-okhttp-logging = { module = "com.squareup.okhttp3:logging-interceptor", version.ref = "okhttp" }
-okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.ref = "okhttp" }
-kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
-coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
-coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
-compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+okhttp-logging = { module = "com.squareup.okhttp3:logging-interceptor", version.ref = "okhttp" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+# ── iosMain ──
+ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "ktor" }
+coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
+# ── 测试 ──
 junit = { module = "junit:junit", version.ref = "junit" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.ref = "okhttp" }
+ktor-client-mock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
-hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+androidx-room = { id = "androidx.room", version.ref = "room" }
 ```
+
+> 目录中仍余 `retrofit` / `retrofit-kotlinx` 坐标（挂在 Android classpath），但 `app/src/**` 零调用/零注解——**不得**据此恢复 Retrofit 方案；Hilt 坐标已整体移除。
 
 ### 3.4 `app/build.gradle.kts` 要点
 
 ```kotlin
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.multiplatform)     // KMP：androidTarget + 两个 ios target
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose.multiplatform)    // org.jetbrains.compose
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.hilt)
+    alias(libs.plugins.androidx.room)
 }
 
 android {
@@ -216,41 +270,74 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        ndk { abiFilters += "arm64-v8a" }
     }
-    buildFeatures { compose = true }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+    buildFeatures { compose = true; buildConfig = true }   // BuildConfig.VERSION_NAME 供 UA
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     packaging { resources { excludes += "META-INF/{LICENSE,NOTICE,license,notice,ASL2.0,LGPL2.1}.txt*" } }
     lint { baseline = rootProject.file("lint-baseline.xml"); abortOnError = true }
+    testOptions { unitTests.isReturnDefaultValues = true }   // 纯 JVM 构造真 OkHttpClient 不撞 android.jar stub
+}
+
+kotlin {
+    androidTarget { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+    compilerOptions { freeCompilerArgs.add("-Xexpect-actual-classes") }
+    listOf(iosArm64(), iosSimulatorArm64()).forEach {
+        it.binaries.framework { baseName = "MeowSync"; isStatic = true }   // iosApp 静态 framework
+    }
+    sourceSets {
+        commonMain.dependencies {
+            implementation(libs.ktor.client.core); implementation(libs.ktor.client.content.negotiation)
+            implementation(libs.ktor.serialization.kotlinx.json); implementation(libs.ktor.client.logging)
+            implementation(libs.koin.core); implementation(libs.room.runtime); implementation(libs.sqlite.bundled)
+            implementation(libs.compose.mp.runtime); implementation(libs.compose.mp.ui)
+            implementation(libs.compose.mp.foundation); implementation(libs.compose.mp.material3)
+            implementation(libs.navigation.compose.jb); implementation(libs.ui.backhandler)
+            implementation(libs.koin.compose.viewmodel); implementation(libs.coil.compose)
+            // + lifecycle-viewmodel(-savedstate)/runtime-compose、datastore-preferences、okio、coroutines-core、serialization-json
+        }
+        androidMain.dependencies {
+            implementation(libs.ktor.client.okhttp); implementation(libs.koin.android)
+            implementation(libs.koin.androidx.compose)
+        }
+        iosMain.dependencies { implementation(libs.ktor.client.darwin); implementation(libs.coil.network.ktor3) }
+        commonTest.dependencies { implementation(kotlin("test")); implementation(libs.coroutines.test) }
+        iosTest.dependencies { implementation(kotlin("test")) }
+    }
 }
 
 dependencies {
+    // KMP 下 KSP 处理器按 target 限定（Room 2.7.x 对非 JVM target 生成 Kotlin 源）
+    add("kspAndroid", libs.room.compiler)
+    add("kspIosArm64", libs.room.compiler)
+    add("kspIosSimulatorArm64", libs.room.compiler)
+
+    // compileSdk 35 红线钉版（摘除条件：升 compileSdk 36/37 后）
+    constraints {
+        implementation("com.squareup.okhttp3:okhttp") { version { strictly("5.3.2") } }
+        implementation("androidx.activity:activity") { version { strictly("1.10.1") } }
+        implementation("androidx.activity:activity-ktx") { version { strictly("1.10.1") } }
+        implementation("androidx.activity:activity-compose") { version { strictly("1.10.1") } }
+    }
+
+    // Android 侧 androidx/Media3/OkHttp 类路径照旧（AGP 配置进 androidTarget 编译）
     implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui); implementation(libs.compose.material3)
-    implementation(libs.compose.ui.tooling.preview); debugImplementation(libs.compose.ui.tooling)
-    implementation(libs.compose.material.icons.extended)
-    implementation(libs.activity.compose); implementation(libs.core.ktx)
-    implementation(libs.lifecycle.runtime.compose); implementation(libs.lifecycle.viewmodel.compose)
-    implementation(libs.navigation.compose); implementation(libs.hilt.navigation.compose)
-    implementation(libs.hilt.android); ksp(libs.hilt.compiler)
     implementation(libs.media3.exoplayer); implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp); implementation(libs.media3.common)
-    implementation(libs.room.runtime); implementation(libs.room.ktx); ksp(libs.room.compiler)
-    implementation(libs.datastore.preferences)
-    implementation(libs.retrofit); implementation(libs.retrofit.kotlinx)
-    implementation(libs.okhttp); implementation(libs.kotlinx.serialization.json)
-    implementation(libs.coroutines.android)
-    implementation(libs.coil.compose); implementation(libs.coil.network.okhttp)
-    debugImplementation(libs.okhttp.logging)
-    testImplementation(libs.junit); testImplementation(libs.coroutines.test)
-    testImplementation(libs.turbine); testImplementation(libs.okhttp.mockwebserver)
+    implementation(libs.room.ktx); implementation(libs.activity.compose); implementation(libs.core.ktx)
+    implementation(libs.coil.network.okhttp); implementation(libs.okhttp); implementation(libs.okhttp.logging)
+    testImplementation(libs.junit); testImplementation(libs.robolectric); testImplementation(libs.okhttp.mockwebserver)
 }
+
+ksp { arg("room.generateKotlin", "true") }
+room { schemaDirectory("$projectDir/schemas") }
 ```
 
+> **已废弃写法**：`alias(libs.plugins.kotlin.android)` + `alias(libs.plugins.hilt)` + `buildFeatures { compose = true }` 的单平台 `app` 构建脚本。HEAD 用 `kotlin.multiplatform` + `compose.multiplatform`，Hilt 插件与 `ksp(libs.hilt.compiler)` 已不存在。
+
 ### 3.5 `AndroidManifest.xml` 要点
+
+清单位于 **`app/src/androidMain/AndroidManifest.xml`**（KMP 的 androidMain 源集；`app/src/main/` 只放 Android 资源与 `java/` 实现）：
 
 ```xml
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -268,6 +355,7 @@ dependencies {
         android:icon="@mipmap/ic_launcher"
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.MeowSync">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode">
@@ -287,6 +375,12 @@ dependencies {
         <service android:name=".core.download.DownloadExecutorService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <!-- 通知点击透明跳板（HyperOS 存活态直达 PI 被吞；Activity 跳板合法） -->
+        <activity android:name=".ui.nav.NavTrampolineActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"/>
     </application>
 </manifest>
 ```
@@ -303,13 +397,14 @@ dependencies {
 
 ### 3.6 应用与 DI 骨架
 
-- `MeowSyncApp : Application` 挂 `@HiltAndroidApp`；`onCreate` 里做：CookieJar 预热加载、Coil `ImageLoader` 单例（`SingletonImageLoader.setSafe`）注入共享 OkHttpClient、`QueueManager` 与 `SyncRepository` 的 `applicationScope` 启动（详见 §8/§12）。
-- `MainActivity` 挂 `@AndroidEntryPoint`，`setContent { MeowSyncTheme { AppScaffold() } }`；启动时收集 `SessionManager.events` 处理会话过期跳转。
-- 所有 ViewModel 用 `hiltViewModel()`；服务用 `@AndroidEntryPoint` 的 `MeowSyncPlaybackService`。
+- **Android**：`MeowSyncApp : Application`（**非** `@HiltAndroidApp`）在 `onCreate` 里 `startKoin { androidContext(this@MeowSyncApp); modules(appModule, databaseModule, networkModule, playbackModule, downloadModule, viewModelModule) }`；随后按序触发注入期副作用：`koin.get<SessionCookieJar>()`（§6.2 预热）、`koin.get<OkHttpClient>()` 注入 Coil `SingletonImageLoader.setSafe`（共享 Cookie/UA）、`SyncRepository.start()`/`PlayHistoryWriter.start()`/`DownloadedCoverIndex.start()`/`PlayingTrackCoverHydrator.start()`，并注册 `ActivityLifecycleCallbacks` 做回前台补拉（>60s 节流，§12.3）。
+- **Android 壳**：`MainActivity : ComponentActivity`（**非** `@AndroidEntryPoint`），依赖字段用 `by inject()`（`org.koin.android.ext.android.inject`），`setContent { MeowSyncTheme { ... AppScaffold(...) } }`；启动路由决策 `decideStartDestination()`（§13.1）。
+- **iOS 壳**：`iosMain` 的 `MainViewController(): UIViewController` —— `startIosKoin()`（幂等）→ `IosPlaybackHost.attachPlayer(IosQueuePlayer)` 暖机 → `ComposeUIViewController { MeowSyncTheme { ... AppScaffold(...) } }`；由仓内 `iosApp/iosApp/iOSApp.swift` 托管。
+- **屏级 ViewModel**：统一 `org.koin.compose.viewmodel.koinViewModel`（`koin-compose-viewmodel`，commonMain 可用）；`viewModelModule` 以 Koin `viewModel { }` 装配。`hiltViewModel()` 已废弃。
 
-### 3.7 `MeowSyncPlaybackService` 需要 `@AndroidEntryPoint`
+### 3.7 `MeowSyncPlaybackService` 的装配（Koin `by inject()`；`@AndroidEntryPoint` 已废弃）
 
-`MediaSessionService` 子类可正常用 `@AndroidEntryPoint` 注入（`ExoPlayer`、`QueueManager`、`StreamUrlResolver` 都由容器提供）。服务内持有的 `ExoPlayer` 在 `onCreate` 由注入工厂创建，在 `onDestroy` 释放；`QueueManager` 是 `@Singleton`（应用级），Service 只是其生命周期宿主。
+`MeowSyncPlaybackService : MediaSessionService` **不是** `@AndroidEntryPoint`（Hilt 方案已废弃，见 §2）；`ExoPlayer`、`QueueManager`、`PlaybackErrorHandler`、`MediaItemMapper`、`SettingsRepository` 均以 `by inject()` 惰性解析（`MeowSyncPlaybackService.kt:41-49`，Koin 图由 `MeowSyncApp.startKoin` 建好）。服务内持有的 `ExoPlayer` 在 `onCreate` 由注入工厂创建，在 `onDestroy` 释放；`QueueManager` 是 Koin `single`（应用级），Service 只是其生命周期宿主。
 
 ---
 
@@ -467,7 +562,7 @@ UI 对 `isVip` 曲目恒挂 VIP 徽标呈现（不降灰、不变色）；点击
 | 端点 | 说明 |
 |---|---|
 | `GET /sync/pull?since=<seq>` | 返回 `{code, items:[{key,value,updatedAt,deleted,seq}], serverTime, hasMore?, reset?}`；`since=0`/缺省 = 全量（含墓碑）；`serverTime` 仅诊断，**禁止回喂 `since`**（`seq` 是交付水位线，与时钟无关）；`hasMore` 时立即用末行 `seq` 续拉；`reset=true`（`since` 越顶自愈）→ 清空本地同步表后按全量应用 |
-| `POST /sync/push` | body `{changes:[{key,value,updatedAt,deleted}]}`；响应 `{code:200, applied:[…], conflicts:[{key,value,updatedAt,seq,…}], rejected:[{key,reason}]}`。`conflicts` 内是服务端现值，客户端采纳对齐（同 pull 应用路径）。上限：`changes ≤ 500`、单条 `value ≤ 256KB`、整批 `value ≤ 4MB`、body ≤ 8MB、`updatedAt` 不得超前服务端 5min（整批 400 与条目 rejected 两种失败形态都要处理） |
+| `POST /sync/push` | body `{changes:[{key,value,updatedAt,deleted}]}`；响应按**服务端实线**形态 `{code:200, applied:[String], conflicts:[{key, item:SyncItem}], rejected:[{key,reason}]}`——`applied` 是 **key 字符串数组**（如 `["playlist:a","lib:index"]`），`conflicts` 是 **`{key, item}` 嵌套行**（外层 `key` 权威，`item` 为服务端现值 `{key,value,updatedAt,deleted,seq}`，定义见 `core/model/Sync.kt` 的 `SyncPushResponse`/`PushConflict`）。`conflicts` 内的 item 走与 pull 相同的应用路径。上限：`changes ≤ 500`、单条 `value ≤ 256KB`、整批 `value ≤ 4MB`、body ≤ 8MB、`updatedAt` 不得超前服务端 5min（整批 400 与条目 rejected 两种失败形态都要处理）；客户端按 ≤450/批切块续推（§12.3） |
 
 **键空间**：`^(playlist|doc|lib):[\w.:-]{1,120}$`。
 - `playlist:<id>`：单个歌单文档（`{id,name,coverImgUrl,tracks:[Track],trackOrder?:[id],updatedAt?,…}`，Web 端 `userPlaylists` 元素形态）。
@@ -476,21 +571,30 @@ UI 对 `isVip` 曲目恒挂 VIP 徽标呈现（不降灰、不变色）；点击
 
 **LWW 语义**：`updatedAt`（客户端 ms 时钟）为冲突裁决字段，大者赢；平局/过期进入 `conflicts`；服务端 `seq` 仅是交付水位线。**删除** = `deleted:true, value:null` 的墓碑行，pull 会下发，客户端不得因 value=null 跳过（要清除本地行并保留墓碑知识，§12.4）。
 
-### 4.12 端点总表（Retrofit 签名见 §6.5）
+### 4.12 端点总表（`MeowSyncApi` 签名见 §6.5）
+
+> 本表按 `core/network/MeowSyncApi.kt` 与 `KtorMeowSyncApi.kt` 的**实际签名**逐端点核对（27 个接口方法）；超时取自 `RequestPolicies.kt`。
 
 | 端点 | 用途 | 读超时 |
 |---|---|---|
 | `GET /ping` | 连通性 | 10s（connect/read 同） |
-| `GET /auth/status` `GET /auth/me` | 会话 | 默认 |
-| `POST /auth/setup` `POST /auth/login` `POST /auth/logout` | 鉴权 | 默认 |
+| `GET /auth/status` `GET /auth/me` | 会话 | 默认（UI 直等口另有 20s 总时限，§6.4b） |
+| `POST /auth/setup` `POST /auth/login` `POST /auth/logout` | 鉴权 | 默认（同上） |
 | `GET /{apiName}`（白名单） | 网易代理 | 按 apiName 覆盖（§6.4） |
 | `GET /lyric/external` | 外部歌词级联 | 80s |
+| `GET /lyric/candidates` | 手选词源候选（三源宽检扇出） | 45s |
+| `GET /lyric/manual` `POST /lyric/manual` `DELETE /lyric/manual` | 手选词源绑定：读命中 / 绑定 / 解绑（未绑 404 由包装层归一） | 默认 30s（写面需 token，§4.9） |
+| `GET /ai/status` | AI 翻译能力探测 | 默认 socket 30s（UI 直等 20s 总时限） |
+| `POST /ai/lyric-translate` | AI 歌词翻译（服务端 deadline ~150s） | **240s** |
+| `GET /match/state` | UGC 曲词源绑定状态（读口幂等） | 默认 socket 30s（UI 直等 20s 总时限） |
+| `POST /match/retry` | 重试词源匹配（服务端预算 ~55s） | **60s** |
 | `GET /playlists` `/playlists/:id` | archives 读 | 默认 |
 | `POST /playlists/import` `/playlists/:id/refresh` | archives 写 | **600s**（服务端串行拉取上游可远超 120s） |
 | `DELETE /playlists/:id` | archives 删 | 默认 |
-| `GET /song-meta/:id` `PUT /song-meta/:id` | 词偏移 | 默认 |
-| `GET /sync/pull` `POST /sync/push` | 同步 | 默认（大页 30s 足够；LAN 目标） |
-| `GET /qq/status` | 凭据感知 | 默认 |
+| `DELETE /downloads/local/mirror/:localId` | 删除服务端镜像副本（路径段编码） | 默认 socket 30s（UI 直等 20s 总时限） |
+| `GET /song-meta/:id` `PUT /song-meta/:id` | 词偏移 | 默认（GET/PUT 走 UI 直等 20s 总时限） |
+| `GET /sync/pull` `POST /sync/push` | 同步 | **60s**（8MB 页/批在慢链路余量） |
+| `GET /qq/status` | 凭据感知 | 默认（UI 直等 20s 总时限） |
 | `GET /bilibili/stream` `/youtube/stream` `/qq/stream` | 媒体流 302 | 数据链不套 API 超时（ExoPlayer 侧 30s read） |
 | `GET /downloads/songs/:id/file` | file_ 工件流 | 同上 |
 | `GET /audio-proxy/t/:token` | vault 流 | 同上 |
@@ -670,12 +774,18 @@ val NETEASE_ID_RE   = Regex("^\\d+$")
 @Serializable data class SyncPushRequest(val changes: List<SyncChange>)
 @Serializable data class SyncChange(val key: String, val value: JsonElement? = null,
                                     val updatedAt: Long, val deleted: Boolean = false)
+// 服务端实线形态：applied 是 key 字符串数组，conflicts 是 {key, item:SyncItem} 嵌套行
 @Serializable data class SyncPushResponse(
-    val code: Int, val applied: List<SyncItem> = emptyList(),
-    val conflicts: List<SyncItem> = emptyList(), val rejected: List<RejectedItem> = emptyList(),
+    val code: Int,
+    val applied: List<String> = emptyList(),
+    val conflicts: List<PushConflict> = emptyList(),
+    val rejected: List<RejectedItem> = emptyList(),
 )
+@Serializable data class PushConflict(val key: String, val item: SyncItem)  // 外层 key 权威
 @Serializable data class RejectedItem(val key: String? = null, val reason: String? = null)
 ```
+
+`SyncPushResponse`/`PushConflict` 的权威定义见 `app/src/commonMain/kotlin/io/github/aimkiray/meowsync/core/model/Sync.kt:42-55`。该形态由服务端 `syncItems.js` 与 Web 客户端 `sync.js` 双向证实；JVM 探针实测按旧 `applied: List<SyncItem>` 平铺形态解析必抛 `SerializationException`——**不得**再按平铺形态建模。
 
 ### 5.7 Provider/杂项响应模型
 
@@ -1296,9 +1406,11 @@ class QueueManager @Inject constructor(
 
 ### 9.4 关键算法语义（全部 JVM 可测）
 
-**shuffle 开启**（`setPlaybackOrder(SHUFFLED)`）：先取 `nextUpItems = items[currentIndex+1 .. currentIndex+nextUpCount]`；新 `items = listOf(current) + nextUpItems + items.minus(current).minus(nextUpItems.toSet()).shuffled()`，`currentIndex := 0`，`nextUpCount` 不变（NextUp 区段保序不打散——与 Finamp `NextUpShuffleOrder` 语义一致：NextUp 是用户明确的「紧接着播」承诺；previous+main 重排）。`player.setMediaItems(newItems.map{toMediaItem}, 0, positionMs)`。
+**shuffle 开启**（`setPlaybackOrder(SHUFFLED)`）：先取 `nextUpIds = queue.nextUp.mapTo(LinkedHashSet()) { it.queueId }`；再取 `nextUpItems = items[currentIndex+1 .. currentIndex+nextUpIds.size]`；新 `items = listOf(current) + nextUpItems + items.minus(current).minus(nextUpItems.toSet()).shuffled()`，`currentIndex := 0`，`nextUpCount := nextUpIds.size`（NextUp 区段保序不打散——与 Finamp `NextUpShuffleOrder` 语义一致：NextUp 是用户明确的「紧接着播」承诺；previous+main 重排）。`player.setQueue(newItems, 0, positionMs)`。
 
-**shuffle 关闭**：`items := items.sortedBy(seq)`，`currentIndex := items.indexOfFirst { it.queueId == current.queueId }`，`player.setMediaItems(...)`。
+**shuffle 关闭**：先按 `seq` 还原插入序，再按 `queueId` 身份把 NextUp 段整体锚回当前曲之后：`items := QueueOps.anchorNextUp(QueueOps.linearOrder(items), current.queueId, nextUpIds)`，`currentIndex := items.indexOfFirst { it.queueId == current.queueId }`，`nextUpCount := nextUpIds.size`，`player.setQueue(newItems, newIndex, positionMs)`。
+
+**NextUp 身份不变量（`setPlaybackOrder` 两个分支都必须满足）**：整列重排前固定 `nextUpIds`（重排前 `queue.nextUp` 的 `queueId` 集合）；重排后必须同时满足——(a) `nextUpIds` 中所有曲目在 `items` 中**连续紧随** `currentIndex`，且保持入参相对序；(b) `currentIndex` 指向当前曲 `queueId` 所在下标；(c) `nextUpCount == nextUpIds.size`。即「物理序 = 播放序」重排时，NextUp 区段随 `queueId` **身份**保持连续，`nextUpCount` 必须依身份集合**同步重算**而非沿用旧数值——仅按 `seq` 排序会把后点播曲目推到队尾，旧计数便错误指向主队列曲目。实现取证：`QueueManager.kt:497-531`（两分支统一 `nextUpCount = nextUpIds.size`）、`QueueOps.kt:25-67`（`shuffledOrder`/`anchorNextUp`）；回归用例 `QueueManagerTest.kt:257-320`（LINEAR 重排与 SHUFFLED 往返后 NextUp 身份保持）。
 
 **`addNext(tracks)`**：分配新 `queueId/seq`；`items.addAll(currentIndex+1, newItems)`；`player.addMediaItems(currentIndex+1, mediaItems)`；`nextUpCount += tracks.size`。（乱序下同理——插入的是播放序紧跟位，保证「下一首就播」。）
 
@@ -1565,15 +1677,19 @@ suspend fun pushPending() {
     if (changes.isEmpty()) return
     val resp = api.syncPush(SyncPushRequest(changes))
     dao.withTransaction {
-        resp.conflicts.forEach { applyItem(it) }              // 采纳服务端现值
-        resp.applied.forEach { applied ->
-            if (applied.key.startsWith("playlist:")) dao.markTombstonePushed(applied.key.substringAfter(':'))
-            else dao.clearLocalDirty(applied.key)             // kv applied（lib:index/白名单 doc:*）统一清脏
+        // 实线形态：conflicts 是 {key, item:SyncItem} 嵌套行——外层 key 权威铺平 item
+        resp.conflicts.forEach { c -> applyItem(c.item.copy(key = c.key)) }
+        // 实线形态：applied 是 key 字符串数组
+        resp.applied.forEach { key ->
+            if (key.startsWith("playlist:")) dao.markTombstonePushed(key.substringAfter(':'))
+            else dao.clearLocalDirty(key)                     // kv applied（lib:index/白名单 doc:*）统一清脏
         }
         // rejected：记录日志；invalid key/future-ts 是客户端 bug——不应静默重试
     }
 }
 ```
+
+> 实线取证：`SyncRepository.kt:262-283`（`for (c in resp.conflicts) applier.applyItem(store, c.item.copy(key = c.key))` / `for (key in resp.applied)`）；模型见 `core/model/Sync.kt:42-55`。**旧稿的 `resp.conflicts.forEach { applyItem(it) }` 与 `applied.key` 形态已废弃**——`applied` 无 `.key` 属性（元素即 key 字符串）。
 
 - 本地删除歌单：`deleteSyncedPlaylist(id)` = 删行 + `playlist_tombstone(id, deletedAt=now, pushed=false)` → 调度 push（防抖 1.5s 汇聚，失败指数退避 2s→60s）。
 - `lib:index` 在「本地删除歌单/重排」后按当前 `synced_playlist` 存活集重建（保留远端文档中我们不认识的字段——**读改写**而非整建）。
@@ -1905,7 +2021,7 @@ U1 ─→ U2 ─→ U3 ─→ U5
 | 4 | `x-ms-auth` 小写 | 服务端发 `X-Ms-Auth` | HTTP 头大小写不敏感，拦截器 case-insensitive 比对 |
 | 5 | 「必要时 `GET /auth/me`」 | 实际响应 `{code,data:{username,role}}`；而 `login`/`setup` 只回 `{code,data:{username}}`（无 role） | §4.2/§5.6：`AuthUser.role` 建为可空 |
 | 6 | `song_url` 未提的字段 | 响应项另有 `unblocked/unblockedSource/unblockedBr/usedAudioProxy/type/size/time` | §4.5 全建模 |
-| 7 | sync `applied`/`conflicts` 形态 | `applied`/`conflicts` 都是 `{key,value,updatedAt,seq,deleted}` 行 | §5.6 |
+| 7 | sync `applied`/`conflicts` 形态 | `applied` 是 **key 字符串数组**（`["playlist:a","lib:index"]`）；`conflicts` 是 **`{key, item:{key,value,updatedAt,deleted,seq}}` 嵌套行**（服务端 `syncItems.js` 与 Web `sync.js` 双向证实） | §4.11/§5.6/§12.3 按实线建模：`SyncPushResponse.applied: List<String>`、`conflicts: List<PushConflict>`（`core/model/Sync.kt:42-55`）；JVM 探针实测按旧 `List<SyncItem>` 平铺形态解析必抛 |
 | 8 | 「lib:index」结构 | Web 端字段是自由 JSON（`{playlists:[…]}`+杂项） | §12.5：客户端只读透传，提取渲染所需字段 |
 | 9 | `local_uploads` | 是 `playlists` 表的普通行（`neteasePlaylistId='local_uploads'`），会在 `GET /playlists` 出现 | §4.8 按普通 archives 处理；DELETE 会 400 |
 | 10 | `/ping` | 服务端在根级豁免（不随 base-path 前缀） | §4.3：ping 用 host 根路径探测，API 用带前缀 base |

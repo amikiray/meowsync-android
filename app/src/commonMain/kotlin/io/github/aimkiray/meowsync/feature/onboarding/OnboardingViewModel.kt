@@ -2,9 +2,11 @@ package io.github.aimkiray.meowsync.feature.onboarding
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.normalizeHttpUrlOrNull
+import io.github.aimkiray.meowsync.core.data.serverSwitchMigrationMutex
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
@@ -23,7 +25,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
@@ -163,60 +164,27 @@ class OnboardingViewModel(
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
     /**
-     * S3 迁移临界区（本 VM 内）：`submit` 换服与 init 续做互斥——两者都写同
-     * 一枚标记并重放 janitor 清域；无此锁时「init 读标记→submit 完成新迁移→
-     * init 按旧标记续做」会把地址翻回旧目标。
+     * S3 迁移临界区（进程级，与壳层启动钩子共用）：`submit` 换服与续做互斥——
+     * 两者都写同一枚标记并重放 janitor 清域；无此锁时「续做读标记→submit
+     * 完成新迁移→续做按旧标记重放」会把地址翻回旧目标。锁对象归
+     * [PendingServerSwitchResumer] 所在文件，启动钩子与 VM 共享同一把。
      */
-    private val switchMutex = Mutex()
+    private val switchMutex = serverSwitchMigrationMutex
+
+    /** S3 截断续做唯一实现（与 `MainActivity`/`MainViewController` 启动钩子共用） */
+    private val pendingSwitchResumer =
+        PendingServerSwitchResumer(settings, janitor, cookieJar)
 
     init {
         // S3 先续做被截断的迁移（若有），再回填——回填的必须是恢复后的地址。
         // §14 改地址再入回填：已配置地址时预填输入框（登录页/设置页跳来皆
         // "编辑"而非重填）；首装 serverUrl 为空串则不动——placeholder 提示保持原样
         viewModelScope.launch {
-            resumePendingServerSwitch()
+            pendingSwitchResumer.resumePendingServerSwitch()
             val cur = settings.serverUrl.first()
             if (cur.isNotBlank()) {
                 _uiState.update { if (it.input.isBlank()) it.copy(input = cur) else it }
             }
-        }
-    }
-
-    /**
-     * S3 截断续做：`pending_server_switch_url` 非空 = 上次换服 flip 已落盘、
-     * 清域可能被返回键/进程死亡截断。幂等重放「flip（写目标址 + 清 cookie）→
-     * 全量清域 → 清标记」——清域集合与顺序完全交给 [ServerSwitchJanitor]。
-     *
-     * 降级：标记**读失败**按「无未完成迁移」处理并告警（不阻塞登录/不误清域）；
-     * 续做失败保留标记，下次再试。协程取消照常传播。
-     */
-    private suspend fun resumePendingServerSwitch() {
-        try {
-            switchMutex.withLock {
-                val pending = try {
-                    settings.pendingServerSwitch.first()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    platformLogWarn(
-                        TAG,
-                        "read pending server switch marker failed; treat as none",
-                        e,
-                    )
-                    return
-                }
-                if (pending.isNullOrBlank()) return
-                janitor.migrate {
-                    settings.setServerUrl(pending)
-                    cookieJar.clear()
-                }
-                clearPendingServerSwitch()
-            }
-        } catch (e: CancellationException) {
-            throw e    // 协程取消不可吞
-        } catch (e: Throwable) {
-            // 标记保留——下次构造重试（清域逐项 best-effort，标记语义是「未跑完」）
-            platformLogWarn(TAG, "resume pending server switch failed; marker kept", e)
         }
     }
 

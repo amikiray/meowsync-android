@@ -32,7 +32,7 @@ macos-probe/
 # 0. 起临时 server（勿动共享实例）
 cd <meowsync-server-dir>
 DATA_DIR=/tmp/meowsync-s2-data API_PORT=32102 HOST=0.0.0.0 \
-  DOWNLOAD_TOKEN=<REDACTED-TOKEN> node server.js &
+  DOWNLOAD_TOKEN="<REDACTED-TOKEN>" node server.js &
 # 建号+登录+上传 file_ 夹具后得到 songId / ms_session，填进 run-matrix.sh 顶部变量
 
 # 1. macOS
