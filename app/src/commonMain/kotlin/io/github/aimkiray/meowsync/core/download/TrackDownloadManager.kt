@@ -482,8 +482,8 @@ class TrackDownloadManager internal constructor(
     /**
      * 全条纹锁：cancelAll/purge 期间任何 per-id op 不插队清表动作。
      * 获取环整段包在 try 内——`Mutex.lock()` 的挂起点可吃
-     * `CancellationException`：若在第 k 把上被取消，前 k-1 把按 [acquired]
-     * 逆序归还（旧实现获取环在 try 外，中断即永久持有——下次
+     * `CancellationException`：若在第 k 把上被取消，前 k-1 把按 acquired
+     * 计数逆序归还（旧实现获取环在 try 外，中断即永久持有——下次
      * `purgeForServerSwitch`/`cancelAll` 死在获取段=下载域死锁）。
      * `acquired` 计数而非 `isLocked` 判定——条纹锁与他协程共享，
      * `isLocked==true` 不代表持有权归本段。
@@ -910,7 +910,7 @@ class TrackDownloadManager internal constructor(
         const val PROGRESS_STEP_BYTES = 256L * 1024     // §11.3 ~256KB 粒度
         const val ERR_NETWORK = "NETWORK"
         private const val HTTP_UNAUTHORIZED = 401
-        private const val OP_LOCK_STRIPES = 64          // per-id 条纹锁数
+        internal const val OP_LOCK_STRIPES = 64         // per-id 条纹锁数（测试同源）
         private const val CANCEL_JOIN_TIMEOUT_MS = 3_000L   // cancel 收敛窗兜底
         private const val PUMP_RETRY_MS = 1_000L        // pump 异常退避
         private const val WATCH_RETRY_MS = 1_000L       // watcher 重订阅退避

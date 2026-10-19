@@ -748,7 +748,9 @@ class DownloadStateMachineTest {
         // 选条纹序号靠后的 id——purge 取锁序 0..63，占住 s>0 的条纹
         // 才能保证取消时 purge 已持多把（s==0 时无「已得」可泄）
         val heldId = (0..Int.MAX_VALUE).asSequence().map { "stripe-$it" }
-            .first { (it.hashCode() and Int.MAX_VALUE) % 64 >= 8 }
+            .first { (it.hashCode() and Int.MAX_VALUE) % TrackDownloadManager.OP_LOCK_STRIPES > 0 }
+        val stripe = (heldId.hashCode() and Int.MAX_VALUE) % TrackDownloadManager.OP_LOCK_STRIPES
+        assertTrue(stripe > 0)                          // s==0 时无「已得」可泄，测试会失去回归能力
         dao.byTrackIdHook = { id -> if (id == heldId) { held.complete(Unit); release.await() } }
         val enqueueJob = scope.launch { manager.enqueue(track(heldId), null) }
         scope.advanceUntilIdle()

@@ -64,6 +64,20 @@ class ThemePackStore(
      */
     internal var beforeCacheStoreProbe: (suspend () -> Unit)? = null
 
+    /**
+     * 测试探针：v1→v2 迁移**写回磁盘前**的窗口注入点（F1 竞态钉测——模拟
+     * 「load 读到 v1 快照后、迁移写回前插同包覆盖导」）。prod 恒 null，
+     * 与 [beforeCacheStoreProbe] 同纪律（internal 测试装/卸、try-finally 复位）。
+     */
+    internal var beforeMigrationWriteProbe: (suspend () -> Unit)? = null
+
+    /**
+     * 测试探针：缓存失效器「先戳后清」的**戳后清前**注入点（F2 命中双检
+     * 钉测——此刻槽仍持旧快照而 [cacheGen] 已撞新，load 必须判失回源）。
+     * prod 恒 null。
+     */
+    internal var afterCacheGenBumpProbe: (suspend () -> Unit)? = null
+
     init {
         // `.wip-*` 暂存残件清扫（进程中断残留；okio FileSystem 为同步阻塞 API，
         // 构造点即可直接跑，init/import 前置同口径）
@@ -158,7 +172,7 @@ class ThemePackStore(
                     if (fs.exists(target)) fs.deleteRecursively(target)
                     fs.atomicMove(wip, target)
                     // 覆盖导失效单元素缓存——否则 load 回旧快照（陈旧 read-your-writes 违归）
-                    invalidateLoadedCache(draft.packId)
+                    invalidateLoadedCache()
                     ThemePackImportResult.Ok(manifest)
                 } catch (e: StoreFail) {
                     runCatching { fs.deleteRecursively(wip) }
@@ -177,9 +191,14 @@ class ThemePackStore(
         if (!PACK_ID_PATTERN.matches(packId)) return@withContext false
         val dir = themesDir / packId
         try {
-            if (!fs.exists(dir)) return@withContext true   // 幂等：不在即删毕
+            if (!fs.exists(dir)) {
+                // 防幽灵快照（既有边界）：目录已被外部删除/半删时早退，也
+                // 须失效本包槽——否则槽内旧快照会服务至重启/下次失效
+                invalidateLoadedCache()
+                return@withContext true   // 幂等：不在即删毕
+            }
             fs.deleteRecursively(dir)
-            invalidateLoadedCache(packId)
+            invalidateLoadedCache()
             true
         } catch (e: IOException) {
             false
@@ -238,7 +257,10 @@ class ThemePackStore(
         // 死黑）——归档 config_rule.txt 走视觉修正链重算 15 槽+双轴后替换；
         // 归档件不可读/无可映射键 → null 保旧快照照常装载
         if (manifest.schemaVersion < 2) {
-            migrateSnapshotToV2(dir, manifest)?.let { manifest = it }
+            // F1：读盘前戳一并交给迁移——写回前复核同戳，撞新则只做内存
+            // 迁移、不落盘（否则旧 v1 色板/decor 会把窗口内新导入的清单
+            // 覆盖回旧内容，且代戳无法回滚磁盘）
+            migrateSnapshotToV2(dir, manifest, genAtRead)?.let { manifest = it }
         }
         // 色板快照校验：15 槽键齐 + ARGB 值域合法（§4.2 快照语义）
         if (!manifest.colors.keys.containsAll(THEME_PACK_SLOT_NAMES) ||
@@ -321,17 +343,17 @@ class ThemePackStore(
     /**
      * S2 缓存失效唯一口：import 覆盖导/delete 落盘变更**之后**调用——先戳
      * 后清（序不可倒：先清会留给在途 load 一条「戳未撞、槽已空」的回填窗）。
-     * 戳无条件++：在途 load 不可见，槽此刻空/持他包都不能证明无在途写；
-     * 清槽仍按 packId 定向，他包在册快照不逐出（戳变引致的误伤仅回填弃写
+     * 戳无条件++：在途 load 不可见，槽此刻空/持他包都不能证明无在途写。
+     * 全局戳已使**任意**槽失效（缓存槽命中要求 `slot.gen == cacheGen`），
+     * 故清槽直接 `store(null)`——不再按 packId 条件清 + CAS 环（条件清仅
+     * 避免他包槽驻留，非正确性所需；他包槽命中本已因戳变而判失，代价仅
      * 一次回源，自愈）。
      */
-    private fun invalidateLoadedCache(packId: String) {
+    private suspend fun invalidateLoadedCache() {
         cacheGen.incrementAndFetch()
-        while (true) {
-            val cur = lastLoaded.load()
-            if (cur == null || cur.packId != packId) return
-            if (lastLoaded.compareAndSet(cur, null)) return
-        }
+        // F2 钉测注入点：此刻「戳已撞、槽未清」——命中侧必须判失回源
+        afterCacheGenBumpProbe?.invoke()
+        lastLoaded.store(null)
     }
 
     /**
@@ -390,8 +412,18 @@ class ThemePackStore(
      * **decor 不迁移**——旧包没抽的件无从恢复（§3 注：重导得全部装饰）；
      * 仅 schemaVersion/colors/isDark/panelIsDark 更新，其余字段原样保留。
      * 返回 null = 不迁（归档件缺失/读失败/无可映射键），调用方保旧快照。
+     *
+     * F1（中等，既有缺陷）：写回是**磁盘级**变更，不在代戳体系保护范围内。
+     * [genAtRead] = load 读盘前戳；落盘前若 [cacheGen] 已被同包 import/delete
+     * 撞新，说明盘上 `theme.json` 已是新清单——此时**只做内存迁移、不落盘**，
+     * 否则旧 v1 色板/decor 会把窗口内新导入的清单覆盖回旧内容（且代戳不能
+     * 回滚磁盘，下次 load 仍读旧内容）。
      */
-    private fun migrateSnapshotToV2(dir: Path, manifest: ThemePackManifest): ThemePackManifest? {
+    private suspend fun migrateSnapshotToV2(
+        dir: Path,
+        manifest: ThemePackManifest,
+        genAtRead: Long,
+    ): ThemePackManifest? {
         val configPath = dir / CONFIG_TXT_NAME
         // 归档件尺寸闸（评审 NIT-8）：与解析路径同口径（§4.3 config ≤64KiB
         // = ThemePackParser.MAX_CONFIG_BYTES）——超限视作不可迁移保旧，
@@ -422,6 +454,10 @@ class ThemePackStore(
             importedAtEpochMs = manifest.importedAtEpochMs,
             totalBytes = manifest.totalBytes,
         )
+        // F1：写回前撞戳复核——探针在复核前一刻（测试在此注入「同包覆盖导」，
+        // prod 恒 null）。戳变 → 盘上已是新清单，只做内存迁移、不落盘。
+        beforeMigrationWriteProbe?.invoke()
+        if (cacheGen.load() != genAtRead) return migrated
         runCatching {
             // F1（§1 评审增补）：原位截断写非原子——并发 load 会读到半写
             // JSON（decode 败→瞬时返 null），写中途进程死令 theme.json 永损、
@@ -433,7 +469,14 @@ class ThemePackStore(
                     migTmp,
                     json.encodeToString(ThemePackManifest.serializer(), migrated),
                 )
-                fs.atomicMove(migTmp, dir / THEME_JSON_NAME)
+                // 写暂存件后、换名前再复核（「戳检 → atomicMove」非原子步）：
+                // 撞戳即弃写并回收暂存件，把陈旧写窗口压到最小。彻底收口需
+                // 按 packId 的 import/迁移互斥（代价更高），此处取最近复核点。
+                if (cacheGen.load() == genAtRead) {
+                    fs.atomicMove(migTmp, dir / THEME_JSON_NAME)
+                } else {
+                    runCatching { fs.delete(migTmp) }
+                }
             } catch (e: Exception) {
                 // 失败残件就地回收；进程死亡的逃逸件交 sweepWipInternal 兜底
                 runCatching { fs.delete(migTmp) }

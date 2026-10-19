@@ -37,9 +37,16 @@ data class NinePatchSpec(
  *    `yDivsOffset == 32 + 4·numXDivs`、`colorsOffset == 32 + 4·(numXDivs+numYDivs)`
  *    且各 `off + 4·num ≤ data.size`（端序读错的损坏件在此被拦）；
  * 4. numXDivs/numYDivs 均偶数（允许 0——该轴无拉伸段，P-2-4 兜底）且
- *    各 ≤ [MAX_AXIS_DIVS]（S1 上限闸：真实 aapt 产出 ≤4/轴，u8 域 254
- *    的恶意件会令渲染侧轴分段×对轴交叉出数万次位图绘制/帧——jank
- *    注入面；超限与非法件同口径 null）；
+ *    各 ≤ [MAX_AXIS_DIVS]（S1 上限闸：u8 域 254 的恶意件会令渲染侧轴分段
+ *    ×对轴交叉出数万次位图绘制/帧——jank 注入面；超限与非法件同口径 null）。
+ *    证据出处：仓外真实样本 `10006048.zip` / `10006190.zip` 内嵌 `skin.zip`
+ *    的 12 件 `.9.png` 逐字节实测每轴 max 4 divs（两包实为同一套模板资产，
+ *    非 24 件独立样本），32 对**该模板族**有 8× 余量；仓内无真实 `.9.png`
+ *    夹具（`TestZipBuilder.pngNinePatch` 为程序合成），故这是样本实测，
+ *    不是「aapt 产出恒 ≤4/轴」的保证。超帽语义 = **仅该资产**回落
+ *    `fillBounds` 渲染（本函数返 null → 资产照常发射、`ninePatch` 缺席 →
+ *    渲染侧整图拉伸），**不是拒包**、不影响 import 成败——勿按「恶意包
+ *    过滤」理解；
  *    divs 序列严格递增、s_i < e_i、每项 ∈ [0, srcDim]；
  * 5. padding/colors 读而不消费（QQ 内容盒/布局色残留）；npOl/npLb 块忽略；
  * 6. [densityScale] 非有限或 ≤0 → 按 `2.0f` 计（防御手改 manifest/调用方传错）。
@@ -111,8 +118,11 @@ private fun parseNpTcData(
     if (colorsOff + 4L * numColors > dataLen) return null
     // numX/numY 均偶数（允许 0——该轴无拉伸段由 P-2-4 兜底）
     if (numX % 2 != 0 || numY % 2 != 0) return null
-    // S1 上限闸：每轴 divs ≤32（真实 aapt ≤4，32 富余）——u8 域未封顶时
-    // 恶意包每轴 254 divs → 分段格数 ~65k、逐格位图绘制/帧 jank 注入面
+    // S1 上限闸：每轴 divs ≤32（证据 = 仓外样本 6048/6190 内嵌 skin.zip 的
+    // 12 件 .9.png 实测每轴 max 4；非仓内夹具）——u8 域未封顶时恶意件每轴
+    // 254 divs → 分段格数 ~65k、逐格位图绘制/帧 jank 注入面。超帽只令
+    // **本资产**解析 null（渲染侧回落 fillBounds 整图拉伸、资产照常发射），
+    // **不拒包**。
     if (numX > MAX_AXIS_DIVS || numY > MAX_AXIS_DIVS) return null
     val xDivs = readDivs(bytes, dataOff + xOff.toInt(), numX)
     val yDivs = readDivs(bytes, dataOff + yOff.toInt(), numY)
@@ -133,7 +143,12 @@ private val PNG_SIGNATURE = byteArrayOf(
     0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
 )
 
-/** S1：npTc 每轴 divs 上限（u8 域防恶意包分段爆炸——aapt 真实产出 ≤4） */
+/**
+ * S1：npTc 每轴 divs 上限 32（u8 域防分段爆炸）。证据 = 仓外真实样本
+ * `10006048.zip` / `10006190.zip` 内嵌 `skin.zip` 的 12 件 `.9.png` 实测
+ * 每轴 max 4 divs（同一套模板资产，非独立样本面）。超限只让**该资产**
+ * 回落 `fillBounds` 渲染（整图拉伸），不是拒包、不影响 import 成败。
+ */
 private const val MAX_AXIS_DIVS = 32
 
 private val CHUNK_IHDR = byteArrayOf(0x49, 0x48, 0x44, 0x52)   // "IHDR"
