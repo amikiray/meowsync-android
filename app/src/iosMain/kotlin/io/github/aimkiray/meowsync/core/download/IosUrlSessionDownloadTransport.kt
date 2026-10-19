@@ -2,11 +2,13 @@
 
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.network.SESSION_AUTH_HEADER
 import io.github.aimkiray.meowsync.core.network.SESSION_CREDENTIAL_HEADERS
 import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.network.epochMillisNow
+import io.github.aimkiray.meowsync.core.network.isSessionAuthMarked
 import io.github.aimkiray.meowsync.core.network.sameOrigin
 import io.github.aimkiray.meowsync.core.network.serverCredentialHeaders
 import io.github.aimkiray.meowsync.core.network.withoutSessionCredentials
@@ -377,7 +379,7 @@ class IosUrlSessionDownloadTransport(
                     continue
                 }
                 throw e
-            } catch (e: RangeMismatchException) {
+            } catch (e: DownloadRangeMismatchException) {
                 // 错位 206——同 416 语义：清档无 Range 整下；
                 // G5：resumeFrom==0 的野生 206 同路径重发一次（同请求再发，
                 // 惯性错响第二次即抛；partFile.delete() 对 0 字节件为 no-op）
@@ -879,7 +881,7 @@ class IosUrlSessionDownloadTransport(
                     "DLTransport: 206 Content-Range 错位 start=${start ?: -1} " +
                         "!= resumeFrom=${t.resumeFrom}（清档整下）",
                 )
-                return RangeMismatchException(start ?: -1L, t.resumeFrom)
+                return DownloadRangeMismatchException(start ?: -1L, t.resumeFrom)
             }
             // G5：校验后 start 必 == resumeFrom——>0 续写前缀；resumeFrom==0
             // 的 206（start==0 才过校验）体即全件，prefix 恒 0 全量写
@@ -931,7 +933,8 @@ class IosUrlSessionDownloadTransport(
         return null
     }
 
-    // D8 会话失效标记 `NSHTTPURLResponse.isAuthMarked` 上提文件尾 internal 段（iosTest 钉面，逐字同语义）
+    // D8 会话失效标记 `NSHTTPURLResponse.isAuthMarked` 在文件尾 internal 段
+    //（iosTest 钉面——薄委托 common `isSessionAuthMarked`，逐字同语义）
 
     // ── 单次传输态（可变字段全在 stateLock 内读写）──
 
@@ -1346,13 +1349,11 @@ class IosUrlSessionDownloadTransport(
         }
     }
 
-    private class RangeMismatchException(start: Long, expected: Long) :
-        IOException("Content-Range start=$start != resumeFrom=$expected")
-
     private companion object {
         // 判定面常量（HTTP_PARTIAL/HTTP_RANGE_NOT_SATISFIABLE/POSIX_ENOSPC/
-        // AUTH_HEADER/AUTH_REQUIRED/CONTENT_RANGE_RE/S1B_RESUME_MAGIC）
-        // 随判定函数上提文件尾 internal 段——文件私有顶层，裸名引用不变
+        // S1B_RESUME_MAGIC）随判定函数上提文件尾 internal 段——文件私有
+        // 顶层，裸名引用不变（AUTH_*/CONTENT_RANGE_RE 已收敛 common
+        // `SessionAuthMarker`/`DownloadTransport`，同包/internal 裸名直用）
 
         /**
          * S3「DidFinish 先于登记」竞序界窗：合法 wake→登记亚秒级；
@@ -1409,13 +1410,13 @@ private const val HTTP_RANGE_NOT_SATISFIABLE = 416
 /** G5：`NSPOSIXErrorDomain` 底层 errno——`ENOSPC`=28（Darwin 全平台同值） */
 private const val POSIX_ENOSPC = 28L
 
-// D8 §6.6 会话失效判定头（与 SessionExpiryInterceptor /
-// OkHttpDownloader / common MeowSyncTransport 同名同值）
-private const val AUTH_HEADER = "x-ms-auth"
-private const val AUTH_REQUIRED = "required"
+// D8 §6.6 会话失效判定头收敛 common `SessionAuthMarker`
+//（SESSION_AUTH_HEADER/isSessionAuthMarked——调用点经文件尾
+// `isAuthMarked` 薄委托接入，与 SessionExpiryInterceptor/OkHttpDownloader/
+// MeowSyncTransport 同单源）
 
-// Content-Range: bytes <start>-<end>/<total|*>
-private val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
+// Content-Range 起始偏移正则收敛 common `DownloadTransport.kt` 顶层
+// internal CONTENT_RANGE_RE（同包裸名直用，`contentRangeStart` 语义不变）
 
 /**
  * S1b：`.resume` 信封魔数——净荷轨 resumeData 落盘体前缀。消费侧凭
@@ -1491,14 +1492,15 @@ internal fun NSError.isDiskFullError(): Boolean {
 }
 
 /**
- * D8：会话失效标记——响应头 `x-ms-auth: required`（值大小写不敏感，
- * 与 android `OkHttpDownloader.isAuthMarked`、`SessionExpiryInterceptor`、
- * common `MeowSyncTransport` 同口径；`NSHTTPURLResponse` 头名查询本身
- * 大小写不敏感）。SPEC §6.6 仅 `401 + x-ms-auth: required` 判会话失效，
- * 裸 401（登录密码错/provider 直链鉴权）不误归 AUTH。
+ * D8：会话失效标记——响应头 `x-ms-auth: required`（谓词本体收敛 common
+ * `isSessionAuthMarked`，与 android `OkHttpDownloader.isAuthMarked`、
+ * `SessionExpiryInterceptor`、`MeowSyncTransport` 同单源口径；
+ * `NSHTTPURLResponse` 头名查询本身大小写不敏感）。SPEC §6.6 仅
+ * `401 + x-ms-auth: required` 判会话失效，裸 401（登录密码错/provider
+ * 直链鉴权）不误归 AUTH。iosTest 钉面保留本薄委托形。
  */
 internal fun NSHTTPURLResponse.isAuthMarked(): Boolean =
-    valueForHTTPHeaderField(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+    isSessionAuthMarked(valueForHTTPHeaderField(SESSION_AUTH_HEADER))
 
 /**
  * `Url.sameServerAs` 口径（`MeowSyncTransport` 私有同源——host+port 精确

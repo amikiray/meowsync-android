@@ -971,4 +971,118 @@ class QueueManagerTest {
         assertFalse(late.playWhenReady)
         assertFalse(late.isPlaying)
     }
+
+    // ── F-01 反例钉（R-queue-cluster ③）：delta<0 回退/回卷后窗口随 currentIndex 重建 ──
+
+    /**
+     * 回退后窗口重锚定：`items=[n1..n5] cur=2`，`addNext(x1)` →
+     * items=[n1,n2,n3,x1,n4,n5]、nextUp=[x1@3]；`skipToPrevious` 回退到 1
+     * ——新窗口 items[2]=n3 的 queueId 入集（旧「窗口即计数切片」语义逐位
+     * 恢复），滞留成员 x1 滑出窗口出集；随后 `clearNextUp` 的 state 身份删
+     * 与 player 连续位段删删到同一区间——修复前 state 删 x1(下标3)/player
+     * 删 n3(下标2) → 两侧 items 永久 desync。
+     */
+    @Test
+    fun `回退 transition - NextUp 窗口随 currentIndex 回滑重建 clearNextUp 双侧一致`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 5), startIndex = 2, source = src)
+        qm.addNext(track("x1"))
+        var s = qm.queueState.value
+        assertEquals(listOf("x1"), s.nextUp.map { it.track.id })
+
+        qm.skipToPrevious()                                       // transition cur 2→1
+        s = qm.queueState.value
+        assertEquals(1, s.currentIndex)
+        assertEquals("n2", s.current?.track?.id)
+        // 回滑窗口 items[2]=n3 入集；x1 已滑出窗口（投影与旧窗口语义一致：
+        // 待播=[n3]、x1 落回队列区前部——播放序实际亦 n3 先于 x1）
+        assertEquals(listOf("n3"), s.nextUp.map { it.track.id })
+        assertEquals(1, s.nextUpCount)
+        assertEquals(listOf("x1", "n4", "n5"), s.mainQueue.map { it.track.id })
+
+        qm.clearNextUp()
+        s = qm.queueState.value
+        assertEquals(listOf("n1", "n2", "x1", "n4", "n5"), s.ids())
+        assertEquals(0, s.nextUpCount)
+        assertTrue(player.ops.contains("removeItems(2,1)"))
+        // 双轨删同区间的直接证据：state 与 player 槽位逐位一致
+        assertEquals(s.ids(), player.items.map { it.track.id })
+    }
+
+    /**
+     * 「被回卷重新领先的曲」补回集：前进 transition 消费掉的成员（出集）在
+     * 回退后重新落入新窗口 → 按位次重新入集；窗口外的旧成员出集。
+     * items=[n1,x2,x1,n2,n3,n4] cur=0 ids={x2,x1}；前进 0→1 消费 x2
+     *（ids→{x1}）；回退 1→0 窗口回滑为 items[1..1]={x2}——x2 补回、x1 出集
+     *（与旧计数窗口逐位同口径）。
+     */
+    @Test
+    fun `回退 transition - 前进消费成员回退后随窗口位次补回`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
+        qm.addNext(track("x1"))
+        qm.addNext(track("x2"))                                   // items=[n1,x2,x1,n2,n3,n4]
+        var s = qm.queueState.value
+        assertEquals(listOf("x2", "x1"), s.nextUp.map { it.track.id })
+
+        player.seekToIndex(1, 0)                                  // 前进 transition 消费 x2
+        s = qm.queueState.value
+        assertEquals(1, s.currentIndex)
+        assertEquals(listOf("x1"), s.nextUp.map { it.track.id })
+
+        qm.skipToPrevious()                                       // 回退 1→0
+        s = qm.queueState.value
+        assertEquals(0, s.currentIndex)
+        assertEquals(listOf("x2"), s.nextUp.map { it.track.id })  // x2 重新领先 → 补回集
+        assertEquals(1, s.nextUpCount)
+        assertEquals(listOf("x1", "n2", "n3", "n4"), s.mainQueue.map { it.track.id })
+        // 窗口不变式恢复后 clearNextUp 仍双轨同区间
+        qm.clearNextUp()
+        assertEquals(
+            qm.queueState.value.ids(),
+            player.items.map { it.track.id },
+        )
+    }
+
+    // ── F-02 反例钉（R-queue-cluster ⑤-漏报 ii，JVM 侧等价链） ──
+
+    /**
+     * `[F(败@0 滞留), X(当前@1)]` 删队尾当前项 X → 夹位 F 的结构性 ENDED：
+     * iOS `ended` 位 ENDED 恒按自然播完清——滞留 `slot.failed`（fake 等价物
+     * `endedIsFailure`）不得把该 ENDED 误判为失败派生而保 `shouldBePlaying`
+     *（修复前意图误留 → detach→attach 回放陈旧意图、`retryCurrent` 门误放行）。
+     * 前置锚先证失败派生 ENDED 确实保意图（retryCurrent 门放行），再证
+     * 结构性 ENDED 落地后意图已清（门拦截 + attach 不回放）。
+     */
+    @Test
+    fun `removeQueueItem - 队尾当前项移除落结构性ENDED 滞留失败面不误留意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 1, source = src) // cur=1=队尾
+        // 滞留失败面供值（iOS slot.failed→派生 ENDED 等价序列）→ 意图保留
+        player.endedIsFailure = true
+        player.playbackState = QueuePlayer.STATE_ENDED
+        player.listener?.onStateChanged()
+        val opsBefore = player.ops.size
+        qm.retryCurrent()
+        assertTrue(
+            player.ops.drop(opsBefore).any { it.startsWith("play") },
+            "前置锚：失败派生 ENDED 未保留意图（retryCurrent 门被拦）",
+        )
+
+        qm.removeQueueItem(1)                                      // 删队尾当前项 → 结构性 ENDED
+        assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)
+        assertFalse(player.endedIsFailure)                         // 结构性 ENDED 清失败派生位
+        // 意图已清：retryCurrent 门拦截（不再有 play* 下落）
+        val opsBeforeRetry = player.ops.size
+        qm.retryCurrent()
+        assertTrue(
+            player.ops.drop(opsBeforeRetry).none { it.startsWith("play") },
+            "结构性 ENDED 后滞留失败面误留意图——retryCurrent 门误放行",
+        )
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady, "结构性 ENDED 意图误留——attach 回放陈旧意图")
+        assertFalse(late.isPlaying)
+    }
 }

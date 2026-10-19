@@ -90,7 +90,7 @@ open class PrefetcherCore(
         collectJob = scope.launch {
             queueManager.queueState
                 // 只在 items/currentIndex/loopMode 变化时重算——loopMode 决定队首/队尾
-                // 是否回卷预热（S3-2）；nextUpCount/revision 等字段抖动不触发新批
+                // 是否回卷预热（S3-2）；nextUpIds/revision 等字段抖动不触发新批
                 //（StateFlow 同值发射也被 distinct 挡下）
                 .distinctUntilChanged { old, new ->
                     old.items == new.items &&

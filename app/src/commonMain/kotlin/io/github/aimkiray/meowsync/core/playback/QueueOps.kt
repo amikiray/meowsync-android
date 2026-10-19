@@ -19,18 +19,17 @@ object QueueOps {
      * §9.4 shuffle 开启：当前曲锚定播放序头、NextUp 区段紧随其后保序——
      * 与 Finamp `NextUpShuffleOrder` 语义一致（NextUp 是「紧接着播」承诺不打散），
      * 其余（previous+main）重排。
-     * 返回新 items（播放序）；调用方置 `currentIndex := 0`，
-     * `nextUpCount = NextUp 区段长度`（身份不变，见 [anchorNextUp]）。
+     * 返回新 items（播放序）；调用方置 `currentIndex := 0`，`nextUpIds` 不变
+     *（身份集合即事实源——成员身份不随重排改变，见 [anchorNextUp]）。
      */
     fun shuffledOrder(
         items: List<QueueItem>,
         currentIndex: Int,
-        nextUpCount: Int,
+        nextUpIds: Set<Long>,
         random: Random = Random.Default,
     ): List<QueueItem> {
         val current = items.getOrNull(currentIndex) ?: return items
-        val nextUpEnd = (currentIndex + 1 + nextUpCount).coerceAtMost(items.size)
-        val nextUpItems = items.subList(currentIndex + 1, nextUpEnd)
+        val nextUpItems = items.filter { it.queueId != current.queueId && it.queueId in nextUpIds }
         val rest = items.toMutableList().apply {
             remove(current)
             removeAll(nextUpItems.toSet())
@@ -47,8 +46,8 @@ object QueueOps {
      * 不随 previous/main 的重排散落到队尾）。previous/main 段保持入参相对序，
      * NextUp 段保持入参相对序并整体后移到当前曲之后。
      *
-     * 调用方据此置 `nextUpCount = nextUpIds.size`——仅按 `seq` 还原会把后插入的
-     * NextUp 推到队尾，旧 `nextUpCount` 便错误指向主队列曲目。
+     * 调用方的 `nextUpIds` 字段即本集合本身——仅按 `seq` 还原会把后插入的
+     * NextUp 推到队尾，成员窗口不变式须由本锚定重建。
      *
      * `currentQueueId` 不在 `items` 中 → 原样返回（调用方兜底）。
      */
@@ -90,47 +89,91 @@ object QueueOps {
         fromIndex in (currentIndex + 1) until size && toIndex in (currentIndex + 1) until size
 
     /**
-     * §9.4 拖动后的 NextUp 重算：边界 = `currentIndex + nextUpCount`。
-     * 拖入边界 → +1；拖出边界 → -1；同侧移动 → 不变。
+     * B1 产品决策「ENDED/队尾之后回哪首」单源——回落点 = **队首 index 0**
+     * （整队从头重播），非平台默认的当前项/尾曲原地重播。
+     *
+     * 双守卫皆为**调用端现状口径的显式参数**（各端判据形状不一，函数不替
+     * 调用方裁决）：
+     * - `replayAllowed`：回落许可——播放端 ENDED 检出（ExoPlayer
+     *   `Player.STATE_ENDED` / `IosQueuePlayer.ended` 位 /
+     *   `QueuePlayer.STATE_ENDED`）；锁屏 next 钮的「队尾回卷许可」同位传入
+     *   `loopMode != LoopMode.NONE`（与 [skipTarget] 模回卷同决策源）。
+     * - `hasCurrent`：存在可回落的当前队列——ExoPlayer `mediaItemCount > 0` /
+     *   `IosQueuePlayer` `logicalIndex in slots.indices` /
+     *   `QueuePlayer.currentIndex >= 0`；锁屏 enablement 恒传 true
+     *   （不查队列非空——旧语义逐字保留）。
+     *
+     * 双双成立 → 回落点 0；否则 null（调用方跳过回落直接播/禁用）。
      */
-    fun nextUpCountAfterMove(
+    fun endedReplayIndex(replayAllowed: Boolean, hasCurrent: Boolean): Int? =
+        if (replayAllowed && hasCurrent) 0 else null
+
+    /**
+     * ENDED 检出的播放意图裁决（§8.8）：自然播完 → 清 `shouldBePlaying`
+     *（播完留 pWR=true 是平台事实而非意图，防 detach→attach 对播完队列回放
+     * 陈旧意图）；**失败派生 ENDED** → 保留——失败≠播完，`retryCurrent`
+     * 退避重试的意图门与失败跳曲后续播意图都靠记账位存活。
+     *
+     * `endedIsFailure` 由 `QueuePlayer` 平台实现供——iOS `IosQueuePlayer`
+     * 失败槽面（`slot.failed` / 物化项 `status==Failed` 即 ENDED 同派生源），
+     * android 恒 false（media3 错误落 IDLE 不产 ENDED 派生）。
+     */
+    fun clearsPlayIntentOnEnded(playbackState: Int, endedIsFailure: Boolean): Boolean =
+        playbackState == QueuePlayer.STATE_ENDED && !endedIsFailure
+
+    /**
+     * §9.4 拖动后的 NextUp 重算（集合语义——旧 `±1` 边界算术的身份表达）：
+     * 边界 = `currentIndex + nextUpIds.size`（NextUp 末位下标）。
+     * 拖出边界 → 集合 `-` 被拖成员；拖入边界 → 集合 `+` 被拖成员；
+     * 同侧移动 → 集合不变。与旧计数语义逐位等价——窗口不变式下成员集
+     * 恰为 `items[currentIndex+1 .. currentIndex+size]`，拖出/拖入的
+     * 成员增减即 `size∓1`/`±1`。
+     */
+    fun nextUpIdsAfterMove(
         currentIndex: Int,
-        nextUpCount: Int,
+        nextUpIds: Set<Long>,
         fromIndex: Int,
         toIndex: Int,
-    ): Int {
-        val boundary = currentIndex + nextUpCount        // NextUp 末位下标
+        movedQueueId: Long,
+    ): Set<Long> {
+        val boundary = currentIndex + nextUpIds.size      // NextUp 末位下标
         val fromInside = fromIndex <= boundary
         val toInside = toIndex <= boundary
         return when {
-            fromInside && !toInside -> nextUpCount - 1
-            !fromInside && toInside -> nextUpCount + 1
-            else -> nextUpCount
-        }.coerceAtLeast(0)
+            fromInside && !toInside -> nextUpIds - movedQueueId
+            !fromInside && toInside -> nextUpIds + movedQueueId
+            else -> nextUpIds
+        }
     }
 
     /**
-     * §9.4 `removeQueueItem` 后的下标/NextUp 重算：
+     * §9.4 `removeQueueItem` 后的下标/NextUp 重算（集合语义）：
      * - 移除前项 → currentIndex--
      * - 移除当前项 → ExoPlayer 自动接下一项（下标不变指向原下一项；移除队尾则夹到末位）；
-     *   原 NextUp 头被提升为 current → nextUpCount--
-     * - 移除 NextUp 区段内项 → nextUpCount--
+     *   原 NextUp 头被提升为 current → 集合 `-` 提升项 queueId
+     * - 移除成员 → 集合 `-` 被删成员 queueId
+     * （非成员 `queueId` 的 `-` 运算是幂等 no-op——旧「窗口内才 −1」的
+     *   位置判据收敛为身份判据，窗口不变式下逐位等价）
      *
-     * @return (newCurrentIndex, newNextUpCount)；newSize = 移除后的 items.size
+     * @param promotedQueueId 仅当 `removedIndex == currentIndex` 且移除后同
+     *   下标存在后继项时为该后继项（= 被提升为 current 的原 NextUp 头）的
+     *   `queueId`；否则 null
+     * @return (newCurrentIndex, newNextUpIds)；newSize = 移除后的 items.size
      */
     fun afterRemove(
         removedIndex: Int,
         currentIndex: Int,
-        nextUpCount: Int,
+        nextUpIds: Set<Long>,
+        removedQueueId: Long,
+        promotedQueueId: Long?,
         newSize: Int,
-    ): Pair<Int, Int> {
+    ): Pair<Int, Set<Long>> {
         val newIndex = when {
             removedIndex < currentIndex -> currentIndex - 1
             else -> min(currentIndex, newSize - 1)
         }
-        var nu = nextUpCount
-        if (removedIndex in (currentIndex + 1)..(currentIndex + nextUpCount)) nu--
-        if (removedIndex == currentIndex && removedIndex < newSize && nu > 0) nu--
-        return newIndex to nu.coerceAtLeast(0)
+        var ids = nextUpIds - removedQueueId
+        if (promotedQueueId != null) ids = ids - promotedQueueId
+        return newIndex to ids
     }
 }

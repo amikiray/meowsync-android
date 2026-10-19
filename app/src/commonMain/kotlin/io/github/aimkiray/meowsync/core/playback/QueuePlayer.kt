@@ -16,6 +16,16 @@ interface QueuePlayer {
     val durationMs: Long           // 当前曲长（TIME_UNSET 归一为 0）
     val bufferedPositionMs: Long
     val playbackState: Int         // Player.STATE_*
+    /**
+     * 本拍 `playbackState == STATE_ENDED` 是否属**失败派生**（失败≠播完——
+     * `QueueManager` ENDED 检出据此保留 `shouldBePlaying` 意图供 §8.8 退避
+     * 重试/attach 回放裁定；实现侧的 ENDED 派生源与本位须同源，无独立记账）。
+     * 默认 false——android media3 错误落 IDLE 不产 ENDED 派生；
+     * iOS `IosQueuePlayer` 由 `slot.failed`/物化项 `status==Failed` 供值，
+     * 但 `ended` 位结构性 ENDED（自然播完/队尾截断/`removeItems` 队尾夹位）
+     * 恒排除失败派生（F-02）。
+     */
+    val endedIsFailure: Boolean get() = false
     val isPlaying: Boolean
     val playWhenReady: Boolean
     val speed: Float

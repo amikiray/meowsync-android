@@ -309,6 +309,25 @@ class IosQueuePlayer(
             else -> QueuePlayer.STATE_READY
         }
 
+    /**
+     * ENDED 的失败派生面——与 [playbackState] 的失败 ENDED 分支同源供值：
+     * `slot.failed`（解析/物化失败槽）或当前物化项 `status==Failed`。
+     * `ended` 位 ENDED（自然播完/队尾截断/`removeItems` 删队尾当前项的
+     * 结构性夹位）**恒不算失败派生**——`!ended` 前置排除：夹位可落在滞留
+     * `slot.failed` 的旧失败槽上（结构编辑不复位槽面，仅 `activate`/
+     * `startTerminalLinkHeal` 复位），不设防则结构性 ENDED 被滞留失败面
+     * 误报失败派生 → QM 误留 `shouldBePlaying`（detach→attach 陈旧意图
+     * 回放/`retryCurrent` 门误放行，F-02）。滞留 `slot.failed` 本身保留
+     * ——再激活该槽仍走 [activate] 重解析支（死 item 不重载）。
+     * 即原 `markEndedFromFailure` 挂起登记的收口：失败面自身即事实源，
+     * 无需同帧先行置位的独立记账。
+     */
+    override val endedIsFailure: Boolean
+        get() = !ended && (
+            slots.getOrNull(logicalIndex)?.failed == true ||
+                player.currentItem?.status == AVPlayerItemStatusFailed
+            )
+
     override val isPlaying: Boolean
         get() = player.timeControlStatus == AVPlayerTimeControlStatusPlaying
 
@@ -473,14 +492,19 @@ class IosQueuePlayer(
 
     override fun play() {
         setPlayWhenReady(true)
+        // ENDED 恢复：B1 产品决策=回队首重播（整队从头，非重播尾曲）——回落点
+        // 由 common `QueueOps.endedReplayIndex` 单源裁决（QueueManager
+        // playOrRestartEnded 的 seekToIndex 与 ExoQueuePlayer.play() ENDED 兜底
+        // 同口径；单曲队列 index0=同曲语义不变）。
+        val replayIndex = QueueOps.endedReplayIndex(
+            replayAllowed = ended,
+            hasCurrent = logicalIndex in slots.indices,
+        )
         when {
-            // ENDED 恢复：B1 产品决策=回队首重播（整队从头，非重播尾曲；
-            // QueueManager.playOrRestartEnded 的 seekToIndex(0,0) 与
-            // ExoQueuePlayer.play() ENDED 兜底同口径；单曲队列 index0=同曲语义不变）。
             // 走 `activateAndReport`——index≠0 时上抛 onItemTransition，QM
             // currentIndex 回写 + queueId 边沿（退避作废等）依此触发，
             // 与 onItemDidEnd REPEAT_ALL 回卷支同口径（旧 activate 静默漏报）
-            ended && logicalIndex in slots.indices -> activateAndReport(0, 0)
+            replayIndex != null -> activateAndReport(replayIndex, 0)
             // 失败槽恢复：物化项 Failed/解析失败（`slot.failed` → 派生 ENDED，
             // `ended` 位未置、currentItem 仍占位但已死）——若直走
             // `player.currentItem != null` 支，`applyPlayWhenReady` 是对死

@@ -325,7 +325,15 @@ class IosLockScreenBridge(
         cc.playCommand.enabled = hasCurrent
         cc.pauseCommand.enabled = hasCurrent
         cc.togglePlayPauseCommand.enabled = hasCurrent
-        cc.nextTrackCommand.enabled = hasNext || s.loopMode != LoopMode.NONE
+        // 「队尾之后回哪首」——loop!=NONE 即允许越界 wrap 回队首（`skipTarget`
+        // 模回卷同决策源）：有回落点则 next 可点。`hasCurrent` 恒 true——
+        // enablement 不查队列非空，空队 loop!=NONE 仍亮钮（按下经 skipToNext →
+        // skipTarget null no-op），旧语义逐字保留
+        cc.nextTrackCommand.enabled = hasNext ||
+            QueueOps.endedReplayIndex(
+                replayAllowed = s.loopMode != LoopMode.NONE,
+                hasCurrent = true,
+            ) != null
         cc.previousTrackCommand.enabled = hasCurrent
         cc.skipForwardCommand.enabled = seekable
         cc.skipBackwardCommand.enabled = seekable

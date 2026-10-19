@@ -73,6 +73,18 @@ class FakeQueuePlayer : QueuePlayer {
     override var durationMs: Long = 180_000
     override var bufferedPositionMs: Long = 0
     override var playbackState: Int = QueuePlayer.STATE_IDLE
+        set(value) {
+            field = value
+            // ENDED 出场即失败面消解（setQueue/seekTo*/stop 的 ENDED→非ENDED
+            // 转写同口径清——对齐 IosQueuePlayer `activate` 复位 `slot.failed`）
+            if (value != QueuePlayer.STATE_ENDED) endedIsFailure = false
+        }
+    /**
+     * 失败派生 ENDED 等价物（`IosQueuePlayer` 的 `slot.failed` 位等价面）——
+     * 测试直写 true + `playbackState = STATE_ENDED` 即复刻 iOS「失败槽派生
+     * ENDED」序，钉 `QueueManager` 意图对账的 `clearsPlayIntentOnEnded` 分支。
+     */
+    override var endedIsFailure: Boolean = false
     override var isPlaying: Boolean = false
     override var playWhenReady: Boolean = false
     private var _speed: Float = 1f
@@ -130,9 +142,12 @@ class FakeQueuePlayer : QueuePlayer {
             else -> old
         }
         // ExoPlayer 契约（IosQueuePlayer 同口径）：被删当前即队尾、无同下标
-        // 后继 → ENDED 经事件通道上报（QueueManager ENDED 检出清意图）
+        // 后继 → ENDED 经事件通道上报（QueueManager ENDED 检出清意图）。
+        // 结构性 ENDED = iOS `ended` 位等价物——恒非失败派生，清
+        // endedIsFailure（F-02：滞留失败面不得把结构性 ENDED 误判成失败派生）
         if (removedCurrent && items.isNotEmpty() && old >= items.size) {
             playbackState = QueuePlayer.STATE_ENDED
+            endedIsFailure = false
             listener?.onStateChanged()
         }
         if (removedCurrent || currentIndex != old) listener?.onItemTransition(currentIndex)
@@ -169,8 +184,10 @@ class FakeQueuePlayer : QueuePlayer {
         positionMs = durationMs
         // loop NONE 越界 hack = 自然播完等价物——ExoPlayer seek 至曲尾经
         // DidPlayToEnd 落 ENDED；fake 同口径置位并经事件通道上报（钉
-        // QueueManager「ENDED 检出清 shouldBePlaying」回归）
+        // QueueManager「ENDED 检出清 shouldBePlaying」回归）。自然 ENDED
+        // 非失败派生——清 endedIsFailure（F-02 `ended` 位口径）
         playbackState = QueuePlayer.STATE_ENDED
+        endedIsFailure = false
         listener?.onStateChanged()
     }
 
@@ -204,7 +221,10 @@ class FakeQueuePlayer : QueuePlayer {
                         listener?.onItemTransition(0)
                     }
                     else -> {
+                        // REPEAT_OFF 队尾自然播完——`ended` 位等价物，
+                        // 非失败派生（F-02 口径：endedIsFailure 随位清）
                         playbackState = QueuePlayer.STATE_ENDED
+                        endedIsFailure = false
                         listener?.onStateChanged()
                     }
                 }
