@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.onboarding
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,5 +66,35 @@ class OnboardingUrlNormalizationTest {
         val n = normalizeServerUrl("HTTP://NAS.LAN:3101")
         assertEquals("http://nas.lan:3101/", n.url)
         assertTrue(n.cleartext)
+    }
+
+    // ── S1 换服判等键（与请求 URL 同口径） ─────────────────────
+
+    @Test
+    fun `switch key folds scheme host default port and trailing slash`() {
+        // 需求 2：三种写法不得判为换服（http://h:8080 / http://h:8080/ / HTTP://H:8080）
+        assertEquals(serverSwitchKey("http://h:8080"), serverSwitchKey("http://h:8080/"))
+        assertEquals(serverSwitchKey("http://h:8080/"), serverSwitchKey("HTTP://H:8080"))
+        // 默认端口折叠：http:80 / https:443 显式与省略等价
+        assertEquals(serverSwitchKey("http://h"), serverSwitchKey("http://h:80/"))
+        assertEquals(serverSwitchKey("https://h/"), serverSwitchKey("https://h:443"))
+    }
+
+    @Test
+    fun `switch key keeps base path prefix semantics`() {
+        // 请求拼接 removeSuffix("/")：单尾斜杠等价
+        assertEquals(serverSwitchKey("http://h/meowsync/"), serverSwitchKey("http://h/meowsync"))
+        // path 前缀保留：不同 path / path 大小写 = 不同服务端
+        assertNotEquals(serverSwitchKey("http://h/meowsync"), serverSwitchKey("http://h"))
+        assertNotEquals(serverSwitchKey("http://h/MeowSync"), serverSwitchKey("http://h/meowsync"))
+        assertNotEquals(serverSwitchKey("http://h:8080"), serverSwitchKey("http://h:8081"))
+    }
+
+    @Test
+    fun `switch key rejects unusable urls`() {
+        assertNull(serverSwitchKey(null))
+        assertNull(serverSwitchKey("   "))
+        assertNull(serverSwitchKey("not a url"))
+        assertNull(serverSwitchKey("ftp://h:21/"))
     }
 }

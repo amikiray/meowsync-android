@@ -96,6 +96,14 @@ import kotlin.coroutines.resumeWithException
  * `IosQueuePlayer` 同源逻辑提取）；host 门控外终链只带 `User-Agent`
  * （对齐 android okhttp 链全局 UA 注入——外部 provider 直链同样带 UA）。
  *
+ * **重定向凭据门（S1）**：服务端 `/stream`、`/audio-proxy/t/<token>` 以 302
+ * 跳外部 CDN，`NSURLSession` 默认把原请求头（含上述 Cookie/x-download-token）
+ * 原样转带到重定向目标。本类实现
+ * `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)`：
+ * 目标 host 与原始 host（`task.originalRequest` 优先，`transfers` 表
+ * requestUrl 兜底）不同时，从 mutable copy 摘除会话凭据头后放行；同 host
+ * （服务端内部跳转）原样放行——凭据不出本仓 host。
+ *
  * §7.5 可达性记账（`ServerContactInterceptor` 等价）：裸 NSURLSession 绕
  * 开 ktor 插件链——server host:port 的任意 HTTP 应答（含非 2xx）→
  * `noteContact`（classify 证活点）、非取消传输层错误 → `noteFailure`
@@ -705,16 +713,28 @@ class IosUrlSessionDownloadTransport(
         // 出锁后执行（S1，`ServerContactInterceptor` 同口径）
         t.sawHttpResponse = true
         val code = resp.statusCode
+        // D8：x-ms-auth 提取与 android `OkHttpDownloader.isAuthMarked` 同口径
+        //（头名大小写不敏感，值 = required）——416/非 2xx 双分支同带，供引擎
+        // `401 && authMarked → AUTH`（裸 401 → HTTP_401）
+        val authMarked = resp.isAuthMarked()
         when {
             code == HTTP_RANGE_NOT_SATISFIABLE.toLong() -> {
                 iosNsLog("DLTransport: 416 resumeFrom=${t.resumeFrom}（清档整下）")
-                return DownloadHttpException(HTTP_RANGE_NOT_SATISFIABLE, "range not satisfiable")
+                return DownloadHttpException(
+                    HTTP_RANGE_NOT_SATISFIABLE,
+                    "range not satisfiable",
+                    authMarked,
+                )
             }
             code < 200 || code > 299 -> {
-                iosNsLog("DLTransport: HTTP $code resumeFrom=${t.resumeFrom}")
+                iosNsLog(
+                    "DLTransport: HTTP $code resumeFrom=${t.resumeFrom}" +
+                        if (authMarked) " x-ms-auth=required（会话失效标记）" else "",
+                )
                 return DownloadHttpException(
                     code.toInt(),
                     NSHTTPURLResponse.localizedStringForStatusCode(code),
+                    authMarked,
                 )
             }
         }
@@ -773,6 +793,31 @@ class IosUrlSessionDownloadTransport(
         t.contentDisposition = resp.valueForHTTPHeaderField("Content-Disposition")
         t.finalUrl = resp.URL?.absoluteString ?: t.requestUrl
         return null
+    }
+
+    /**
+     * D8：会话失效标记——响应头 `x-ms-auth: required`（值大小写不敏感，
+     * 与 android `OkHttpDownloader.isAuthMarked`、`SessionExpiryInterceptor`、
+     * common `MeowSyncTransport` 同口径；`NSHTTPURLResponse` 头名查询本身
+     * 大小写不敏感）。SPEC §6.6 仅 `401 + x-ms-auth: required` 判会话失效，
+     * 裸 401（登录密码错/provider 直链鉴权）不误归 AUTH。
+     */
+    private fun NSHTTPURLResponse.isAuthMarked(): Boolean =
+        valueForHTTPHeaderField(AUTH_HEADER).equals(AUTH_REQUIRED, ignoreCase = true)
+
+    /**
+     * S1：重定向请求的会话凭据净化——`mutableCopyWithZone(null)` 保留
+     * method/body/其余头（Range、User-Agent 等续传与内容协商面不动），仅
+     * 摘除 [SESSION_CREDENTIAL_HEADERS]（`setValue(nil)` 即删，头名匹配
+     * 大小写不敏感）。`serverCredentialHeaders` 只注入 Cookie 与
+     * x-download-token；Authorization 为防御项（今后若加注入面同受保护）。
+     */
+    private fun NSURLRequest.withoutSessionCredentials(): NSURLRequest {
+        val sanitized = mutableCopyWithZone(null) as NSMutableURLRequest
+        SESSION_CREDENTIAL_HEADERS.forEach {
+            sanitized.setValue(null, forHTTPHeaderField = it)
+        }
+        return sanitized
     }
 
     // ── 单次传输态（可变字段全在 stateLock 内读写）──
@@ -1107,6 +1152,49 @@ class IosUrlSessionDownloadTransport(
             onResumed(downloadTask, didResumeAtOffset, expectedTotalBytes)
         }
 
+        /**
+         * S1：跨域重定向凭据门（ObjC selector
+         * `URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:`）。
+         * 默认实现会把原请求头原样带到重定向目标——服务端 `/stream`、
+         * `/audio-proxy/t/<token>` 302 到外部 CDN 时 Cookie/x-download-token
+         * 即泄漏给第三方域。此处按 host 判定：目标 host 与原始 host 不同
+         * 才摘凭据；同 host 重定向原样放行（服务端内部跳转保会话）。
+         * 原始 host 取证：`task.originalRequest`（含 resumeData 续传 task）
+         * 优先，`transfers` 表的 requestUrl 兜底；两者皆不可知按跨域处理
+         *（安全优先）。摘除失败时 `completionHandler(null)` 取消跟随——
+         * 302 原文返回由 [classify] 归 HTTP 3xx 失败，不 crash 不泄漏。
+         */
+        override fun URLSession(
+            session: NSURLSession,
+            task: NSURLSessionTask,
+            willPerformHTTPRedirection: NSHTTPURLResponse,
+            newRequest: NSURLRequest,
+            completionHandler: (NSURLRequest?) -> Unit,
+        ) {
+            val originalHost = task.originalRequest?.URL?.host
+                ?: locked { transfers[task.taskIdentifier] }
+                    ?.let { runCatching { Url(it.requestUrl).host }.getOrNull() }
+            val targetHost = newRequest.URL?.host
+            val sameHost = originalHost != null && targetHost != null &&
+                originalHost.equals(targetHost, ignoreCase = true)
+            if (sameHost) {
+                completionHandler(newRequest)
+                return
+            }
+            val sanitized = runCatching { newRequest.withoutSessionCredentials() }
+                .onFailure {
+                    // delegate 回调内 Throwable 逸出 ObjC 边界=crash——改为取消跟随
+                    iosNsLog("DLTransport: 重定向凭据摘除失败（取消跟随）：${it.message}")
+                }
+                .getOrNull()
+            // 仅记 host，不落任何凭据值
+            iosNsLog(
+                "DLTransport: 跨域重定向 ${originalHost ?: "?"} -> ${targetHost ?: "?"} " +
+                    "——${if (sanitized != null) "摘会话凭据头后放行" else "取消跟随"}",
+            )
+            completionHandler(sanitized)
+        }
+
         override fun URLSession(
             session: NSURLSession,
             task: NSURLSessionTask,
@@ -1138,6 +1226,18 @@ class IosUrlSessionDownloadTransport(
     private companion object {
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
+
+        // D8 §6.6 会话失效判定头（与 SessionExpiryInterceptor /
+        // OkHttpDownloader / common MeowSyncTransport 同名同值）
+        const val AUTH_HEADER = "x-ms-auth"
+        const val AUTH_REQUIRED = "required"
+
+        /**
+         * S1：跨域重定向时摘除的会话凭据头。前两项即
+         * `serverCredentialHeaders` 的全部注入面；Authorization 为防御项。
+         * `setValue(nil)` 删除头，头名匹配大小写不敏感。
+         */
+        val SESSION_CREDENTIAL_HEADERS = listOf("Cookie", "x-download-token", "Authorization")
 
         // Content-Range: bytes <start>-<end>/<total|*>
         val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")

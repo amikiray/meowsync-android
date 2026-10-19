@@ -1,22 +1,34 @@
 package io.github.aimkiray.meowsync.feature.settings
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
 import io.github.aimkiray.meowsync.core.network.PingRepository
+import io.github.aimkiray.meowsync.core.network.PingResult
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.themepack.TestZipBuilder
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import io.github.aimkiray.meowsync.feature.awaitRealCondition
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
+import io.github.aimkiray.meowsync.feature.onboarding.pingErrorMessage
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -237,8 +249,90 @@ class SettingsViewModelTest {
         assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
     }
 
+    // ── §14 测试连接：DataStore 读失败收口（S1 评审缺陷回归） ──────────
+
+    @Test
+    fun `testConnection dataStore read failure maps to failure copy without crash`() =
+        runTest(scheduler) {
+            val store = ThrowingReadDataStore()
+            val localVm = newVm(SettingsRepository(store, MapSharedPreferences()))
+            val states = mutableListOf<SettingsViewModel.UiState>()
+            val job = launch { localVm.uiState.collect { states += it } }
+            advanceUntilIdle()
+
+            // DataStore 读盘失败（仅新收集失败——既有 uiState 收集器保留最后值）
+            store.readFailure = IOException("datastore read boom")
+            localVm.testConnection()
+            advanceUntilIdle()
+
+            // 不崩溃：协程正常收尾，失败文案落位、旗标归还
+            val last = states.last()
+            assertEquals(pingErrorMessage(PingResult.Fail.Unreachable), last.pingResult)
+            assertFalse(last.pingInFlight)
+
+            // 读恢复后再次点击能重新认领（非永久禁用）→ 空白地址走既有文案
+            store.readFailure = null
+            localVm.testConnection()
+            advanceUntilIdle()
+            assertEquals("未配置服务器地址", states.last().pingResult)
+            job.cancel()
+        }
+
+    @Test
+    fun `testConnection rethrows CancellationException instead of mapping failure`() =
+        runTest(scheduler) {
+            val store = ThrowingReadDataStore()
+            val localVm = newVm(SettingsRepository(store, MapSharedPreferences()))
+            val states = mutableListOf<SettingsViewModel.UiState>()
+            val job = launch { localVm.uiState.collect { states += it } }
+            advanceUntilIdle()
+
+            store.readFailure = CancellationException("datastore read cancelled")
+            localVm.testConnection()
+            advanceUntilIdle()
+
+            // 取消不映射为失败文案（S3 过滤下 pingResult 落 null）；finally 仍归还旗标
+            val last = states.last()
+            assertNull(last.pingResult)
+            assertFalse(last.pingInFlight)
+            job.cancel()
+        }
+
+    /** 复用同一 appScope / 真实 PingRepository，仅替换 settings 源（S1 故障注入用） */
+    private fun newVm(settings: SettingsRepository): SettingsViewModel = SettingsViewModel(
+        settings = settings,
+        api = FakeMeowSyncApi(),
+        sessionManager = SessionManager(SessionCookieJar(InMemoryCookieStore())),
+        pingRepository = PingRepository(OkHttpClient(), JsonUtil.json),
+        json = JsonUtil.json,
+        appScope = scope,
+        themePackStore = null,
+    )
+
     private fun writeFixturePack(name: String) =
         tmp.newFile(name).toOkioPath().also {
             FileSystem.SYSTEM.write(it) { write(TestZipBuilder.qqPack(fixtureConfig)) }
         }
+}
+
+/**
+ * 可编程「读失败」的 `DataStore<Preferences>`（S1 缺陷注入）：模拟 DataStore 读盘
+ * IO 异常。失败只作用于**新**收集——已订阅的 uiState 收集器保留最后值，贴近
+ * 真实场景「读口异常但界面仍有旧值可归因」。
+ */
+private class ThrowingReadDataStore(
+    initial: Preferences = emptyPreferences(),
+) : DataStore<Preferences> {
+    private val state = MutableStateFlow(initial)
+    var readFailure: Throwable? = null
+
+    override val data: Flow<Preferences> = flow {
+        readFailure?.let { throw it }
+        emitAll(state)
+    }
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+        readFailure?.let { throw it }
+        return transform(state.value).also { state.value = it }
+    }
 }

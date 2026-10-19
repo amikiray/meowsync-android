@@ -361,6 +361,10 @@ class SettingsViewModel(
             // S2：旗标双写（原子 + uiState 镜像）必须在 finally 归还——launch 体内
             // 任何非取消异常（serverUrl.first() 的 DataStore 读、ping 的实现异常等）
             // 否则会让「测试连接」永久禁用
+            //
+            // S1（评审）：全仓根 scope 无 CoroutineExceptionHandler——异常一旦逃逸
+            // viewModelScope 即进程崩溃且结果文案永不落位。整段以 catch(Exception)
+            // 收口；CancellationException 必须原样重抛（协程取消不吞，全仓惯例）。
             try {
                 val url = settings.serverUrl.first()
                 val result = if (url.isBlank()) {
@@ -382,6 +386,17 @@ class SettingsViewModel(
                             PingResult.Ok -> "连接正常"
                             is PingResult.Fail -> pingErrorMessage(result)
                         },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // DataStore 读失败无既有归因文案：复用最接近的「不可达」一条，
+                // 并把结果挂到当前展示地址，避免 S3 陈旧过滤吞掉失败提示
+                _ephemeral.update {
+                    it.copy(
+                        pingedUrl = uiState.value.serverUrl,
+                        pingResult = pingErrorMessage(PingResult.Fail.Unreachable),
                     )
                 }
             } finally {

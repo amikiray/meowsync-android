@@ -47,7 +47,7 @@ fun App(autoSpec: String? = null) {
                 )
             }
             val api = remember { ApiClient() }
-            var baseUrl by remember { mutableStateOf("http://<LAN_HOST>:32101") }
+            var baseUrl by remember { mutableStateOf("http://<LAN_HOST>:<PORT>") }
             var username by remember { mutableStateOf("spike") }
             var password by remember { mutableStateOf("<REDACTED_PASSWORD>") }
             var songId by remember { mutableStateOf("33894312") }

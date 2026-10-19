@@ -19,7 +19,8 @@ object QueueOps {
      * §9.4 shuffle 开启：当前曲锚定播放序头、NextUp 区段紧随其后保序——
      * 与 Finamp `NextUpShuffleOrder` 语义一致（NextUp 是「紧接着播」承诺不打散），
      * 其余（previous+main）重排。
-     * 返回新 items（播放序）；调用方置 `currentIndex := 0`、`nextUpCount` 不变。
+     * 返回新 items（播放序）；调用方置 `currentIndex := 0`，
+     * `nextUpCount = NextUp 区段长度`（身份不变，见 [anchorNextUp]）。
      */
     fun shuffledOrder(
         items: List<QueueItem>,
@@ -39,6 +40,31 @@ object QueueOps {
 
     /** shuffle 关闭：恢复插入序；返回新 items（调用方按 current.queueId 定新下标） */
     fun linearOrder(items: List<QueueItem>): List<QueueItem> = items.sortedBy { it.seq }
+
+    /**
+     * §9.4 整列重排后按 `queueId` 身份重新锚定 NextUp：`items` 中属于
+     * `nextUpIds` 的条目必须仍**连续紧随**当前曲（NextUp 是「紧接着播」承诺，
+     * 不随 previous/main 的重排散落到队尾）。previous/main 段保持入参相对序，
+     * NextUp 段保持入参相对序并整体后移到当前曲之后。
+     *
+     * 调用方据此置 `nextUpCount = nextUpIds.size`——仅按 `seq` 还原会把后插入的
+     * NextUp 推到队尾，旧 `nextUpCount` 便错误指向主队列曲目。
+     *
+     * `currentQueueId` 不在 `items` 中 → 原样返回（调用方兜底）。
+     */
+    fun anchorNextUp(
+        items: List<QueueItem>,
+        currentQueueId: Long,
+        nextUpIds: Set<Long>,
+    ): List<QueueItem> {
+        val currentIndex = items.indexOfFirst { it.queueId == currentQueueId }
+        if (currentIndex < 0) return items
+        val current = items[currentIndex]
+        val before = items.take(currentIndex).filterNot { it.queueId in nextUpIds }
+        val after = items.drop(currentIndex + 1).filterNot { it.queueId in nextUpIds }
+        val nextUp = items.filter { it.queueId != currentQueueId && it.queueId in nextUpIds }
+        return before + current + nextUp + after
+    }
 
     /**
      * §9.4 `skipByOffset` 边界语义：
