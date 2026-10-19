@@ -5,6 +5,7 @@ package io.github.aimkiray.meowsync.core.playback
 import io.github.aimkiray.meowsync.core.download.redactUrlForLog
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
+import io.github.aimkiray.meowsync.core.network.mergeTerminalHeaders
 import io.github.aimkiray.meowsync.core.network.serverCredentialHeaders
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
@@ -957,16 +958,22 @@ class IosQueuePlayer(
     /**
      * `ResolvedStream.uri` → `AVURLAsset` → `AVPlayerItem`。http(s) 终链且
      * 命中门控 → `AVURLAssetHTTPHeaderFieldsKey` 注 Cookie/x-download-token
-     * （外加 `ResolvedStream.headers` 预留位）；file:// 与外部 provider 终链裸建。
+     * （外加 `ResolvedStream.headers` 预留位；`mergeTerminalHeaders` 会过滤
+     * 预留位里的会话凭据头——非 gated 终链不经 AVPlayer 外带上游 Cookie/
+     * token，AVPlayer 不经过 Ktor 出站闸）；file:// 与外部 provider 终链裸建。
      */
     private fun buildPlayerItem(stream: ResolvedStream): AVPlayerItem {
         val url = NSURL.URLWithString(stream.uri)
             ?: throw IllegalArgumentException("malformed stream uri: ${redactUrlForLog(stream.uri)}")
         // S2③+M2 注入门控：`serverCredentialHeaders` 共享件（`core/network/`——
         // 终链 host==本仓服务端且路径命中媒体/受护段才注 Cookie/x-download-token；
-        // /audio-proxy/ vault 路径鉴权公开读不注入，消注入头随跟跳外泄面）
-        val headers = stream.headers +
-            serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, stream.uri)
+        // /audio-proxy/ vault 路径鉴权公开读不注入，消注入头随跟跳外泄面）。
+        // `mergeTerminalHeaders` 统一剔除预留位中的门控头（上游 Cookie/token/
+        // Authorization 不得借 AVURLAsset 绕过「vault 不注入」的保证）。
+        val headers = mergeTerminalHeaders(
+            stream.headers,
+            serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, stream.uri),
+        )
         val asset = AVURLAsset(
             uRL = url,
             options = if (headers.isEmpty()) {

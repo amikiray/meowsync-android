@@ -100,8 +100,10 @@ class NinePatchSpecTest {
     fun `npTc 分段格数上限 - 每轴超帽 null-恰帽正解`() {
         // 评审 S1：numXDivs/numYDivs u8 旧码仅校验偶数+递增+越界无封顶——
         // 恶意件每轴可塞 254 divs，渲染侧 xSegs×ySegs 交叉至 ~65k 次位图
-        // 绘制/帧（jank 注入面）。上限 32（真实 aapt 产出 ≤4/轴，富余）——
-        // 超限与非法件同口径 null、恰帽照常解析。
+        // 绘制/帧（jank 注入面）。上限 32（证据=仓外样本 6048/6190 内嵌
+        // skin.zip 的 12 件 .9.png 实测 max 4/轴；非仓内夹具）——超限与非法
+        // 件同口径 null（仅该资产回落 fillBounds 整图拉伸、**不拒包**）、
+        // 恰帽照常解析。
         val atCap = parseNinePatchChunk(
             TestZipBuilder.pngNinePatch(
                 750, 253,

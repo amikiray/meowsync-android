@@ -32,9 +32,17 @@ private fun NSURL.effectivePort(): Int? =
 /**
  * scheme+host+port 三元组同源判据（=「可携会话凭据」域边界）：
  * - host 大小写不敏感；port 按生效端口对齐（隐式默认≡显式默认）；
- * - scheme 变化（含 https→http 降级）判跨源——会话凭据不过明文信道，
- *   比 OkHttp `canReuseConnectionFor`（仅 host+port，放行 https→http
- *   凭据跟跳）更严；
+ * - scheme **必须相等**——任何 scheme 变化都判跨源：https→http 降级使
+ *   会话凭据不过明文信道（比 OkHttp `canReuseConnectionFor`（仅
+ *   host+port，放行 https→http 凭据跟跳）更严）；
+ * - **已知行为：http→https 升级同样判跨源、凭据被剥**。Ktor `HttpRedirect`
+ *   自身只拦 `allowHttpsDowngrade=false` 的降级、**放行 http→https 升级**
+ *   跟跳，故升级后的请求仍经本判据（scheme 不等）剥 Cookie/
+ *   x-download-token/Authorization。表现面是该次 gated GET（downloads/
+ *   stream/img-proxy/受护 API）因缺凭据 401 或失败，**不是**会话被删
+ *  （会话失效只由 401 + `x-ms-auth: required` 钩子触发）。部署建议：
+ *   服务端配置的 base URL 必须是**最终 scheme**，不要依赖升级跳转把
+ *   http 入口纠正到 https——这是安全性优先的取舍，不为此放宽闸。
  * - 成员缺失一律跨源（保守收口：判不了的请求不携凭据）。
  * 消费方：下载传输 `willPerformHTTPRedirection` 闸、Ktor 出站闸。
  */
@@ -74,6 +82,31 @@ internal fun NSURLRequest.withoutSessionCredentials(): NSURLRequest {
         sanitized.setValue(null, forHTTPHeaderField = it)
     }
     return sanitized
+}
+
+/**
+ * 终链头合并——`ResolvedStream.headers`（上游预留位）+ 本次门控注入头
+ * （[serverCredentialHeaders] 结果）。
+ *
+ * 安全边界：AVPlayer/AVURLAsset 的注入头按资产携带、**不经过 Ktor 出站
+ * 闸**。因此上游预留位里的 [SESSION_CREDENTIAL_HEADERS] 一律剔除：非 gated
+ * 终链（[injected] 空）不得经 AVPlayer 外带上游 Cookie/x-download-token/
+ * Authorization（「vault 不注入」保证不被未来上游静默绕过）；gated 终链
+ * 只保留本次 [injected] 的门控头，上游同名凭据（含大小写变体）被覆盖而
+ * 不叠加。非凭据头（Range/User-Agent 等）原样透传。
+ */
+internal fun mergeTerminalHeaders(
+    upstream: Map<String, String>,
+    injected: Map<String, String>,
+): Map<String, String> {
+    val merged = LinkedHashMap<String, String>(upstream.size + injected.size)
+    merged.putAll(injected)
+    upstream.forEach { (name, value) ->
+        if (SESSION_CREDENTIAL_HEADERS.none { it.equals(name, ignoreCase = true) }) {
+            merged[name] = value
+        }
+    }
+    return merged
 }
 
 /**

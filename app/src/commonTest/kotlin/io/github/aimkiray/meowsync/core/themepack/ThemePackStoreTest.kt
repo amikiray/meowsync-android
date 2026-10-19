@@ -240,6 +240,81 @@ class ThemePackStoreTest {
     }
 
     @Test
+    fun `F1 v1 迁移写回竞态 - 窗口内覆盖导不回写旧清单`() = runTest {
+        // 评审 F1（中等，既有缺陷）：load 读到 v1 快照后、迁移写回前插同包
+        // 覆盖导——旧码迁移直接 atomicMove 把旧色板/decor 写回，覆盖新导入
+        // 的清单；下次 load 从盘上读到旧内容（代戳只护内存槽，不能回滚磁盘）。
+        // 探针钉在迁移写回前一刻；修复后撞戳只做内存迁移、不落盘。
+        val s = store()
+        // 盘上先放 v1 旧包（全黑哨兵色板 + 可迁移归档件）——迁移色板 pxSurface=#E9E4EF
+        writeV1Pack(
+            "qq10006048",
+            config = fixtureConfig.utf8(),
+            decor = mapOf("main_bg" to "decor/main_bg.png"),
+            decorFiles = mapOf("decor/main_bg.png" to "OLD"),
+        )
+        // 同 packId 新导入件：pxSurface #102030 + 无 decor（与 v1 迁移结果可区分）
+        val cfgNew = TestZipBuilder.configTxt(
+            "back_color" to "#000000",
+            "skin_floor_color" to "#102030",
+            "skin_highlight_color" to "#c498e0",
+        )
+        val zipNew = writePack(TestZipBuilder.qqPack(cfgNew), "b.zip")
+        s.beforeMigrationWriteProbe = { assertOk(s.import(zipNew, "10006048.zip")) }
+        try {
+            // 窗口前读到的 v1 快照本帧仍返回（线性化在 import 之前，合法）
+            assertNotNull(s.load("qq10006048"))
+        } finally {
+            s.beforeMigrationWriteProbe = null
+        }
+        // ① 盘上 theme.json 必须仍是新导入的清单（旧迁移不得覆盖）
+        val onDisk = JsonUtil.json.decodeFromString(
+            ThemePackManifest.serializer(),
+            fs.read(themes / "qq10006048" / "theme.json") { readUtf8() },
+        )
+        assertEquals(2, onDisk.schemaVersion)
+        assertEquals(0xFF102030, onDisk.colors.getValue("pxSurface"))
+        assertEquals(emptyMap(), onDisk.decor)          // 旧 decor 键不得写回
+        // ② 下一次 load 返回新内容（回源盘上，不被旧快照/旧磁盘内容污染）
+        val reloaded = assertNotNull(s.load("qq10006048"))
+        assertEquals(Color(0xFF102030), reloaded.colors.pxSurface)
+        assertTrue(reloaded.decorPaths.isEmpty())
+    }
+
+    @Test
+    fun `lastLoaded 命中双检 - 戳已撞槽未清时命中判失回源`() = runTest {
+        // 评审 F2：两条回填竞态用例的探针在回填侧（戳检之前）。本用例把探针
+        // 钉在失效器「先戳后清」的**戳已 ++、槽未清**间隙：槽仍持旧快照，
+        // 但命中侧必须复核槽戳 = 当前戳 → 判失回源（旧码只比 packId，
+        // 会在 import 已返回、盘上已是新内容时继续服务旧槽）。
+        val s = store()
+        val cfgA = TestZipBuilder.configTxt(
+            "back_color" to "#000000",
+            "skin_floor_color" to "#102030",
+            "skin_highlight_color" to "#c498e0",
+        )
+        assertOk(s.import(writePack(TestZipBuilder.qqPack(cfgA), "a.zip"), "10006048.zip"))
+        assertEquals(Color(0xFF102030), assertNotNull(s.load("qq10006048")).colors.pxSurface)
+        // 覆盖导 B（pxSurface #E9E4EF）：atomicMove 落盘 → invalidate（戳++ → 探针 → 清槽）
+        var observed: ThemePack? = null
+        s.afterCacheGenBumpProbe = { observed = s.load("qq10006048") }
+        try {
+            assertOk(
+                s.import(
+                    writePack(TestZipBuilder.qqPack(fixtureConfig), "b.zip"),
+                    "10006048.zip",
+                ),
+            )
+        } finally {
+            s.afterCacheGenBumpProbe = null
+        }
+        // 探针时刻槽仍在册（未被清）但戳已撞 → 该次 load 判失回源拿 B
+        assertEquals(Color(0xFFE9E4EF), assertNotNull(observed).colors.pxSurface)
+        // 清槽后同样回源新内容
+        assertEquals(Color(0xFFE9E4EF), assertNotNull(s.load("qq10006048")).colors.pxSurface)
+    }
+
+    @Test
     fun `坏件防御 - manifest 损坏 load null 且 list 跳过`() = runTest {
         val s = store()
         fs.createDirectories(themes / "qq99999999")
