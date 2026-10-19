@@ -108,16 +108,20 @@ class QueueManager(
             runCatching {
                 settings.loopMode.distinctUntilChanged().collect { raw ->
                     val mode = raw.toLoopModeOrNone()
-                    // 锁内提交——mutex 内各算子是捕获式盲写（s.copy 整字段），
-                    // 锁外 CAS 会被并发算子用旧 s 的 loopMode 原样覆盖丢更。
-                    val changed = mutex.withLock {
-                        val s = _queueState.value
-                        if (s.loopMode != mode) {
-                            _queueState.value =
+                    // 锁内提交——mutex 仍互斥 suspend 写序；写本体改走 `update`
+                    // CAS 读-改-写：主线程回调（onItemTransition/onRepeatMode-
+                    // Changed）是无锁 CAS 写者，捕获式盲写旧 s 会在锁内窗口回退
+                    // 其已提交增量并撞 revision；update 遇竞争自动重读重算
+                    //（与 onItemTransition/updateTrack 同构惯例）。
+                    var changed = false
+                    mutex.withLock {
+                        _queueState.update { s ->
+                            if (s.loopMode == mode) {
+                                s
+                            } else {
+                                changed = true
                                 s.copy(loopMode = mode, revision = s.revision + 1)
-                            true
-                        } else {
-                            false
+                            }
                         }
                     }
                     // 外部写（设置页）也即时生效到 player——等下一事件沿太晚，
