@@ -36,6 +36,13 @@ if (previous.isNotBlank() && normalizeServerUrl(previous).url != url) {
 // status==null（ping 过但 /auth/status 拉取失败）：resetToUnknown()——
 // logout 会向新服发无谓 POST 且落 LOGGED_OUT 被 state 门槛当过期踢回 login（评审 A-S2）
 ```
+
+> **实线修订（落地形态，与上方示意稿的差异）**：
+> - 判等键改 `serverSwitchKey`——请求口径归一（scheme/host 小写、默认端口折叠、base path 去一个尾斜杠），非 `normalizeServerUrl` 序列化串逐字比较；实现归 `core/data/ServerSwitchKeys.kt:22-36`（resumer 脏标记卫句与 submit 判等共用，feature 侧不再被 core 反向引用）；
+> - flip 前先落 `pending_server_switch_url` 迁移标记、清域完成后才清标记（`submit` 临界区 `OnboardingViewModel.kt:246-254`）——[flip→清域] 被截断时供续做幂等重放；
+> - **同址/首配提交也会先消费滞留标记**：判等前先读 `pending_server_switch`——非空即无条件走 migrate 径（`OnboardingViewModel.kt:234-237`），否则裸 `setServerUrl` 不清标记会让下次冷启续做把地址翻回旧目标；
+> - 截断续做收口为 `PendingServerSwitchResumer`（`core/data/PendingServerSwitchResumer.kt:57-96`——读标记 5s 上限落 IO、`janitor.migrate` 落主线程；非 URL 脏标记经 `serverSwitchKey` 卫句告警+丢弃，`PendingServerSwitchResumer.kt:65-76`），由 `OnboardingViewModel.init`/`MainActivity.onCreate`/`MainViewController` 三处共用；标记清为 resumer 侧 internal 唯一实现、submit 路径经委托复用（`PendingServerSwitchResumer.kt:130-143`、`OnboardingViewModel.kt:181-182`），进程级互斥锁 `serverSwitchMigrationMutex`（`PendingServerSwitchResumer.kt:20`——覆盖「读标记→flip+清域→清标记」全程，与 janitor 内部 `syncMutex` 各司其职）。
+
 并发考虑：migrate 内 DB 操作多——可容忍顺序执行（换址是低频操作）。
 
 **测试**：`ServerSwitchJanitorTest`（fake DAO/settings/manager 断言调用序与清除面）+ `OnboardingViewModelTest` 补「换址触发 janitor」「同址不触发」「submit 竞态重读」用例。

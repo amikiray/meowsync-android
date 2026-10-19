@@ -4,7 +4,6 @@ import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import io.github.aimkiray.meowsync.core.util.platformMainDispatcher
-import io.github.aimkiray.meowsync.feature.onboarding.serverSwitchKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -128,8 +127,12 @@ class PendingServerSwitchResumer(
         }
     }
 
-    /** S3 标记清：失败只告警——下次启动幂等重放一遍迁移（无害，仅多清一次域） */
-    private suspend fun clearPendingServerSwitch() {
+    /**
+     * S3 标记清（唯一实现——OnboardingViewModel 换服路径经委托复用，不另造
+     * 同构拷贝）：失败只告警——下次启动幂等重放一遍迁移（无害，仅多清一次域）。
+     * 调用方须持 [serverSwitchMigrationMutex]（本文件顶部），与读/续做互斥。
+     */
+    internal suspend fun clearPendingServerSwitch() {
         try {
             settings.setPendingServerSwitch(null)
         } catch (e: CancellationException) {

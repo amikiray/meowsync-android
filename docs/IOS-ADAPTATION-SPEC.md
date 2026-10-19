@@ -307,6 +307,8 @@ iosApp/         ← Xcode 工程（Info.plist、entitlements、图标、启动�
 | D2 文件与备份 | 下载目录 `NSURLIsExcludedFromBackupKey`；**相对路径存储**（禁绝对路径——iOS container UUID 每次安装/迁移会变，Finamp 教训直录）；`UIFileSharingEnabled`+`LSSupportsOpeningDocumentsInPlace` 供 Files.app 可见（可选项，对齐 Finamp） |
 | D3 离线语义 | `ServerReachability` iOS actual（NWPathMonitor→ConnectivityObserver expect）；「离线=服务器不可达」语义与 banner 行为对拍 |
 
+> **实线修订（D1 落地形态）**：单 background 会话设计收窄为**凭据分轨双会话**——background `downloadTask` 只接零凭据净荷轨（daemon 自动跟跳重定向、构造上永不持凭据）；携 `Cookie`/`x-download-token` 的请求走前台 `dataTask` 凭据轨（跨域重定向摘帽门 live，挂起不由 daemon 代管，`.part`+Range 续传与 Android 同口径）。下方「前台下载降级」止损路径实线未触发。全貌见 §7.5 实线收敛注与 SPEC §11.6。
+
 **退出门 G4**：后台下载杀进程续传验证通过（`.part` 断点恢复）；离线播放整链通；三件式工件齐。
 
 **G4 不过怎么办**：
@@ -354,6 +356,8 @@ G5 败 → (审核) TestFlight/sideload / (CI成本) 手动发布
 - 若服务端部署于公网 HTTP 域名（不推荐但存在）→ 补 `NSExceptionDomains` 按域放行；**不推荐**直接抄 Finamp 的 ArbitraryLoads（审核解释成本高）
 - 与 `ServerUrlStore` 的任意用户输入 base URL 配合：local networking key 覆盖 LAN 场景；公网 HTTPS 服务端零配置
 
+> **实线定案（Phase-5 R2 有意收窄）**：`Info.plist` 仅 `NSAllowsLocalNetworking`（`iosApp/iosApp/Info.plist:37-44`）——**未加 `NSExceptionDomains`**；公网明文 `http://` 由 ATS 拒（-1022），ping 归因 `PingResult.Fail.CleartextBlocked` → 引导文案「公网明文 http 被 iOS 安全策略拒绝——请改用 https:// 或局域网地址」（`NetworkPlatform.ios.kt:40-42`、`PingRepository.ios.kt:74-90`、`OnboardingViewModel.kt:54-55`，SPEC §4.3）。
+
 ### 7.2 本地网络授权（iOS 14+）
 
 - `NSLocalNetworkUsageDescription`（说明「连接局域网内的 MeowSync 服务端」）
@@ -378,6 +382,8 @@ G5 败 → (审核) TestFlight/sideload / (CI成本) 手动发布
 - App 重启后 `handleEventsForBackgroundURLSession` 取回完成事件→喂 `TrackDownloadManager`（对齐 Android FGS 重启语义）
 - `ConnectivityObserver` expect：iOS `NWPathMonitor` 没有 `VALIDATED` 等价——提供「有可用路径」信号即可，**可达性裁决始终由 `ServerReachability` 的 /ping 证活完成**（Android 侧本来就只把系统信号当「该重估了」的边沿，ServerReachability.kt:58-63——iOS 移植语义无损）
 - 后台下载对 Wi-Fi/蜂窝策略、 discretionary 标志与系统预算：如实暴露「iOS 托管调度」差异（Android FGS 是立即跑）
+
+> **实线收敛（凭据分轨双会话）**：实线落地为 `IosUrlSessionDownloadTransport` 双会话——background 会话（`sessionBg` downloadTask）**只接零凭据请求**（净荷轨；daemon 自动跟跳重定向不回调凭据门，注入表为空+出站机械摘帽双保险）；将注入 `Cookie`/`x-download-token` 的请求走默认前台会话 `dataTask`（凭据轨，`willPerformHTTPRedirection` 跨域摘帽门 live，`.part`+Range 续传，挂起后不由 daemon 代管）。净荷轨中断续传由带 `S1B_RESUME_MAGIC` 信封的 `.tmp/<safe>.resume` resumeData 承载。全貌与锚点见 SPEC §11.6。
 
 ### 7.6 Cookie 与凭据存储
 

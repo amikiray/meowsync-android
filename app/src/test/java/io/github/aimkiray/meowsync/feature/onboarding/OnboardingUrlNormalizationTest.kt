@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.onboarding
 
+import io.github.aimkiray.meowsync.core.data.serverSwitchKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals

@@ -52,12 +52,14 @@ jobs:
           cache: gradle
 
       # K/N 编译检查：双 target（真机 + 模拟器）+ 模拟器 debug framework
-      # 链接。commonMain/iosMain 代码缺陷在此暴露，先于 xcodebuild。
+      # 链接。commonMain/iosMain 代码缺陷在此暴露，先于 xcodebuild；
+      # 测试 klib 编译——坏测试名/坏测试代码在此暴露。
       - name: Gradle compile (Kotlin/Native iOS)
         run: |
           ./gradlew :app:compileKotlinIosSimulatorArm64 \
                     :app:compileKotlinIosArm64 \
-                    :app:linkDebugFrameworkIosSimulatorArm64
+                    :app:linkDebugFrameworkIosSimulatorArm64 \
+                    :app:compileTestKotlinIosSimulatorArm64
 
       # Xcode 工程冒烟：脚本相自跑 embedAndSignAppleFrameworkForXcode
       # 产 MeowSync.framework；无签名构建（CI 无证书链）。
