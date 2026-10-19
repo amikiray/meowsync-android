@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.feature.onboarding
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.FakePlaylistTombstoneDao
@@ -13,6 +15,7 @@ import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncApplier
 import io.github.aimkiray.meowsync.core.data.SyncRepository
+import io.github.aimkiray.meowsync.core.data.serverSwitchMigrationMutex
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
 import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
@@ -27,11 +30,17 @@ import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.FakeCookieStore
 import io.github.aimkiray.meowsync.feature.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.feature.MapDataStore
+import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -48,6 +57,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -216,8 +226,122 @@ class PendingServerSwitchResumerMainThreadTest {
         assertEquals("tok", settings.downloadToken.first())
     }
 
+    // ── S3 续做失败/并发/取消路径（标记保留与串行化收口） ─────────────
+
+    /**
+     * 续做失败路径：flip 抛异常（`setServerUrl` 的 DS 落盘写失败）→
+     * 返回 false、标记保留待下次重试、不崩溃。异常打在 flip 第一步，
+     * `cookieJar.clear` 与全部清域步（player stop/clear）一步未跑。
+     */
+    @Test
+    fun `flip 抛异常——返回 false 标记保留不崩溃`() = runBlocking {
+        val store = ThrowingUpdateDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        val target = "http://new.lan:3101/"
+        settings.setPendingServerSwitch(target)
+        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
+        val resumer = newResumer(settings, sessionManager)
+        val opsBaseline = player.ops.size
+        store.updateFailure = IOException("datastore write boom")
+
+        val resumed = withTimeout(RESUME_TIMEOUT_MS) {
+            resumer.resumePendingServerSwitch()
+        }
+
+        assertFalse("续做失败须返回 false 而非外抛", resumed)
+        assertEquals("标记须保留待下次重试", target, settings.pendingServerSwitch.first())
+        assertTrue("flip 中途失败不得触达清域", player.ops.drop(opsBaseline).isEmpty())
+        assertTrue("flip 第一步即抛——cookieJar.clear 未执行", cookieStore.saves.isEmpty())
+    }
+
+    /**
+     * 并发双调续做：进程级 `serverSwitchMigrationMutex` 串行化——
+     * 先占锁再放两个续做协程，释锁后到者只能读到胜者清过的空标记；
+     * migrate 副作用（cookieJar.clear、player stop/clear、主线程切换）
+     * 恰好各一次。
+     */
+    @Test
+    fun `并发双调续做被迁移锁串行化——migrate 只跑一次`() = runBlocking {
+        val settings = fakeSettingsRepository()
+        val target = "http://new.lan:3101/"
+        settings.setServerUrl("http://old.lan:3101/")
+        settings.setPendingServerSwitch(target)
+        settings.setDownloadToken("tok-old")
+        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
+        val resumer = newResumer(settings, sessionManager)
+        val opsBaseline = player.ops.size
+        val mainBaseline = mainRequests.get()
+
+        // 占住迁移锁再放两个续做——二者均排进 mutex 等待队列，释锁后串行
+        // 放行：先到者读标记跑 migrate，后到者只见空标记按「无标记」直返
+        withTimeout(RESUME_TIMEOUT_MS) { serverSwitchMigrationMutex.lock() }
+        val first = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
+        val second = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
+        delay(200)   // 真实时钟：等两协程派发到 IO 并挂上锁队列再释锁
+        serverSwitchMigrationMutex.unlock()
+
+        val results = withTimeout(RESUME_TIMEOUT_MS) {
+            listOf(first.await(), second.await())
+        }
+        assertEquals("恰一个续做消费标记", 1, results.count { it })
+        assertEquals("恰一个续做见空标记", 1, results.count { !it })
+        assertEquals("cookieJar.clear 只跑一次", 1, cookieStore.saves.size)
+        val ops = player.ops.drop(opsBaseline)
+        assertEquals("player stop 只跑一次，实际：$ops", 1, ops.count { it == "stop" })
+        assertEquals("player clear 只跑一次，实际：$ops", 1, ops.count { it == "clear" })
+        assertEquals("migrate 主线程切换只发生一次", 1, mainRequests.get() - mainBaseline)
+        assertNull(settings.pendingServerSwitch.first())
+        assertNull(settings.downloadToken.first())
+    }
+
+    /**
+     * migrate 途中 CancellationException（注入 flip 的 DS 写）→ 取消
+     * 原样外抛（不得吞成 false）、标记保留待下次启动幂等重放。
+     * 续做跑在独立子协程里——取消只终结该子 job，不影响本测例协程。
+     */
+    @Test
+    fun `migrate 途中 CancellationException 原样外抛——标记保留`() = runBlocking {
+        val store = ThrowingUpdateDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        val target = "http://new.lan:3101/"
+        settings.setPendingServerSwitch(target)
+        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
+        val resumer = newResumer(settings, sessionManager)
+        store.updateFailure = CancellationException("migrate cancelled mid-flip")
+
+        val job = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
+        val thrown = withTimeout(RESUME_TIMEOUT_MS) {
+            runCatching { job.await() }.exceptionOrNull()
+        }
+
+        assertTrue(
+            "协程取消须原样外抛而非吞成 false，实际=${thrown?.javaClass}",
+            thrown is CancellationException,
+        )
+        assertEquals("标记须保留待下次重试", target, settings.pendingServerSwitch.first())
+    }
+
     private companion object {
         /** 续做含一次真实 IO + 一次主线程迁移；超时即失败而非挂死 */
         const val RESUME_TIMEOUT_MS = 30_000L
+    }
+}
+
+/**
+ * 可编程「写失败」的 `DataStore<Preferences>`（S3 续做失败/取消注入）：
+ * `updateData` 抛 [updateFailure]，读口照常透传——模拟「标记可读、
+ * flip 写 server_url 时 DS 落盘失败/被取消」的现场。与
+ * SettingsViewModelTest 的 ThrowingReadDataStore 同族（那只注读口）。
+ */
+private class ThrowingUpdateDataStore(
+    private val inner: MapDataStore = MapDataStore(),
+) : DataStore<Preferences> {
+    var updateFailure: Throwable? = null
+
+    override val data: Flow<Preferences> = inner.data
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+        updateFailure?.let { throw it }
+        return inner.updateData(transform)
     }
 }
