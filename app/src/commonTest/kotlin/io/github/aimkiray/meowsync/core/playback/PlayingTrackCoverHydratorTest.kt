@@ -357,8 +357,12 @@ class PlayingTrackCoverHydratorTest {
         val healCalls = 64
         val transitionCalls = 64
         // Default 线程并发跑 updateTrack（hydrator 真实调用形态）；测试线程同步
-        // 驱动 onItemTransition（主线程 listener 形态）。两侧皆 CAS → 每次调用恰
-        // 提交一次：updateTrack 命中即 +1；onItemTransition 交替 target 恒变 +1。
+        // 驱动 onItemTransition（主线程 listener 形态）。两侧皆 CAS → 每次真实提交
+        // 恰 +1：onItemTransition 交替 target 恒变 +1。A-F3 语义变更——updateTrack
+        // 不再「命中即 +1」：fill-missing 以当前存储实例为基 mergeCover，仅首个落定
+        // 调用把 picUrl 补进裸轨产生真实增量，其余调用对已有 picUrl 的实例零增量
+        //（mergeCover 返 null）→ 不扰 revision。
+        val healIncrements = 1   // 实际产生封面置位的 heal 次数：供体仅异 picUrl，首补中后即饱和
         val pending = (1..healCalls).map { i ->
             scope.launch(Dispatchers.Default) {
                 qm.updateTrack(track("1", picUrl = "http://p$i.jpg"))
@@ -367,7 +371,7 @@ class PlayingTrackCoverHydratorTest {
         repeat(transitionCalls) { i -> player.listener!!.onItemTransition((i + 1) % 2) }
         pending.joinAll()
         val s = qm.queueState.value
-        assertEquals(rev0 + healCalls + transitionCalls, s.revision)
+        assertEquals(rev0 + transitionCalls + healIncrements, s.revision)
         // 愈合增量不被盲写回退
         assertNotNull(s.items[0].track.picUrl)
         assertNotNull(registry.get("1")?.picUrl)
