@@ -193,6 +193,53 @@ class ThemePackStoreTest {
     }
 
     @Test
+    fun `lastLoaded 回填竞态 - 窗口内覆盖导不回填旧快照（S2 钉死）`() = runTest {
+        // 评审 S2：load「读盘 → 回填缓存」窗口内插进覆盖导（atomicMove +
+        // 清缓存）时，旧码无同步会把窗口前读到的旧快照回填进 lastLoaded，
+        // 陈旧快照服务至进程重启。探针在回填前一刻注入覆盖导，钉死窗口序。
+        val s = store()
+        // A 色快照（pxSurface #102030）首导；B 覆盖件备好同 packId
+        //（fileNameHint 同 "10006048.zip" → qq10006048，色值不同内容覆盖）
+        val cfgA = TestZipBuilder.configTxt(
+            "back_color" to "#000000",
+            "skin_floor_color" to "#102030",
+            "skin_highlight_color" to "#c498e0",
+        )
+        assertOk(s.import(writePack(TestZipBuilder.qqPack(cfgA), "a.zip"), "10006048.zip"))
+        val zipB = writePack(TestZipBuilder.qqPack(fixtureConfig), "b.zip")
+        s.beforeCacheStoreProbe = { assertOk(s.import(zipB, "10006048.zip")) }
+        try {
+            // 本帧读到 A 是合法的（读盘时盘上仍是 A）——钉的是它不得入缓存
+            val p1 = assertNotNull(s.load("qq10006048"))
+            assertEquals(Color(0xFF102030), p1.colors.pxSurface)
+        } finally {
+            s.beforeCacheStoreProbe = null
+        }
+        // 缓存若持 A → 此处直接回 A 不回源；gen 撞戳弃写后回源拿 B
+        val p2 = assertNotNull(s.load("qq10006048"))
+        assertEquals(Color(0xFFE9E4EF), p2.colors.pxSurface)
+        // 槽内已是 B（命中路径复核戳仍合法，双检不踢掉正常快照）
+        val p3 = assertNotNull(s.load("qq10006048"))
+        assertEquals(Color(0xFFE9E4EF), p3.colors.pxSurface)
+    }
+
+    @Test
+    fun `lastLoaded 回填竞态 - 窗口内删包不回填幽灵快照`() = runTest {
+        // 同 S2 窗口、失效侧换 delete：读盘后包目录已整棵回收，
+        // 旧码回填的快照会让「已删包」继续服务至重启
+        val s = store()
+        assertOk(s.import(writePack(TestZipBuilder.qqPack(fixtureConfig), "a.zip"), "10006048.zip"))
+        s.beforeCacheStoreProbe = { assertTrue(s.delete("qq10006048")) }
+        try {
+            assertNotNull(s.load("qq10006048"))   // 窗口前读到的快照本帧返回合法
+        } finally {
+            s.beforeCacheStoreProbe = null
+        }
+        // 回源 → 目录不在 → null（旧码此处会命中幽灵缓存返回包）
+        assertNull(s.load("qq10006048"))
+    }
+
+    @Test
     fun `坏件防御 - manifest 损坏 load null 且 list 跳过`() = runTest {
         val s = store()
         fs.createDirectories(themes / "qq99999999")

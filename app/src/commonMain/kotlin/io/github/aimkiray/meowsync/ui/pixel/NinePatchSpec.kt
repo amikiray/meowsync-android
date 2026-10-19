@@ -36,7 +36,10 @@ data class NinePatchSpec(
  * 3. npTc data `len ≥ 32`；偏移自洽闸：`xDivsOffset == 32`、
  *    `yDivsOffset == 32 + 4·numXDivs`、`colorsOffset == 32 + 4·(numXDivs+numYDivs)`
  *    且各 `off + 4·num ≤ data.size`（端序读错的损坏件在此被拦）；
- * 4. numXDivs/numYDivs 均偶数（允许 0——该轴无拉伸段，P-2-4 兜底）；
+ * 4. numXDivs/numYDivs 均偶数（允许 0——该轴无拉伸段，P-2-4 兜底）且
+ *    各 ≤ [MAX_AXIS_DIVS]（S1 上限闸：真实 aapt 产出 ≤4/轴，u8 域 254
+ *    的恶意件会令渲染侧轴分段×对轴交叉出数万次位图绘制/帧——jank
+ *    注入面；超限与非法件同口径 null）；
  *    divs 序列严格递增、s_i < e_i、每项 ∈ [0, srcDim]；
  * 5. padding/colors 读而不消费（QQ 内容盒/布局色残留）；npOl/npLb 块忽略；
  * 6. [densityScale] 非有限或 ≤0 → 按 `2.0f` 计（防御手改 manifest/调用方传错）。
@@ -108,6 +111,9 @@ private fun parseNpTcData(
     if (colorsOff + 4L * numColors > dataLen) return null
     // numX/numY 均偶数（允许 0——该轴无拉伸段由 P-2-4 兜底）
     if (numX % 2 != 0 || numY % 2 != 0) return null
+    // S1 上限闸：每轴 divs ≤32（真实 aapt ≤4，32 富余）——u8 域未封顶时
+    // 恶意包每轴 254 divs → 分段格数 ~65k、逐格位图绘制/帧 jank 注入面
+    if (numX > MAX_AXIS_DIVS || numY > MAX_AXIS_DIVS) return null
     val xDivs = readDivs(bytes, dataOff + xOff.toInt(), numX)
     val yDivs = readDivs(bytes, dataOff + yOff.toInt(), numY)
     if (!divsValid(xDivs, srcWidth) || !divsValid(yDivs, srcHeight)) return null
@@ -126,6 +132,9 @@ private fun divsValid(divs: List<Int>, srcDim: Int): Boolean {
 private val PNG_SIGNATURE = byteArrayOf(
     0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
 )
+
+/** S1：npTc 每轴 divs 上限（u8 域防恶意包分段爆炸——aapt 真实产出 ≤4） */
+private const val MAX_AXIS_DIVS = 32
 
 private val CHUNK_IHDR = byteArrayOf(0x49, 0x48, 0x44, 0x52)   // "IHDR"
 private val CHUNK_NPTC = byteArrayOf(0x6E, 0x70, 0x54, 0x63)   // "npTc"

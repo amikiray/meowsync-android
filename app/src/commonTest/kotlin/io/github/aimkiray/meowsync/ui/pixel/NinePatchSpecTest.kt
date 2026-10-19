@@ -96,6 +96,46 @@ class NinePatchSpecTest {
         )
     }
 
+    @Test
+    fun `npTc 分段格数上限 - 每轴超帽 null-恰帽正解`() {
+        // 评审 S1：numXDivs/numYDivs u8 旧码仅校验偶数+递增+越界无封顶——
+        // 恶意件每轴可塞 254 divs，渲染侧 xSegs×ySegs 交叉至 ~65k 次位图
+        // 绘制/帧（jank 注入面）。上限 32（真实 aapt 产出 ≤4/轴，富余）——
+        // 超限与非法件同口径 null、恰帽照常解析。
+        val atCap = parseNinePatchChunk(
+            TestZipBuilder.pngNinePatch(
+                750, 253,
+                IntArray(32) { it },                 // 0..31 严格递增、∈[0,750]
+                intArrayOf(251, 253),
+            ),
+            2f,
+        )
+        assertNotNull(atCap)
+        assertEquals((0 until 32).toList(), atCap.xDivs)
+        // 超帽 34 → null：numXDivs 向（其余字段全合法，隔离上限闸单一变量）
+        assertNull(
+            parseNinePatchChunk(
+                TestZipBuilder.pngNinePatch(
+                    750, 253,
+                    IntArray(34) { it },
+                    intArrayOf(251, 253),
+                ),
+                2f,
+            ),
+        )
+        // 超帽同拦：numYDivs 向
+        assertNull(
+            parseNinePatchChunk(
+                TestZipBuilder.pngNinePatch(
+                    750, 253,
+                    intArrayOf(0, 750),
+                    IntArray(34) { it },             // 0..33 严格递增、∈[0,253]
+                ),
+                2f,
+            ),
+        )
+    }
+
     // ── 轴分段（P-2）──
 
     @Test

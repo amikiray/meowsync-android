@@ -15,8 +15,11 @@ import kotlin.test.assertTrue
  *   且无下级子段（`RequestPolicies.isMediaPath` 的 `contains("/img-proxy/")`
  *   口径不适用本函数，如实对齐实现）；
  * - host 闸先行：外部图床同形路径恒 `emptyMap()`（host 比较 ignoreCase）；
- * - `/downloads/`、`/audio-proxy/`、`*​/stream`、`needsToken` GET（qq/bilibili
- *   stream）既有门不回归；非受护段/非 http(s)/base 缺失 → 空表；
+ * - `/downloads/`、`*​/stream`、`needsToken` GET（qq/bilibili stream）既有门
+ *   不回归；非受护段/非 http(s)/base 缺失 → 空表；
+ * - **`/audio-proxy/` 不注入**（M2：vault 终链 `/audio-proxy/t/<token>` 是
+ *   路径鉴权公开读——注入头在 AVURLAsset/NSURLSession 上按资产携带、跨源
+ *   302 跟跳原样外泄；同 host vault 亦空表）；
  * - 凭据粒度：cookie/token 各自独立缺省（可得什么注什么，gated 也允许空表）。
  *
  * 本函数只服务 GET 终链注入（两条裸传输皆 GET）——method 非入参，
@@ -82,6 +85,20 @@ class ServerCredentialHeadersTest {
 
     // ── host 闸 ──
 
+    // ── M2：/audio-proxy/ vault 终链不注入（路径鉴权公开读——注入头随
+    // AVURLAsset/NSURLSession 302 跟跳原样外泄，vault 免注即从源消面）──
+
+    @Test
+    fun `M2 - audio-proxy vault 同 host 也不注入`() {
+        val h = newHarness()
+        assertEquals(
+            emptyMap(),
+            h.headers("http://srv.local/audio-proxy/t/0123456789abcdef0123456789abcdef"),
+        )
+        // 带前缀/带查询形态同判——命中即空表
+        assertEquals(emptyMap(), h.headers("http://srv.local/api/audio-proxy/t/x?r=1"))
+    }
+
     @Test
     fun `host 不匹配 - 外部图床同形路径不注入`() {
         val h = newHarness()
@@ -95,10 +112,9 @@ class ServerCredentialHeadersTest {
     // ── 既有门不回归 ──
 
     @Test
-    fun `既有门 - downloads-audioProxy-stream-needsToken 全量注入`() {
+    fun `既有门 - downloads-stream-needsToken 全量注入`() {
         val h = newHarness()
         assertEquals(fullHeaders, h.headers("http://srv.local/downloads/songs/file_ab/file"))
-        assertEquals(fullHeaders, h.headers("http://srv.local/audio-proxy/t/vaulttok"))
         assertEquals(fullHeaders, h.headers("http://srv.local/youtube/stream?v=x"))
         // needsToken("GET") 段：qq/bilibili stream（endsWith("/stream") 并集内同判）
         assertEquals(fullHeaders, h.headers("http://srv.local/qq/stream?mid=1"))

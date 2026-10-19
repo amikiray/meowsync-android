@@ -17,9 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -29,6 +31,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -67,6 +70,13 @@ private class FakeDownloadDao : DownloadDao {
      */
     var staleRead: DownloadEntity? = null
 
+    /**
+     * byTrackId 前置钩子（suspend）：读行前调用——挂起该调用即把调用方
+     * 持有的 per-id 条纹锁滞留在锁内（M3：`enqueue` 的
+     * `opLock.withLock` 段内挂起 → 条纹被占住，供取消窗构造）。
+     */
+    var byTrackIdHook: (suspend (trackId: String) -> Unit)? = null
+
     private fun emit() {
         flow.value = rows.values.sortedByDescending { it.updatedAt }
     }
@@ -76,8 +86,10 @@ private class FakeDownloadDao : DownloadDao {
         emit()
     }
 
-    override suspend fun byTrackId(trackId: String): DownloadEntity? =
-        staleRead?.takeIf { it.trackId == trackId } ?: rows[trackId]
+    override suspend fun byTrackId(trackId: String): DownloadEntity? {
+        byTrackIdHook?.invoke(trackId)
+        return staleRead?.takeIf { it.trackId == trackId } ?: rows[trackId]
+    }
 
     override suspend fun completed(trackId: String): DownloadEntity? =
         rows[trackId]?.takeIf { it.state == DownloadStates.COMPLETED }
@@ -719,6 +731,50 @@ class DownloadStateMachineTest {
         assertEquals(0, dao.rows.size)
         assertTrue(!layout.audioFile("a", "mp3").exists())
         assertTrue(!layout.audioFile("b", "mp3").exists())
+    }
+
+    /**
+     * M3 钉测：`withAllOpsLocked` 全条纹获取段中途被取消——已得条纹须逆序
+     * 放还，不得永久持有（旧实现获取环在 try 外，取消即把前 k-1 把锁死——
+     * `purgeForServerSwitch` 再跑死在获取段=下载域死锁）。
+     * 构造：byTrackIdHook 挂起使 `enqueue` 停在 per-id 锁内（占住某条
+     * 纹 s>0）→ purge 顺序获取 0..63 必在 s 上挂起且已持 s 把 → cancel
+     * → 第二次 purge 全程收敛（泄漏口径下会卡死在被弃守的条纹上）。
+     */
+    @Test
+    fun `M3 全条纹锁获取段中途取消——已得条纹放还不死锁`() = runTest(scheduler) {
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // 选条纹序号靠后的 id——purge 取锁序 0..63，占住 s>0 的条纹
+        // 才能保证取消时 purge 已持多把（s==0 时无「已得」可泄）
+        val heldId = (0..Int.MAX_VALUE).asSequence().map { "stripe-$it" }
+            .first { (it.hashCode() and Int.MAX_VALUE) % 64 >= 8 }
+        dao.byTrackIdHook = { id -> if (id == heldId) { held.complete(Unit); release.await() } }
+        val enqueueJob = scope.launch { manager.enqueue(track(heldId), null) }
+        scope.advanceUntilIdle()
+        assertTrue(held.isCompleted)                    // enqueue 已持条纹挂 DAO 内
+
+        val purge1 = scope.async { manager.purgeForServerSwitch() }
+        scope.advanceUntilIdle()                        // purge 卡在条纹 s 的 lock() 上
+        purge1.cancel()
+        scope.advanceUntilIdle()
+        assertTrue(purge1.isCancelled)                  // 取消确已落地（条纹 s 上被断）
+
+        release.complete(Unit)                          // 放 enqueue 走完释放条纹 s
+        scope.advanceUntilIdle()
+        assertTrue(enqueueJob.isCompleted)
+        dao.byTrackIdHook = null
+
+        // 泄漏口径下 stripe[0..s-1] 已被弃守——本调用会死锁在获取段
+        //（withTimeout 兜底把「死锁」翻译成断言失败而非挂死测试）
+        val purge2 = scope.async {
+            withTimeoutOrNull(10_000) { manager.purgeForServerSwitch() } != null
+        }
+        scope.advanceUntilIdle()
+        assertTrue(
+            "purgeForServerSwitch 未收敛——取消泄漏的条纹锁未被放还",
+            purge2.await(),
+        )
     }
 
     @Test

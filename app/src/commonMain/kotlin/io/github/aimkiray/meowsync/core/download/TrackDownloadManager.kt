@@ -479,13 +479,27 @@ class TrackDownloadManager internal constructor(
         }
     }
 
-    /** 全条纹锁：cancelAll 期间任何 per-id op 不插队清表动作 */
+    /**
+     * 全条纹锁：cancelAll/purge 期间任何 per-id op 不插队清表动作。
+     * 获取环整段包在 try 内——`Mutex.lock()` 的挂起点可吃
+     * `CancellationException`：若在第 k 把上被取消，前 k-1 把按 [acquired]
+     * 逆序归还（旧实现获取环在 try 外，中断即永久持有——下次
+     * `purgeForServerSwitch`/`cancelAll` 死在获取段=下载域死锁）。
+     * `acquired` 计数而非 `isLocked` 判定——条纹锁与他协程共享，
+     * `isLocked==true` 不代表持有权归本段。
+     */
     private suspend fun <T> withAllOpsLocked(block: suspend () -> T): T {
-        opLocks.forEach { it.lock() }
+        var acquired = 0
         try {
+            while (acquired < opLocks.size) {
+                opLocks[acquired].lock()
+                acquired++
+            }
             return block()
         } finally {
-            opLocks.reversed().forEach { it.unlock() }
+            for (i in acquired - 1 downTo 0) {
+                opLocks[i].unlock()
+            }
         }
     }
 

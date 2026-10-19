@@ -1875,3 +1875,652 @@ final class iosAppS6Tests: XCTestCase {
         shot("s6-76-final")
     }
 }
+
+/// S7 远端合并（47 提交 themepack v4-v9 + 视觉重构 + fix-review 批）烟测驱动。
+/// 截图命名 s7-NN-*，NSLog 前缀 S7TREE。矩阵映射见 docs/IOS-SMOKE-S7-EVIDENCE.md。
+/// 双服务端拓扑：g3=<LAN_HOST>:<PORT>（登录库，spike 账号）；
+/// g5=127.0.0.1:<PORT>（空库，setupRequired）——S7_04 换服至 g5 建号，
+/// S7_05 宿主 kill g5 造离线态（保 g3 数据面无损），S7_06 换回 g3 重登。
+/// 运行前需注入真实 serverURL/user/pass（同 G3 套约定）。
+final class iosAppS7Tests: XCTestCase {
+
+    private let serverURL = "<LAN_HOST>:<PORT>"        // g3 登录库（运行前注入）
+    private let serverURLB = "127.0.0.1:32105"         // g5 空库（setupRequired）
+    private let user = "spike"
+    private let pass = "<REDACTED_PASSWORD>"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        // isHittable 对完全屏外元素（v5 横滚轮播溢出卡，frame.x>屏宽）会抛
+        // "Failed to determine hittability" 使整条 dump 变测试失败——先按
+        // frame∩window 门控（S7_03/S7_04 首轮实证崩点）。
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("S7TREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    /// 全树任意元素按 label 前缀取命中数（瓷砖/ghost 行落型不定——宽查）
+    @MainActor
+    private func labelHits(_ app: XCUIApplication, _ prefix: String) -> Int {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).count
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    /// 清空输入框再键入（onboarding 预填改写用）。踩坑记：`typeText` 通道里
+    /// `"\u{8}"` 是**字面控制符**不是删键（insertText 语义，S7-01 首轮
+    /// 48×\u{8}+URL 灌进字段致「地址格式不正确」实证）——删字须走
+    /// 屏幕键盘 delete 键的 tap 路径。空框直接 typeText 等价 typeInto。
+    @MainActor
+    private func clearAndType(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(600_000)
+        // 键盘未起再补一枪（首 tap 命中占位符合并节点的边角时焦点可能没落）
+        if !app.keyboards.element.exists {
+            el.tap()
+            usleep(600_000)
+        }
+        NSLog("S7TREE field-before label='%@' value='%@' keyboard=%d",
+              el.label, (el.value as? String) ?? "?",
+              app.keyboards.element.exists ? 1 : 0)
+        // 键盘 delete 键：a11y label/identifier='delete'，限于键盘区
+        //（y>500）防误中内容区同名件；value 读不到时跑满固定次数（空框无害）
+        let delQ = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == 'delete' OR identifier == 'delete'"))
+        var del: XCUIElement? = nil
+        for i in 0..<min(delQ.count, 8) {
+            let e = delQ.element(boundBy: i)
+            if e.exists && e.frame.minY > 500 { del = e; break }
+        }
+        NSLog("S7TREE delete-key=%d", del != nil ? 1 : 0)
+        // 恒跑删除循环：value 读得到时空框即刻收（n=0）；读不到（CMP 合并
+        // 节点 value 可能不回填）则跑满定次——空框/未知态都安全。
+        if let d = del {
+            var n = 0
+            while n < 48 {
+                if let v = el.value as? String, v.isEmpty { break }
+                d.tap()
+                n += 1
+                usleep(70_000)
+            }
+            NSLog("S7TREE delete-taps=%d value-now='%@'", n,
+                  (el.value as? String) ?? "?")
+        }
+        app.typeText(text)
+        usleep(300_000)
+        NSLog("S7TREE field-after label='%@' value='%@'",
+              el.label, (el.value as? String) ?? "?")
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    /// 屏内且可点（S6_03 教训：屏外横滚卡 isHittable 会抛 Activation point）
+    @MainActor
+    private func hittableOnScreen(_ app: XCUIApplication, _ e: XCUIElement) -> Bool {
+        guard e.exists else { return false }
+        let scr = app.windows.firstMatch.frame
+        guard e.frame.intersects(scr) else { return false }
+        return e.isHittable
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        if btn(app, "连接并保存").exists {
+            clearAndType(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+        }
+    }
+
+    @MainActor
+    private func firstSongRow(_ app: XCUIApplication) -> XCUIElement? {
+        let skip = ["返回", "更多", "单曲", "歌单", "清空", "搜索"]
+        for i in 0..<min(app.buttons.count, 30) {
+            let b = app.buttons.element(boundBy: i)
+            let l = b.label
+            if hittableOnScreen(app, b) && b.frame.minY < 700
+                && !skip.contains(where: { l.hasPrefix($0) }) {
+                NSLog("S7TREE song row[%d]=%@", i, l)
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// MiniPlayer 曲名行：屏底槽带「曲名, 艺人」行；以「下一首」钮中点锚定
+    /// （S6 教训：结果页 y∈640..780 的曲行会误中裸 band 判定）
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        let next = btn(app, "下一首")
+        let anchorY: CGFloat = next.exists ? next.frame.midY : -1
+        var best: XCUIElement? = nil
+        var bestY: CGFloat = 0
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !hittableOnScreen(app, b) { continue }
+            let f = b.frame
+            guard f.minY > 700 && b.label.contains(", "),
+                  !b.label.hasPrefix("下一首"), !b.label.hasPrefix("暂停"),
+                  !b.label.hasPrefix("播放") else { continue }
+            if anchorY > 0 && !((f.minY - 8)...(f.maxY + 8)).contains(anchorY) {
+                continue
+            }
+            if f.minY > bestY { best = b; bestY = f.minY }
+        }
+        return best
+    }
+
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.90)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    @MainActor
+    private func posLabel(_ app: XCUIApplication) -> String? {
+        let q = app.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", "^[0-9]+:[0-9]{2}$"))
+        for i in 0..<min(q.count, 8) {
+            let e = q.element(boundBy: i)
+            if e.exists && e.frame.minX < 60 { return e.label }
+        }
+        return nil
+    }
+
+    /// 搜索→播首行通用链；返回是否已点播
+    @MainActor
+    @discardableResult
+    private func searchAndPlay(_ app: XCUIApplication, _ keyword: String) -> Bool {
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), keyword)
+        sleep(2)
+        let go = btn(app, "搜索「\(keyword)」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        guard let row = firstSongRow(app) else { return false }
+        row.tap()
+        sleep(8)
+        dismissKeyboard(app)
+        return true
+    }
+
+    @MainActor
+    private func openDownloads(_ app: XCUIApplication) {
+        // v5 首页快捷瓷砖文案为「本机下载」；旧名「下载」留作回退。
+        let dl = btn(app, "本机下载")
+        if dl.exists { dl.tap(); sleep(2); return }
+        let dl2 = btn(app, "下载")
+        if dl2.exists { dl2.tap(); sleep(2) } else { NSLog("S7TREE 下载 quick missing") }
+    }
+
+    /// home → 顶栏「设置」→ 设置屏
+    @MainActor
+    private func openSettings(_ app: XCUIApplication) -> Bool {
+        let s = btn(app, "设置")
+        guard s.exists else { NSLog("S7TREE 设置入口 missing"); return false }
+        s.tap()
+        sleep(2)
+        return true
+    }
+
+    /// 设置屏滚动寻找带某 headline 的瓷砖（外观段在中部，首屏未必露）；
+    /// 返回该命中元素（未命中 nil——调用方据此断言存在/缺席）。
+    @MainActor
+    private func findTile(_ app: XCUIApplication, _ prefix: String,
+                          maxSwipes: Int = 6) -> XCUIElement? {
+        for _ in 0...maxSwipes {
+            let hits = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", prefix))
+            for i in 0..<min(hits.count, 6) {
+                let e = hits.element(boundBy: i)
+                if e.exists && e.frame.intersects(app.windows.firstMatch.frame) {
+                    return e
+                }
+            }
+            app.swipeUp()
+            usleep(600_000)
+        }
+        return nil
+    }
+
+    // ── S7-01：冷启（fresh install）+ themepack 空库面 ─────────────
+    /// 宿主前置 `simctl uninstall` → 真冷启：iOS 侧 ThemePackStore 不在
+    /// DI 图（IosModules 未注册）、LocalThemePackSource 无 provider——
+    /// 空库/无包态启动不崩，默认像素主题落 home；底 tab 双钮在列。
+    @MainActor
+    func testS7_01ColdBootThemeStore() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        shot("s7-01-boot")
+        dump(app, tag: "s7boot")
+
+        ensureLoggedIn(app)
+        sleep(2)
+        shot("s7-02-home")
+        dump(app, tag: "s7home")
+
+        let libTab = btn(app, "我的歌单")
+        let arcTab = btn(app, "已下载")
+        NSLog("S7TREE coldboot tab lib=%d y=%.0f | arc=%d y=%.0f",
+              libTab.exists ? 1 : 0, libTab.exists ? Double(libTab.frame.minY) : -1,
+              arcTab.exists ? 1 : 0, arcTab.exists ? Double(arcTab.frame.minY) : -1)
+        XCTAssertTrue(libTab.exists, "冷启后底 tab「我的歌单」缺失")
+        XCTAssertTrue(arcTab.exists, "冷启后底 tab「已下载」缺失")
+        shot("s7-03-home-settled")
+    }
+
+    // ── S7-02：themepack iOS 平台闸面 ────────────────────────────
+    /// 设置屏「外观」段：iOS 闸形 = `themePackImportSupported=false` 整条
+    /// 「主题包」瓷砖不渲染（非 stub/禁用）——断言缺席 + 「主题」瓷砖在场
+    /// + OptionDialog 开/取消不崩；「导入主题包」全树零命中。
+    @MainActor
+    func testS7_02ThemePackGate() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        XCTAssertTrue(openSettings(app), "设置入口缺失")
+        shot("s7-10-settings-top")
+        dump(app, tag: "settingsTop")
+
+        // 滚到「外观」段：首屏通常止于账号/播放段
+        let themeTile = findTile(app, "主题")
+        shot("s7-11-settings-appearance")
+        dump(app, tag: "appearance")
+        XCTAssertNotNil(themeTile, "「主题」瓷砖缺失（外观段未达）")
+
+        // 闸断言：「主题包」瓷砖全树零命中（含屏外——swipe 全程已过底）
+        let packTiles = labelHits(app, "主题包")
+        let importHits = labelHits(app, "导入主题包")
+        NSLog("S7TREE gate themepack-tiles=%d import-btn=%d", packTiles, importHits)
+        XCTAssertEqual(packTiles, 0, "iOS 不应渲染「主题包」瓷砖")
+        XCTAssertEqual(importHits, 0, "iOS 不应渲染「导入主题包」")
+
+        // 「主题」对话框开合（瓷鑼 label 形如「主题, 跟随系统」——前缀命中）
+        if let t = themeTile {
+            t.tap()
+            sleep(1)
+            shot("s7-12-theme-dialog")
+            let opt = btn(app, "跟随系统").exists || btn(app, "深色").exists
+                || btn(app, "浅色").exists
+            NSLog("S7TREE theme-dialog-options=%d", opt ? 1 : 0)
+            let cancel = btn(app, "取消")
+            if cancel.exists { cancel.tap() } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            }
+            sleep(1)
+        }
+        // 滚到底取证整页无悬挂件
+        for _ in 0..<3 { app.swipeUp(); usleep(400_000) }
+        shot("s7-13-settings-bottom")
+        dump(app, tag: "settingsBottom")
+
+        btn(app, "返回").tap()
+        sleep(1)
+        shot("s7-14-back-home")
+    }
+
+    // ── S7-03：九屏回归（v5 视觉重构渲染面）──────────────────────
+    /// Home/歌单详情/搜索/播放/歌词/队列/下载/历史/设置 逐屏截图——
+    /// 胶囊 MiniPlayer、nav_bg 底栏、空态紧凑、TrackRow 封面叠波形、
+    /// 歌词渐隐的渲染完整性靠帧证据；跨屏往返无 crash。
+    @MainActor
+    func testS7_03NineScreens() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("s7-20-home")
+
+        // 歌单详情：我的歌单 tab 首条歌单行（label 含「首」计数）
+        var plOpened = false
+        let plSkip = ["导入", "更多", "返回", "设置", "搜索", "我的歌单",
+                      "已下载", "下载", "历史", "播放", "暂停", "上一首", "下一首",
+                      "新建", "切换"]
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !hittableOnScreen(app, b) { continue }
+            let l = b.label
+            if plSkip.contains(where: { l.hasPrefix($0) }) { continue }
+            if l.contains("首") && b.frame.minY > 140 && b.frame.minY < 700 {
+                NSLog("S7TREE playlist row[%d]=%@", i, l)
+                b.tap()
+                sleep(4)
+                plOpened = true
+                break
+            }
+        }
+        NSLog("S7TREE playlist-detail-opened=%d", plOpened ? 1 : 0)
+        if plOpened {
+            shot("s7-21-playlist-detail")
+            dump(app, tag: "playlistDetail")
+            let back = btn(app, "返回")
+            if back.exists { back.tap(); sleep(1) }
+        } else {
+            shot("s7-21-playlist-detail-miss")
+        }
+
+        // 搜索 → 点播（TrackRow 封面叠波形取证帧在 s7-24）
+        XCTAssertTrue(searchAndPlay(app, "陶喆"), "搜索首行缺失")
+        shot("s7-22-search-results-playing")
+        dump(app, tag: "resultsPlaying")
+
+        // MiniPlayer 胶囊帧（v5 §几何）——回 home 拍
+        btn(app, "返回").tap()
+        sleep(2)
+        let mini = miniplayerRow(app)
+        NSLog("S7TREE miniplayer=%d frame=%@",
+              mini != nil ? 1 : 0,
+              mini.map { NSCoder.string(for: $0.frame) } ?? "-")
+        shot("s7-23-miniplayer-capsule")
+
+        // 播放屏
+        XCTAssertTrue(openPlayer(app), "player 未展开")
+        sleep(2)
+        shot("s7-24-player")
+        dump(app, tag: "player")
+        NSLog("S7TREE player-pos=%@", posLabel(app) ?? "?")
+
+        // 歌词屏（DstIn 渐隐 + chromeless 底栏取证帧）
+        let ly = btn(app, "歌词")
+        if ly.exists {
+            ly.tap()
+            sleep(4)
+            shot("s7-25-lyrics")
+            dump(app, tag: "lyrics")
+            let lb = btn(app, "返回")
+            if lb.exists { lb.tap(); sleep(1) }
+        } else {
+            NSLog("S7TREE 歌词钮 missing")
+        }
+
+        // 队列屏（v5 透明化取证帧）——player 屏「播放队列」
+        if btn(app, "播放队列").exists || openPlayer(app) {
+            let q = btn(app, "播放队列")
+            if q.exists {
+                q.tap()
+                sleep(2)
+                shot("s7-26-queue")
+                dump(app, tag: "queue")
+                let qb = btn(app, "返回")
+                if qb.exists { qb.tap(); sleep(1) }
+            }
+        }
+        // 收 player → home
+        if btn(app, "关闭").exists { btn(app, "关闭").tap() } else { app.swipeDown() }
+        sleep(2)
+        shot("s7-27-home-after-player")
+
+        // 下载屏（空态紧凑取证——fresh install 零下载）
+        openDownloads(app)
+        shot("s7-28-downloads")
+        dump(app, tag: "downloads")
+        let b1 = btn(app, "返回")
+        if b1.exists { b1.tap(); sleep(1) }
+
+        // 历史屏（v5 快捷瓷砖文案「播放历史」；旧名「历史」回退）
+        let his = btn(app, "播放历史").exists ? btn(app, "播放历史") : btn(app, "历史")
+        if his.exists {
+            his.tap()
+            sleep(2)
+            shot("s7-29-history")
+            dump(app, tag: "history")
+            btn(app, "返回").tap()
+            sleep(1)
+        } else {
+            NSLog("S7TREE 历史 quick missing")
+        }
+
+        // 设置屏
+        if openSettings(app) {
+            shot("s7-30-settings")
+            btn(app, "返回").tap()
+            sleep(1)
+        }
+        shot("s7-31-final")
+    }
+
+    // ── S7-04：换服流（fix-review 可断言面）──────────────────────
+    /// 播放中→设置→更换服务器：同址提交（serverSwitchKey 判等→裸写不迁移）
+    /// → 再换 g5 空库（flip+migrate 主线程临界区——播放中 clearAll 的
+    /// AVPlayer 主线程约束直证）→ setup 屏建号 → g5 home（空库空态帧）。
+    @MainActor
+    func testS7_04ServerSwitch() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+
+        // 压载：让队列在播时切服（migrate→queueManager.clearAll 主线程面）
+        _ = searchAndPlay(app, "陶喆")
+        btn(app, "返回").tap()
+        sleep(2)
+        shot("s7-40-playing-pre-switch")
+
+        // ── 第一程：同址提交（判等 → 不迁移不清域 → home）──
+        XCTAssertTrue(openSettings(app), "设置入口缺失")
+        shot("s7-41-settings")
+        let change = btn(app, "更换服务器")
+        XCTAssertTrue(change.exists, "设置屏「更换服务器」缺失")
+        change.tap()
+        sleep(2)
+        shot("s7-42-onboarding-prefill")
+        dump(app, tag: "onboardingPrefill")
+        // 预填断言：输入框应含现址（g3 host）
+        let prefill = app.textViews.firstMatch.exists
+            ? app.textViews.firstMatch.label : ""
+        NSLog("S7TREE onboarding-prefill='%@'", prefill)
+
+        btn(app, "连接并保存").tap()
+        sleep(7)
+        shot("s7-43-after-sameurl")
+        dump(app, tag: "afterSameUrl")
+        let backHome = btn(app, "我的歌单").exists
+        NSLog("S7TREE sameurl-home=%d", backHome ? 1 : 0)
+        XCTAssertTrue(backHome, "同址提交未回 home")
+
+        // ── 第二程：真换服 → g5（空库 → setupRequired → setup 屏）──
+        XCTAssertTrue(openSettings(app), "设置入口缺失(2)")
+        btn(app, "更换服务器").tap()
+        sleep(2)
+        clearAndType(app, inputAt(app, 0), serverURLB)
+        dismissKeyboard(app)
+        shot("s7-44-urlB-typed")
+        btn(app, "连接并保存").tap()
+        sleep(8)
+        shot("s7-45-g5-setup")
+        dump(app, tag: "g5setup")
+
+        let setupSeen = app.staticTexts["创建管理员账号"].exists
+            || btn(app, "创建并登录").exists
+        NSLog("S7TREE g5-setup-screen=%d", setupSeen ? 1 : 0)
+        XCTAssertTrue(setupSeen, "换服 g5 未落 setup 屏")
+
+        // g5 建号（setup 三框：用户名/密码/确认密码）
+        typeInto(app, inputAt(app, 0), user)
+        typeInto(app, inputAt(app, 1), pass)
+        typeInto(app, inputAt(app, 2), pass)
+        dismissKeyboard(app)
+        shot("s7-46-g5-setup-filled")
+        btn(app, "创建并登录").tap()
+        sleep(7)
+        shot("s7-47-g5-home-empty")
+        dump(app, tag: "g5home")
+        let g5home = btn(app, "我的歌单").exists
+        NSLog("S7TREE g5-home=%d", g5home ? 1 : 0)
+        XCTAssertTrue(g5home, "g5 建号后未落 home")
+    }
+
+    // ── S7-05：离线 banner 几何（宿主前置 kill g5）─────────────
+    /// server_url=g5（已死）→ 冷启 watchdog 判离线 → banner 占顶条、
+    /// 状态栏染色连通、NavHost 消费 statusBars——home/settings/downloads
+    /// 三屏帧 + a11y frame 几何取证。
+    @MainActor
+    func testS7_05OfflineBanner() throws {
+        let app = XCUIApplication()
+        app.launch()
+        var bannerUp = false
+        for _ in 0..<30 {
+            if app.staticTexts["网络已断开——展示本地缓存内容"].exists
+                || app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == '离线'")).count > 0 {
+                bannerUp = true
+                break
+            }
+            sleep(1)
+        }
+        NSLog("S7TREE offline-banner=%d", bannerUp ? 1 : 0)
+        shot("s7-50-offline-home")
+        dump(app, tag: "offlineHome")
+        XCTAssertTrue(bannerUp, "离线 banner 未现")
+
+        // 几何：banner 文案 frame + 底 tab 贴底性（874pt 高机 y>700）
+        let banner = app.staticTexts["网络已断开——展示本地缓存内容"]
+        if banner.exists {
+            NSLog("S7TREE banner-frame=%@", NSCoder.string(for: banner.frame))
+        }
+        let libTab = btn(app, "我的歌单")
+        if libTab.exists {
+            NSLog("S7TREE offline-tab-y=%.0f", Double(libTab.frame.minY))
+        }
+
+        if openSettings(app) {
+            shot("s7-51-offline-settings")
+            dump(app, tag: "offlineSettings")
+            btn(app, "返回").tap()
+            sleep(1)
+        }
+        openDownloads(app)
+        shot("s7-52-offline-downloads")
+        dump(app, tag: "offlineDownloads")
+        let back = btn(app, "返回")
+        if back.exists { back.tap(); sleep(1) }
+        shot("s7-53-offline-final")
+    }
+
+    // ── S7-06：换回 g3 重登（migrate 返程 + 恢复链）──────────────
+    /// app 现指死 g5 → 设置→更换服务器→g3 址→ping ok→migrate 清域→
+    /// login 屏（cookieJar 已清）→ spike 重登 → home + 同步回拉。
+    @MainActor
+    func testS7_06SwitchBackOnline() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(8)
+        shot("s7-60-launch-dead-g5")
+        dump(app, tag: "deadG5")
+
+        XCTAssertTrue(openSettings(app), "离线态设置入口缺失")
+        btn(app, "更换服务器").tap()
+        sleep(2)
+        clearAndType(app, inputAt(app, 0), serverURL)
+        dismissKeyboard(app)
+        btn(app, "连接并保存").tap()
+        sleep(8)
+        shot("s7-61-after-switch-back")
+        dump(app, tag: "switchBack")
+
+        // 换址清会话 → 必落 login（authenticated=false）
+        let loginSeen = app.staticTexts["使用服务器账号登录"].exists
+            || btn(app, "登录").exists
+        NSLog("S7TREE login-after-switch=%d", loginSeen ? 1 : 0)
+        XCTAssertTrue(loginSeen, "换回 g3 未落登录屏")
+
+        typeInto(app, inputAt(app, 0), user)
+        let pwd = app.secureTextFields.firstMatch.exists
+            ? app.secureTextFields.firstMatch : inputAt(app, 1)
+        typeInto(app, pwd, pass)
+        dismissKeyboard(app)
+        btn(app, "登录").tap()
+        sleep(7)
+        shot("s7-62-online-home")
+        dump(app, tag: "onlineHome")
+
+        let libTab = btn(app, "我的歌单")
+        XCTAssertTrue(libTab.exists, "回 g3 重登后未落 home")
+        // 恢复副证：banner 应消 + 设置页地址行回到 g3
+        let bannerGone = !app.staticTexts["网络已断开——展示本地缓存内容"].exists
+        NSLog("S7TREE banner-gone=%d", bannerGone ? 1 : 0)
+        if openSettings(app) {
+            shot("s7-63-settings-g3")
+            dump(app, tag: "settingsG3")
+            btn(app, "返回").tap()
+            sleep(1)
+        }
+        shot("s7-64-final")
+    }
+}
