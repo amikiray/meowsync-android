@@ -56,8 +56,9 @@ internal fun buildDownloadRequest(
  * 跳转保会话）。
  * 源侧取证：`willPerformHTTPRedirection.URL`（302 应答所属请求
  * URL，逐跳口径比 `originalRequest` 更准——多跳链上按当前跳源
- * 判定）优先，`task.originalRequest` 次之，`transfers` 表
- * requestUrl 兜底；皆不可知按跨域处理（安全优先）。摘除失败时
+ * 判定）优先，`task.originalRequest` 次之，`transfersFor(session)`
+ * 回查所属会话分表的 requestUrl 兜底；皆不可知按跨域处理
+ *（安全优先）。摘除失败时
  * `completionHandler(null)` 取消跟随——302 原文返回由
  * `classifyDownloadResponse` 归 HTTP 3xx 失败，不 crash 不泄漏。
  * S1b：本门只在 sessionFg（前台会话）上真实触发——background

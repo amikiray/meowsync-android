@@ -6,7 +6,6 @@ import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.github.aimkiray.meowsync.core.network.SESSION_AUTH_HEADER
 import io.github.aimkiray.meowsync.core.network.isSessionAuthMarked
-import io.github.aimkiray.meowsync.core.util.iosNsLog
 import kotlinx.coroutines.CancellationException
 import okio.IOException
 import platform.Foundation.NSError
@@ -103,8 +102,12 @@ internal fun NSHTTPURLResponse.isAuthMarked(): Boolean =
  * `Url.sameServerAs` 口径（`MeowSyncTransport` 私有同源——host+port 精确
  * 匹配，ktor `Url.port` 为生效端口）+ `/ping` 豁免（本传输不打探活路径，
  * 豁免为口径对齐的防御位）。非命中 → null。
- * base 由调用点实拍入参（`serverUrlProvider.currentHttpUrlString()`）——
- * 应答到手时 base 或已切换，重读会把旧应答记到新 host 名下=TOCTOU。
+ * base 为调用点入参（入参化仅 iosTest 钉面切口——**不等于**防重读：
+ * `serverHostPort` 每次调用现读 `serverUrlProvider.currentHttpUrlString()`，
+ * 应答到手时 base 或已切换）。TOCTOU 防位在返回侧——命中返回 req 侧
+ * 实拍 `req.host to req.port`（记账坐标取自应答实际所属请求，不取
+ * 当时的 base 重读值）；base 已切换则匹配落空 → null，旧应答不会
+ * 记到新 host 名下。
  */
 internal fun serverHostPortMatch(baseUrlString: String?, requestUrl: String): Pair<String, Int>? {
     val base = baseUrlString
