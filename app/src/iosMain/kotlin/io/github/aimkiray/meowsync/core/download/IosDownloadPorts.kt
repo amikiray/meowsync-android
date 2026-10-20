@@ -23,9 +23,10 @@ import platform.darwin.dispatch_queue_create
  * `IosDownloadLogger`（NSLog）。
  *
  * Phase-4 D1 起 `DownloadTransport`/`DownloadPlanResolver` 由真件承接——
- * `IosUrlSessionDownloadTransport`（NSURLSession `.part`+Range 续传）与
- * `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移）各自独立成
- * 文件；本文件只收端口/杂项实现。
+ * `IosUrlSessionDownloadTransport`（NSURLSession `.part`+Range 续传）独立成
+ * 文件；`DownloadPlanResolver` 生产实现 `ApiDownloadPlanResolver` P1 起
+ * 上提 commonMain 单源（原 `IosDownloadPlanResolver` 平移件已并入）；
+ * 本文件只收端口/杂项实现。
  */
 
 /** `DownloadNetworkPort` 的 iOS 实现：`ConnectivityObserver` 薄包（与 android `ConnectivityDownloadNetworkPort` 逐方法同构） */

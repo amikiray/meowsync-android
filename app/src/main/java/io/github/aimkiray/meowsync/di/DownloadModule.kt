@@ -67,7 +67,9 @@ val downloadModule =
             }
         }
 
-        single { ApiDownloadPlanResolver(get(), get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
+        // P1：上提 commonMain 单源（qq/lyric 改经 `MeowSyncApi.neteaseApi`
+        // 代理通道，裸 OkHttp 直调退役）——ctor 不再要 OkHttpClient
+        single { ApiDownloadPlanResolver(get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
         single { ContextDownloadServiceController(androidContext()) } bind DownloadServiceController::class
         single { ConnectivityManagerChangeSignal(androidContext()) } bind NetworkChangeSignal::class
         single { PowerManagerDownloadWakeLock(androidContext()) } bind DownloadWakeLock::class

@@ -15,9 +15,9 @@ class DownloadUnplayableException(val reason: String, trackId: String) :
 
 /**
  * §11.3 流程 2「纯 URL 解析」口——等价 §8.6 `StreamUrlResolver` 去掉本地自检
- * 的部分。生产实现 `ApiDownloadPlanResolver` 滞留 androidMain（依赖
- * `MeowSyncApi`/`MusicRepository`/`ServerUrlStore`/okhttp——T2/T3 未迁）；
- * 引擎只依赖本接口，iOS 由 Phase-2/4 提供 actual 实现。
+ * 的部分。生产实现 `ApiDownloadPlanResolver` 同在 commonMain（P1 上提：
+ * 原 android/ios 双份逐环同构实现合并单源，URL 构建经 `platformHttpUrlBuilder`
+ * expect/actual 收口、`qq/lyric` 统一 `MeowSyncApi.neteaseApi` 代理通道）。
  */
 interface DownloadPlanResolver {
     /** 音频终链（http/https；provider 302 端点直接给端点 URL，传输层自动跟随） */
