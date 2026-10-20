@@ -2,12 +2,8 @@
 
 package io.github.aimkiray.meowsync.core.playback
 
-import io.github.aimkiray.meowsync.core.download.redactUrlForLog
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
-import io.github.aimkiray.meowsync.core.network.mergeTerminalHeaders
-import io.github.aimkiray.meowsync.core.network.serverCredentialHeaders
-import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,12 +12,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
-import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemErrorLog
-import platform.AVFoundation.AVPlayerItemErrorLogEvent
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
-import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
-import platform.AVFoundation.AVPlayerItemPlaybackStalledNotification
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVPlayerTimeControlStatusPaused
@@ -30,36 +22,24 @@ import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRa
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.CMTimeRangeValue
 import platform.AVFoundation.asset
-import platform.AVFoundation.addPeriodicTimeObserverForInterval
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.defaultRate
-import platform.AVFoundation.duration
 import platform.AVFoundation.errorLog
 import platform.AVFoundation.loadedTimeRanges
 import platform.AVFoundation.pause
 import platform.AVFoundation.playImmediatelyAtRate
 import platform.AVFoundation.rate
-import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.timeControlStatus
-import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.CoreMedia.CMTimeRangeGetEnd
 import platform.Foundation.NSError
 import platform.Foundation.NSNotification
-import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSProcessInfo
-import platform.Foundation.NSThread
-import platform.Foundation.NSURL
 import platform.Foundation.NSValue
-import platform.darwin.DISPATCH_TIME_NOW
-import platform.darwin.dispatch_after
-import platform.darwin.dispatch_async
-import platform.darwin.dispatch_get_main_queue
-import platform.darwin.dispatch_time
 
 /**
  * `QueuePlayer`（commonMain 纯接口）的 iOS/AVPlayer 实现——单 `AVPlayer` +
@@ -161,7 +141,14 @@ class IosQueuePlayer(
      * staged 新链 item，通知/轮询反查槽不能再按 `playerItem` 同一性匹配。
      */
     private var loadedSlot: Slot? = null
-    private var itemObserverTokens: List<Any> = emptyList()
+
+    /**
+     * per-item 通知观测面（`IosQueuePlayerItemWatch`——观测 token 簿记与
+     * 挂/摘逐字提取件）——与 [loadedItem] 同生命周期，经本类
+     * `attachItemObservers`/`detachItemObservers` 薄委托原位调用；
+     * 三回调即本类 `onItemDidEnd`/`onItemFailed`/`reconcileAndEmit` 绑定引用。
+     */
+    private val itemWatch = IosQueuePlayerItemWatch()
 
     /** 激活世代——每次 activate/clear/stop ++，作废在途解析的落地权 */
     private var activationGen = 0L
@@ -208,25 +195,13 @@ class IosQueuePlayer(
     // ── 通知/轮询汇聚：统一落主线程对账（边沿节流，不冲 QueueManager 快照防抖）──
 
     /**
-     * 状态轮询链（KVO 替代）。K/N 侧 ObjC category 方法暴露为扩展函数——
-     * `observeValueForKeyPath` 不可 override，匿名 `NSObject` 同名成员也不
-     * 绑定 selector（W3 iosTest 实证：addObserver 链路消息抵达即抛
-     * `NSInternalInconsistencyException ... not handled`）；block-KVO 的
-     * `NSKeyValueObservation`/`observe:options:changeHandler:` 未进本 K/N
-     * Foundation platform lib。正解：100ms 自续 `dispatch_after` 主队列轮询
-     * 调 [reconcileAndEmit]——同一对账入口，timeControlStatus/item.status
-     * Failed 边沿检测粒度 ≤100ms（500ms 周期观测继续作兜底）。
+     * AVPlayer 级观测泵（`IosQueuePlayerObservers`——100ms status 轮询链 +
+     * 500ms 周期观测兜底、挂链/摘链/世代令牌逐字提取件）——注入本类同一
+     * [player] 实例与 `reconcileAndEmit` 绑定引用（同一对象，无第二实例）；
+     * init/[reviveAfterRelease]/[release] 原位调用其
+     * `ensureObserversRunning`/`release`。
      */
-    private var statusPollActive = false
-
-    /**
-     * 轮询链世代令牌——`dispatch_after` 已在途的块无法被 [release] 撤销，
-     * 捕获本世代的旧块到期时校验失配即不再续链（<100ms 窗内
-     * release→revive 不致叠出第二条永久轮询链）。
-     */
-    private var statusPollGen = 0
-
-    private var timeObserverToken: Any? = null
+    private val observers = IosQueuePlayerObservers(player, ::reconcileAndEmit)
 
     /**
      * `release()` 已摘观测链标记——`IosPlaybackHost.detachPlayer→release`
@@ -236,42 +211,10 @@ class IosQueuePlayer(
      */
     private var released = false
 
-    private fun scheduleStatusPoll() {
-        val gen = statusPollGen
-        dispatch_after(
-            dispatch_time(DISPATCH_TIME_NOW, STATUS_POLL_NS),
-            dispatch_get_main_queue(),
-        ) {
-            if (statusPollActive && gen == statusPollGen) {
-                reconcileAndEmit()
-                scheduleStatusPoll()
-            }
-        }
-    }
-
-    /**
-     * 观测链起步（100ms status 轮询 + 500ms 周期观测兜底）——init 与
-     * [reviveAfterRelease] 共用；幂等（已活的链不重复挂接）。
-     * 两条链都只到对账入口（`reconcileAndEmit` 边沿节流），不直发事件。
-     */
-    private fun ensureObserversRunning() {
-        if (!statusPollActive) {
-            statusPollActive = true
-            scheduleStatusPoll()
-        }
-        if (timeObserverToken == null) {
-            timeObserverToken = player.addPeriodicTimeObserverForInterval(
-                interval = CMTimeMakeWithSeconds(PERIODIC_OBSERVER_SEC, PERIODIC_TIMESCALE),
-                queue = dispatch_get_main_queue(),
-                usingBlock = { reconcileAndEmit() },
-            )
-        }
-    }
-
     init {
         // 100ms 状态轮询链 ＋ 500ms 周期观测兜底——都对账不直发
         //（edge 节流护住快照防抖语义）
-        ensureObserversRunning()
+        observers.ensureObserversRunning()
     }
 
     // ── QueuePlayer 属性面 ──
@@ -587,10 +530,7 @@ class IosQueuePlayer(
         released = true
         activationGen++
         cancelAllResolves()
-        timeObserverToken?.let { player.removeTimeObserver(it) }
-        timeObserverToken = null
-        statusPollActive = false
-        statusPollGen++   // 在途 dispatch_after 旧块到期校验失配→不续链
+        observers.release()   // 摘观测链（status 轮询/周期观测——提取件原位调用）
         unloadCurrentItem()
         listener = null
     }
@@ -604,7 +544,7 @@ class IosQueuePlayer(
     internal fun reviveAfterRelease() {
         if (!released) return
         released = false
-        ensureObserversRunning()
+        observers.ensureObserversRunning()
     }
 
     // ── 激活/解析 ──
@@ -687,7 +627,9 @@ class IosQueuePlayer(
                 slot.healInFlight = false
                 result.fold(
                     onSuccess = { stream ->
-                        val buildResult = runCatching { buildPlayerItem(stream) }
+                        val buildResult = runCatching {
+                            buildPlayerItem(stream, serverUrlProvider, sessionCookies, downloadToken)
+                        }
                         slot.playerItem = buildResult.getOrNull()
                         if (slot.playerItem == null) {
                             slot.failed = true
@@ -752,7 +694,9 @@ class IosQueuePlayer(
             val stream = runCatching {
                 resolver.resolve(slot.queueItem.track.id, forceRefresh = true)
             }.getOrNull() ?: return@launch
-            val staged = runCatching { buildPlayerItem(stream) }.getOrNull()
+            val staged = runCatching {
+                buildPlayerItem(stream, serverUrlProvider, sessionCookies, downloadToken)
+            }.getOrNull()
                 ?: return@launch
             withContext(Dispatchers.Main) {
                 // 槽移除/链接面已被更新（自愈落地/再激活）→ 弃 stage 防回盖
@@ -826,41 +770,17 @@ class IosQueuePlayer(
 
     // ── AVPlayerItem 观测 ──
 
+    /**
+     * 挂接 per-item 通知观测（薄委托——观测面归 `IosQueuePlayerItemWatch`；
+     * 三回调即本类 `onItemDidEnd`/`onItemFailed`/`reconcileAndEmit` 绑定引用，
+     * 宿主同一实例）。
+     */
     private fun attachItemObservers(item: AVPlayerItem) {
-        val center = NSNotificationCenter.defaultCenter
-        itemObserverTokens = listOf(
-            center.addObserverForName(
-                AVPlayerItemDidPlayToEndTimeNotification,
-                `object` = item,
-                queue = null,
-            ) { n ->
-                (n?.`object` as? AVPlayerItem)?.let { ended ->
-                    onMain { onItemDidEnd(ended) }
-                }
-            },
-            center.addObserverForName(
-                AVPlayerItemFailedToPlayToEndTimeNotification,
-                `object` = item,
-                queue = null,
-            ) { n ->
-                (n?.`object` as? AVPlayerItem)?.let { failed ->
-                    onMain { onItemFailed(failed, n) }
-                }
-            },
-            center.addObserverForName(
-                AVPlayerItemPlaybackStalledNotification,
-                `object` = item,
-                queue = null,
-            ) { onMain { reconcileAndEmit() } },
-        )
-        // item `status` 变化无通知等价物——由 [scheduleStatusPoll] 100ms 轮询
-        // `item.status == AVPlayerItemStatusFailed` 经 [reconcileAndEmit] 捕获。
+        itemWatch.attach(item, ::onItemDidEnd, ::onItemFailed, ::reconcileAndEmit)
     }
 
     private fun detachItemObservers() {
-        val center = NSNotificationCenter.defaultCenter
-        itemObserverTokens.forEach { center.removeObserver(it) }
-        itemObserverTokens = emptyList()
+        itemWatch.detach()
     }
 
     /** DidPlayToEnd → 推进/循环/结束；只对仍居 current 的物化项响应（防陈旧通知） */
@@ -934,27 +854,6 @@ class IosQueuePlayer(
     }
 
     /**
-     * P6 终链过期嫌疑判定：errorLog 末条有效 HTTP 事件（`errorStatusCode>0`；
-     * ≤0=非 HTTP 层错误）∈{401,403,404}——与 `IosPlaybackErrorMapper` 同源
-     * 口径；errorLog 缺失（自定义 ResourceLoader 路径可为 nil）→ 沿 NSError
-     * underlying 链查 `NSURLErrorDomain` 映射（s2 实测 -1100=404 vault 过期、
-     * -1012/-1013=401 鉴权拒）。401 计入：x-download-token 轮换后旧 item 注的
-     * 是旧凭据，重建即重读 `downloadToken()`——单次自愈有界，真会话失效仍
-     * 由失败面收口。
-     */
-    private fun isTerminalLinkSuspect(item: AVPlayerItem, error: NSError?): Boolean {
-        val logStatus = item.errorLog()?.events
-            ?.filterIsInstance<AVPlayerItemErrorLogEvent>()
-            ?.lastOrNull { it.errorStatusCode > 0 }
-            ?.errorStatusCode?.toInt()
-        if (logStatus == 401 || logStatus == 403 || logStatus == 404) return true
-        val mapped = error?.underlyingChain()
-            ?.mapNotNull { it.httpStatusFromUrlErrorCode() }
-            ?.firstOrNull()
-        return mapped == 401 || mapped == 403 || mapped == 404
-    }
-
-    /**
      * P6 自愈：失败时刻位置落 `pendingSeekMs`（落地由 `loadSlot` 续位）；槽内
      * 已有 stage 的新链 item（`maybeRefreshStaleLink` 备用件）→ 免解析直接换装，
      * 消费即标 `linkHealed`；否则 `pendingResolve`（对账面 BUFFERING）+
@@ -977,37 +876,7 @@ class IosQueuePlayer(
         resolveSlot(slot, activationGen, forceRefresh = true)
     }
 
-    // ── 终链→AVPlayerItem（S2 定案③凭据注入）──
-
-    /**
-     * `ResolvedStream.uri` → `AVURLAsset` → `AVPlayerItem`。http(s) 终链且
-     * 命中门控 → `AVURLAssetHTTPHeaderFieldsKey` 注 Cookie/x-download-token
-     * （外加 `ResolvedStream.headers` 预留位；`mergeTerminalHeaders` 会过滤
-     * 预留位里的会话凭据头——非 gated 终链不经 AVPlayer 外带上游 Cookie/
-     * token，AVPlayer 不经过 Ktor 出站闸）；file:// 与外部 provider 终链裸建。
-     */
-    private fun buildPlayerItem(stream: ResolvedStream): AVPlayerItem {
-        val url = NSURL.URLWithString(stream.uri)
-            ?: throw IllegalArgumentException("malformed stream uri: ${redactUrlForLog(stream.uri)}")
-        // S2③+M2 注入门控：`serverCredentialHeaders` 共享件（`core/network/`——
-        // 终链 host==本仓服务端且路径命中媒体/受护段才注 Cookie/x-download-token；
-        // /audio-proxy/ vault 路径鉴权公开读不注入，消注入头随跟跳外泄面）。
-        // `mergeTerminalHeaders` 统一剔除预留位中的门控头（上游 Cookie/token/
-        // Authorization 不得借 AVURLAsset 绕过「vault 不注入」的保证）。
-        val headers = mergeTerminalHeaders(
-            stream.headers,
-            serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, stream.uri),
-        )
-        val asset = AVURLAsset(
-            uRL = url,
-            options = if (headers.isEmpty()) {
-                null
-            } else {
-                mapOf(HTTP_HEADER_FIELDS_KEY to headers)
-            },
-        )
-        return AVPlayerItem.playerItemWithAsset(asset)
-    }
+    // ── 终链→AVPlayerItem（S2 定案③凭据注入）：归 `IosQueuePlayerItemLoad.kt` ──
 
     // ── 上报/对账 ──
 
@@ -1018,7 +887,7 @@ class IosQueuePlayer(
 
     /** 边沿节流对账——异步源（status 轮询/通知/周期观测）只在派生态变化时上报 */
     private fun reconcileAndEmit() {
-        // P6：item `status`→Failed 边沿（scheduleStatusPoll 轮询检出）与
+        // P6：item `status`→Failed 边沿（IosQueuePlayerObservers 轮询检出）与
         // FailedToPlayToEndTime 通知同判——status 先变而通知未到（或装载即失败
         // 无通知）时这里兜底切失败处理；
         // 内部 failed/healInFlight 门幂等防「通知+轮询双到」与周期轮询重入；
@@ -1052,35 +921,10 @@ class IosQueuePlayer(
         failureReporter?.invoke(error, item?.errorLog(), resolveError, failedUri)
     }
 
-    // ── 工具 ──
-
-    private inline fun onMain(crossinline block: () -> Unit) {
-        if (NSThread.isMainThread) {
-            block()
-        } else {
-            dispatch_async(dispatch_get_main_queue()) { block() }
-        }
-    }
-
-    private fun itemDurationMs(item: AVPlayerItem?): Long {
-        val sec = CMTimeGetSeconds(item?.duration ?: return 0L)
-        return if (sec.isNaN() || sec.isInfinite() || sec <= 0) 0L else (sec * 1000).toLong()
-    }
-
-    private fun msToCm(ms: Long) = CMTimeMakeWithSeconds(ms / 1000.0, CM_TIMESCALE)
-    private fun zeroCm() = CMTimeMakeWithSeconds(0.0, CM_TIMESCALE)
-    private fun cmToMs(t: CValue<CMTime>): Long {
-        val sec = CMTimeGetSeconds(t)
-        return if (sec.isNaN() || sec.isInfinite()) 0L else (sec * 1000).toLong()
-    }
+    // ── 工具 ──（CMTime 换算 + 主线程派发归 `IosQueuePlayerTime.kt`/
+    //    `IosQueuePlayerItemWatch.kt` 逐字提取件——同包 internal 裸名直用）
 
     companion object {
-        private const val CM_TIMESCALE = 1000
-        private const val PERIODIC_OBSERVER_SEC = 0.5
-        private const val PERIODIC_TIMESCALE = 4
-        /** 状态轮询间隔——100ms，reconcile 只在边沿上报故廉价 */
-        private const val STATUS_POLL_NS = 100L * 1000 * 1000
-
         /**
          * P6③ 正缓存近 TTL 预热线——`TTL_MS` 的 80%（48s）：resolve 命中条目
          * 龄过线即后台 forceRefresh 回写，下次激活/自愈不再吃快到期条目。
@@ -1097,11 +941,6 @@ class IosQueuePlayer(
          * 预刷新漏触发——属保守方向，该漏判同样由①失败自愈兜底。
          */
         private const val STALE_LINK_REFRESH_MS = 90L * 60 * 1000
-        /**
-         * `AVURLAssetHTTPHeaderFieldsKey` 字面量——该 iOS13+ extern 常量未被
-         * K/N platform lib 导出；options dict 的 key 本就是这个字符串值。
-         */
-        private const val HTTP_HEADER_FIELDS_KEY = "AVURLAssetHTTPHeaderFieldsKey"
         /** 曲长未知时 seekCurrentToEnd 的兜底目标——远超任何时长即触发自然结束 */
         private val SEEK_END_FALLBACK_CM = CMTimeMakeWithSeconds(1.0e12, 1)
     }
