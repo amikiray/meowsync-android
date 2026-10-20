@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.feature.downloads
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Artist
 import io.github.aimkiray.meowsync.core.model.Track
@@ -18,7 +18,7 @@ import org.junit.Test
 class DownloadsMappingTest {
 
     private fun entity(
-        state: String,
+        state: DownloadState,
         progress: Float = 0f,
         bytes: Long = 0,
         totalBytes: Long? = null,
@@ -55,7 +55,7 @@ class DownloadsMappingTest {
     fun `row uses track name and artists when registry hit`() {
         // totalBytes 非空 → RUNNING 进度走 0..1 夹取（null 则落 -1f 不定态哨兵，S10）
         val row = entity(
-            DownloadStates.RUNNING,
+            DownloadState.RUNNING,
             progress = 0.4f,
             totalBytes = 10L * 1024 * 1024,
         ).toRowUi(track)
@@ -70,7 +70,7 @@ class DownloadsMappingTest {
     fun `entity title and artist snapshot win over registry`() {
         // schema v2 快照列：冷启 registry 未暖也有据可渲；实体列非空时优先于 registry
         val row = entity(
-            DownloadStates.COMPLETED,
+            DownloadState.COMPLETED,
             title = "七里香",
             artist = "周杰伦",
         ).toRowUi(track)
@@ -80,14 +80,14 @@ class DownloadsMappingTest {
 
     @Test
     fun `entity title alone renders without registry`() {
-        val row = entity(DownloadStates.QUEUED, title = "青花瓷").toRowUi(null)
+        val row = entity(DownloadState.QUEUED, title = "青花瓷").toRowUi(null)
         assertEquals("青花瓷", row.title)
         assertEquals("33894312", row.subtitle)
     }
 
     @Test
     fun `row falls back to trackId without registry hit`() {
-        val row = entity(DownloadStates.QUEUED, playlistId = "srv_1").toRowUi(null)
+        val row = entity(DownloadState.QUEUED, playlistId = "srv_1").toRowUi(null)
         assertEquals("33894312", row.title)
         assertEquals("歌单：srv_1", row.subtitle)
     }
@@ -95,7 +95,7 @@ class DownloadsMappingTest {
     @Test
     fun `durationMs snapshot wins over registry`() {
         // schema v3 快照列：冷启 registry 未暖也有据可播；非零实体列优先于 registry
-        val row = entity(DownloadStates.COMPLETED, durationMs = 240_000)
+        val row = entity(DownloadState.COMPLETED, durationMs = 240_000)
             .toRowUi(track.copy(dt = 123_000))
         assertEquals(240_000L, row.durationMs)
     }
@@ -103,16 +103,16 @@ class DownloadsMappingTest {
     @Test
     fun `durationMs falls back to registry when column is zero`() {
         // 迁移存量行 durationMs=0 → 回退 registry；registry 也缺 → 0（桩不补 dt）
-        assertEquals(240_000L, entity(DownloadStates.COMPLETED).toRowUi(track.copy(dt = 240_000)).durationMs)
-        assertEquals(0L, entity(DownloadStates.COMPLETED).toRowUi(track).durationMs)
-        assertEquals(0L, entity(DownloadStates.COMPLETED).toRowUi(null).durationMs)
+        assertEquals(240_000L, entity(DownloadState.COMPLETED).toRowUi(track.copy(dt = 240_000)).durationMs)
+        assertEquals(0L, entity(DownloadState.COMPLETED).toRowUi(track).durationMs)
+        assertEquals(0L, entity(DownloadState.COMPLETED).toRowUi(null).durationMs)
     }
 
     @Test
     fun `stubTrack hydrates name artists and duration`() {
         // DEF-02/05：registry miss 时行快照桩不再丢 ar/dt → 播放器/队列显示完整
         val row = entity(
-            DownloadStates.COMPLETED,
+            DownloadState.COMPLETED,
             title = "雨爱",
             artist = "杨丞琳",
             durationMs = 252_000,
@@ -127,10 +127,10 @@ class DownloadsMappingTest {
     @Test
     fun `stubTrack rejects non-artist subtitle fallbacks`() {
         // subtitle 兜底链的 "歌单：…"/trackId 非艺人——不入 ar，宁显「未知艺术家」
-        val playlistRow = entity(DownloadStates.COMPLETED, playlistId = "srv_1").toRowUi(null)
+        val playlistRow = entity(DownloadState.COMPLETED, playlistId = "srv_1").toRowUi(null)
         assertTrue(playlistRow.stubTrack().ar.isEmpty())
         assertEquals("未知艺术家", playlistRow.stubTrack().artistsText)
-        val bareRow = entity(DownloadStates.COMPLETED).toRowUi(null)
+        val bareRow = entity(DownloadState.COMPLETED).toRowUi(null)
         assertTrue(bareRow.stubTrack().ar.isEmpty())
         assertEquals(0L, bareRow.stubTrack().durationMs)
     }
@@ -141,13 +141,13 @@ class DownloadsMappingTest {
         // 档（渲染兜底链不动，仍显专辑名）；点击播放时 registry 已 miss → 桩只认
         // entity.artist 原始列，专辑名不再漏进 ar 被标成艺人
         val albumOnlyTrack = track.copy(ar = emptyList(), al = JsonPrimitive("叶惠美"))
-        val row = entity(DownloadStates.COMPLETED, title = "晴天").toRowUi(albumOnlyTrack)
+        val row = entity(DownloadState.COMPLETED, title = "晴天").toRowUi(albumOnlyTrack)
         assertEquals("叶惠美", row.subtitle)              // subtitle 渲染兜底链保持原样
         assertEquals("", row.artist)                      // artist 原始列 = entity.artist
         assertTrue(row.stubTrack().ar.isEmpty())
 
         // artist 原始列非空才入 ar——与 subtitle 走到哪一档无关
-        val artistRow = entity(DownloadStates.COMPLETED, artist = "周杰伦")
+        val artistRow = entity(DownloadState.COMPLETED, artist = "周杰伦")
             .toRowUi(albumOnlyTrack)
         assertEquals("周杰伦", artistRow.artist)
         assertEquals("周杰伦", artistRow.stubTrack().artistsText)
@@ -181,14 +181,14 @@ class DownloadsMappingTest {
 
     @Test
     fun `completed row is not in flight`() {
-        val row = entity(DownloadStates.COMPLETED, progress = 1f).toRowUi(track)
+        val row = entity(DownloadState.COMPLETED, progress = 1f).toRowUi(track)
         assertFalse(row.inFlight)
         assertEquals("已完成", row.stateLabel)
     }
 
     @Test
     fun `failed row surfaces mapped error`() {
-        val row = entity(DownloadStates.FAILED, error = "INSUFFICIENT_STORAGE").toRowUi(track)
+        val row = entity(DownloadState.FAILED, error = "INSUFFICIENT_STORAGE").toRowUi(track)
         assertEquals("存储空间不足", row.errorText)
     }
 
@@ -209,12 +209,12 @@ class DownloadsMappingTest {
 
     @Test
     fun `state labels cover all states`() {
-        assertEquals("排队中", stateLabel(DownloadStates.QUEUED))
-        assertEquals("下载中", stateLabel(DownloadStates.RUNNING))
-        assertEquals("已暂停", stateLabel(DownloadStates.PAUSED))
-        assertEquals("已完成", stateLabel(DownloadStates.COMPLETED))
-        assertEquals("失败", stateLabel(DownloadStates.FAILED))
-        assertEquals("已取消", stateLabel(DownloadStates.CANCELLED))
+        assertEquals("排队中", stateLabel(DownloadState.QUEUED))
+        assertEquals("下载中", stateLabel(DownloadState.RUNNING))
+        assertEquals("已暂停", stateLabel(DownloadState.PAUSED))
+        assertEquals("已完成", stateLabel(DownloadState.COMPLETED))
+        assertEquals("失败", stateLabel(DownloadState.FAILED))
+        // CANCELLED 幽灵态已自词表移除——词表外无标签分支（枚举穷举无 else 透出）
     }
 
     @Test
@@ -228,7 +228,7 @@ class DownloadsMappingTest {
     @Test
     fun `size text joins bytes and total`() {
         val row = entity(
-            DownloadStates.RUNNING,
+            DownloadState.RUNNING,
             bytes = 5 * 1024 * 1024,
             totalBytes = 10L * 1024 * 1024,
         ).toRowUi(track)
@@ -239,7 +239,7 @@ class DownloadsMappingTest {
     fun `progress is clamped into 0-1`() {
         // 有总长（totalBytes 非空）的 RUNNING 仍走 0..1 夹取
         val row = entity(
-            DownloadStates.RUNNING,
+            DownloadState.RUNNING,
             progress = 1.7f,
             totalBytes = 10L * 1024 * 1024,
         ).toRowUi(track)
@@ -248,7 +248,7 @@ class DownloadsMappingTest {
         assertEquals(
             0f,
             entity(
-                DownloadStates.RUNNING,
+                DownloadState.RUNNING,
                 progress = -0.5f,
                 totalBytes = 1024,
             ).toRowUi(track).progress,
@@ -260,7 +260,7 @@ class DownloadsMappingTest {
     fun `running without total bytes exposes -1 indeterminate sentinel`() {
         // S10：服务端未给总长（totalBytes=null）——进度不可夹取，-1f 交 UI
         // 渲染不定态扫描（PixelProgressBar 对负值走扫描态）
-        val row = entity(DownloadStates.RUNNING, progress = 0.42f).toRowUi(track)
+        val row = entity(DownloadState.RUNNING, progress = 0.42f).toRowUi(track)
         assertEquals(-1f, row.progress, 0.001f)
         assertTrue(row.inFlight)
     }
@@ -270,17 +270,17 @@ class DownloadsMappingTest {
         // S10：-1f 哨兵仅限 RUNNING——QUEUED/PAUSED 无总长仍 0..1 有界
         assertEquals(
             0.42f,
-            entity(DownloadStates.QUEUED, progress = 0.42f).toRowUi(track).progress,
+            entity(DownloadState.QUEUED, progress = 0.42f).toRowUi(track).progress,
             0.001f,
         )
         assertEquals(
             1f,
-            entity(DownloadStates.PAUSED, progress = 1.7f).toRowUi(track).progress,
+            entity(DownloadState.PAUSED, progress = 1.7f).toRowUi(track).progress,
             0.001f,
         )
         assertEquals(
             0f,
-            entity(DownloadStates.PAUSED, progress = -0.5f).toRowUi(track).progress,
+            entity(DownloadState.PAUSED, progress = -0.5f).toRowUi(track).progress,
             0.001f,
         )
     }
@@ -291,30 +291,30 @@ class DownloadsMappingTest {
     fun `completed sidecar note lands in noteText not errorText`() {
         // COMPLETED 行 error 列装副工件备注（cover:*/lrc:*）——低度 noteText，
         // 不占 errorText 红字槽
-        val row = entity(DownloadStates.COMPLETED, error = "cover:rename").toRowUi(track)
+        val row = entity(DownloadState.COMPLETED, error = "cover:rename").toRowUi(track)
         assertNull(row.errorText)
         assertEquals("封面未保存", row.noteText)
 
         // 多段备注 `;` 分隔 → 「 · 」并置
-        val dual = entity(DownloadStates.COMPLETED, error = "cover:io;lrc:net").toRowUi(track)
+        val dual = entity(DownloadState.COMPLETED, error = "cover:io;lrc:net").toRowUi(track)
         assertNull(dual.errorText)
         assertEquals("封面未保存 · 歌词未保存", dual.noteText)
 
         // 非 COMPLETED 态不产 noteText
         assertNull(
-            entity(DownloadStates.FAILED, error = "cover:rename").toRowUi(track).noteText,
+            entity(DownloadState.FAILED, error = "cover:rename").toRowUi(track).noteText,
         )
         // COMPLETED 无 error 列 → noteText 也为 null
-        assertNull(entity(DownloadStates.COMPLETED).toRowUi(track).noteText)
+        assertNull(entity(DownloadState.COMPLETED).toRowUi(track).noteText)
     }
 
     @Test
     fun `failed and paused rows still use the error slot`() {
-        val paused = entity(DownloadStates.PAUSED, error = TrackDownloadManager.ERR_NETWORK)
+        val paused = entity(DownloadState.PAUSED, error = TrackDownloadManager.ERR_NETWORK)
             .toRowUi(track)
         assertEquals("网络断开，恢复后自动继续", paused.errorText)
         assertNull(paused.noteText)
-        val failed = entity(DownloadStates.FAILED, error = "HTTP_500").toRowUi(track)
+        val failed = entity(DownloadState.FAILED, error = "HTTP_500").toRowUi(track)
         assertEquals("服务器错误（500）", failed.errorText)
         assertNull(failed.noteText)
     }
@@ -359,7 +359,7 @@ class DownloadsMappingTest {
         assertEquals("写入失败", errorLabel("IO:"))
         assertEquals("下载失败", errorLabel("ERR:"))
         // 行级端到端：FAILED + UNPLAYABLE 归因进 errorText
-        val row = entity(DownloadStates.FAILED, error = "UNPLAYABLE:UNLOCK_FAILED")
+        val row = entity(DownloadState.FAILED, error = "UNPLAYABLE:UNLOCK_FAILED")
             .toRowUi(track)
         assertEquals("曲目不可播放（无可用音源）", row.errorText)
     }
@@ -380,17 +380,17 @@ class DownloadsMappingTest {
         val blankAlbum = track.copy(ar = emptyList(), al = JsonPrimitive(""))
         assertEquals(
             "歌单：srv_9",
-            entity(DownloadStates.COMPLETED, playlistId = "srv_9")
+            entity(DownloadState.COMPLETED, playlistId = "srv_9")
                 .toRowUi(blankAlbum).subtitle,
         )
         assertEquals(
             "33894312",
-            entity(DownloadStates.COMPLETED).toRowUi(blankAlbum).subtitle,
+            entity(DownloadState.COMPLETED).toRowUi(blankAlbum).subtitle,
         )
         // 非空专辑名照旧落专辑档
         assertEquals(
             "叶惠美",
-            entity(DownloadStates.COMPLETED)
+            entity(DownloadState.COMPLETED)
                 .toRowUi(track.copy(ar = emptyList(), al = JsonPrimitive("叶惠美"))).subtitle,
         )
     }

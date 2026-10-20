@@ -79,7 +79,7 @@ class ServerSwitchJanitorTest {
         key = key, valueJson = "{}", updatedAt = 1, deleted = false, localDirty = dirty,
     )
 
-    private fun dl(id: String, state: String, playlistId: String? = null) = DownloadEntity(
+    private fun dl(id: String, state: DownloadState, playlistId: String? = null) = DownloadEntity(
         trackId = id, playlistId = playlistId, state = state, progress = 0f,
         filePath = null, bytes = 0, totalBytes = null, coverPath = null,
         lyricsPath = null, downloadedAt = null, error = null, updatedAt = 1,
@@ -156,8 +156,8 @@ class ServerSwitchJanitorTest {
             source = QueueSource(QueueItemSourceType.PLAYLIST, "p1", "pl"),
         )
         // ④ 下载域混态：非终态/file_ 全删，provider COMPLETED 留但 playlistId 置空
-        downloadDao.upsert(dl("q1", DownloadStates.QUEUED))
-        downloadDao.upsert(dl("f1", DownloadStates.FAILED))
+        downloadDao.upsert(dl("q1", DownloadState.QUEUED))
+        downloadDao.upsert(dl("f1", DownloadState.FAILED))
         val fileAudio = layout.audioFile("file_a", "mp3")
         fileAudio.parentFile?.mkdirs()
         fileAudio.writeBytes(byteArrayOf(1))
@@ -166,10 +166,10 @@ class ServerSwitchJanitorTest {
             writeBytes(byteArrayOf(2))
         }
         downloadDao.upsert(
-            dl("file_a", DownloadStates.COMPLETED, playlistId = "srv_1")
+            dl("file_a", DownloadState.COMPLETED, playlistId = "srv_1")
                 .copy(filePath = layout.relative(fileAudio)),
         )
-        downloadDao.upsert(dl("33894312", DownloadStates.COMPLETED, playlistId = "lib_x"))
+        downloadDao.upsert(dl("33894312", DownloadState.COMPLETED, playlistId = "lib_x"))
         // ⑤ 会话态：旧服 LOGGED_IN 残留
         sessionManager.applyStatus(
             AuthStatus(
@@ -199,7 +199,7 @@ class ServerSwitchJanitorTest {
         assertFalse(fileAudio.exists())                    // 三件工件同清
         assertFalse(filePart.exists())
         val kept = downloadDao.rows["33894312"]!!
-        assertEquals(DownloadStates.COMPLETED, kept.state) // provider 行保留
+        assertEquals(DownloadState.COMPLETED, kept.state) // provider 行保留
         assertNull(kept.playlistId)                        // 但 playlistId 置空
         assertEquals(SessionManager.SessionState.UNKNOWN, sessionManager.state.value)
         assertNull(sessionManager.username.value)

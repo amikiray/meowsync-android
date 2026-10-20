@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.model.Track
@@ -46,7 +46,7 @@ class PlayingTrackCoverHydratorLocalCoverTest {
     private fun entity(trackId: String, coverPath: String? = null) = DownloadEntity(
         trackId = trackId,
         playlistId = null,
-        state = DownloadStates.COMPLETED,
+        state = DownloadState.COMPLETED,
         progress = 1f,
         filePath = null,
         bytes = 0,

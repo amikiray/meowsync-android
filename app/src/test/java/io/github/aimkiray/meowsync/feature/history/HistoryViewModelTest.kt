@@ -3,7 +3,7 @@ package io.github.aimkiray.meowsync.feature.history
 import android.app.Application
 import androidx.media3.session.MediaController
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
@@ -76,7 +76,7 @@ class HistoryViewModelTest {
 
     private fun entity(
         trackId: String,
-        state: String,
+        state: DownloadState,
         filePath: String? = null,
     ) = DownloadEntity(
         trackId = trackId,
@@ -177,7 +177,7 @@ class HistoryViewModelTest {
             parentFile?.mkdirs()
             writeBytes(byteArrayOf(1))
         }
-        dao.upsert(entity("t1", DownloadStates.COMPLETED, filePath = "downloads/t1.mp3"))
+        dao.upsert(entity("t1", DownloadState.COMPLETED, filePath = "downloads/t1.mp3"))
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
         val received = mutableListOf<String>()
@@ -191,7 +191,7 @@ class HistoryViewModelTest {
         scheduler.advanceUntilIdle()
 
         assertEquals(listOf("已下载"), received)
-        assertEquals(DownloadStates.COMPLETED, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.COMPLETED, dao.rows["t1"]?.state)
         assertEquals(1, dao.rows.size)
         job.cancel()
     }
@@ -200,7 +200,7 @@ class HistoryViewModelTest {
     fun `downloadTrack on ghost completed row re-enqueues`() = runTest(scheduler) {
         // F2：行在件亡的幽灵 COMPLETED——引擎同事务判后重排 QUEUED
         // 并报「已加入下载队列」（VM 不再凭下载前快照判态）
-        dao.upsert(entity("t1", DownloadStates.COMPLETED))   // filePath=null 幽灵
+        dao.upsert(entity("t1", DownloadState.COMPLETED))   // filePath=null 幽灵
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
         val received = mutableListOf<String>()
@@ -212,13 +212,13 @@ class HistoryViewModelTest {
         scheduler.advanceUntilIdle()
 
         assertEquals(listOf("已加入下载队列"), received)
-        assertEquals(DownloadStates.QUEUED, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.QUEUED, dao.rows["t1"]?.state)
         job.cancel()
     }
 
     @Test
     fun `downloadTrack on in-flight row posts 已在下载队列中`() = runTest(scheduler) {
-        dao.upsert(entity("t1", DownloadStates.PAUSED))
+        dao.upsert(entity("t1", DownloadState.PAUSED))
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
         val received = mutableListOf<String>()
@@ -231,7 +231,7 @@ class HistoryViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("已在下载队列中"), received)
-        assertEquals(DownloadStates.PAUSED, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.PAUSED, dao.rows["t1"]?.state)
         job.cancel()
     }
 
@@ -249,7 +249,7 @@ class HistoryViewModelTest {
 
         assertEquals(listOf("已加入下载队列"), received)
         val row = dao.rows["t9"]
-        assertEquals(DownloadStates.QUEUED, row?.state)
+        assertEquals(DownloadState.QUEUED, row?.state)
         // S18：HISTORY 上下文不传任意 source id——playlistId 恒 null
         assertNull(row?.playlistId)
         job.cancel()

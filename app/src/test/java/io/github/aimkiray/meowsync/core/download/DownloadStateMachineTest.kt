@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
@@ -92,10 +92,10 @@ private class FakeDownloadDao : DownloadDao {
     }
 
     override suspend fun completed(trackId: String): DownloadEntity? =
-        rows[trackId]?.takeIf { it.state == DownloadStates.COMPLETED }
+        rows[trackId]?.takeIf { it.state == DownloadState.COMPLETED }
 
     // ORDER BY updatedAt ASC（FIFO——与 DAO 契约一致）
-    override suspend fun byState(states: List<String>): List<DownloadEntity> =
+    override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> =
         rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
 
     override fun observeAll(): Flow<List<DownloadEntity>> = flow
@@ -104,8 +104,8 @@ private class FakeDownloadDao : DownloadDao {
         rows.values.sortedByDescending { it.updatedAt }
 
     override suspend fun recoverStaleRunning(updatedAt: Long) {
-        rows.values.filter { it.state == DownloadStates.RUNNING }.forEach {
-            rows[it.trackId] = it.copy(state = DownloadStates.QUEUED, updatedAt = updatedAt)
+        rows.values.filter { it.state == DownloadState.RUNNING }.forEach {
+            rows[it.trackId] = it.copy(state = DownloadState.QUEUED, updatedAt = updatedAt)
         }
         emit()
     }
@@ -113,8 +113,8 @@ private class FakeDownloadDao : DownloadDao {
     override suspend fun markRunningIfQueued(trackId: String, now: Long): Int {
         markRunningHook?.invoke(trackId)
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.QUEUED) return 0
-        rows[trackId] = row.copy(state = DownloadStates.RUNNING, error = null, updatedAt = now)
+        if (row.state != DownloadState.QUEUED) return 0
+        rows[trackId] = row.copy(state = DownloadState.RUNNING, error = null, updatedAt = now)
         emit()
         return 1
     }
@@ -127,7 +127,7 @@ private class FakeDownloadDao : DownloadDao {
         now: Long,
     ): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.RUNNING) return 0
+        if (row.state != DownloadState.RUNNING) return 0
         rows[trackId] = row.copy(
             progress = progress, bytes = bytes,
             totalBytes = totalBytes ?: row.totalBytes, updatedAt = now,
@@ -146,9 +146,9 @@ private class FakeDownloadDao : DownloadDao {
         now: Long,
     ): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.RUNNING) return 0
+        if (row.state != DownloadState.RUNNING) return 0
         rows[trackId] = row.copy(
-            state = DownloadStates.COMPLETED, progress = 1f,
+            state = DownloadState.COMPLETED, progress = 1f,
             filePath = filePath, coverPath = coverPath, lyricsPath = lyricsPath,
             bytes = bytes, totalBytes = totalBytes ?: bytes,
             downloadedAt = now, updatedAt = now,
@@ -160,9 +160,9 @@ private class FakeDownloadDao : DownloadDao {
 
     // D1：WHERE 收窄为仅 RUNNING——worker 声明止于 RUNNING，QUEUED 行
     // 必已被外部转移所有权（陈旧 worker 迟到失败帧不盖新排队）
-    override suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int {
+    override suspend fun failIfActive(trackId: String, state: DownloadState, error: String?, now: Long): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.RUNNING) return 0
+        if (row.state != DownloadState.RUNNING) return 0
         rows[trackId] = row.copy(state = state, error = error, updatedAt = now)
         emit()
         return 1
@@ -170,8 +170,8 @@ private class FakeDownloadDao : DownloadDao {
 
     override suspend fun pauseIfActive(trackId: String, now: Long): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING) return 0
-        rows[trackId] = row.copy(state = DownloadStates.PAUSED, updatedAt = now)
+        if (row.state != DownloadState.QUEUED && row.state != DownloadState.RUNNING) return 0
+        rows[trackId] = row.copy(state = DownloadState.PAUSED, updatedAt = now)
         emit()
         return 1
     }
@@ -179,7 +179,7 @@ private class FakeDownloadDao : DownloadDao {
     // D5/D6/S19 条件写——按 SQL WHERE 语义逐字镜像
     override suspend fun clearNetworkErrorIfPaused(trackId: String): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.PAUSED || row.error != "NETWORK") return 0
+        if (row.state != DownloadState.PAUSED || row.error != "NETWORK") return 0
         rows[trackId] = row.copy(error = null)
         emit()
         return 1
@@ -187,7 +187,7 @@ private class FakeDownloadDao : DownloadDao {
 
     override suspend fun noteErrorIfCompleted(trackId: String, error: String): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.COMPLETED) return 0
+        if (row.state != DownloadState.COMPLETED) return 0
         rows[trackId] = row.copy(error = error)
         emit()
         return 1
@@ -196,7 +196,7 @@ private class FakeDownloadDao : DownloadDao {
     override suspend fun backfillPlaylistIdIfActive(trackId: String, playlistId: String): Int {
         val row = rows[trackId] ?: return 0
         if (row.playlistId != null ||
-            (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING)
+            (row.state != DownloadState.QUEUED && row.state != DownloadState.RUNNING)
         ) {
             return 0
         }
@@ -219,7 +219,7 @@ private class FakeDownloadDao : DownloadDao {
     override suspend fun clearCompletedPlaylistIds(): Int {
         var n = 0
         rows.values
-            .filter { it.state == DownloadStates.COMPLETED && it.playlistId != null }
+            .filter { it.state == DownloadState.COMPLETED && it.playlistId != null }
             .forEach {
                 rows[it.trackId] = it.copy(playlistId = null)
                 n++
@@ -254,7 +254,7 @@ private class SynchronizedDownloadDao(private val d: FakeDownloadDao) : Download
         guarded { d.byTrackId(trackId) }
     override suspend fun completed(trackId: String): DownloadEntity? =
         guarded { d.completed(trackId) }
-    override suspend fun byState(states: List<String>): List<DownloadEntity> =
+    override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> =
         guarded { d.byState(states) }
     override fun observeAll(): Flow<List<DownloadEntity>> = d.observeAll()
     override suspend fun all(): List<DownloadEntity> = guarded { d.all() }
@@ -269,7 +269,7 @@ private class SynchronizedDownloadDao(private val d: FakeDownloadDao) : Download
         trackId: String, filePath: String, coverPath: String?, lyricsPath: String?,
         bytes: Long, totalBytes: Long?, now: Long,
     ): Int = guarded { d.completeIfRunning(trackId, filePath, coverPath, lyricsPath, bytes, totalBytes, now) }
-    override suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int =
+    override suspend fun failIfActive(trackId: String, state: DownloadState, error: String?, now: Long): Int =
         guarded { d.failIfActive(trackId, state, error, now) }
     override suspend fun pauseIfActive(trackId: String, now: Long): Int =
         guarded { d.pauseIfActive(trackId, now) }
@@ -505,7 +505,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track(), "pl1")
         scope.advanceUntilIdle()
         val r = row("33894312")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertEquals("t-33894312", r.title)                 // v2 新列：曲名/艺人快照
         assertEquals("未知艺术家", r.artist)
         assertEquals(FakeTransport.FAKE_BYTES, r.bytes)
@@ -531,13 +531,13 @@ class DownloadStateMachineTest {
         // wifi 阻塞住 pump——QUEUED 行不被消费，纯看入队幂等
         connectivity.unmetered = false
         listOf(
-            DownloadStates.COMPLETED, DownloadStates.RUNNING,
-            DownloadStates.QUEUED, DownloadStates.PAUSED,
+            DownloadState.COMPLETED, DownloadState.RUNNING,
+            DownloadState.QUEUED, DownloadState.PAUSED,
         ).forEachIndexed { i, s ->
             dao.upsert(
                 DownloadEntity(
                     trackId = "t$i", playlistId = "pl", state = s, progress = 0.5f,
-                    filePath = if (s == DownloadStates.COMPLETED) "downloads/t$i.mp3" else null,
+                    filePath = if (s == DownloadState.COMPLETED) "downloads/t$i.mp3" else null,
                     bytes = 10, totalBytes = 100, coverPath = null, lyricsPath = null,
                     downloadedAt = 1, error = null, updatedAt = 1,
                 ),
@@ -552,10 +552,10 @@ class DownloadStateMachineTest {
         listOf("t0", "t1", "t2", "t3").forEach { manager.enqueue(track(it), "pl2") }
         scope.runCurrent()
         assertEquals(callsBefore, transport.calls.get())   // 无新任务拉起
-        assertEquals(DownloadStates.COMPLETED, row("t0")!!.state)
-        assertEquals(DownloadStates.RUNNING, row("t1")!!.state)
-        assertEquals(DownloadStates.QUEUED, row("t2")!!.state)
-        assertEquals(DownloadStates.PAUSED, row("t3")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("t0")!!.state)
+        assertEquals(DownloadState.RUNNING, row("t1")!!.state)
+        assertEquals(DownloadState.QUEUED, row("t2")!!.state)
+        assertEquals(DownloadState.PAUSED, row("t3")!!.state)
         assertEquals(0.5f, row("t2")!!.progress)            // 进度未重置
         assertEquals("pl", row("t0")!!.playlistId)          // 已有 context 不覆盖
     }
@@ -564,7 +564,7 @@ class DownloadStateMachineTest {
     fun `FAILED 行再 enqueue → 重排 QUEUED 并清 error`() = runTest(scheduler) {
         dao.upsert(
             DownloadEntity(
-                trackId = "x", playlistId = null, state = DownloadStates.FAILED,
+                trackId = "x", playlistId = null, state = DownloadState.FAILED,
                 progress = 0.3f, filePath = null, bytes = 5, totalBytes = null,
                 coverPath = null, lyricsPath = null, downloadedAt = null,
                 error = "HTTP_500", updatedAt = 1,
@@ -572,7 +572,7 @@ class DownloadStateMachineTest {
         )
         manager.enqueue(track("x"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("x")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("x")!!.state)
         assertNull(row("x")!!.error)
     }
 
@@ -584,17 +584,17 @@ class DownloadStateMachineTest {
         connectivity.unmetered = false
         manager.enqueue(track("p"), null)
         scope.runCurrent()
-        assertEquals(DownloadStates.QUEUED, row("p")!!.state)
+        assertEquals(DownloadState.QUEUED, row("p")!!.state)
         manager.pause("p")
         scope.runCurrent()
-        assertEquals(DownloadStates.PAUSED, row("p")!!.state)
+        assertEquals(DownloadState.PAUSED, row("p")!!.state)
         connectivity.unmetered = true
         networkSignal.fire()
         scope.runCurrent()
-        assertEquals(DownloadStates.PAUSED, row("p")!!.state)   // 手动暂停不复活
+        assertEquals(DownloadState.PAUSED, row("p")!!.state)   // 手动暂停不复活
         manager.resume("p")
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("p")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("p")!!.state)
     }
 
     @Test
@@ -608,10 +608,10 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("w"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("w")!!.state)
+        assertEquals(DownloadState.RUNNING, row("w")!!.state)
         manager.pause("w")
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("w")!!.state)
+        assertEquals(DownloadState.PAUSED, row("w")!!.state)
         assertEquals(1, transport.calls.get())
     }
 
@@ -620,7 +620,7 @@ class DownloadStateMachineTest {
         // 完成一曲后 cancel
         manager.enqueue(track("c"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("c")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("c")!!.state)
         val audio = layout.audioFile("c", "mp3")
         assertTrue(audio.exists())
         manager.cancel("c")
@@ -641,7 +641,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("z"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("z")!!.state)
+        assertEquals(DownloadState.RUNNING, row("z")!!.state)
         manager.cancel("z")
         scope.advanceUntilIdle()
         assertNull(row("z"))
@@ -651,7 +651,7 @@ class DownloadStateMachineTest {
     @Test
     fun `pump 摘头与 markRunning 间 pause → CAS 失败不复活 RUNNING`() = runTest(scheduler) {
         // 预置 QUEUED 行；markRunning CAS 判定瞬间先落 PAUSED（模拟 pause 抢先）
-        dao.upsert(dlRow("z1", DownloadStates.QUEUED, error = null))
+        dao.upsert(dlRow("z1", DownloadState.QUEUED, error = null))
         dao.markRunningHook = { id ->
             if (id == "z1") {
                 dao.pauseIfActive(id, nowMs)
@@ -660,7 +660,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("z1"), null)      // 幂等返回但会 wake pump
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("z1")!!.state)
+        assertEquals(DownloadState.PAUSED, row("z1")!!.state)
         assertEquals(0, transport.calls.get())
     }
 
@@ -677,15 +677,15 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("pp"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("pp")!!.state)
+        assertEquals(DownloadState.RUNNING, row("pp")!!.state)
         manager.pause("pp")
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("pp")!!.state)
+        assertEquals(DownloadState.PAUSED, row("pp")!!.state)
         // worker 已取消，但取消前发出的进度回调晚到——条件写须拒绝
         progressCb!!(5_000, 10_000)
         scope.runCurrent()
         val r = row("pp")!!
-        assertEquals(DownloadStates.PAUSED, r.state)
+        assertEquals(DownloadState.PAUSED, r.state)
         assertEquals(0f, r.progress)
         assertEquals(0L, r.bytes)
     }
@@ -707,7 +707,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("re"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("re")!!.state)
+        assertEquals(DownloadState.RUNNING, row("re")!!.state)
         // cancel 等 worker 收敛（join）后才删行删件——re-enqueue 不会与尾段竞写
         manager.cancel("re")
         scope.advanceUntilIdle()
@@ -715,7 +715,7 @@ class DownloadStateMachineTest {
         assertTrue(!layout.partFile("re").exists())
         manager.enqueue(track("re"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("re")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("re")!!.state)
         assertEquals(2, attempt.get())
         // 重下工件是第二次写的单字节，非旧残件拼接
         assertArrayEquals(byteArrayOf(7), layout.audioFile("re", "mp3").readBytes())
@@ -781,14 +781,14 @@ class DownloadStateMachineTest {
 
     @Test
     fun `retryFailed 只复活 FAILED`() = runTest(scheduler) {
-        dao.upsert(dlRow("f1", DownloadStates.FAILED))
-        dao.upsert(dlRow("f2", DownloadStates.FAILED))
-        dao.upsert(dlRow("ok", DownloadStates.COMPLETED))
+        dao.upsert(dlRow("f1", DownloadState.FAILED))
+        dao.upsert(dlRow("f2", DownloadState.FAILED))
+        dao.upsert(dlRow("ok", DownloadState.COMPLETED))
         manager.retryFailed()
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("f1")!!.state)   // 重跑完成
-        assertEquals(DownloadStates.COMPLETED, row("f2")!!.state)
-        assertEquals(DownloadStates.COMPLETED, row("ok")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("f1")!!.state)   // 重跑完成
+        assertEquals(DownloadState.COMPLETED, row("f2")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("ok")!!.state)
     }
 
     // ── 失败归因 ────────────────────────────────────────────────
@@ -798,7 +798,7 @@ class DownloadStateMachineTest {
         transport.handler = { _, _, _, _ -> throw IOException("disk gone") }
         manager.enqueue(track("e"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("e")!!.state)
+        assertEquals(DownloadState.FAILED, row("e")!!.state)
         assertEquals("IO:disk gone", row("e")!!.error)
     }
 
@@ -809,7 +809,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("h5"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("h5")!!.state)
+        assertEquals(DownloadState.FAILED, row("h5")!!.state)
         assertEquals("HTTP_503", row("h5")!!.error)
     }
 
@@ -823,7 +823,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("h4a"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("h4a")!!.state)
+        assertEquals(DownloadState.FAILED, row("h4a")!!.state)
         assertEquals("AUTH", row("h4a")!!.error)
 
         // 裸 401（无标记——登录密码错/provider 直链鉴权等）不归 AUTH
@@ -844,7 +844,7 @@ class DownloadStateMachineTest {
         )
         m.enqueue(track("s"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("s")!!.state)
+        assertEquals(DownloadState.FAILED, row("s")!!.state)
         assertEquals("INSUFFICIENT_STORAGE", row("s")!!.error)
     }
 
@@ -855,7 +855,7 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("u"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("u")!!.state)
+        assertEquals(DownloadState.FAILED, row("u")!!.state)
         assertEquals("UNPLAYABLE:UNLOCK_FAILED", row("u")!!.error)
     }
 
@@ -867,23 +867,23 @@ class DownloadStateMachineTest {
         transport.handler = { _, _, _, _ -> throw IOException("no route") }
         manager.enqueue(track("n"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("n")!!.state)
+        assertEquals(DownloadState.PAUSED, row("n")!!.state)
         assertEquals("NETWORK", row("n")!!.error)
 
         // 回网：恢复 handler + online 事件 → 自动 QUEUED 跑完
         transport.handler = FakeTransport().handler
         connectivity.onlineFlow.value = true
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("n")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("n")!!.state)
     }
 
     @Test
     fun `用户手动 PAUSED 不因回网复活`() = runTest(scheduler) {
-        dao.upsert(dlRow("m", DownloadStates.PAUSED, error = null))
+        dao.upsert(dlRow("m", DownloadState.PAUSED, error = null))
         connectivity.onlineFlow.value = false
         connectivity.onlineFlow.value = true
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("m")!!.state)
+        assertEquals(DownloadState.PAUSED, row("m")!!.state)
     }
 
     // ── Wi-Fi only 门 ──────────────────────────────────────────
@@ -893,14 +893,14 @@ class DownloadStateMachineTest {
         connectivity.unmetered = false
         manager.enqueue(track("wf"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.QUEUED, row("wf")!!.state)
+        assertEquals(DownloadState.QUEUED, row("wf")!!.state)
         assertEquals(0, transport.calls.get())
 
         // 同网 metered→unmetered：isOnline 不变，靠 NetworkChangeSignal 唤醒
         connectivity.unmetered = true
         networkSignal.fire()
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("wf")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("wf")!!.state)
     }
 
     @Test
@@ -909,7 +909,7 @@ class DownloadStateMachineTest {
         connectivity.unmetered = false
         manager.enqueue(track("nm"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("nm")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("nm")!!.state)
     }
 
     @Test
@@ -917,12 +917,12 @@ class DownloadStateMachineTest {
         connectivity.unmetered = false
         manager.enqueue(track("wo"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.QUEUED, row("wo")!!.state)
+        assertEquals(DownloadState.QUEUED, row("wo")!!.state)
         assertEquals(0, transport.calls.get())
         // 用户关开关只写 DataStore——wifiOnly watcher 须发 wake 唤醒 pump
         settings.setWifiOnly(false)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("wo")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("wo")!!.state)
     }
 
     // ── LocalFileLocator 命中（§7.3） ──────────────────────────
@@ -941,8 +941,8 @@ class DownloadStateMachineTest {
 
     @Test
     fun `audioFile：非 COMPLETED 不命中`() = runTest(scheduler) {
-        dao.upsert(dlRow("q", DownloadStates.QUEUED))
-        dao.upsert(dlRow("f", DownloadStates.FAILED))
+        dao.upsert(dlRow("q", DownloadState.QUEUED))
+        dao.upsert(dlRow("f", DownloadState.FAILED))
         assertNull(manager.audioFile("q"))
         assertNull(manager.audioFile("f"))
         assertNull(manager.audioFile("missing"))
@@ -954,13 +954,13 @@ class DownloadStateMachineTest {
 
     @Test
     fun `残留 RUNNING 行 → 冷启动回 QUEUED 并续跑`() = runTest(scheduler) {
-        dao.upsert(dlRow("stale", DownloadStates.RUNNING, error = null))
+        dao.upsert(dlRow("stale", DownloadState.RUNNING, error = null))
         val m = TrackDownloadManager(
             dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
             controller, networkSignal, scope, dispatcher, { nowMs },
         )
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("stale")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("stale")!!.state)
     }
 
     // ── 副工件失败不置 FAILED（§11.3 流程 4） ──────────────────
@@ -977,7 +977,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track("mix"), null)
         scope.advanceUntilIdle()
         val r = row("mix")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertNull(r.coverPath)
         assertNotNull(r.lyricsPath)
         assertTrue(r.error!!.contains("cover:"))
@@ -998,15 +998,15 @@ class DownloadStateMachineTest {
         scope.advanceUntilIdle()
         // 两首 RUNNING、第三首 QUEUED
         val states = listOf("j0", "j1", "j2").map { row(it)!!.state }
-        assertEquals(2, states.count { it == DownloadStates.RUNNING })
-        assertEquals(1, states.count { it == DownloadStates.QUEUED })
+        assertEquals(2, states.count { it == DownloadState.RUNNING })
+        assertEquals(1, states.count { it == DownloadState.QUEUED })
         gates[0].complete(Unit)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("j0")!!.state)
-        assertEquals(DownloadStates.COMPLETED, row("j2")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("j0")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("j2")!!.state)
         gates[1].complete(Unit)
         scope.advanceUntilIdle()
-        assertEquals(3, dao.rows.values.count { it.state == DownloadStates.COMPLETED })
+        assertEquals(3, dao.rows.values.count { it.state == DownloadState.COMPLETED })
     }
 
     // ── D1：陈旧 worker 迟到失败帧不盖 QUEUED ────────────────────
@@ -1029,20 +1029,20 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("d1"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("d1")!!.state)
+        assertEquals(DownloadState.RUNNING, row("d1")!!.state)
 
         manager.pause("d1")          // PAUSED + job.cancel()（陈旧 worker 仍挂起）
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("d1")!!.state)
+        assertEquals(DownloadState.PAUSED, row("d1")!!.state)
         manager.resume("d1")         // QUEUED——所有权已转移
         scope.runCurrent()
-        assertEquals(DownloadStates.QUEUED, row("d1")!!.state)
+        assertEquals(DownloadState.QUEUED, row("d1")!!.state)
 
         // 陈旧 worker 失败帧此刻才落地：WHERE=RUNNING 条件写须 0 命中——
         // 旧 WHERE 含 QUEUED 会把新排队盖成 FAILED（陈旧覆写缺陷）
         release.complete(Unit)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("d1")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("d1")!!.state)
         assertEquals(2, transport.calls.get())     // 新 worker 摘头重跑成功
     }
 
@@ -1055,7 +1055,7 @@ class DownloadStateMachineTest {
         scope.advanceUntilIdle()
         // 旧实现：ensureForeground 抛在 invokeOnCompletion 注册之前——
         // 槽位泄漏、requestStop 永不发；现回调紧贴 launch 注册+端口隔离
-        assertEquals(DownloadStates.COMPLETED, row("d3")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("d3")!!.state)
         assertEquals(1, controller.starts.get())
         assertEquals(1, controller.stops.get())
     }
@@ -1081,7 +1081,7 @@ class DownloadStateMachineTest {
         m.enqueue(track("d4"), null)
         scope.advanceUntilIdle()
         val r = row("d4")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)      // 不误判存储不足
+        assertEquals(DownloadState.COMPLETED, r.state)      // 不误判存储不足
         assertEquals(1000L, r.totalBytes)                    // DB 落库仍是资源全长
     }
 
@@ -1099,7 +1099,7 @@ class DownloadStateMachineTest {
         }
         m.enqueue(track("d4b"), null)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.FAILED, row("d4b")!!.state)
+        assertEquals(DownloadState.FAILED, row("d4b")!!.state)
         assertEquals("INSUFFICIENT_STORAGE", row("d4b")!!.error)
     }
 
@@ -1112,20 +1112,20 @@ class DownloadStateMachineTest {
         manager.enqueue(track("d5"), null)
         scope.advanceUntilIdle()
         // worker 断网记账先落 PAUSED(NETWORK)
-        assertEquals(DownloadStates.PAUSED, row("d5")!!.state)
+        assertEquals(DownloadState.PAUSED, row("d5")!!.state)
         assertEquals("NETWORK", row("d5")!!.error)
 
         // 用户 pause（pauseIfActive=0 的路径）——NETWORK 残留须清零，
         // 否则 onOnline 会把用户明确要停的行当断网暂停复活
         manager.pause("d5")
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("d5")!!.state)
+        assertEquals(DownloadState.PAUSED, row("d5")!!.state)
         assertNull(row("d5")!!.error)
 
         transport.handler = FakeTransport().handler   // 恢复成功路径
         connectivity.onlineFlow.value = true
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("d5")!!.state)   // 不复活
+        assertEquals(DownloadState.PAUSED, row("d5")!!.state)   // 不复活
         assertEquals(1, transport.calls.get())                    // 无重跑
     }
 
@@ -1165,7 +1165,7 @@ class DownloadStateMachineTest {
             writeBytes(byteArrayOf(9))
             setLastModified(1L)
         }
-        dao.upsert(dlRow("d7", DownloadStates.FAILED, error = "HTTP_500"))
+        dao.upsert(dlRow("d7", DownloadState.FAILED, error = "HTTP_500"))
         newManager()        // 重建触发 bootstrap → reapOrphanPartsGuarded
         scope.advanceUntilIdle()
         assertTrue(keep.exists())       // FAILED 行 .part 保留
@@ -1178,7 +1178,7 @@ class DownloadStateMachineTest {
     fun `D9 COMPLETED 行工件被外删——再 enqueue 重排队而非幂等早退`() = runTest(scheduler) {
         assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("d9"), null))
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("d9")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("d9")!!.state)
         val audio = layout.audioFile("d9", "mp3")
         assertTrue(audio.exists())
 
@@ -1186,16 +1186,16 @@ class DownloadStateMachineTest {
         assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("d9"), "plx"))
         scope.advanceUntilIdle()
         val r = row("d9")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertTrue(audio.exists())                       // 重新落位
         assertEquals("plx", r.playlistId)                // 重排队路径带新歌单
         assertEquals(2, transport.calls.get())           // 真重跑
 
         // filePath=null 幽灵 COMPLETED 行同路径自愈
-        dao.upsert(dlRow("g9", DownloadStates.COMPLETED))
+        dao.upsert(dlRow("g9", DownloadState.COMPLETED))
         assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("g9"), null))
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("g9")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("g9")!!.state)
         assertNotNull(row("g9")!!.filePath)
     }
 
@@ -1204,12 +1204,12 @@ class DownloadStateMachineTest {
     @Test
     fun `S19 QUEUED 行补登 playlistId——状态不回拨且 FIFO 序不动`() = runTest(scheduler) {
         connectivity.unmetered = false                  // 堵 pump——稳定停 QUEUED
-        dao.upsert(dlRow("s19", DownloadStates.QUEUED, error = null).copy(updatedAt = 7))
+        dao.upsert(dlRow("s19", DownloadState.QUEUED, error = null).copy(updatedAt = 7))
         manager.enqueue(track("s19"), "pl9")
         scope.runCurrent()
         val r = row("s19")!!
         assertEquals("pl9", r.playlistId)               // 条件补登
-        assertEquals(DownloadStates.QUEUED, r.state)    // 不回拨
+        assertEquals(DownloadState.QUEUED, r.state)    // 不回拨
         assertEquals(7L, r.updatedAt)                   // updatedAt 不 bump——不挤队尾
     }
 
@@ -1224,17 +1224,17 @@ class DownloadStateMachineTest {
         }
         manager.enqueue(track("s19r"), null)            // 单曲先入队
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.RUNNING, row("s19r")!!.state)
+        assertEquals(DownloadState.RUNNING, row("s19r")!!.state)
         assertNull(row("s19r")!!.playlistId)
 
         manager.enqueue(track("s19r"), "plR")           // 歌单批量入队晚到
         scope.runCurrent()
         assertEquals("plR", row("s19r")!!.playlistId)   // 条件补登生效
-        assertEquals(DownloadStates.RUNNING, row("s19r")!!.state)
+        assertEquals(DownloadState.RUNNING, row("s19r")!!.state)
 
         gate.complete(Unit)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("s19r")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("s19r")!!.state)
         assertEquals("plR", row("s19r")!!.playlistId)   // 完成收口不丢登记
     }
 
@@ -1242,10 +1242,10 @@ class DownloadStateMachineTest {
 
     @Test
     fun `N5 markComplete 拒绝无 filePath 行——不造幽灵 COMPLETED`() = runTest(scheduler) {
-        dao.upsert(dlRow("n5", DownloadStates.PAUSED, error = null))   // filePath=null
+        dao.upsert(dlRow("n5", DownloadState.PAUSED, error = null))   // filePath=null
         manager.markComplete("n5")
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.PAUSED, row("n5")!!.state)
+        assertEquals(DownloadState.PAUSED, row("n5")!!.state)
     }
 
     // ── N10：resolver 副工件解析异常只记备注 ─────────────────────
@@ -1257,7 +1257,7 @@ class DownloadStateMachineTest {
         manager.enqueue(track("n10"), null)
         scope.advanceUntilIdle()
         val r = row("n10")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertNull(r.coverPath)
         assertNull(r.lyricsPath)
         assertTrue(r.error!!.contains("cover:"))
@@ -1269,11 +1269,11 @@ class DownloadStateMachineTest {
     @Test
     fun `F2 幽灵 COMPLETED 行（行在件亡）→ ENQUEUED 重排队`() = runTest(scheduler) {
         connectivity.unmetered = false                 // 堵 pump——看行态不看跑完
-        dao.upsert(dlRow("gh", DownloadStates.COMPLETED, error = null))   // filePath=null 幽灵
+        dao.upsert(dlRow("gh", DownloadState.COMPLETED, error = null))   // filePath=null 幽灵
         assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("gh"), null))
         scope.runCurrent()
         val r = row("gh")!!
-        assertEquals(DownloadStates.QUEUED, r.state)
+        assertEquals(DownloadState.QUEUED, r.state)
         assertNull(r.filePath)                          // 工件路径随重排清零
     }
 
@@ -1285,7 +1285,7 @@ class DownloadStateMachineTest {
             writeBytes(byteArrayOf(1))
         }
         dao.upsert(
-            dlRow("f2", DownloadStates.COMPLETED, error = null).copy(
+            dlRow("f2", DownloadState.COMPLETED, error = null).copy(
                 filePath = "downloads/f2.mp3", progress = 1f,
                 downloadedAt = 9, updatedAt = 9,
             ),
@@ -1293,7 +1293,7 @@ class DownloadStateMachineTest {
         assertEquals(EnqueueResult.ALREADY_DOWNLOADED, manager.enqueue(track("f2"), null))
         scope.runCurrent()
         val r = row("f2")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertEquals(1f, r.progress)
         assertEquals(9L, r.updatedAt)                  // 无 progress/updatedAt 扰动
         assertEquals(0, transport.calls.get())         // 无新任务拉起
@@ -1307,7 +1307,7 @@ class DownloadStateMachineTest {
             writeBytes(byteArrayOf(1))
         }
         dao.upsert(
-            dlRow("f2b", DownloadStates.COMPLETED, error = null).copy(
+            dlRow("f2b", DownloadState.COMPLETED, error = null).copy(
                 filePath = "downloads/f2b.mp3", progress = 1f, updatedAt = 9,
             ),
         )
@@ -1323,16 +1323,16 @@ class DownloadStateMachineTest {
     @Test
     fun `F2 QUEUED_RUNNING_PAUSED 行幂等分级——提示映射键`() = runTest(scheduler) {
         connectivity.unmetered = false
-        dao.upsert(dlRow("fq", DownloadStates.QUEUED, error = null).copy(updatedAt = 7))
+        dao.upsert(dlRow("fq", DownloadState.QUEUED, error = null).copy(updatedAt = 7))
         assertEquals(EnqueueResult.ALREADY_QUEUED, manager.enqueue(track("fq"), "plQ"))
         scope.runCurrent()
         assertEquals("plQ", row("fq")!!.playlistId)    // 活跃行条件补登
         assertEquals(7L, row("fq")!!.updatedAt)        // 不 bump——FIFO 序不动
 
-        dao.upsert(dlRow("fp", DownloadStates.PAUSED, error = null))
+        dao.upsert(dlRow("fp", DownloadState.PAUSED, error = null))
         assertEquals(EnqueueResult.PAUSED, manager.enqueue(track("fp"), null))
 
-        dao.upsert(dlRow("fr", DownloadStates.RUNNING, error = null))
+        dao.upsert(dlRow("fr", DownloadState.RUNNING, error = null))
         assertEquals(EnqueueResult.ALREADY_QUEUED, manager.enqueue(track("fr"), null))
     }
 
@@ -1345,13 +1345,13 @@ class DownloadStateMachineTest {
             writeBytes(byteArrayOf(1))
         }
         dao.upsert(
-            dlRow("nc", DownloadStates.PAUSED, error = "NETWORK")
+            dlRow("nc", DownloadState.PAUSED, error = "NETWORK")
                 .copy(filePath = "downloads/nc.mp3"),
         )
         manager.markComplete("nc")
         scope.advanceUntilIdle()
         val r = row("nc")!!
-        assertEquals(DownloadStates.COMPLETED, r.state)
+        assertEquals(DownloadState.COMPLETED, r.state)
         assertNull(r.error)
     }
 
@@ -1370,11 +1370,11 @@ class DownloadStateMachineTest {
         manager.enqueue(track("ne"), null)
         scope.advanceUntilIdle()
         val r = row("ne")!!
-        assertEquals(DownloadStates.RUNNING, r.state)
+        assertEquals(DownloadState.RUNNING, r.state)
         assertEquals(0f, r.progress)         // total<=0 → 0f（非 +Inf/NaN）
         gate.complete(Unit)
         scope.advanceUntilIdle()
-        assertEquals(DownloadStates.COMPLETED, row("ne")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("ne")!!.state)
     }
 
     // ── F1：wakelock/FGS check-then-act 竞序 ──────────────────
@@ -1478,7 +1478,7 @@ class DownloadStateMachineTest {
 
     private fun dlRow(
         id: String,
-        state: String,
+        state: DownloadState,
         error: String? = "x",
     ) = DownloadEntity(
         trackId = id, playlistId = null, state = state, progress = 0f,

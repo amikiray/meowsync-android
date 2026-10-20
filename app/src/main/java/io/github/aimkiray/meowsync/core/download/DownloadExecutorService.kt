@@ -6,7 +6,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,7 +115,7 @@ class DownloadExecutorService : Service() {
             notifier.notifyBatchCompleted(d.notifyDone)
         }
         val active = rows.count {
-            it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+            it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
         if (active == 0) {
             stopSelf()

@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.media3.session.MediaController
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -81,7 +81,7 @@ class DownloadsViewModelTest {
 
     private fun entity(
         trackId: String,
-        state: String,
+        state: DownloadState,
         filePath: String? = null,
         coverPath: String? = null,
         error: String? = null,
@@ -183,7 +183,7 @@ class DownloadsViewModelTest {
         subtitle = "",
         artist = "",
         durationMs = 0,
-        state = DownloadStates.COMPLETED,
+        state = DownloadState.COMPLETED,
         stateLabel = "已完成",
         progress = 1f,
         bytes = 0,
@@ -196,7 +196,7 @@ class DownloadsViewModelTest {
     @Test
     fun `playDownloaded on externally deleted audio posts readable notice`() = runTest(scheduler) {
         // S9：COMPLETED 行在案但音频工件被外删——不许静默网络回退
-        dao.upsert(entity("t1", DownloadStates.COMPLETED, filePath = "downloads/t1.mp3"))
+        dao.upsert(entity("t1", DownloadState.COMPLETED, filePath = "downloads/t1.mp3"))
         val notices = mutableListOf<String>()
         // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
         // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口
@@ -213,7 +213,7 @@ class DownloadsViewModelTest {
     @Test
     fun `playDownloaded without completed row posts same notice`() = runTest(scheduler) {
         // 行非 COMPLETED / 行缺席——`audioFile` 命中口径（COMPLETED+存在）同样 null
-        dao.upsert(entity("t1", DownloadStates.RUNNING, filePath = "downloads/t1.mp3"))
+        dao.upsert(entity("t1", DownloadState.RUNNING, filePath = "downloads/t1.mp3"))
         val notices = mutableListOf<String>()
         // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
         // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口
@@ -230,8 +230,8 @@ class DownloadsViewModelTest {
     fun `retryFailed failure is caught and posted to AppNotices`() = runTest(scheduler) {
         // S1：挂起段异常（DAO 抛错）——runCatching 收口 → 可读提示，不裸奔 uncaught
         val throwingDao = object : DownloadDao by dao {
-            override suspend fun byState(states: List<String>): List<DownloadEntity> {
-                if (states == listOf(DownloadStates.FAILED)) error("dao boom")
+            override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> {
+                if (states == listOf(DownloadState.FAILED)) error("dao boom")
                 return dao.byState(states)
             }
         }
@@ -253,7 +253,7 @@ class DownloadsViewModelTest {
         dao.upsert(
             entity(
                 "t1",
-                DownloadStates.COMPLETED,
+                DownloadState.COMPLETED,
                 error = "cover:rename",
                 title = "晴天",
                 artist = "周杰伦",
@@ -279,7 +279,7 @@ class DownloadsViewModelTest {
 
     @Test
     fun `uiState surfaces mapped failure error on failed rows`() = runTest(scheduler) {
-        dao.upsert(entity("t1", DownloadStates.FAILED, error = "UNPLAYABLE:UNLOCK_FAILED"))
+        dao.upsert(entity("t1", DownloadState.FAILED, error = "UNPLAYABLE:UNLOCK_FAILED"))
         val states = mutableListOf<DownloadsViewModel.DownloadsUiState>()
         // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
         // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口

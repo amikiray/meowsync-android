@@ -1,6 +1,6 @@
 package io.github.aimkiray.meowsync.feature.playlist
 
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,16 +17,16 @@ class PlaylistUxLogicTest {
 
     @Test
     fun `single track completed - 已下载`() {
-        val states = mapOf("t1" to DownloadStates.COMPLETED)
+        val states = mapOf("t1" to DownloadState.COMPLETED)
         assertEquals("已下载", downloadStateNotice(states, listOf("t1")))
     }
 
     @Test
     fun `single track in flight - 已在下载队列中`() {
         for (state in listOf(
-            DownloadStates.QUEUED,
-            DownloadStates.RUNNING,
-            DownloadStates.PAUSED,
+            DownloadState.QUEUED,
+            DownloadState.RUNNING,
+            DownloadState.PAUSED,
         )) {
             // kotlin.test 签名为 (expected, actual, message)——message 挪尾
             assertEquals(
@@ -38,17 +38,17 @@ class PlaylistUxLogicTest {
     }
 
     @Test
-    fun `single track failed cancelled or unknown - null 走入队路径`() {
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.FAILED), listOf("t1")))
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.CANCELLED), listOf("t1")))
+    fun `single track failed or unknown - null 走入队路径`() {
+        assertNull(downloadStateNotice(mapOf("t1" to DownloadState.FAILED), listOf("t1")))
+        // CANCELLED 幽灵态已自词表移除（取消=物理删行，不可构造）
         assertNull(downloadStateNotice(emptyMap(), listOf("t1")))
     }
 
     @Test
     fun `all tracks completed - 已下载`() {
         val states = mapOf(
-            "t1" to DownloadStates.COMPLETED,
-            "t2" to DownloadStates.COMPLETED,
+            "t1" to DownloadState.COMPLETED,
+            "t2" to DownloadState.COMPLETED,
         )
         assertEquals("已下载", downloadStateNotice(states, listOf("t1", "t2")))
     }
@@ -56,9 +56,9 @@ class PlaylistUxLogicTest {
     @Test
     fun `all tracks in flight - 已在下载队列中`() {
         val states = mapOf(
-            "t1" to DownloadStates.QUEUED,
-            "t2" to DownloadStates.RUNNING,
-            "t3" to DownloadStates.PAUSED,
+            "t1" to DownloadState.QUEUED,
+            "t2" to DownloadState.RUNNING,
+            "t3" to DownloadState.PAUSED,
         )
         assertEquals("已在下载队列中", downloadStateNotice(states, listOf("t1", "t2", "t3")))
     }
@@ -66,16 +66,16 @@ class PlaylistUxLogicTest {
     @Test
     fun `mixed states - null 走入队路径（completed+queued 混合不报计数）`() {
         val states = mapOf(
-            "t1" to DownloadStates.COMPLETED,
-            "t2" to DownloadStates.QUEUED,
-            "t3" to DownloadStates.FAILED,
+            "t1" to DownloadState.COMPLETED,
+            "t2" to DownloadState.QUEUED,
+            "t3" to DownloadState.FAILED,
         )
         assertNull(downloadStateNotice(states, listOf("t1", "t2", "t3")))
     }
 
     @Test
     fun `empty track list - null（调用方另行提示没有可下载曲目）`() {
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.COMPLETED), emptyList()))
+        assertNull(downloadStateNotice(mapOf("t1" to DownloadState.COMPLETED), emptyList()))
     }
 
     // ── srv_ 删除确认正文：镜像/非镜像两口径（与 ArchivesTab 同文案）──

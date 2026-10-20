@@ -3,7 +3,7 @@ package io.github.aimkiray.meowsync.feature.search
 import android.app.Application
 import androidx.media3.session.MediaController
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -283,7 +283,7 @@ class SearchViewModelTest {
         }
         downloadDao.upsert(
             DownloadEntity(
-                trackId = "1", playlistId = null, state = DownloadStates.COMPLETED,
+                trackId = "1", playlistId = null, state = DownloadState.COMPLETED,
                 progress = 1f, filePath = "downloads/1.mp3", bytes = 0,
                 totalBytes = null, coverPath = null, lyricsPath = null,
                 downloadedAt = null, error = null, updatedAt = 0,
@@ -303,7 +303,7 @@ class SearchViewModelTest {
 
         assertEquals(listOf("已下载"), received)
         // 行未被重复入队重写
-        assertEquals(DownloadStates.COMPLETED, downloadDao.rows["1"]?.state)
+        assertEquals(DownloadState.COMPLETED, downloadDao.rows["1"]?.state)
         assertEquals(1, downloadDao.rows.size)
         job.cancel()
     }
@@ -316,7 +316,7 @@ class SearchViewModelTest {
         advanceUntilIdle()
         downloadDao.upsert(
             DownloadEntity(
-                trackId = "1", playlistId = null, state = DownloadStates.COMPLETED,
+                trackId = "1", playlistId = null, state = DownloadState.COMPLETED,
                 progress = 1f, filePath = null, bytes = 0,
                 totalBytes = null, coverPath = null, lyricsPath = null,
                 downloadedAt = null, error = null, updatedAt = 0,
@@ -334,7 +334,7 @@ class SearchViewModelTest {
         scheduler.advanceUntilIdle()
 
         assertEquals(listOf("已加入下载队列"), received)
-        assertEquals(DownloadStates.QUEUED, downloadDao.rows["1"]?.state)
+        assertEquals(DownloadState.QUEUED, downloadDao.rows["1"]?.state)
         job.cancel()
     }
 
@@ -353,7 +353,7 @@ class SearchViewModelTest {
         scheduler.advanceUntilIdle()   // enqueue 内部 launch → QUEUED 落库
 
         assertEquals(listOf("已加入下载队列"), received)
-        assertEquals(DownloadStates.QUEUED, downloadDao.rows["2"]?.state)
+        assertEquals(DownloadState.QUEUED, downloadDao.rows["2"]?.state)
         // S18：search 屏无歌单上下文——playlistId 恒 null
         assertNull(downloadDao.rows["2"]?.playlistId)
         job.cancel()

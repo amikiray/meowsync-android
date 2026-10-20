@@ -42,7 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredSideInset
@@ -143,10 +143,10 @@ fun DownloadsScreen(
                         item(contentType = "summary") {
                             DownloadsSummary(
                                 completed = uiState.rows.count {
-                                    it.state == DownloadStates.COMPLETED
+                                    it.state == DownloadState.COMPLETED
                                 },
                                 completedBytes = uiState.rows
-                                    .filter { it.state == DownloadStates.COMPLETED }
+                                    .filter { it.state == DownloadState.COMPLETED }
                                     .sumOf { it.bytes },
                                 inFlight = uiState.inFlightCount,
                                 showRetry = uiState.hasRetryableFailed,
@@ -162,7 +162,7 @@ fun DownloadsScreen(
                                 onCancel = { deleteCandidate = row.trackId },
                                 // 本地文件已落盘——即点即播，不再二次确认
                                 onClick = { viewModel.playDownloaded(row) },
-                                clickEnabled = row.state == DownloadStates.COMPLETED,
+                                clickEnabled = row.state == DownloadState.COMPLETED,
                             )
                             PixelDivider()
                         }
@@ -388,7 +388,7 @@ private fun DownloadRow(
                         },
                     height = 6.dp,
                     // 状态语义（§2.1）：进行中 pxInfo，排队/暂停压暗
-                    color = if (row.state == DownloadStates.RUNNING) {
+                    color = if (row.state == DownloadState.RUNNING) {
                         PixelColors.pxInfo
                     } else {
                         PixelColors.pxTextDim
@@ -447,7 +447,7 @@ private fun DownloadStatus(row: DownloadRowUi) {
     // S11：状态徽标语义——TalkBack 读「排队中/下载中/已暂停/已完成/失败/已取消」
     //（PixelLoader 自带 stateDescription=loadingLabel；其余分支由本槽承载）
     when (row.state) {
-        DownloadStates.RUNNING -> PixelLoader(
+        DownloadState.RUNNING -> PixelLoader(
             style = PixelLoaderStyle.Spin,
             color = PixelColors.pxInfo,
             loadingLabel = row.stateLabel,
@@ -461,13 +461,13 @@ private fun DownloadStatus(row: DownloadRowUi) {
             contentAlignment = Alignment.Center,
         ) {
             when (row.state) {
-                DownloadStates.COMPLETED -> Icon(
+                DownloadState.COMPLETED -> Icon(
                     imageVector = PixelIcons.Check,
                     contentDescription = null,
                     tint = PixelColors.pxPrimary,
                     modifier = Modifier.size(20.dp),
                 )
-                DownloadStates.FAILED -> StateTag(
+                DownloadState.FAILED -> StateTag(
                     label = row.stateLabel,
                     color = PixelColors.pxError,
                     icon = PixelIcons.SquareAlert,
@@ -533,7 +533,7 @@ private fun RowActions(
 ) {
     // S11：同表多行同名操作钮不可辨——描述带曲名（「暂停 晴天」「删除 晴天」）
     when (row.state) {
-        DownloadStates.QUEUED, DownloadStates.RUNNING -> {
+        DownloadState.QUEUED, DownloadState.RUNNING -> {
             PixelIconButton(
                 icon = PixelIcons.Pause,
                 onClick = onPause,
@@ -541,7 +541,7 @@ private fun RowActions(
                 boxed = false,
             )
         }
-        DownloadStates.PAUSED -> {
+        DownloadState.PAUSED -> {
             PixelIconButton(
                 icon = PixelIcons.Play,
                 onClick = onResume,
@@ -549,7 +549,7 @@ private fun RowActions(
                 boxed = false,
             )
         }
-        DownloadStates.FAILED -> {
+        DownloadState.FAILED -> {
             // F-03：retryable=false（AUTH/UNPLAYABLE/4xx）重试必再败——
             // 不渲 Refresh 死入口；errorLabel 归因文案已在错误行给出
             if (row.retryable) {
@@ -561,6 +561,7 @@ private fun RowActions(
                 )
             }
         }
+        DownloadState.COMPLETED -> Unit   // 完成行无暂停/继续/重试动作
     }
     PixelIconButton(
         icon = PixelIcons.Close,

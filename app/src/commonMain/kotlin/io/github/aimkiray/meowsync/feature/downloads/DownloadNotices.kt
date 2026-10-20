@@ -1,6 +1,6 @@
 package io.github.aimkiray.meowsync.feature.downloads
 
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.download.EnqueueResult
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
@@ -22,15 +22,15 @@ import io.github.aimkiray.meowsync.core.playback.QueueSource
  * 其余（含混合态/未下载）→ null，调用方入队并报「已加入下载队列」。
  */
 internal fun downloadStateNotice(
-    states: Map<String, String>,
+    states: Map<String, DownloadState>,
     trackIds: List<String>,
 ): String? = when {
-    trackIds.isNotEmpty() && trackIds.all { states[it] == DownloadStates.COMPLETED } ->
+    trackIds.isNotEmpty() && trackIds.all { states[it] == DownloadState.COMPLETED } ->
         "已下载"
     trackIds.isNotEmpty() && trackIds.all {
-        states[it] == DownloadStates.QUEUED ||
-            states[it] == DownloadStates.RUNNING ||
-            states[it] == DownloadStates.PAUSED
+        states[it] == DownloadState.QUEUED ||
+            states[it] == DownloadState.RUNNING ||
+            states[it] == DownloadState.PAUSED
     } -> "已在下载队列中"
     else -> null
 }

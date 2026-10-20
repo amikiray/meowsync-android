@@ -4,6 +4,7 @@ import androidx.room.ConstructedBy
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
@@ -32,6 +33,8 @@ import androidx.sqlite.execSQL
     version = 3,
     exportSchema = false,
 )
+// downloads.state 枚举密封的列面 codec（列仍 TEXT，schema 不变）
+@TypeConverters(DownloadStateConverters::class)
 @ConstructedBy(AppDatabaseConstructor::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun syncedPlaylistDao(): SyncedPlaylistDao

@@ -1058,7 +1058,7 @@ data class QueueSnapshotEntity(
 data class DownloadEntity(
     @PrimaryKey val trackId: String,
     val playlistId: String?,                   // 发起下载的歌单上下文（可为 null）
-    val state: String,                         // QUEUED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED
+    val state: DownloadState,                  // QUEUED/RUNNING/PAUSED/COMPLETED/FAILED（TEXT 列+codec 密封枚举；CANCELLED 幽灵态已移除——取消=物理删行）
     val progress: Float,                       // 0..1
     val filePath: String?,                     // 音频工件相对路径
     val bytes: Long,                           // 已落盘字节
@@ -1626,13 +1626,19 @@ filesDir/downloads/.tmp/<trackId>.part      # 下载中
 ### 11.4 失败与状态机
 
 ```text
+∅ → QUEUED（enqueue 建行/FAILED·PAUSED·幽灵 COMPLETED 重排队）
 QUEUED → RUNNING → COMPLETED
-              ├→ PAUSED（用户暂停/网络断开）
-              ├→ FAILED（IO/4xx/5xx/存储不足；error 记因）
-              └→ CANCELLED（用户删除→删行+删文件）
-PAUSED → QUEUED（resume/网络恢复）
-FAILED → QUEUED（retry）
+       │    ├→ PAUSED（用户暂停/网络断开 error=NETWORK）
+       │    ├→ FAILED（IO/4xx/5xx/存储不足；error 记因）
+       │    └→ QUEUED（recoverStaleRunning 冷启动残留回队）
+       └→ PAUSED（用户暂停）
+PAUSED → QUEUED（resume/网络恢复 error=NETWORK 限定）
+FAILED → QUEUED（retry/retryFailed——downloadErrorRetryable 过滤确定性败）
+COMPLETED → QUEUED（D9 自愈：行在件亡重排队）
+任意态 → 物理删行（cancel/cancelAll/purgeForServerSwitch——无 CANCELLED 行态）
 ```
+
+实线对账（`DownloadState.LIVE_TRANSITIONS` 钉表，10 条活迁移；`CONTRACT_ONLY_TRANSITIONS` 2 条契约保留——`markComplete` 的 PAUSED/FAILED→COMPLETED 无生产调用方）。词表密封为 `DownloadState` 枚举（列仍 TEXT，`DownloadStateConverters` codec，存量未知/死词坍缩 FAILED）。
 
 - **存储不足**：enqueue 前 `StatFs.availableBytes < ContentLength+64MB` → 直接 `FAILED(INSUFFICIENT_STORAGE)` + toast。
 - **权限**：app 私有目录无需运行时权限；`filesDir` 写失败（极端 IO）归 `FAILED(IO)`。
