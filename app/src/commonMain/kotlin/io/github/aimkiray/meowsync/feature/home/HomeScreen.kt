@@ -1,7 +1,6 @@
 package io.github.aimkiray.meowsync.feature.home
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -35,9 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
-import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -50,7 +49,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -273,27 +271,11 @@ internal fun HomeSectionHeader(
 
 /**
  * 「本机已下载 x」行内徽标：1dp `pxPrimary` 同色描边 + `pxPrimary@12%` 底 +
- * `caption` 字（CJK 文案不走 8sp `chip`，对齐 TrackRow 内 SourceTag 口径）。
+ * `caption` 字（CJK 文案不走 8sp `chip`，共享 [PixelTag] 框架）。
  */
 @Composable
 internal fun DownloadedTag(count: Int) {
-    val color = PixelColors.pxPrimary
-    Box(
-        Modifier.pixelFrame(
-            shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
-            borderWidth = 1.dp,
-        ),
-    ) {
-        PixelText(
-            text = "本机已下载 $count",
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
-    }
+    PixelTag(label = "本机已下载 $count", color = PixelColors.pxPrimary)
 }
 
 /** 两种导航形态共用的 items（顺序 = HomeTab 序：0 我的歌单 / 1 已下载） */
