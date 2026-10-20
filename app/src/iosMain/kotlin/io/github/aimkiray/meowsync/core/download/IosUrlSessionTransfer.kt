@@ -1,0 +1,441 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+package io.github.aimkiray.meowsync.core.download
+
+import io.github.aimkiray.meowsync.core.util.iosNsLog
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import okio.BufferedSink
+import okio.FileSystem
+import okio.IOException
+import okio.Path
+import okio.buffer
+import platform.Foundation.NSFileHandle
+import platform.Foundation.NSHTTPURLResponse
+import platform.Foundation.NSLock
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLResponse
+import platform.Foundation.NSURLSessionResponseAllow
+import platform.Foundation.NSURLSessionResponseCancel
+import platform.Foundation.NSURLSessionTask
+import platform.Foundation.fileHandleForWritingToURL
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * `IosUrlSessionDownloadTransport` 状态域锁具（stateLock）的具名出口——
+ * 拆分协作者（`IosDownloadTransfer`/`IosBackgroundSessionEvents`/工件持久化/
+ * 重定向摘除）与主类共用**同一 `NSLock` 实例**，临界区互斥口径与拆分前
+ * 私有成员 `locked` 逐位相同（原成员体即此三行）。
+ */
+internal inline fun <T> NSLock.locked(block: () -> T): T {
+    lock()
+    try {
+        return block()
+    } finally {
+        unlock()
+    }
+}
+
+// ── 单次传输态（可变字段全在 stateLock 内读写）──
+
+/**
+ * 单次传输状态机（自 `IosUrlSessionDownloadTransport` 私有 inner class
+ * `Transfer` **逐字平移**——唯一差异：inner→顶层 internal class，新增
+ * [stateLock]/[noteServerContact] 构造参接回主类委托；`locked { }` 经成员
+ * 委托落同一 `NSLock` 实例，`classify`→[classifyDownloadResponse] 顶层
+ * 同包承接，类内可变字段不变式/收口序一字未改）。
+ */
+internal class IosDownloadTransfer(
+    val partFile: PlatformFile,
+    val requestUrl: String,
+    val resumeFrom: Long,
+    val isDownloadTask: Boolean,
+    val onStart: suspend (Long?, Long?) -> Unit,
+    val scope: CoroutineScope,
+    val progressChan: Channel<Pair<Long, Long?>>,
+    val cont: CancellableContinuation<DownloadResult>,
+    private val stateLock: NSLock,
+    private val noteServerContact: (String) -> Unit,
+) {
+    var task: NSURLSessionTask? = null
+    var finalUrl: String = requestUrl
+
+    var classified = false          // download task：task.response 已分类
+    var sawHttpResponse = false     // 已拿到任意 HTTP 应答（S1 证活记账信号）
+    var aborted = false             // 调用方取消/主动中止标记
+    var abortError: Throwable? = null
+    var responseHandler: ((Long) -> Unit)? = null   // data task 未交付的 disposition
+    var acceptDone = false          // 响应门已定案（Allow/Cancel 已交付或后台门已过）
+    var accepted = false            // 响应被接受（Allow 交付/后台 onStart 通过）
+    var gateJob: Job? = null        // onStart 门控协程——onComplete 判「在飞 vs 未跑」
+    var completeSeen = false        // didCompleteWithError 已至
+    var completeError: Throwable? = null
+    var finishClaimed = false       // maybeFinish 单认领标记
+    val staged: Path = stagedPathFor(partFile)   // download task：didFinish 暂存点
+    val resumeFile: Path = resumePathFor(partFile)   // N1 resumeData 暂存点
+    var usedResumeData = false      // 本 task 由 downloadTaskWithResumeData 起跑
+    var resumedOffset = 0L          // resumeData 已恢复偏移（didResumeAtOffset/Content-Range）
+    var sink: BufferedSink? = null
+    var prefix = 0L
+    var written = 0L
+    var expectedTotal: Long? = null
+    var remainingBytes: Long? = null   // G5：本次响应 Content-Length（D4 余量口径）
+    var contentType: String? = null
+    var contentDisposition: String? = null
+
+    private inline fun <T> locked(block: () -> T): T = stateLock.locked(block)
+
+    fun aborted(): Boolean = locked { aborted }
+
+    fun setAbort(e: Throwable) {
+        locked {
+            aborted = true
+            if (abortError == null) abortError = e
+        }
+    }
+
+    /**
+     * 响应 disposition 交付——至多一次（取消兜底与正常路径同 funnel）。
+     * 交付即响应门定案（acceptDone），供 finish 判定序；尾挂 maybeFinish
+     * 收「didComplete 先于 disposition」竞序（data task 管道序下本不
+     * 会先到，防御补口）。
+     */
+    fun deliverResponse(disposition: Long) {
+        val handler = locked {
+            val h = responseHandler
+            responseHandler = null
+            if (h != null) {
+                acceptDone = true
+                accepted = disposition == NSURLSessionResponseAllow
+            }
+            h
+        } ?: return
+        handler(disposition)
+        maybeFinish()
+    }
+
+    /**
+     * onStart 门控协程（下载协程子协程——取消随父）：
+     * - data task：`onStart` → 开 .part 写口 → Allow；任一步失败 →
+     *   abortError 归因 + Cancel；
+     * - download task：`onStart` 过 → accepted（体已在 tmp 落盘——写
+     *   门语义弱化为「并入 .part 前」）；尾部 maybeFinish 收
+     *   「didComplete 先到、门后到」竞序。
+     * catch 含 CancellationException——ObjC completionHandler 交付义务
+     * 优先于协作取消传播（协程随父取消本身不丢——scope 已取消）。
+     */
+    fun launchOnStartGate() {
+        // LAZY 起跑：gateJob 先于体执行可见——onComplete 以
+        // `gateJob?.isCompleted != false` 判定「未起跑/未达」与「在飞」
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var ok = false
+            try {
+                if (!aborted()) {
+                    // G5：D4 二参口径（对齐 `OkHttpDownloader`
+                    // `onStart(total, contentLength)`）——206 续传总长
+                    // 含盘上 prefix/resumedOffset，余量仅本次 Content-Length
+                    val (total, remaining) = locked { expectedTotal to remainingBytes }
+                    onStart(total, remaining)
+                    if (!isDownloadTask) openSink()
+                    ok = true
+                }
+            } catch (e: Throwable) {
+                setAbort(e)
+            }
+            if (isDownloadTask) {
+                locked {
+                    acceptDone = true
+                    accepted = ok && !aborted
+                }
+                if (!ok) task?.cancel()
+                maybeFinish()
+            } else {
+                deliverResponse(
+                    if (ok && !aborted()) {
+                        NSURLSessionResponseAllow
+                    } else {
+                        NSURLSessionResponseCancel
+                    },
+                )
+            }
+        }
+        locked { gateJob = job }
+        job.start()
+    }
+
+    /** download task 惰性起点：首个内容回调（didWriteData/didFinish）时分类+起跑门 */
+    fun ensureStarted(task: NSURLSessionTask) {
+        var launchGate = false
+        var missingResponse = false
+        var sawHttp = false
+        var abort: Throwable? = null
+        locked {
+            if (!classified) {
+                classified = true
+                val r = task.response
+                if (r == null) {
+                    missingResponse = true
+                } else {
+                    abort = classifyDownloadResponse(this, r)
+                    launchGate = abort == null
+                    sawHttp = sawHttpResponse
+                }
+            }
+        }
+        if (sawHttp) noteServerContact(requestUrl)
+        when {
+            missingResponse -> {
+                setAbort(IOException("no response"))
+                task.cancel()
+            }
+            abort != null -> {
+                setAbort(abort)
+                task.cancel()
+            }
+            launchGate -> launchOnStartGate()
+            else -> Unit   // 已分类
+        }
+    }
+
+    /** data task：响应接受后开 .part 写口（append→appendingSink；否则截断重写） */
+    fun openSink() {
+        locked {
+            partFile.getParentFile()?.let {
+                if (!it.exists()) it.mkdirs()
+            }
+            sink = (
+                if (prefix > 0) {
+                    FileSystem.SYSTEM.appendingSink(partFile.path)
+                } else {
+                    FileSystem.SYSTEM.sink(partFile.path)
+                }
+                ).buffer()
+        }
+    }
+
+    /**
+     * 收口单认领：`acceptDone && completeSeen` 双齐后首个调用方执行
+     * finish——data task 常态序（门先于 didComplete 定案）下即
+     * didComplete 就地收口；download task 竞序下由后到的一方执行。
+     */
+    fun maybeFinish() {
+        val claim = locked {
+            if (acceptDone && completeSeen && !finishClaimed) {
+                finishClaimed = true
+                true
+            } else {
+                false
+            }
+        }
+        if (claim) finish()
+    }
+
+    private fun finish() {
+        progressChan.close()
+        var failure = locked {
+            val s = sink
+            sink = null
+            closeQuietly(s)
+            val e = abortError ?: completeError
+            // N2：completeError 为 CancellationException 且非我方取消
+            //（我方取消恒先置 aborted/abortError——setAbort 与
+            // aborted=true 同源）→ 只剩外部/系统 NSURLErrorCancelled
+            //（会话失效/系统级）。CE 对未取消 cont 生效 → runTask
+            // `catch(CE){throw}` → 行滞留 RUNNING 至冷启动恢复；
+            // 改映射 IOException 与 android `call.cancel()` 表面态
+            // `IOException("Canceled")` 同归因口径（→FAILED/PAUSED）。
+            if (e is CancellationException && !aborted) {
+                IOException("NSURLSession cancelled externally")
+            } else {
+                e
+            }
+        }
+        if (failure == null && !accepted) {
+            failure = IOException("task completed before response accepted")
+        }
+        if (failure != null) {
+            // 中止面：未并入的暂存件清除（已并入的 .part 保留续传语义）
+            runCatching { FileSystem.SYSTEM.delete(staged) }
+            fail(failure)
+            return
+        }
+        try {
+            mergeStaged()
+            fsync()
+        } catch (e: Throwable) {
+            runCatching { FileSystem.SYSTEM.delete(staged) }
+            fail(e)
+            return
+        }
+        // N1 成功收口即清 .resume——续传凭据已完成使命（陈旧件防复活）
+        runCatching { FileSystem.SYSTEM.delete(resumeFile) }
+        // 锁外读字段安全：finish 仅经 maybeFinish 的 finishClaimed 单认领
+        // 进入——锁获取建立 happens-before，此前所有锁内写对本方可见
+        iosNsLog(
+            "DLTransport: 完成 file=${partFile.getName()} " +
+                "bytes=${prefix + written} total=${expectedTotal ?: -1}",
+        )
+        complete(
+            DownloadResult(
+                bytes = prefix + written,
+                totalBytes = expectedTotal,
+                contentType = contentType,
+                contentDisposition = contentDisposition,
+                url = finalUrl,
+            ),
+        )
+    }
+
+    /** download task：staged→.part（append→追加写；否则原子改名=截断重写） */
+    private fun mergeStaged() {
+        if (!isDownloadTask || !FileSystem.SYSTEM.exists(staged)) return
+        if (prefix > 0) {
+            // okio Closeable 非 AutoCloseable（非 JVM）——手管 try/finally
+            val sink = FileSystem.SYSTEM.appendingSink(partFile.path).buffer()
+            try {
+                FileSystem.SYSTEM.read(staged) { sink.writeAll(this) }
+            } finally {
+                closeQuietly(sink)
+            }
+            FileSystem.SYSTEM.delete(staged)
+        } else {
+            partFile.getParentFile()?.let {
+                if (!it.exists()) it.mkdirs()
+            }
+            if (partFile.exists()) partFile.delete()
+            FileSystem.SYSTEM.atomicMove(staged, partFile.path)
+        }
+    }
+
+    /** android `out.fd.sync()` 等价——`NSFileHandle.synchronizeAndReturnError` */
+    private fun fsync() {
+        val path = partFile.getAbsolutePath()
+        val handle = NSFileHandle.fileHandleForWritingToURL(
+            NSURL.fileURLWithPath(path),
+            null,
+        ) ?: throw IOException("fsync open failed: $path")
+        try {
+            if (!handle.synchronizeAndReturnError(null)) {
+                throw IOException("fsync failed: $path")
+            }
+        } finally {
+            runCatching { handle.closeAndReturnError(null) }
+        }
+    }
+
+    fun complete(result: DownloadResult) {
+        cont.resume(result)
+    }
+
+    fun fail(e: Throwable) {
+        cont.resumeWithException(e)
+    }
+}
+
+/**
+ * 响应对拍（复刻 `OkHttpDownloader.executeOnce` 头校验段——
+ * 416/非 2xx 前置短路、206+resume 的 Content-Range 校验、prefix/total/
+ * content 头提取）。返回 null=接受；非 null=归因错误。须在 `stateLock` 内调
+ *（调用点经 `IosDownloadTransfer.locked`/主类 `locked`——同一锁实例）。
+ */
+internal fun classifyDownloadResponse(t: IosDownloadTransfer, response: NSURLResponse): Throwable? {
+    val resp = response as? NSHTTPURLResponse
+        ?: return IOException("non-http response")
+    // 拿到任意 HTTP 应答（含非 2xx——服务器活着）即证活；记账在调用点
+    // 出锁后执行（S1，`ServerContactInterceptor` 同口径）
+    t.sawHttpResponse = true
+    val code = resp.statusCode
+    // D8：x-ms-auth 提取与 android `OkHttpDownloader.isAuthMarked` 同口径
+    //（头名大小写不敏感，值 = required）——416/非 2xx 双分支同带，供引擎
+    // `401 && authMarked → AUTH`（裸 401 → HTTP_401）
+    val authMarked = resp.isAuthMarked()
+    when {
+        code == HTTP_RANGE_NOT_SATISFIABLE.toLong() -> {
+            iosNsLog("DLTransport: 416 resumeFrom=${t.resumeFrom}（清档整下）")
+            return DownloadHttpException(
+                HTTP_RANGE_NOT_SATISFIABLE,
+                "range not satisfiable",
+                authMarked,
+            )
+        }
+        code < 200 || code > 299 -> {
+            iosNsLog(
+                "DLTransport: HTTP $code resumeFrom=${t.resumeFrom}" +
+                    if (authMarked) " x-ms-auth=required（会话失效标记）" else "",
+            )
+            return DownloadHttpException(
+                code.toInt(),
+                NSHTTPURLResponse.localizedStringForStatusCode(code),
+                authMarked,
+            )
+        }
+    }
+    val partial = code == HTTP_PARTIAL.toLong()
+    if (partial && !t.usedResumeData) {
+        // 续传校验：Content-Range 起始偏移必须 == resumeFrom，
+        // 错位/缺失一律按不可信处理（RangeMismatch → 清档重下）。
+        // G5：未发 Range（resumeFrom==0）却收 206 同样校验——该体若
+        // 只是资源后缀段，当全量写即产出截断文件入库（N-d 同口径）
+        val start = contentRangeStart(resp.valueForHTTPHeaderField("Content-Range"))
+        if (start != t.resumeFrom) {
+            iosNsLog(
+                "DLTransport: 206 Content-Range 错位 start=${start ?: -1} " +
+                    "!= resumeFrom=${t.resumeFrom}（清档整下）",
+            )
+            return DownloadRangeMismatchException(start ?: -1L, t.resumeFrom)
+        }
+        // G5：校验后 start 必 == resumeFrom——>0 续写前缀；resumeFrom==0
+        // 的 206（start==0 才过校验）体即全件，prefix 恒 0 全量写
+        //（`OkHttpDownloader` `append = partial && resumeFrom > 0` 同口径）
+        if (t.resumeFrom > 0) {
+            iosNsLog("DLTransport: 206 续传命中 start=$start")
+            t.prefix = t.resumeFrom
+        } else {
+            iosNsLog("DLTransport: 未发 Range 收 206 start=0——按全量写")
+        }
+    } else if (partial && t.usedResumeData) {
+        // N1 resumeData 路径：staged tmp 即整件（daemon 已下前缀与新增
+        // 字节并入同一落盘）——prefix 恒 0（atomicMove 语义）；206 的
+        // Content-Length 仅余量，总长须加回续传偏移（Content-Range
+        // start 为准，缺失退 didResumeAtOffset 的 fileOffset；
+        // 仍无 → 不可信归因，下轮无 .resume 自然整下）
+        val start = contentRangeStart(resp.valueForHTTPHeaderField("Content-Range"))
+            ?: t.resumedOffset.takeIf { it > 0 }
+        if (start == null) {
+            return IOException("resumed 206 missing Content-Range offset")
+        }
+        t.resumedOffset = start
+        iosNsLog("DLTransport: 206 resumeData 续传命中 offset=$start")
+    } else {
+        if (t.resumeFrom > 0) {
+            iosNsLog("DLTransport: HTTP $code 全量重写（服务端未按 Range 回 206）")
+        }
+        // 200 全量重写——服务端未按 Range/resume 回 206，旧 .resume
+        // 凭据失效（服务端整件供给能力已证），清档防陈旧件复活；
+        // resumedOffset 同步归零，否则 expectedTotal 虚高
+        if (t.isDownloadTask) {
+            deleteResumeFile(t.resumeFile)
+            t.resumedOffset = 0
+        }
+    }
+    val contentLength = resp.expectedContentLength.takeIf { it >= 0 }
+    // G5：remainingBytes = 本次响应 Content-Length 原值——206 续传为
+    // 余量、200 为全长（D4，`OkHttpDownloader` `onStart` 第二参同口径）；
+    // 缺失（chunked）为 null——引擎存储门回落 DB totalBytes 旧语义
+    t.remainingBytes = contentLength
+    // contentLength 缺失（chunked）不覆写——resume task 的
+    // didResumeAtOffset 可能已先置 expectedTotal（resource 全长）
+    if (contentLength != null) {
+        t.expectedTotal = contentLength + t.prefix + t.resumedOffset
+    }
+    t.contentType = resp.valueForHTTPHeaderField("Content-Type") ?: resp.MIMEType
+    t.contentDisposition = resp.valueForHTTPHeaderField("Content-Disposition")
+    t.finalUrl = resp.URL?.absoluteString ?: t.requestUrl
+    return null
+}
