@@ -342,26 +342,32 @@ fun AnimatedContentScope.PlayerScreen(
                 } else {
                     PlayerContent(
                         exiting = exiting,
-                        item = item,
-                        playback = playback,
-                        queue = queue,
-                        quality = quality,
-                        downloadState = downloadStates[item.track.id],
-                        coverUrlsForSize = { px -> vm.coverUrls(item.track, px) },
-                        onTogglePlayPause = vm::togglePlayPause,
-                        onPrev = vm::previous,
-                        onNext = vm::next,
-                        onSeek = vm::seekTo,
-                        onToggleShuffle = vm::toggleShuffle,
-                        onToggleLoop = vm::toggleLoop,
-                        onSpeedClick = { showSpeedSheet = true },
-                        onQualityClick = { showQualitySheet = true },
-                        onQueueClick = { nav.navigate("queue") { launchSingleTop = true } },
-                        onLyricsClick = { nav.navigate("lyrics") { launchSingleTop = true } },
-                        onDownloadClick = { vm.download(item.track) },
-                        // 已下载为终态：点击跳下载管理页而非重走下载入队
-                        onDownloadedClick = { nav.navigate("downloads") },
-                        onMoreClick = { showMenu = true },
+                        data = PlayerContentData(
+                            item = item,
+                            playback = playback,
+                            queue = queue,
+                            quality = quality,
+                            downloadState = downloadStates[item.track.id],
+                            coverUrlsForSize = { px -> vm.coverUrls(item.track, px) },
+                        ),
+                        transport = PlayerTransportCallbacks(
+                            onTogglePlayPause = vm::togglePlayPause,
+                            onPrev = vm::previous,
+                            onNext = vm::next,
+                            onSeek = vm::seekTo,
+                            onToggleShuffle = vm::toggleShuffle,
+                            onToggleLoop = vm::toggleLoop,
+                        ),
+                        actions = PlayerActionCallbacks(
+                            onSpeedClick = { showSpeedSheet = true },
+                            onQualityClick = { showQualitySheet = true },
+                            onQueueClick = { nav.navigate("queue") { launchSingleTop = true } },
+                            onLyricsClick = { nav.navigate("lyrics") { launchSingleTop = true } },
+                            onDownloadClick = { vm.download(item.track) },
+                            // 已下载为终态：点击跳下载管理页而非重走下载入队
+                            onDownloadedClick = { nav.navigate("downloads") },
+                            onMoreClick = { showMenu = true },
+                        ),
                         modifier = Modifier.padding(padding),
                     )
                 }
@@ -619,30 +625,71 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
     }
 }
 
+/**
+ * PlayerContent 状态组（§13.4 参列收敛）：屏顶 StateFlow 采集态 + 封面 URL
+ * 链求值器——原逐字段拆传并入单对象，字段可空性/语义与原签名逐字一致。
+ */
+private data class PlayerContentData(
+    val item: QueueItem,
+    val playback: PlaybackUiState,
+    val queue: QueueState,
+    val quality: Int,
+    val downloadState: DownloadState?,
+    val coverUrlsForSize: (Int) -> List<String>,
+)
+
+/** PlayerContent 运输回调组：SeekBar seek + 五键运输行（shuffle/prev/play/next/loop）。 */
+private data class PlayerTransportCallbacks(
+    val onTogglePlayPause: () -> Unit,
+    val onPrev: () -> Unit,
+    val onNext: () -> Unit,
+    val onSeek: (Long) -> Unit,
+    val onToggleShuffle: () -> Unit,
+    val onToggleLoop: () -> Unit,
+)
+
+/**
+ * PlayerContent 动作回调组：特性 chips（quality/speed sheet）+ 次级行
+ *（queue/lyrics 导航、download/downloaded、more sheet）。
+ */
+private data class PlayerActionCallbacks(
+    val onSpeedClick: () -> Unit,
+    val onQualityClick: () -> Unit,
+    val onQueueClick: () -> Unit,
+    val onLyricsClick: () -> Unit,
+    val onDownloadClick: () -> Unit,
+    val onDownloadedClick: () -> Unit,
+    val onMoreClick: () -> Unit,
+)
+
 @Composable
 private fun PlayerContent(
     exiting: Boolean,
-    item: QueueItem,
-    playback: PlaybackUiState,
-    queue: QueueState,
-    quality: Int,
-    downloadState: DownloadState?,
-    coverUrlsForSize: (Int) -> List<String>,
-    onTogglePlayPause: () -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onToggleLoop: () -> Unit,
-    onSpeedClick: () -> Unit,
-    onQualityClick: () -> Unit,
-    onQueueClick: () -> Unit,
-    onLyricsClick: () -> Unit,
-    onDownloadClick: () -> Unit,
-    onDownloadedClick: () -> Unit,
-    onMoreClick: () -> Unit,
+    data: PlayerContentData,
+    transport: PlayerTransportCallbacks,
+    actions: PlayerActionCallbacks,
     modifier: Modifier = Modifier,
 ) {
+    // 参数对象就地展开为原同名局值——下方渲染/回调接线逐字沿用
+    val item = data.item
+    val playback = data.playback
+    val queue = data.queue
+    val quality = data.quality
+    val downloadState = data.downloadState
+    val coverUrlsForSize = data.coverUrlsForSize
+    val onTogglePlayPause = transport.onTogglePlayPause
+    val onPrev = transport.onPrev
+    val onNext = transport.onNext
+    val onSeek = transport.onSeek
+    val onToggleShuffle = transport.onToggleShuffle
+    val onToggleLoop = transport.onToggleLoop
+    val onSpeedClick = actions.onSpeedClick
+    val onQualityClick = actions.onQualityClick
+    val onQueueClick = actions.onQueueClick
+    val onLyricsClick = actions.onLyricsClick
+    val onDownloadClick = actions.onDownloadClick
+    val onDownloadedClick = actions.onDownloadedClick
+    val onMoreClick = actions.onMoreClick
     val track = item.track
     // §8.8 持久错误带（DEF-04）：`failedReason` 为队列项持久标记（SKIP_NEXT 标
     // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 曾为 LOG_ONLY /
