@@ -2,7 +2,6 @@ package io.github.aimkiray.meowsync.feature.downloads
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,10 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -47,7 +42,9 @@ import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredSideInset
 import io.github.aimkiray.meowsync.ui.components.CoverImage
+import io.github.aimkiray.meowsync.ui.components.GhostTextAction
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
+import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
@@ -380,11 +377,7 @@ private fun DownloadRow(
                         .weight(1f)
                         // S11：进度条范围语义——负值哨兵（RUNNING 无总长）报不定态
                         .semantics {
-                            progressBarRangeInfo = if (row.progress < 0f) {
-                                ProgressBarRangeInfo.Indeterminate
-                            } else {
-                                ProgressBarRangeInfo(row.progress, 0f..1f)
-                            }
+                            progressBarRangeInfo = downloadProgressRangeInfo(row.progress)
                         },
                     height = 6.dp,
                     // 状态语义（§2.1）：进行中 pxInfo，排队/暂停压暗
@@ -467,54 +460,19 @@ private fun DownloadStatus(row: DownloadRowUi) {
                     tint = PixelColors.pxPrimary,
                     modifier = Modifier.size(20.dp),
                 )
-                DownloadState.FAILED -> StateTag(
+                DownloadState.FAILED -> PixelTag(
                     label = row.stateLabel,
                     color = PixelColors.pxError,
                     icon = PixelIcons.SquareAlert,
+                    contentPadding = DownloadStateTagPadding,
                 )
-                else -> StateTag(label = row.stateLabel, color = PixelColors.pxTextDim)
+                else -> PixelTag(
+                    label = row.stateLabel,
+                    color = PixelColors.pxTextDim,
+                    contentPadding = DownloadStateTagPadding,
+                )
             }
         }
-    }
-}
-
-/**
- * 行内像素状态徽标：`PixelBadge` 同款 1dp 同色描边 + `color@12%` 底，
- * 字号走 `caption`——徽标文案为 CJK（排队中/已暂停/失败），不走 8sp `chip`
- *（§3.2 CJK 绝对下限 10sp）。同 `TrackRow.SourceTag` 口径。
- */
-@Composable
-private fun StateTag(
-    label: String,
-    color: Color,
-    icon: ImageVector? = null,
-) {
-    Row(
-        modifier = Modifier
-            .pixelFrame(
-                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                backgroundColor = color.copy(alpha = 0.12f),
-                borderColor = color,
-                borderWidth = 1.dp,
-            )
-            .padding(horizontal = 5.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = color,
-                modifier = Modifier.size(10.dp),
-            )
-            Spacer(Modifier.width(3.dp))
-        }
-        PixelText(
-            text = label,
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-        )
     }
 }
 
@@ -572,45 +530,18 @@ private fun RowActions(
 }
 
 /**
- * Ghost 文字钮（§5.1 Ghost 语义）：无框文字，pressed 变 `pxPrimary`，
- * disabled 压 `pxTextDim`，危险项传 `pxError`。
+ * 行内状态徽标 `PixelTag` 的原 `StateTag` 内边距口径（横 5dp——
+ * 比多数派 caption 徽标 4dp 横垫宽 1dp，微差经 `contentPadding` 保留）。
  */
-@Composable
-private fun GhostTextAction(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    color: Color = PixelColors.pxText,
-    enabled: Boolean = true,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    Box(
-        modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { this.contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        PixelText(
-            text = label,
-            style = PixelTypography.body,
-            color = when {
-                !enabled -> PixelColors.pxTextDim
-                pressed -> PixelColors.pxPrimary
-                else -> color
-            },
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
+private val DownloadStateTagPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp)
+
+/** 行底进度条范围语义（S11）：负值哨兵（RUNNING 无总长）→ 不定态，否则 0..1 定值区间。 */
+internal fun downloadProgressRangeInfo(progress: Float): ProgressBarRangeInfo =
+    if (progress < 0f) {
+        ProgressBarRangeInfo.Indeterminate
+    } else {
+        ProgressBarRangeInfo(progress, 0f..1f)
     }
-}
 
 /** 大小文案落位：进行中→进度条右侧；有错误→错误行右侧；常态→并入副标题 */
 internal enum class DownloadSizeSlot { Subtitle, Progress, ErrorLine }

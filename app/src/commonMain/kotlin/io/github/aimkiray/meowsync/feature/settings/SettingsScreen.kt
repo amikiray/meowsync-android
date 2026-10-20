@@ -2,9 +2,7 @@ package io.github.aimkiray.meowsync.feature.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -38,8 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -54,6 +49,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.GhostTextAction
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -397,47 +393,6 @@ private fun TileIcon(icon: ImageVector) {
         tint = PixelColors.pxTextDim,
         modifier = Modifier.size(20.dp),
     )
-}
-
-/**
- * Ghost 文字钮（§5.1 Ghost 语义）：无框文字，pressed 变 `pxPrimary`，
- * disabled 压 `pxTextDim`，危险项传 `pxError`。
- */
-@Composable
-private fun GhostTextAction(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    color: Color = PixelColors.pxText,
-    enabled: Boolean = true,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    Box(
-        modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { this.contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        PixelText(
-            text = label,
-            style = PixelTypography.body,
-            color = when {
-                !enabled -> PixelColors.pxTextDim
-                pressed -> PixelColors.pxPrimary
-                else -> color
-            },
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-    }
 }
 
 /** §6.16 危险项行：`pxError` 主行 + 可选图标 + chevron（点按开确认框）。 */

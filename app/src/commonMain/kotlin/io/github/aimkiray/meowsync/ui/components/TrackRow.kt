@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -18,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.SourceKind
@@ -30,7 +28,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
 
 /**
@@ -133,7 +130,7 @@ fun TrackRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SourceBadge(track)
-                if (track.isVip) SourceTag("VIP", color = PixelColors.pxWarn)
+                if (track.isVip) PixelTag("VIP", color = PixelColors.pxWarn)
                 if (track.durationMs > 0) {
                     PixelText(
                         text = formatDurationMs(track.durationMs),
@@ -162,32 +159,7 @@ private fun RowScope.SourceBadge(track: Track) {
         SourceKind.FILE -> "上传"
         SourceKind.NETEASE -> null
     } ?: return
-    SourceTag(label, color = PixelColors.pxTextDim)
-}
-
-/**
- * 行内像素小牌：`PixelBadge` 同款 1dp 同色描边 + `color@12%` 底，
- * 字号升 `caption`——徽标文案含 CJK（B站/上传），不走 8sp `chip`（§3.2 下限）。
- */
-@Composable
-private fun SourceTag(label: String, color: Color) {
-    Box(
-        Modifier
-            .pixelFrame(
-                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                backgroundColor = color.copy(alpha = 0.12f),
-                borderColor = color,
-                borderWidth = 1.dp,
-            ),
-    ) {
-        PixelText(
-            text = label,
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
-    }
+    PixelTag(label, color = PixelColors.pxTextDim)
 }
 
 /**

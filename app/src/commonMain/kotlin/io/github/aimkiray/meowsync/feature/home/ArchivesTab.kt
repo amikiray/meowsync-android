@@ -43,6 +43,7 @@ import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
+import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -58,7 +59,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelLoader
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoaderStyle
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 
 /**
  * §13.4/§6.5 archives tab：固定区块头「已下载」+「导入」`PixelButton(Small)`
@@ -285,28 +285,12 @@ private fun ArchivesRow(
 }
 
 /**
- * 行内出处徽标（网易云导入/镜像/上传资产/默认）：与 [DownloadedTag] 同像素
+ * 行内出处徽标（网易云导入/镜像/上传资产/默认）：共享 [PixelTag] 像素
  * 框架（1dp 同色描边 + color@12% 底 + `caption` 字），信息色走 `pxInfo`。
  */
 @Composable
 private fun ProvenanceTag(tag: String) {
-    val color = PixelColors.pxInfo
-    Box(
-        Modifier.pixelFrame(
-            shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
-            borderWidth = 1.dp,
-        ),
-    ) {
-        PixelText(
-            text = tag,
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
-    }
+    PixelTag(label = tag, color = PixelColors.pxInfo)
 }
 
 /** 行尾三点菜单：ghost `PixelIconButton` + `DropdownMenu` 行为壳（像素壳注入） */

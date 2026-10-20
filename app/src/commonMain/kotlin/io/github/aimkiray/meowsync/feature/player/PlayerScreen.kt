@@ -98,6 +98,7 @@ import io.github.aimkiray.meowsync.core.util.SourceKind
 import io.github.aimkiray.meowsync.core.util.sourceKind
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
+import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
@@ -1352,30 +1353,13 @@ private fun FeatureChipsRow(
 }
 
 /**
- * 行内像素小牌（TrackRow SourceTag 同款）：`caption` 档保 CJK 10sp 下限
- *（§3.2——`chip` 8sp Silkscreen 只配拉丁短词，「B站/上传/已下载」会跌回系统小字）。
+ * 行内像素小牌（TrackRow SourceTag/[PixelTag] 同款）：`caption` 档保 CJK 10sp
+ * 下限（§3.2——`chip` 8sp Silkscreen 只配拉丁短词，「B站/上传/已下载」会跌回
+ * 系统小字）。播放页 chip 位 24dp 高槽经 `modifier` 传入共享徽标。
  */
 @Composable
 private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .height(24.dp)
-            .pixelFrame(
-                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                backgroundColor = color.copy(alpha = 0.12f),
-                borderColor = color,
-                borderWidth = 1.dp,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        PixelText(
-            text = label,
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-    }
+    PixelTag(label = label, color = color, modifier = modifier.height(24.dp))
 }
 
 /**

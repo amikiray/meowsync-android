@@ -76,6 +76,7 @@ import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
@@ -83,7 +84,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
-import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
@@ -96,7 +96,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelStepper
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
@@ -1060,34 +1059,21 @@ private fun LyricCandidateRow(
 }
 
 /**
- * 词源徽标（ArchivesTab `ProvenanceTag`/TrackRow `SourceTag` 同像素框架：
- * 1dp 同色描边 + color@12% 底 + `caption` 字）：三路外源分色——
- * lrclib=pxInfo、kugou=pxWarn、ytm=pxPrimary，未知源灰。
+ * 词源徽标（共享 [PixelTag] 像素框架：1dp 同色描边 + color@12% 底 +
+ * `caption` 字）：三路外源分色——lrclib=pxInfo、kugou=pxWarn、ytm=pxPrimary，
+ * 未知源灰。
  */
 @Composable
 private fun LyricSourceTag(source: String?) {
-    val color = when (source?.lowercase()) {
-        "lrclib" -> PixelColors.pxInfo
-        "kugou" -> PixelColors.pxWarn
-        "ytm" -> PixelColors.pxPrimary
-        else -> PixelColors.pxTextDim
-    }
-    Box(
-        Modifier.pixelFrame(
-            shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
-            borderWidth = 1.dp,
-        ),
-    ) {
-        PixelText(
-            text = lyricSourceLabel(source),
-            style = PixelTypography.caption,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
-    }
+    PixelTag(
+        label = lyricSourceLabel(source),
+        color = when (source?.lowercase()) {
+            "lrclib" -> PixelColors.pxInfo
+            "kugou" -> PixelColors.pxWarn
+            "ytm" -> PixelColors.pxPrimary
+            else -> PixelColors.pxTextDim
+        },
+    )
 }
 
 // ── 居中数学（纯函数，PlayerUiLogicTest 直测）─────────────────────────────
