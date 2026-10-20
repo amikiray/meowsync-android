@@ -5,10 +5,12 @@ import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -103,6 +105,65 @@ class MeowSyncTransportTest {
             assertTrue(e.message!!.contains("Request timeout"))
             assertTrue(e.cause is HttpRequestTimeoutException)
         }
+    }
+
+    // ── §6.4b 豁免标记：neteaseApi(exemptUiRequestTimeout) 置位跳过 requestTimeout 档 ──
+
+    @Test
+    fun `qq lyric 常规调用命中 20s requestTimeout 档`() = runTest {
+        var requestTimeout: Long? = -1L   // 哨兵：handler 未跑则保持 -1
+        var socketTimeout: Long? = -1L
+        var path = ""
+        var paramNames = emptySet<String>()
+        val api = KtorMeowSyncApi(
+            clientWith { request ->
+                val cfg = request.getCapabilityOrNull(HttpTimeoutCapability)
+                requestTimeout = cfg?.requestTimeoutMillis
+                socketTimeout = cfg?.socketTimeoutMillis
+                path = request.url.encodedPath
+                paramNames = request.url.parameters.names()
+                respond(
+                    """{"code":200}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        api.neteaseApi("qq/lyric", mapOf("mid" to "m1"), exemptUiRequestTimeout = false)
+        assertEquals("/qq/lyric", path)
+        assertEquals(setOf("mid", "_t"), paramNames)
+        assertEquals(20_000L, requestTimeout)
+        assertEquals(30_000L, socketTimeout)   // socket 空位回填客户端级默认 30s
+    }
+
+    @Test
+    fun `qq lyric exemptUiRequestTimeout 豁免 20s requestTimeout 档且 wire 形态不变`() = runTest {
+        var requestTimeout: Long? = -1L
+        var socketTimeout: Long? = -1L
+        var path = ""
+        var paramNames = emptySet<String>()
+        val api = KtorMeowSyncApi(
+            clientWith { request ->
+                val cfg = request.getCapabilityOrNull(HttpTimeoutCapability)
+                requestTimeout = cfg?.requestTimeoutMillis
+                socketTimeout = cfg?.socketTimeoutMillis
+                path = request.url.encodedPath
+                paramNames = request.url.parameters.names()
+                respond(
+                    """{"code":200}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        api.neteaseApi("qq/lyric", mapOf("mid" to "m1"), exemptUiRequestTimeout = true)
+        assertEquals("/qq/lyric", path)
+        // 豁免标记不上 wire——参数面与常规调用逐位一致（mid + 反缓存 _t）
+        assertEquals(setOf("mid", "_t"), paramNames)
+        // 无 requestTimeout 覆写——HttpTimeout 插件回填后 requestTimeoutMillis
+        // 仍 null（无总时限 killer，裸 OkHttp 基线口径）；socket 档回退 30s
+        assertNull(requestTimeout)
+        assertEquals(30_000L, socketTimeout)
     }
 
     // ── wire 形态辅证（MockEngine 收到的 HttpRequestData 即最终请求）──

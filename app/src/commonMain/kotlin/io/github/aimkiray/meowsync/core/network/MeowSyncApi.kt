@@ -28,7 +28,9 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * §6.5 API 接口（commonMain 纯接口，原 Retrofit 注解已剥离——传输实现见
- * [KtorMeowSyncApi]；签名与 Retrofit 版逐字一致）。
+ * [KtorMeowSyncApi]；签名与 Retrofit 版逐字一致——`neteaseApi` 追加
+ * `exemptUiRequestTimeout` 缺省参为唯一例外面：Retrofit 无对应注解面，
+ * 属新增传输层语义槽，wire 形态与原签名面不变）。
  * base URL 动态化：全部路径挂在占位 host `meowsync.invalid` 上，由传输层
  * 插件重写到当前 serverUrl（含 base-path 前缀）——Android 侧 okhttp 链
  * （playback/download/ping 走 BaseUrlInterceptor）与 common Ktor 插件同口径。
@@ -43,9 +45,13 @@ interface MeowSyncApi {
     suspend fun authLogout(): OkResponse
 
     // ── 动态网易代理：apiName 只允许 §4.4 白名单（MusicRepository 层校验）──
+    // exemptUiRequestTimeout=true → 传输层跳过 §6.4b UI 直等 requestTimeout
+    // 档（socket/长任务档不受影响）——仅下载侧侧车取数等非 UI 直等调用方
+    // 使用（现仅 ApiDownloadPlanResolver.qqLyrics）；UI 直等调用保持缺省
     suspend fun neteaseApi(
         apiName: String,
         params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean = false,
     ): JsonObject
 
     // ── 外部歌词（404 由包装层归一 null）──

@@ -248,12 +248,16 @@ class PrefetcherCoreTest {
         // gen 校验（`gen != generation.load()` → 结果弃用）支路。
         val parked = mutableListOf<Continuation<Unit>>()
         val gatedApi = object : MeowSyncApi by api {
-            override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
+            override suspend fun neteaseApi(
+                apiName: String,
+                params: Map<String, String>,
+                exemptUiRequestTimeout: Boolean,
+            ): JsonObject {
                 suspendCoroutineUninterceptedOrReturn<Unit> { cont ->
                     parked += cont
                     COROUTINE_SUSPENDED
                 }
-                return api.neteaseApi(apiName, params)
+                return api.neteaseApi(apiName, params, exemptUiRequestTimeout)
             }
         }
         val pf = PrefetcherCore(

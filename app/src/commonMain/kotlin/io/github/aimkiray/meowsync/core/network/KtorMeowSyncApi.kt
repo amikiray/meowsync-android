@@ -79,11 +79,16 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         client.post(placeholder("/auth/logout")).body()
 
     // ── 动态网易代理 ──
+    // exemptUiRequestTimeout 经请求属性标记回传传输层（EXEMPT_UI_REQUEST_TIMEOUT），
+    // 由 MeowSyncTransport onRequest 跳过 §6.4b requestTimeout 档判定——属性是
+    // builder 内胆、不上 wire（与 parameter 注入的请求参数无涉）
     override suspend fun neteaseApi(
         apiName: String,
         params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean,
     ): JsonObject = client.get(placeholder("/$apiName")) {
         params.forEach { (k, v) -> parameter(k, v) }
+        if (exemptUiRequestTimeout) attributes.put(EXEMPT_UI_REQUEST_TIMEOUT, true)
     }.body()
 
     // ── 外部歌词 ──

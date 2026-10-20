@@ -180,8 +180,11 @@ class FakeMeowSyncApi : MeowSyncApi {
         return OkResponse(200)
     }
 
-    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject =
-        error("unused")
+    override suspend fun neteaseApi(
+        apiName: String,
+        params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean,
+    ): JsonObject = error("unused")
 
     override suspend fun externalLyric(
         id: String,

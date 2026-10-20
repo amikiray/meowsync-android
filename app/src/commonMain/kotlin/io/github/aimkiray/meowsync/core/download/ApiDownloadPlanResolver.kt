@@ -35,9 +35,13 @@ import kotlinx.serialization.json.decodeFromJsonElement
  * - `qq/lyric` 取数：统一 `api.neteaseApi("qq/lyric", …)` 动态代理通道——
  *   android 原裸 OkHttp 直调 `{base}/qq/lyric`（端点不在 Retrofit 面），
  *   经 `KtorMeowSyncApi` 占位 host 重写后同端点同凭据链（cookie/`_t`/token
- *   插件链回带，与 `LyricsRepository.qqBundle` 同径——encoded apiName
+ *   插件链回带，与 `LyricsRepository.qqBundle` 同传输通道——encoded apiName
  *   保 '/'）；非 2xx 经传输层 ApiException 由 runCatching 归一 null，
- *   与原 `!isSuccessful → null` 同口径。
+ *   与原 `!isSuccessful → null` 同口径。下载侧调用以
+ *   `exemptUiRequestTimeout` 豁免 `/qq/lyric` 命中的 §6.4b 20s
+ *   requestTimeout 硬顶（基线裸 OkHttp 径无总时限覆写、无 callTimeout——
+ *   现留 socket 30s 档+引擎级 callTimeout 兜底）；缺 base 仍先抛
+ *   `NO_SERVER_URL`（基线 `base()` 首句同语义）。
  *
  * 取舍备注：
  * - Track 凭据内存化（manager `trackRefs`），进程恢复后缺失时仅凭 id 前缀
@@ -206,18 +210,31 @@ class ApiDownloadPlanResolver(
 
     /**
      * `{base}/qq/lyric?mid=`——端点不在 `MeowSyncApi` 命名面，走
-     * `api.neteaseApi` 动态代理通道（`LyricsRepository.qqBundle` 同径——
-     * encoded apiName 保 '/'，占位 host 重写+cookie/`_t`/token 插件链同口径
-     * 回带；android 原裸 OkHttp 直调同端点同凭据链，P1 归一本径）。
+     * `api.neteaseApi` 动态代理通道（与 `LyricsRepository.qqBundle` 同传输
+     * 通道——encoded apiName 保 '/'，占位 host 重写+cookie/`_t`/token 插件链
+     * 同口径回带；但无 `apiCall`/`unwrap200` 信封断言——裸 JsonObject 直解，
+     * 与两端旧 resolver 裸解码口径一致，`code!=200` 带载荷的畸形态下与
+     * qqBundle 分叉；android 原裸 OkHttp 直调同端点同凭据链，P1 归一本径）。
      * 非 2xx 经传输层 ApiException 由 runCatching 归一 null。
+     * 超时口径：本径为下载侧侧车取数（非 UI 直等）——`exemptUiRequestTimeout`
+     * 豁免 `/qq/lyric` 命中的 §6.4b 20s requestTimeout 硬顶，恢复裸 OkHttp
+     * 基线「仅 socket 档、无单请求总时限」语义（UI 侧 `qqBundle` 同路径调用
+     * 不置位、保持 20s 档）；socket 30s 档与引擎级 callTimeout 兜底不变。
+     * 缺 base 先抛 `NO_SERVER_URL`（基线 `base()` 首句同语义——实际不可达：
+     * `audioUrl` 先行抛、上游 `fetchLyrics` catch-all 记备注兜底，仅 TOCTOU
+     * 边角；产物弃用——本径不经 URL 构建）。
      */
     private suspend fun qqLyrics(trackId: String, track: Track?): RemoteArtifact? {
         val mid = track?.qq?.mid
             ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
             ?: return null
+        base()    // 缺 base 前置抛 NO_SERVER_URL（基线同位语义；builder 产物弃用）
         val text = runCatching {
-            api.neteaseApi("qq/lyric", mapOf("mid" to mid))
-                .let { json.decodeFromJsonElement(QqLyricResponse.serializer(), it) }
+            api.neteaseApi(
+                "qq/lyric",
+                mapOf("mid" to mid),
+                exemptUiRequestTimeout = true,
+            ).let { json.decodeFromJsonElement(QqLyricResponse.serializer(), it) }
                 .let { it.lyric?.ifBlank { null } ?: it.trans?.ifBlank { null } }
         }.getOrNull()
         return text?.let(RemoteArtifact::Text)
