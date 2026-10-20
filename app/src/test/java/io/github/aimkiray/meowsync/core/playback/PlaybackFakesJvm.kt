@@ -5,6 +5,9 @@ import androidx.datastore.preferences.core.Preferences
 import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlStore
+import io.github.aimkiray.meowsync.core.network.SessionCookieJar
+import io.github.aimkiray.meowsync.core.network.SessionManager
+import io.github.aimkiray.meowsync.core.network.SharedPrefsCookieStore
 import okhttp3.HttpUrl
 
 /**
@@ -21,6 +24,10 @@ class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
 /** 真 `SettingsRepository` + 内存载体（`MapSharedPreferences` 兜 SP 双写路径） */
 actual fun testSettingsRepository(initial: Preferences): SettingsRepository =
     SettingsRepository(FakePrefsDataStore(initial), KeyValueStore(MapSharedPreferences()))
+
+/** `SessionCookieJar` actual 内存载体——`MapSharedPreferences` 同 store 复用 */
+actual fun testSessionManager(): SessionManager =
+    SessionManager(SessionCookieJar(SharedPrefsCookieStore(MapSharedPreferences())))
 
 /** 极简 Map 版 SharedPreferences——SettingsRepository 双写路径使用 */
 class MapSharedPreferences : SharedPreferences {
