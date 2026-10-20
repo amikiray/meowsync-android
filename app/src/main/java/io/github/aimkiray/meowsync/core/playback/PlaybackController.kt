@@ -13,12 +13,8 @@ import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -36,17 +32,21 @@ import kotlin.coroutines.resumeWithException
  * init 不再首败即弃坑，按指数退避重连直至成功。
  *
  * T6c：commonMain `expect class PlaybackController` 的 Android actual——
- * 类名/构造/成员面逐字保留（DI/ViewModel/测试引用零改），expect 只声明
- * commonMain 用到的子集，其余成员（play/seekToPosition/playAtQueueId/
- * skipByOffset 等）继续按平台类常规可用。
+ * 类名/构造/成员面逐字保留（DI/ViewModel/测试引用零改）。
+ *
+ * P1 上提：命令门面骨架（线程收口→拉起→委派 QueueManager）与 `playback`/
+ * `queueState` 合流已入 commonMain `PlaybackControllerCore` 单源；本壳只留
+ * android 执行体——`MediaController` future 缓存/`awaitController` 切片超时/
+ * 断连同一性作废/退避重连环/位置轮询心跳源（无 iOS 对应物，不并轨），并实现
+ * `ensureServiceUp`/`afterPlayQueueEnqueued` 等缝。
  */
 actual class PlaybackController(
     private val context: Context,
-    private val queueManager: QueueManager,
-    private val settings: SettingsRepository,
+    queueManager: QueueManager,
+    settings: SettingsRepository,
     private val prefetcher: StreamPrefetcher,
-    private val scope: CoroutineScope,
-) {
+    scope: CoroutineScope,
+) : PlaybackControllerCore(queueManager, settings, scope) {
 
     // future 缓存走 futureLock：obtainFuture 可被任意线程命令路径 +
     // DIRECT_EXECUTOR 回调并发触达（listener 完成回调内联在投递线程）
@@ -59,27 +59,7 @@ actual class PlaybackController(
     @Volatile
     private var controllerLost = false
 
-    /** 500ms 轮询心跳——只喂位置/缓冲位（事件源无位置心跳），其余字段由事件镜像供 */
-    private val _poll = MutableStateFlow(PlaybackUiState.IDLE)
-
-    /**
-     * P3 双源合一：意图/状态/错误取 `queueManager.playback` 事件镜像（即沿——
-     * 播放键图标与缓冲态零轮询延迟）；`positionMs`/`bufferedMs` 取 [_poll]
-     * 500ms 心跳（QM 事件流无位置心跳，纯事件源会把进度条钉死在最近事件位）。
-     * durationMs 走事件源（timeline 变更即刷新，比轮询更即时）。
-     */
-    actual val playback: StateFlow<PlaybackUiState> =
-        combine(queueManager.playback, _poll) { e, p ->
-            e.copy(positionMs = p.positionMs, bufferedMs = p.bufferedMs)
-        }.stateIn(scope, SharingStarted.Eagerly, PlaybackUiState.IDLE)
-
-    actual val queueState: StateFlow<QueueState> = queueManager.queueState
-
     init {
-        // P2：QueueManager 未挂接期命令的拉起钩——buildAsync 本身即触发 service
-        // 启动（onCreate→attachPlayer 回放意图）；幂等，已活缓存直接返回
-        queueManager.playerActivator = { ensureController() }
-
         scope.launch(Dispatchers.Main) {
             var backoffMs = RECONNECT_INITIAL_MS
             while (isActive) {
@@ -130,6 +110,18 @@ actual class PlaybackController(
         }
     }
 
+    /**
+     * expect 面默认参数挂接——`PlaybackControllerCore.playQueue` 的
+     * fake-override 不能携带默认值（默认值在 expect 声明处生效），
+     * 这里 `actual override` 一行委托回 core 实现。
+     */
+    actual override suspend fun playQueue(
+        items: List<Track>,
+        startIndex: Int,
+        source: QueueSource,
+        order: PlaybackOrder,
+    ) = super.playQueue(items, startIndex, source, order)
+
     /** 断连重建门槛口径：队列非空或播放意图存活才值得复活 service 连接 */
     private fun playbackDemanded(): Boolean =
         queueManager.queueState.value.items.isNotEmpty() ||
@@ -146,11 +138,11 @@ actual class PlaybackController(
     }
 
     /**
-     * P2：确保 controller/service 拉起——每条命令路径先行调用（非挂起，
-     * buildAsync 即刻触发 bind），QueueManager 命令记账同步落定；service
-     * 就绪后 attachPlayer 回放意图，命令不真空丢弃。
+     * P2：确保 controller/service 拉起——`ensureServiceUp` 缝实现（每条命令
+     * 路径先行调用，非挂起，buildAsync 即刻触发 bind），QueueManager 命令记账
+     * 同步落定；service 就绪后 attachPlayer 回放意图，命令不真空丢弃。
      */
-    private fun ensureController() {
+    override fun ensureServiceUp() {
         // buildAsync 须主 looper——QueueManager 拉起钩可被任意线程触发
         //（activator 同步回打命令线程），非主线程派回 Main 再建连
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -162,6 +154,16 @@ actual class PlaybackController(
                     .onFailure { Log.w(TAG, "MediaController build failed", it) }
             }
         }
+    }
+
+    /**
+     * `playQueue` 尾步缝——连接结果仍显面：超时/失败抛显式异常——runCatching
+     * 调用点（列表页 snackbar）可 notice；意图已落定（QueueManager 记账先行，
+     * `requestPlayer→playerActivator` 链内拉起），服务后至亦能回放。
+     */
+    override suspend fun afterPlayQueueEnqueued() {
+        awaitController()
+            ?: throw IllegalStateException("MediaController connect timed out")
     }
 
     /**
@@ -298,92 +300,8 @@ actual class PlaybackController(
             .onFailure { Log.w(TAG, "MediaController connect failed", it) }
             .getOrNull()
 
-    /** 队列命令前先保证服务已拉起（MediaController 连接 → service onCreate → attachPlayer） */
-    actual suspend fun playQueue(
-        items: List<Track>,
-        startIndex: Int,
-        source: QueueSource,
-        order: PlaybackOrder,
-    ) {
-        // 意图记账先于连接等待：`queueManager.playQueue` 内部对 player==null
-        // 走 requestPlayer→playerActivator 拉起（buildAsync→service onCreate→
-        // attachPlayer 回放本记账意图）——超时/失败不再真空丢命令
-        queueManager.playQueue(tracks = items, startIndex = startIndex, source = source, order = order)
-        // 连接结果仍显面：超时/失败抛显式异常——runCatching 调用点（列表页
-        // snackbar）可 notice；意图已落定，服务后至亦能回放
-        awaitController()
-            ?: throw IllegalStateException("MediaController connect timed out")
-    }
-
-    suspend fun play() {
-        ensureController()
-        queueManager.play()
-    }
-
-    suspend fun pause() {
-        ensureController()
-        queueManager.pause()
-    }
-
-    actual suspend fun togglePlayPause() {
-        ensureController()
-        queueManager.togglePlayPause()
-    }
-
-    actual suspend fun seekTo(positionMs: Long) {
-        ensureController()
-        queueManager.seekTo(positionMs)
-    }
-
-    suspend fun seekToPosition(index: Int) {
-        ensureController()
-        queueManager.playAt(index)
-    }
-
-    /** 按 `queueId` 跳播（§9.3 QueueScreen 行点击）：落点在 QueueManager 锁内解析，防下标漂移 */
-    suspend fun playAtQueueId(queueId: Long) {
-        ensureController()
-        queueManager.playAtQueueId(queueId)
-    }
-
-    actual suspend fun next() {
-        ensureController()
-        queueManager.skipToNext()
-    }
-
-    actual suspend fun previous() {
-        ensureController()
-        queueManager.skipToPrevious()
-    }
-
-    suspend fun skipByOffset(offset: Int) {
-        ensureController()
-        queueManager.skipByOffset(offset)
-    }
-
-    actual suspend fun toggleLoop() {
-        ensureController()
-        queueManager.toggleLoopMode()
-    }
-
-    actual suspend fun toggleShuffle() {
-        ensureController()
-        queueManager.togglePlaybackOrder()
-    }
-
-    /** §8.2 倍速：生效于当前播放器 + 持久化 DataStore */
-    actual suspend fun setSpeed(speed: Float) {
-        queueManager.setSpeed(speed)
-        settings.setPlaybackSpeed(speed)
-    }
-
-    /** 清错误出口：QueueManager 源（合一流的 error 字段由其镜像供——单清源即够） */
-    actual fun clearError() {
-        queueManager.clearPlaybackError()
-    }
-
     companion object {
-        const val POSITION_POLL_MS = 500L
+        const val POSITION_POLL_MS = PlaybackControllerCore.POSITION_POLL_MS
         const val CONTROLLER_TIMEOUT_MS = 10_000L
 
         /** pending future 的 10s 切片数——≈30s 总上界后 cancel+作废允许重建 */

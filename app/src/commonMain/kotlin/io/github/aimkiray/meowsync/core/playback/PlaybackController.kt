@@ -11,11 +11,11 @@ import kotlinx.coroutines.flow.StateFlow
  * controller 500ms 轮询心跳（进度条/歌词行高亮数据源）。
  *
  * expect class 只声明 commonMain（feature 各 ViewModel / AppScaffold）用到的
- * 成员；androidMain `actual class` 即全量实现（含其余平台成员——play/
- * seekToPosition/playAtQueueId/skipByOffset 等）；iosMain actual 同为真实现
- *（W2a：`IosQueuePlayer` 500ms 轮询喂 `playback` + 命令经 `Dispatchers.Main`
- * 委派 QueueManager——与 android 逐字同构，`host.attachPlayer` 幂等拉起代
- * MediaController 连接 service 的语义，见 iosMain actual KDoc）。
+ * 成员；两端 `actual class` 各继承 commonMain `PlaybackControllerCore`（P1 上提
+ * 单源——命令门面/`playback` 合流/`queueState` 透传/`playerActivator` 接线），
+ * expect 成员经继承的 fake-override 落地（`playQueue` 因带默认参数须显式
+ * `actual override` 委托回 core）；android 壳另留 MediaController future/
+ * 重连轮询执行体，iOS 壳留 attach/轮询执行体——平台缝见 core 类头。
  */
 expect class PlaybackController {
     /** 播放态合一流（§8.3）：事件镜像意图/状态 + 轮询位置心跳——见类头 P3 注 */

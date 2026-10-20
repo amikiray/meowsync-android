@@ -36,6 +36,7 @@ import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.network.SessionManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -349,6 +350,13 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
  * 默认参数只在 expect 面声明。
  */
 expect fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsRepository
+
+/**
+ * 内存 `SessionManager`——`SessionCookieJar` 为 expect 类（构造面仅平台可见），
+ * 双端 actual 收口（androidUnitTest=SharedPrefs 内存 store，iosTest=内存
+ * `CookieStore`）。`PlaybackErrorCore` SESSION_EXPIRED 臂钉测用。
+ */
+expect fun testSessionManager(): SessionManager
 
 /**
  * `MeowSyncApi` fake——`neteaseApi`/`externalLyric`/`fileSongArtifact`/`songMeta`/

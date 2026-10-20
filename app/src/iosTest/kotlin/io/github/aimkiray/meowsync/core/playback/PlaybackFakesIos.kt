@@ -5,6 +5,10 @@ package io.github.aimkiray.meowsync.core.playback
 import androidx.datastore.preferences.core.Preferences
 import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.network.CookieStore
+import io.github.aimkiray.meowsync.core.network.SessionCookieJar
+import io.github.aimkiray.meowsync.core.network.SessionCookies
+import io.github.aimkiray.meowsync.core.network.SessionManager
 import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 
@@ -19,5 +23,19 @@ actual fun testSettingsRepository(initial: Preferences): SettingsRepository =
             checkNotNull(NSUserDefaults(suiteName = "meowsync-test-${NSUUID().UUIDString}")) {
                 "NSUserDefaults suite 不可用"
             },
+        ),
+    )
+
+/** `SessionCookieJar` ios actual——内存 `CookieStore`（不落盘，同 iosTest 装配面） */
+actual fun testSessionManager(): SessionManager =
+    SessionManager(
+        SessionCookieJar(
+            SessionCookies(
+                store = object : CookieStore {
+                    override fun load(): String? = null
+                    override fun save(serialized: String?) {}
+                },
+                nowMs = { 0L },
+            ),
         ),
     )

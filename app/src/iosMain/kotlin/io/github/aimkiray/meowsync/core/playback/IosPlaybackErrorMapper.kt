@@ -6,8 +6,6 @@ import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.ktor.http.Url
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import platform.AVFoundation.AVPlayerItemErrorLog
@@ -58,34 +56,26 @@ internal data class IosPlaybackErrorClassification(
  * 线程约定同 android：QueueManager→QueuePlayer 调用有主线程约束，协程显式
  * `Dispatchers.Main.immediate` 落回（AVPlayer 回调线程不保证主线程）。
  *
- * 瞬时错误退避链与 android `PlaybackErrorHandler` 同型（`TransientRetryTracker`
- * 簿记 + `transientRetryDelayMs` 退避）：PAUSE_NETWORK 不再一把 pause 死等——
- * 429/5xx/瞬断按 1s/2s/4s 退避重激活当前项（`QueueManager.retryCurrent` →
- * `IosQueuePlayer.play()` 失败槽 `activate` 重解析），`Retry-After` 服从
- * 服务端延迟（`ApiException.retryAfterMs`）；耗尽收口 `noteFailureAndSkip`，
- * 不留 ERROR 壳。退避挂起 `delay` 协作取消——新错误/换项到达即作废在途
- * 序列（换项沿 `queueState.current.queueId` 边沿检出，见 init——android
- * `onMediaItemTransition→retryJob.cancel()` 对等）。
+ * 瞬时错误退避链动作执行核已上提 commonMain `PlaybackErrorCore` 单源（P1，
+ * 与 android `PlaybackErrorHandler` 逐字同构：`TransientRetryTracker` 预算
+ * 簿记 + `transientRetryDelayMs` 退避 + `retryCurrent`/`noteFailureAndSkip`
+ * 收口）——PAUSE_NETWORK 不再一把 pause 死等：429/5xx/瞬断按 1s/2s/4s 退避
+ * 重激活当前项（`QueueManager.retryCurrent` → `IosQueuePlayer.play()` 失败槽
+ * `activate` 重解析），`Retry-After` 服从服务端延迟；耗尽收口
+ * `noteFailureAndSkip`，不留 ERROR 壳。退避挂起 `delay` 协作取消——新错误/
+ * 换项到达即作废在途序列（换项沿 `queueState.current.queueId` 边沿检出，
+ * 见 init——android `onMediaItemTransition→cancelInFlightRetry` 对等）。
  */
 class IosPlaybackErrorMapper(
-    private val queueManager: QueueManager,
-    private val sessionManager: SessionManager,
-    private val scope: CoroutineScope,
+    queueManager: QueueManager,
+    sessionManager: SessionManager,
+    scope: CoroutineScope,
     private val serverUrlProvider: ServerUrlProvider,
-) {
-
-    /**
-     * 瞬时错误重试预算簿记（common `TransientRetryTracker`——android
-     * `PlaybackErrorHandler` 同型同口径）。`internal var` 供测试注入。
-     */
-    internal var retryTracker = TransientRetryTracker()
-
-    /** 在途退避任务——新错误/换项到达即取消（退避序列随每个错误事件重算） */
-    private var retryJob: Job? = null
+) : PlaybackErrorCore(queueManager, sessionManager, scope) {
 
     init {
         // 换项即作废在途退避——android `PlaybackErrorHandler.onMediaItemTransition`
-        // →`retryJob.cancel()` 对等：QM `current.queueId` 边沿（跳曲/换队/同位
+        // →`cancelInFlightRetry` 对等：QM `current.queueId` 边沿（跳曲/换队/同位
         // 顶替）= 媒体项转移，transition 后陈旧退避不得再 `retryCurrent` 反夺
         // 新项；预算键位与 `TransientRetryTracker` 的 queueId 键控同口径
         //（`lastQueueId` 基线吸收首发射——非边沿不触发）。
@@ -93,7 +83,7 @@ class IosPlaybackErrorMapper(
             var lastQueueId = queueManager.queueState.value.current?.queueId
             queueManager.queueState.collect { s ->
                 val qid = s.current?.queueId
-                if (qid != lastQueueId) retryJob?.cancel()
+                if (qid != lastQueueId) cancelInFlightRetry()
                 lastQueueId = qid
             }
         }
@@ -133,56 +123,18 @@ class IosPlaybackErrorMapper(
             serverBase = serverUrlProvider.currentHttpUrlString(),
         )
         // 新错误到达即最新裁决——作废在途退避（任何错误事件都重算序列）
-        retryJob?.cancel()
+        cancelInFlightRetry()
         when (c.action) {
-            PlaybackErrorAction.SKIP_NEXT -> {
-                retryTracker.reset()
-                scope.launch(Dispatchers.Main.immediate) {
-                    // ≥3 连失败由 QueueManager 停播并返回 false → 提示兜底
-                    val skipped = queueManager.noteFailureAndSkip(c.reason)
-                    if (!skipped) queueManager.reportPlaybackError("连续播放失败，已停止")
-                }
-            }
-            PlaybackErrorAction.PAUSE_NETWORK -> handleTransientError(c)
-            PlaybackErrorAction.SESSION_EXPIRED -> {
-                retryTracker.reset()
-                scope.launch(Dispatchers.Main.immediate) {
-                    sessionManager.onSessionExpired()
-                }
-            }
-            PlaybackErrorAction.LOG_ONLY -> {
-                retryTracker.reset()
-                queueManager.reportPlaybackError(
-                    error?.localizedDescription ?: resolveError?.message ?: "播放失败",
-                )
-            }
-        }
-    }
-
-    /**
-     * 瞬时错误分级重试（android `PlaybackErrorHandler.handleTransientError`
-     * 同口径）：预算内 → 退避后 `retryCurrent` 重激活当前项（失败槽
-     * `activate` 重解析，不跳格不占 `consecutiveFailures`）；预算耗尽/无
-     * 当前项 → 收口失败跳曲链（与 SKIP 同路径，只走一次不重复跳两格）。
-     */
-    private fun handleTransientError(c: IosPlaybackErrorClassification) {
-        val queueId = queueManager.queueState.value.current?.queueId
-        val attempt = retryTracker.note(queueId)
-        if (queueId == null || attempt > TRANSIENT_RETRY_MAX_ATTEMPTS) {
-            retryTracker.reset()
-            scope.launch(Dispatchers.Main.immediate) {
-                val skipped = queueManager.noteFailureAndSkip(c.reason)
-                if (!skipped) queueManager.reportPlaybackError("连续播放失败，已停止")
-            }
-            return
-        }
-        val delayMs = transientRetryDelayMs(attempt, c.retryAfterMs)
-        queueManager.reportPlaybackError(
-            if (c.rateLimited) "请求太频繁，稍后自动重试" else "网络中断，稍后自动重试",
-        )
-        retryJob = scope.launch(Dispatchers.Main.immediate) {
-            delay(delayMs)
-            queueManager.retryCurrent()
+            PlaybackErrorAction.SKIP_NEXT -> dispatchSkipNext(c.reason)
+            PlaybackErrorAction.PAUSE_NETWORK -> handleTransientError(
+                reason = c.reason,
+                retryAfterMs = c.retryAfterMs,
+                isRateLimited = c.rateLimited,
+            )
+            PlaybackErrorAction.SESSION_EXPIRED -> dispatchSessionExpired()
+            PlaybackErrorAction.LOG_ONLY -> dispatchLogOnly(
+                error?.localizedDescription ?: resolveError?.message ?: "播放失败",
+            )
         }
     }
 }
