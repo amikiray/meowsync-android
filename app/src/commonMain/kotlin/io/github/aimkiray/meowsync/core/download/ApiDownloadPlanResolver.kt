@@ -5,11 +5,11 @@ import io.github.aimkiray.meowsync.core.model.LyricResponse
 import io.github.aimkiray.meowsync.core.model.QqLyricResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.isPlayable
+import io.github.aimkiray.meowsync.core.network.HttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.absoluteUrl
-import io.github.aimkiray.meowsync.core.network.HttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
@@ -22,14 +22,24 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
- * [DownloadPlanResolver] 的 iOS 生产实现——androidMain
- * `ApiDownloadPlanResolver`（`DownloadAdapters.kt`）逐环平移：
- * okhttp `HttpUrl.Builder`/`ServerUrlStore`/`OkHttpClient` 依赖位换成
- * common `platformHttpUrlBuilder`/`ServerUrlProvider`/ktor `HttpClient`
- * （经 `MeowSyncApi.neteaseApi` 动态代理通道，与 `LyricsRepository.qqBundle`
- * 同径——encoded apiName 保 '/'）。
+ * [DownloadPlanResolver] 生产实现：§8.6 各 provider 分支直调 `MeowSyncApi`/
+ * `MusicRepository` + `ServerUrlProvider`（纯 URL 路径，不含本地自检）。
  *
- * 取舍备注（与 android 版逐条同构）：
+ * P1 上提单源（F-05：原 androidMain `ApiDownloadPlanResolver` 与 iosMain
+ * `IosDownloadPlanResolver` ~79% 逐环同构合并）。两处平台差异缝全部经既有
+ * common 桥收口，行为逐字不变：
+ * - URL 构建：`platformHttpUrlBuilder` expect/actual——android actual 直委
+ *   `HttpUrl.newBuilder()`（序列化/编码产出与原 `base().newBuilder()…
+ *   .build().toString()` 链逐字节等价），iOS actual 为 ktor `URLBuilder`
+ *   同构实现；
+ * - `qq/lyric` 取数：统一 `api.neteaseApi("qq/lyric", …)` 动态代理通道——
+ *   android 原裸 OkHttp 直调 `{base}/qq/lyric`（端点不在 Retrofit 面），
+ *   经 `KtorMeowSyncApi` 占位 host 重写后同端点同凭据链（cookie/`_t`/token
+ *   插件链回带，与 `LyricsRepository.qqBundle` 同径——encoded apiName
+ *   保 '/'）；非 2xx 经传输层 ApiException 由 runCatching 归一 null，
+ *   与原 `!isSuccessful → null` 同口径。
+ *
+ * 取舍备注：
  * - Track 凭据内存化（manager `trackRefs`），进程恢复后缺失时仅凭 id 前缀
  *   解析——`bv_`/`yt_`/`qq_`/`file_` id 自带最小凭据；缺 `page`/`mmid` 用
  *   缺省值（§8.6 同口径）。
@@ -37,12 +47,10 @@ import kotlinx.serialization.json.decodeFromJsonElement
  *   `isPlayable` 判定链与 §4.5/§8.6 一致：试听/解锁失败 → 同曲 provider
  *   回退 → 降档 192000 重试一次 → 抛 `DownloadUnplayableException`。
  * - `file_` 歌词走 `kind=lyrics` 工件端点；`qq_` 走 `{base}/qq/lyric`
- *   （android 侧裸 OkHttp 直调——iOS 经 `api.neteaseApi("qq/lyric")` 同
- *   端点同凭据链，响应仍复用 `QqLyricResponse` 模型）；网易系
- *   `lyric → lyric_new → external` 级联；`bv_/yt_` 仅 external 链
- *   （track 缺失则跳过）。
+ *   （响应复用 `QqLyricResponse` 模型）；网易系 `lyric → lyric_new →
+ *   external` 级联；`bv_/yt_` 仅 external 链（track 缺失则跳过）。
  */
-class IosDownloadPlanResolver(
+class ApiDownloadPlanResolver(
     private val api: MeowSyncApi,
     private val music: MusicRepository,
     private val serverUrlProvider: ServerUrlProvider,
@@ -166,7 +174,7 @@ class IosDownloadPlanResolver(
         // 下载取原图（非 §8.7 缩略档）；http→https 混合内容规避同口径。
         // 远程封面经 img-proxy 代取——ytimg 等图床直连会裂图，与 coverUrl 默认
         // proxied 同口径/同白名单；白名单外 host 归 null=跳过封面侧车（有 base
-        // 时不放设备直连源站），无 base 原样透传维持旧直连行为（android 同构）
+        // 时不放设备直连源站），无 base 原样透传维持旧直连行为
         val raw = track.picUrl ?: track.albumOrNull?.picUrl ?: return null
         val direct = if (raw.startsWith("http://")) "https://" + raw.removePrefix("http://") else raw
         return proxiedCoverUrl(direct, serverUrlProvider)
@@ -197,10 +205,10 @@ class IosDownloadPlanResolver(
         }
 
     /**
-     * `{base}/qq/lyric?mid=`——android 侧裸 OkHttp 直调（端点不在
-     * `MeowSyncApi` 面）；iOS 走 `api.neteaseApi` 动态代理通道
-     * （`LyricsRepository.qqBundle` 同径——encoded apiName 保 '/'，
-     * 占位 host 重写+cookie/`_t`/token 插件链同口径回带）。
+     * `{base}/qq/lyric?mid=`——端点不在 `MeowSyncApi` 命名面，走
+     * `api.neteaseApi` 动态代理通道（`LyricsRepository.qqBundle` 同径——
+     * encoded apiName 保 '/'，占位 host 重写+cookie/`_t`/token 插件链同口径
+     * 回带；android 原裸 OkHttp 直调同端点同凭据链，P1 归一本径）。
      * 非 2xx 经传输层 ApiException 由 runCatching 归一 null。
      */
     private suspend fun qqLyrics(trackId: String, track: Track?): RemoteArtifact? {

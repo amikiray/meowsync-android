@@ -23,6 +23,7 @@ import io.github.aimkiray.meowsync.core.data.SyncedKvDao
 import io.github.aimkiray.meowsync.core.data.SyncedPlaylistDao
 import io.github.aimkiray.meowsync.core.data.buildAppDatabase
 import io.github.aimkiray.meowsync.core.data.createSettingsDataStore
+import io.github.aimkiray.meowsync.core.download.ApiDownloadPlanResolver
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.DownloadLogger
@@ -34,7 +35,6 @@ import io.github.aimkiray.meowsync.core.download.DownloadWakeLock
 import io.github.aimkiray.meowsync.core.download.IosDownloadLogger
 import io.github.aimkiray.meowsync.core.download.IosDownloadNetworkPort
 import io.github.aimkiray.meowsync.core.download.IosDownloadNotifier
-import io.github.aimkiray.meowsync.core.download.IosDownloadPlanResolver
 import io.github.aimkiray.meowsync.core.download.IosDownloadServiceController
 import io.github.aimkiray.meowsync.core.download.IosNetworkChangeSignal
 import io.github.aimkiray.meowsync.core.download.IosUrlSessionDownloadTransport
@@ -117,7 +117,8 @@ import platform.UIKit.UIDevice
  *
  * Phase-4 D1 起下载宿主为真件：`IosUrlSessionDownloadTransport`
  * （NSURLSession `.part`+Range 续传，语义对齐 `OkHttpDownloader`）与
- * `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移）——
+ * `ApiDownloadPlanResolver`（P1 上提 commonMain 单源——原
+ * `IosDownloadPlanResolver` 平移件已并入）——
  * `TrackDownloadManager` 引擎/队列/LocalFileLocator 全链真转。
  *
  * androidContext 等价物：
@@ -424,7 +425,7 @@ val iosPlaybackModule: Module =
  * Phase-4 D1 起 `transport`/`planResolver` 已换真件：
  * `IosUrlSessionDownloadTransport`（NSURLSession `.part`+Range 续传，语义
  * 逐条对齐 `OkHttpDownloader`；P5a 起后台会话标识开启 + AppDelegate
- * 回放接线落地）与 `IosDownloadPlanResolver`（`ApiDownloadPlanResolver` 平移，
+ * 回放接线落地）与 `ApiDownloadPlanResolver`（P1 上提 commonMain 单源，
  * 五路 id URL 构建+可播性回退链同源）；
  * `serviceController`/`wakeLock` 空转（FGS/wakelock 概念缺位）。引擎本体
  * （Room 状态机、并发 2、wifi_only 门、§7.3 `LocalFileLocator` 命中口径、
@@ -470,7 +471,7 @@ val iosDownloadModule: Module =
         }
 
         single<DownloadPlanResolver> {
-            IosDownloadPlanResolver(
+            ApiDownloadPlanResolver(
                 api = get(),
                 music = get(),
                 serverUrlProvider = get(),
