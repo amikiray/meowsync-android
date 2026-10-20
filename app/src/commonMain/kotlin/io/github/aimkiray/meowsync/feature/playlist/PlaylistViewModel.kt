@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.feature.playlist
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncRepository
@@ -448,7 +449,7 @@ class PlaylistViewModel(
     }
 
     /** trackId → 下载态（批量下载反馈状态感知；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel） */
-    private val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
+    private val downloadStates: StateFlow<Map<String, DownloadState>> = downloads.downloads
         .map { rows -> rows.associate { it.trackId to it.state } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 

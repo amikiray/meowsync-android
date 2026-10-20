@@ -2,7 +2,7 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Track
@@ -60,7 +60,7 @@ class PlayerViewModel(
      * Eagerly 保活——单曲入口提示文案改由 `enqueue` 结果回传（F2），
      * 本流只喂 UI 徽标。
      */
-    val downloadStates: StateFlow<Map<String, String>> = downloads.downloads
+    val downloadStates: StateFlow<Map<String, DownloadState>> = downloads.downloads
         .map { rows -> rows.associate { it.trackId to it.state } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -192,11 +192,11 @@ internal fun qualityLabel(br: Int): String = when (br) {
 }
 
 /** 下载状态 → 是否已完成（PlayerScreen 下载按钮态） */
-internal fun isDownloaded(state: String?): Boolean = state == DownloadStates.COMPLETED
+internal fun isDownloaded(state: DownloadState?): Boolean = state == DownloadState.COMPLETED
 
 /** 下载进行中（QUEUED/RUNNING → 按钮转菊花） */
-internal fun isDownloading(state: String?): Boolean =
-    state == DownloadStates.QUEUED || state == DownloadStates.RUNNING
+internal fun isDownloading(state: DownloadState?): Boolean =
+    state == DownloadState.QUEUED || state == DownloadState.RUNNING
 
 /** 队列写操作失败归因（QueueFullException 文案即「队列已满 5000」） */
 internal fun queueFailureMessage(e: Throwable): String =

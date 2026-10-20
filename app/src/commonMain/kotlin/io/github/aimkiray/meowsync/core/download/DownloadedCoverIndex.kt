@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -53,7 +53,7 @@ class DownloadedCoverIndex(
         // 非空）——coverPath 恒空的行不必探；exists() 复检交 locator 一并判
         val wanted = HashMap<String, String>()
         for (r in rows) {
-            r.coverPath?.takeIf { r.state == DownloadStates.COMPLETED }
+            r.coverPath?.takeIf { r.state == DownloadState.COMPLETED }
                 ?.let { wanted[r.trackId] = it }
         }
         // 行摘除/离 COMPLETED/coverPath 被清 → URI 与探记同摘（重下自动复探）

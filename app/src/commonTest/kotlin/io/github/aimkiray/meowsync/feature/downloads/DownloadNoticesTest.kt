@@ -1,6 +1,6 @@
 package io.github.aimkiray.meowsync.feature.downloads
 
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.download.EnqueueResult
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
@@ -28,8 +28,8 @@ class DownloadNoticesTest {
     @Test
     fun `all completed - 已下载`() {
         val states = mapOf(
-            "t1" to DownloadStates.COMPLETED,
-            "t2" to DownloadStates.COMPLETED,
+            "t1" to DownloadState.COMPLETED,
+            "t2" to DownloadState.COMPLETED,
         )
         assertEquals("已下载", downloadStateNotice(states, listOf("t1", "t2")))
     }
@@ -40,9 +40,9 @@ class DownloadNoticesTest {
             "已在下载队列中",
             downloadStateNotice(
                 mapOf(
-                    "t1" to DownloadStates.QUEUED,
-                    "t2" to DownloadStates.RUNNING,
-                    "t3" to DownloadStates.PAUSED,
+                    "t1" to DownloadState.QUEUED,
+                    "t2" to DownloadState.RUNNING,
+                    "t3" to DownloadState.PAUSED,
                 ),
                 listOf("t1", "t2", "t3"),
             ),
@@ -54,16 +54,15 @@ class DownloadNoticesTest {
         // 混合态（一首已下一首未下）不挡入队
         assertNull(
             downloadStateNotice(
-                mapOf("t1" to DownloadStates.COMPLETED),
+                mapOf("t1" to DownloadState.COMPLETED),
                 listOf("t1", "t2"),
             ),
         )
-        // FAILED/CANCELLED 属可重发终态
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.FAILED), listOf("t1")))
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.CANCELLED), listOf("t1")))
+        // FAILED 属可重发终态（CANCELLED 幽灵态已自词表移除——取消=物理删行）
+        assertNull(downloadStateNotice(mapOf("t1" to DownloadState.FAILED), listOf("t1")))
         // 未知行（无记录）/空列表直落 null
         assertNull(downloadStateNotice(emptyMap(), listOf("t1")))
-        assertNull(downloadStateNotice(mapOf("t1" to DownloadStates.COMPLETED), emptyList()))
+        assertNull(downloadStateNotice(mapOf("t1" to DownloadState.COMPLETED), emptyList()))
     }
 
     // ── enqueueResultNotice（F2 全枚举） ──

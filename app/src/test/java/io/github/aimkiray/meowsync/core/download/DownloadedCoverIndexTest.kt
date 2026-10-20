@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.playback.FakeLocalFileLocator
 import java.io.File
@@ -38,7 +38,7 @@ class DownloadedCoverIndexTest {
 
     private fun entity(
         trackId: String,
-        state: String,
+        state: DownloadState,
         coverPath: String? = null,
     ) = DownloadEntity(
         trackId = trackId,
@@ -88,7 +88,7 @@ class DownloadedCoverIndexTest {
     @Test
     fun `completed row with existing cover artifact exposes file uri`() = runTest {
         val f = cover("t1")
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
 
         val uri = index.coverUri("t1")
@@ -100,10 +100,10 @@ class DownloadedCoverIndexTest {
     fun `rows without coverPath or not completed never probe locator`() = runTest {
         cover("t1")
         rows.value = listOf(
-            entity("t1", DownloadStates.COMPLETED, coverPath = null),
-            entity("t2", DownloadStates.RUNNING, coverPath = "t2.cover"),
-            entity("t3", DownloadStates.FAILED, coverPath = "t3.cover"),
-            entity("t4", DownloadStates.QUEUED, coverPath = "t4.cover"),
+            entity("t1", DownloadState.COMPLETED, coverPath = null),
+            entity("t2", DownloadState.RUNNING, coverPath = "t2.cover"),
+            entity("t3", DownloadState.FAILED, coverPath = "t3.cover"),
+            entity("t4", DownloadState.QUEUED, coverPath = "t4.cover"),
         )
         scope.testScheduler.advanceUntilIdle()
 
@@ -118,15 +118,15 @@ class DownloadedCoverIndexTest {
     @Test
     fun `missing cover file yields no uri but still counts as probed`() = runTest {
         // locator miss（文件缺席）也是终态——不产 URI、不重复烧 stat
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertNull(index.coverUri("t1"))
         assertEquals(1, coverProbes)
 
         // 再发一行触 refresh——同 (id, path) 已记账，不重探
         rows.value = listOf(
-            entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"),
-            entity("t2", DownloadStates.COMPLETED, coverPath = "t2.cover"),
+            entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"),
+            entity("t2", DownloadState.COMPLETED, coverPath = "t2.cover"),
         )
         scope.testScheduler.advanceUntilIdle()
         assertNull(index.coverUri("t1"))
@@ -136,24 +136,24 @@ class DownloadedCoverIndexTest {
     @Test
     fun `uri pruned when row leaves completed or coverPath cleared`() = runTest {
         cover("t1")
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertTrue(index.coverUri("t1") != null)
 
         // 行降回 RUNNING（重下/回退）→ URI 摘除
-        rows.value = listOf(entity("t1", DownloadStates.RUNNING, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.RUNNING, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertNull(index.coverUri("t1"))
 
         // coverPath 清零 → 摘除
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = null))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = null))
         scope.testScheduler.advanceUntilIdle()
         assertNull(index.coverUri("t1"))
 
         // 行摘除 → 摘除；重回 COMPLETED 同路径 → 已摘探记可复探
         rows.value = emptyList()
         scope.testScheduler.advanceUntilIdle()
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertTrue(index.coverUri("t1") != null)
     }
@@ -164,7 +164,7 @@ class DownloadedCoverIndexTest {
         // 下载进度发射节拍模拟：同一 (id, coverPath) 多帧
         repeat(5) { i ->
             rows.value = listOf(
-                entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover")
+                entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover")
                     .copy(progress = i / 5f, updatedAt = i.toLong()),
             )
             scope.testScheduler.advanceUntilIdle()
@@ -176,12 +176,12 @@ class DownloadedCoverIndexTest {
     @Test
     fun `changed coverPath re-probes and swaps uri`() = runTest {
         val f1 = cover("t1")
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "a.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "a.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertEquals(f1.toURI().toString(), index.coverUri("t1"))
 
         // coverPath 换新（rename/重下换档）→ 复探换新 URI
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "b.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "b.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertEquals(2, coverProbes)
         assertEquals(f1.toURI().toString(), index.coverUri("t1"))
@@ -199,14 +199,14 @@ class DownloadedCoverIndexTest {
         val idx = DownloadedCoverIndex(flaky, rows, scope)
         idx.start()
         cover("t1")
-        rows.value = listOf(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        rows.value = listOf(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scope.testScheduler.advanceUntilIdle()
         assertNull(idx.coverUri("t1"))
 
         failOnce = false
         rows.value = listOf(
-            entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"),
-            entity("t2", DownloadStates.COMPLETED),
+            entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"),
+            entity("t2", DownloadState.COMPLETED),
         )
         scope.testScheduler.advanceUntilIdle()
         assertTrue(idx.coverUri("t1") != null)

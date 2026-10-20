@@ -140,7 +140,7 @@ interface DownloadDao {
      * DESC 会让最新入队插队、老任务饿死；PAUSED/FAILED 调用方全量迭代无序要求
      */
     @Query("SELECT * FROM downloads WHERE state IN (:states) ORDER BY updatedAt ASC")
-    suspend fun byState(states: List<String>): List<DownloadEntity>
+    suspend fun byState(states: List<DownloadState>): List<DownloadEntity>
 
     @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>
@@ -204,7 +204,7 @@ interface DownloadDao {
         "UPDATE downloads SET state = :state, error = :error, updatedAt = :now " +
             "WHERE trackId = :trackId AND state = 'RUNNING'",
     )
-    suspend fun failIfActive(trackId: String, state: String, error: String?, now: Long): Int
+    suspend fun failIfActive(trackId: String, state: DownloadState, error: String?, now: Long): Int
 
     /** 活跃态（QUEUED/RUNNING）→ PAUSED；COMPLETED/FAILED 行不被回拨 */
     @Query(

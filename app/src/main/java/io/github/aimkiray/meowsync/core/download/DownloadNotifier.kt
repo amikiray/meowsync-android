@@ -10,7 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.ui.nav.NavTrampolineActivity
 import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 
@@ -87,10 +87,10 @@ class DownloadNotifier(
                 .build()
         }
         val active = rows.count {
-            it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+            it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
         val done = rows.count {
-            it.state == DownloadStates.COMPLETED &&
+            it.state == DownloadState.COMPLETED &&
                 (batchStartMs == null || (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs)
         }
         val total = active + done
@@ -106,7 +106,7 @@ class DownloadNotifier(
     private fun aggregatePercent(rows: List<DownloadEntity>, activeCount: Int): Int {
         if (activeCount == 0) return 100
         val active = rows.filter {
-            it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+            it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
         val known = active.filter { it.totalBytes != null && it.totalBytes!! > 0 }
         if (known.isEmpty()) return -1

@@ -2,7 +2,7 @@ package io.github.aimkiray.meowsync.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.PlaylistTombstoneDao
@@ -124,7 +124,7 @@ class HomeViewModel(
     val downloadedCounts: StateFlow<Map<String, Int>> = downloads.downloads
         .map { rows ->
             rows.asSequence()
-                .filter { it.state == DownloadStates.COMPLETED }
+                .filter { it.state == DownloadState.COMPLETED }
                 .mapNotNull { it.playlistId }
                 .groupingBy { it }
                 .eachCount()
@@ -133,7 +133,7 @@ class HomeViewModel(
 
     /** 「本地下载」伪单计数（全部完成行） */
     val downloadedTotal: StateFlow<Int> = downloads.downloads
-        .map { rows -> rows.count { it.state == DownloadStates.COMPLETED } }
+        .map { rows -> rows.count { it.state == DownloadState.COMPLETED } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     // ── archives tab ──

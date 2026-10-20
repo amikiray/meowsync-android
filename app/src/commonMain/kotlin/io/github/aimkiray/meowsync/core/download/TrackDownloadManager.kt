@@ -2,7 +2,7 @@ package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
@@ -37,7 +37,7 @@ private class InsufficientStorageException : IOException("insufficient storage")
  * 入队前的旧状态快照（幽灵 COMPLETED 行不再被「已下载」早退挡住自愈）。
  */
 enum class EnqueueResult {
-    /** 无行 / FAILED / CANCELLED / 幽灵 COMPLETED（行在件亡）→（重）排 QUEUED */
+    /** 无行 / FAILED / 幽灵 COMPLETED（行在件亡）→（重）排 QUEUED */
     ENQUEUED,
 
     /** COMPLETED 且音频工件仍在案——幂等（可附 playlistId 条件补登） */
@@ -112,7 +112,9 @@ private fun ioBriefRetryable(brief: String): Boolean = when {
  *   唤醒源 = `isOnline` 翻转 + `NetworkChangeSignal`（metered↔unmetered 同网
  *   切换不改 online 值，NetworkCallback.onCapabilitiesChanged 兜底）+ 队写操作。
  * - 状态机（§11.4）：QUEUED→RUNNING→COMPLETED；暂停/断网→PAUSED；
- *   失败→FAILED(error)；取消→删行+删文件（工件与 .part 同清）。
+ *   失败→FAILED(error)；取消→删行+删文件（工件与 .part 同清，无 CANCELLED
+ *   行态）。活迁移表钉在 `DownloadState.LIVE_TRANSITIONS`（10 条实测——
+ *   含 D9 自愈/冷恢复等 SPEC 旧图未列边）。
  *   进程死亡残留 RUNNING 由冷启动 `recoverStaleRunning` 回 QUEUED。
  *   迁移一律走 DAO 条件 UPDATE（WHERE 钉死前置状态，返回影响行数）——
  *   在飞 worker 尾段不复活已被 pause/cancel 转移的行；公开 op 另加
@@ -194,7 +196,7 @@ class TrackDownloadManager internal constructor(
         runCatching {
             // 遗留量先读后清（UPDATE 不返行数）——续传取证/排障的关键信号：
             // 杀进程残留 RUNNING 全部回 QUEUED 由 pump 摘头续跑
-            val stale = dao.byState(listOf(DownloadStates.RUNNING)).size
+            val stale = dao.byState(listOf(DownloadState.RUNNING)).size
             dao.recoverStaleRunning(clock())        // §11.4 冷启动 RUNNING→QUEUED
             if (stale > 0) logInfo("冷启动恢复：$stale 行 RUNNING→QUEUED")
         }.onFailure { logWarn("recoverStaleRunning 失败", it) }
@@ -224,8 +226,8 @@ class TrackDownloadManager internal constructor(
     private suspend fun reapOrphanPartsGuarded(): Int {
         val protected = dao.byState(
             listOf(
-                DownloadStates.QUEUED, DownloadStates.RUNNING,
-                DownloadStates.PAUSED, DownloadStates.FAILED,
+                DownloadState.QUEUED, DownloadState.RUNNING,
+                DownloadState.PAUSED, DownloadState.FAILED,
             ),
         ).flatMap {
             listOf(
@@ -263,15 +265,15 @@ class TrackDownloadManager internal constructor(
         if (online) {
             // 网络恢复：仅「断网自动暂停」的回 QUEUED（用户手动暂停不动）；
             // per-id 锁 + 落库前复检——与并发 cancel 不互踩（复活已删行）
-            dao.byState(listOf(DownloadStates.PAUSED))
+            dao.byState(listOf(DownloadState.PAUSED))
                 .filter { it.error == ERR_NETWORK }
                 .forEach { row ->
                     opLock(row.trackId).withLock {
                         dao.byTrackId(row.trackId)
-                            ?.takeIf { it.state == DownloadStates.PAUSED && it.error == ERR_NETWORK }
+                            ?.takeIf { it.state == DownloadState.PAUSED && it.error == ERR_NETWORK }
                             ?.let {
                                 dao.upsert(it.copy(
-                                    state = DownloadStates.QUEUED,
+                                    state = DownloadState.QUEUED,
                                     error = null,
                                     updatedAt = clock(),
                                 ))
@@ -307,7 +309,7 @@ class TrackDownloadManager internal constructor(
             wake.receive()          // 等 worker 完成信号
             return
         }
-        val next = dao.byState(listOf(DownloadStates.QUEUED))
+        val next = dao.byState(listOf(DownloadState.QUEUED))
             .firstOrNull { !activeJobs.containsKey(it.trackId) }
         if (next == null) {
             wake.receive()          // 队列空——睡到下个事件
@@ -324,7 +326,7 @@ class TrackDownloadManager internal constructor(
     /**
      * 幂等入队（suspend——F2：判定与写入在同一 per-id 条纹锁事务内完成
      * 并回传结果）：RUNNING/QUEUED/PAUSED/COMPLETED（且工件仍在）已有行
-     * 幂等返回对应枚举；FAILED/CANCELLED/无行/COMPLETED 工件缺失（D9 自愈）
+     * 幂等返回对应枚举；FAILED/无行/COMPLETED 工件缺失（D9 自愈）
      * → QUEUED 返回 [EnqueueResult.ENQUEUED]。单曲入口据结果映射提示
      * 文案——幽灵行不再被入队前 notice 早退挡住自愈路径。
      */
@@ -362,13 +364,13 @@ class TrackDownloadManager internal constructor(
             // 幂等早退会留下「行在件亡」幽灵行；按重排队分支自愈，
             // filePath/coverPath/lyricsPath 随新行清零、progress/bytes 归零
             val completedArtifactGone =
-                existing?.state == DownloadStates.COMPLETED &&
+                existing?.state == DownloadState.COMPLETED &&
                     existing.filePath?.let { layout.resolve(it).exists() } != true
             val keepable = when (existing?.state) {
-                DownloadStates.RUNNING, DownloadStates.QUEUED,
-                DownloadStates.PAUSED,
+                DownloadState.RUNNING, DownloadState.QUEUED,
+                DownloadState.PAUSED,
                 -> true
-                DownloadStates.COMPLETED -> !completedArtifactGone
+                DownloadState.COMPLETED -> !completedArtifactGone
                 else -> false
             }
             if (existing != null && keepable) {
@@ -382,7 +384,7 @@ class TrackDownloadManager internal constructor(
                 //   updatedAt ASC 排，bump 会把已排队行挤到队尾）
                 if (playlistId != null && existing.playlistId == null) {
                     when (existing.state) {
-                        DownloadStates.PAUSED, DownloadStates.COMPLETED ->
+                        DownloadState.PAUSED, DownloadState.COMPLETED ->
                             dao.upsert(
                                 existing.copy(playlistId = playlistId, updatedAt = clock()),
                             )
@@ -392,12 +394,12 @@ class TrackDownloadManager internal constructor(
                 }
                 // F2：结果分级在判后同事务产出——调用方提示与引擎判定零窗
                 return@withLock when (existing.state) {
-                    DownloadStates.COMPLETED -> EnqueueResult.ALREADY_DOWNLOADED
-                    DownloadStates.PAUSED -> EnqueueResult.PAUSED
+                    DownloadState.COMPLETED -> EnqueueResult.ALREADY_DOWNLOADED
+                    DownloadState.PAUSED -> EnqueueResult.PAUSED
                     else -> EnqueueResult.ALREADY_QUEUED
                 }
             } else {
-                // FAILED/CANCELLED/无行/COMPLETED 工件缺失（D9）→ （重）排队；
+                // FAILED/无行/COMPLETED 工件缺失（D9）→ （重）排队；
                 // .part 残件保留续传语义
                 // N6：Track 凭据仅随重排队驻留——COMPLETED/在飞幂等早退
                 // 不写（行不归本路径所有，凭据留着也是死重）
@@ -412,7 +414,7 @@ class TrackDownloadManager internal constructor(
                         // v3 曲长快照：与 title/artist 同款入队写点——冷启后
                         // playDownloaded 桩补水 dt 用（DEF-02/05）
                         durationMs = track.durationMs,
-                        state = DownloadStates.QUEUED,
+                        state = DownloadState.QUEUED,
                         progress = if (hasPart) existing?.progress ?: 0f else 0f,
                         filePath = null,
                         bytes = if (hasPart) existing?.bytes ?: 0L else 0L,
@@ -459,11 +461,11 @@ class TrackDownloadManager internal constructor(
                 opLock(trackId).withLock {
                     dao.byTrackId(trackId)
                         ?.takeIf {
-                            it.state == DownloadStates.PAUSED || it.state == DownloadStates.FAILED
+                            it.state == DownloadState.PAUSED || it.state == DownloadState.FAILED
                         }
                         ?.let {
                             dao.upsert(it.copy(
-                                state = DownloadStates.QUEUED,
+                                state = DownloadState.QUEUED,
                                 error = null,
                                 updatedAt = clock(),
                             ))
@@ -480,7 +482,7 @@ class TrackDownloadManager internal constructor(
         }
     }
 
-    /** 删行 + 删三件工件与 .part（§11.4 CANCELLED 语义落为物理删除） */
+    /** 删行 + 删三件工件与 .part（§11.4 取消语义=物理删除，无 CANCELLED 行态） */
     fun cancel(trackId: String) {
         scope.launch {
             try {
@@ -572,7 +574,7 @@ class TrackDownloadManager internal constructor(
                 jobs.forEach { it.cancel() }
                 withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } }
                 dao.all().forEach { row ->
-                    if (row.state != DownloadStates.COMPLETED ||
+                    if (row.state != DownloadState.COMPLETED ||
                         FILE_TRACK_ID_RE.matches(row.trackId)
                     ) {
                         dao.deleteById(row.trackId)
@@ -601,16 +603,16 @@ class TrackDownloadManager internal constructor(
      */
     suspend fun retryFailed() {
         var queued = 0
-        dao.byState(listOf(DownloadStates.FAILED)).forEach { row ->
+        dao.byState(listOf(DownloadState.FAILED)).forEach { row ->
             opLock(row.trackId).withLock {
                 dao.byTrackId(row.trackId)
                     ?.takeIf {
-                        it.state == DownloadStates.FAILED &&
+                        it.state == DownloadState.FAILED &&
                             downloadErrorRetryable(it.error)
                     }
                     ?.let {
                         dao.upsert(it.copy(
-                            state = DownloadStates.QUEUED,
+                            state = DownloadState.QUEUED,
                             error = null,
                             updatedAt = clock(),
                         ))
@@ -641,7 +643,8 @@ class TrackDownloadManager internal constructor(
     override fun observeDownloads(): Flow<List<DownloadEntity>> = downloads
 
     /**
-     * §7.3 `markComplete`：当前无生产调用方（worker 收口走 `completeIfRunning`
+     * §7.3 `markComplete`：当前无生产调用方（迁移归 `DownloadState`
+     * .CONTRACT_ONLY_TRANSITIONS 契约保留面；worker 收口走 `completeIfRunning`
      * 条件写并落 filePath）；仅保留接口契约实现——不回拨 QUEUED/RUNNING
      * 活跃行，亦无法补 filePath（勿用于真实下载完成登记）。
      * N5 防御：filePath 为 null 的行（PAUSED/FAILED 等无工件态）拒绝回拨——
@@ -652,13 +655,13 @@ class TrackDownloadManager internal constructor(
         opLock(trackId).withLock {
             dao.byTrackId(trackId)
                 ?.takeIf {
-                    it.state != DownloadStates.QUEUED &&
-                        it.state != DownloadStates.RUNNING &&
+                    it.state != DownloadState.QUEUED &&
+                        it.state != DownloadState.RUNNING &&
                         it.filePath != null
                 }
                 ?.let {
                     dao.upsert(it.copy(
-                        state = DownloadStates.COMPLETED,
+                        state = DownloadState.COMPLETED,
                         progress = 1f,
                         downloadedAt = clock(),
                         updatedAt = clock(),
@@ -786,7 +789,7 @@ class TrackDownloadManager internal constructor(
                 // - COMPLETED（pause→resume 后另一路径已收口）：文件归属
                 //   有效保留；仅命名脱钩的残件删除
                 val cur = dao.byTrackId(trackId)
-                if (cur?.state == DownloadStates.COMPLETED) {
+                if (cur?.state == DownloadState.COMPLETED) {
                     if (cur.filePath != layout.relative(target)) {
                         runCatching { target.delete() }
                     }
@@ -814,9 +817,9 @@ class TrackDownloadManager internal constructor(
             val offline = !connectivity.isOnlineNow()
             val storage = e.isStorageFull()
             val newState = when {
-                storage -> DownloadStates.FAILED
-                offline -> DownloadStates.PAUSED       // §11.4 网络断开 → PAUSED
-                else -> DownloadStates.FAILED
+                storage -> DownloadState.FAILED
+                offline -> DownloadState.PAUSED       // §11.4 网络断开 → PAUSED
+                else -> DownloadState.FAILED
             }
             val reason = errorReason(e, offline)
             val transitioned =
@@ -825,7 +828,7 @@ class TrackDownloadManager internal constructor(
                 // PAUSED(NETWORK) 与 FAILED 同记——断网暂停与真失败都该留痕
                 logWarn("下载中断 id=$trackId → $newState error=$reason", e)
             }
-            if (transitioned && newState == DownloadStates.FAILED) {
+            if (transitioned && newState == DownloadState.FAILED) {
                 trackRefs.remove(trackId)   // FAILED 终态清凭据
             }
         }

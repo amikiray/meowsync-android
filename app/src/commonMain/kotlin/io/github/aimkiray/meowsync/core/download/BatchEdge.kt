@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 
 /**
  * 批次收尾沿判定（纯函数，双端共用）——自 iosMain `IosDownloadNotifier`
@@ -30,7 +30,7 @@ internal data class BatchEdgeDecision(
  * - 归零帧且闩未置（冷启首帧/杀进程前批已完成的存量展示）：不播；
  * - 归零帧且闩已置（批收尾沿）：计本批完成（`downloadedAt>=batchStartMs`
  *   的 COMPLETED——历史完成不进分母）→ >0 播报、=0 不播
- *   （PAUSED/FAILED/CANCELLED 归零面）。
+ *   （PAUSED/FAILED 归零面——取消语义=物理删行，无 CANCELLED 行态）。
  */
 internal fun decideBatchEdge(
     rows: List<DownloadEntity>,
@@ -39,7 +39,7 @@ internal fun decideBatchEdge(
     nowMs: Long,
 ): BatchEdgeDecision {
     val active = rows.count {
-        it.state == DownloadStates.RUNNING || it.state == DownloadStates.QUEUED
+        it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
     }
     if (active > 0) {
         return BatchEdgeDecision(
@@ -58,7 +58,7 @@ internal fun decideBatchEdge(
         )
     }
     val done = rows.count {
-        it.state == DownloadStates.COMPLETED &&
+        it.state == DownloadState.COMPLETED &&
             (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs
     }
     return BatchEdgeDecision(

@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.Flow
 /**
  * T4 common 窄口集：`DownloadEngine` 对宿主件的最小依赖面。
  *
- * T2/T3 已把持久层（`DownloadDao`/`DownloadEntity`/`DownloadStates`）与设置层
+ * T2/T3 已把持久层（`DownloadDao`/`DownloadEntity`/`DownloadState`）与设置层
  * （`SettingsRepository`）迁入 commonMain——引擎直接引用真型，本文件只收编
  * 仍滞留 androidMain / 纯宿主概念的窄口：在线态读口（`ConnectivityObserver`
  * 仍 android）、前台服务门面、网络能力信号、wakelock、日志。

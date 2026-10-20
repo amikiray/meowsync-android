@@ -3,7 +3,7 @@ package io.github.aimkiray.meowsync.feature.downloads
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.download.downloadErrorRetryable
@@ -30,7 +30,7 @@ data class DownloadRowUi(
     val artist: String,
     /** 曲长快照（ms）：entity v3 列优先，registry 兜底；0=未知（播放桩不补 dt） */
     val durationMs: Long,
-    val state: String,
+    val state: DownloadState,
     val stateLabel: String,
     /**
      * 0..1 有界进度；`-1f` = RUNNING 且服务端未给总长（totalBytes=null）的
@@ -54,19 +54,18 @@ data class DownloadRowUi(
 ) {
     /** 进行中（QUEUED/RUNNING/PAUSED）——显示进度条 */
     val inFlight: Boolean
-        get() = state == DownloadStates.QUEUED ||
-            state == DownloadStates.RUNNING ||
-            state == DownloadStates.PAUSED
+        get() = state == DownloadState.QUEUED ||
+            state == DownloadState.RUNNING ||
+            state == DownloadState.PAUSED
 }
 
-internal fun stateLabel(state: String): String = when (state) {
-    DownloadStates.QUEUED -> "排队中"
-    DownloadStates.RUNNING -> "下载中"
-    DownloadStates.PAUSED -> "已暂停"
-    DownloadStates.COMPLETED -> "已完成"
-    DownloadStates.FAILED -> "失败"
-    DownloadStates.CANCELLED -> "已取消"
-    else -> state
+// 枚举穷举（无 else 原文透出兜底——CANCELLED 幽灵态已随词表移除）
+internal fun stateLabel(state: DownloadState): String = when (state) {
+    DownloadState.QUEUED -> "排队中"
+    DownloadState.RUNNING -> "下载中"
+    DownloadState.PAUSED -> "已暂停"
+    DownloadState.COMPLETED -> "已完成"
+    DownloadState.FAILED -> "失败"
 }
 
 /** §11.4 error 归因码 → 用户可读文案（纯函数，JVM 可测；空码后缀不产悬挂括号/冒号） */
@@ -176,7 +175,7 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
         stateLabel = stateLabel(state),
         // S10：RUNNING 无总长 → -1f 不定态哨兵（PixelProgressBar 扫描态）；
         // 其余态恒夹取 0..1
-        progress = if (state == DownloadStates.RUNNING && totalBytes == null) {
+        progress = if (state == DownloadState.RUNNING && totalBytes == null) {
             -1f
         } else {
             progress.coerceIn(0f, 1f)
@@ -186,15 +185,15 @@ internal fun DownloadEntity.toRowUi(track: Track?): DownloadRowUi {
         sizeText = sizeText,
         // S6/S7：错误槽只挂 FAILED/PAUSED 的归因错误；COMPLETED 行 error 列
         // 装的是副工件备注（cover:*/lrc:*），走低度 noteText 不上红字
-        errorText = if (state == DownloadStates.FAILED || state == DownloadStates.PAUSED) {
+        errorText = if (state == DownloadState.FAILED || state == DownloadState.PAUSED) {
             errorLabel(error)
         } else {
             null
         },
-        noteText = if (state == DownloadStates.COMPLETED) sidecarNoteLabel(error) else null,
+        noteText = if (state == DownloadState.COMPLETED) sidecarNoteLabel(error) else null,
         // F-03：FAILED 行重试口挂可重试位——AUTH/UNPLAYABLE/4xx 确定性败
         // 不渲「重试必败」动作；非 FAILED 恒 true（PAUSED「继续」不经此判）
-        retryable = state != DownloadStates.FAILED || downloadErrorRetryable(error),
+        retryable = state != DownloadState.FAILED || downloadErrorRetryable(error),
     )
 }
 
@@ -241,7 +240,7 @@ class DownloadsViewModel(
          */
         val loaded: Boolean = false,
     ) {
-        val hasFailed: Boolean get() = rows.any { it.state == DownloadStates.FAILED }
+        val hasFailed: Boolean get() = rows.any { it.state == DownloadState.FAILED }
 
         /**
          * F-01：批量「重试失败」入口可见位——FAILED 且行级 [DownloadRowUi.retryable]
@@ -251,7 +250,7 @@ class DownloadsViewModel(
          * 必败重试即死入口。[hasFailed] 仍是「有失败行」纯事实面，不动。
          */
         val hasRetryableFailed: Boolean
-            get() = rows.any { it.state == DownloadStates.FAILED && it.retryable }
+            get() = rows.any { it.state == DownloadState.FAILED && it.retryable }
         val inFlightCount: Int get() = rows.count { it.inFlight }
     }
 

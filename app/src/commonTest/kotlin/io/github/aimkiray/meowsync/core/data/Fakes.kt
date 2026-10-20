@@ -337,9 +337,9 @@ class FakeDownloadDao : DownloadDao {
     override suspend fun byTrackId(trackId: String): DownloadEntity? = rows[trackId]
 
     override suspend fun completed(trackId: String): DownloadEntity? =
-        rows[trackId]?.takeIf { it.state == DownloadStates.COMPLETED }
+        rows[trackId]?.takeIf { it.state == DownloadState.COMPLETED }
 
-    override suspend fun byState(states: List<String>): List<DownloadEntity> =
+    override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> =
         rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
 
     override fun observeAll(): Flow<List<DownloadEntity>> = flow
@@ -348,8 +348,8 @@ class FakeDownloadDao : DownloadDao {
         rows.values.sortedByDescending { it.updatedAt }
 
     override suspend fun recoverStaleRunning(updatedAt: Long) {
-        rows.values.filter { it.state == DownloadStates.RUNNING }.forEach {
-            rows[it.trackId] = it.copy(state = DownloadStates.QUEUED, updatedAt = updatedAt)
+        rows.values.filter { it.state == DownloadState.RUNNING }.forEach {
+            rows[it.trackId] = it.copy(state = DownloadState.QUEUED, updatedAt = updatedAt)
         }
         emit()
     }
@@ -376,7 +376,7 @@ class FakeDownloadDao : DownloadDao {
 
     override suspend fun failIfActive(
         trackId: String,
-        state: String,
+        state: DownloadState,
         err: String?,
         now: Long,
     ): Int = error("unused")
@@ -386,7 +386,7 @@ class FakeDownloadDao : DownloadDao {
     /** D5/D6/S19 条件写——按 WHERE 语义逐字实现（与 DownloadStateMachineTest 内 fake 同口径） */
     override suspend fun clearNetworkErrorIfPaused(trackId: String): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.PAUSED || row.error != "NETWORK") return 0
+        if (row.state != DownloadState.PAUSED || row.error != "NETWORK") return 0
         rows[trackId] = row.copy(error = null)
         emit()
         return 1
@@ -394,7 +394,7 @@ class FakeDownloadDao : DownloadDao {
 
     override suspend fun noteErrorIfCompleted(trackId: String, error: String): Int {
         val row = rows[trackId] ?: return 0
-        if (row.state != DownloadStates.COMPLETED) return 0
+        if (row.state != DownloadState.COMPLETED) return 0
         rows[trackId] = row.copy(error = error)
         emit()
         return 1
@@ -403,7 +403,7 @@ class FakeDownloadDao : DownloadDao {
     override suspend fun backfillPlaylistIdIfActive(trackId: String, playlistId: String): Int {
         val row = rows[trackId] ?: return 0
         if (row.playlistId != null ||
-            (row.state != DownloadStates.QUEUED && row.state != DownloadStates.RUNNING)
+            (row.state != DownloadState.QUEUED && row.state != DownloadState.RUNNING)
         ) {
             return 0
         }
@@ -425,7 +425,7 @@ class FakeDownloadDao : DownloadDao {
     override suspend fun clearCompletedPlaylistIds(): Int {
         var n = 0
         rows.values
-            .filter { it.state == DownloadStates.COMPLETED && it.playlistId != null }
+            .filter { it.state == DownloadState.COMPLETED && it.playlistId != null }
             .forEach {
                 rows[it.trackId] = it.copy(playlistId = null)
                 n++

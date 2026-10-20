@@ -53,7 +53,7 @@ data class DownloadEntity(
     // v3 新增（MIGRATION_2_3）：曲长快照（ms）——playDownloaded 桩补水与行展示
     // 回退链用；存量行迁移补 0 → 回退 registry/0 同 v2 空串口径
     @ColumnInfo(defaultValue = "0") val durationMs: Long = 0,
-    val state: String,                         // QUEUED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED
+    val state: DownloadState,                  // §11.4 词表密封枚举（列仍 TEXT——codec 见 DownloadStateConverters）
     val progress: Float,                       // 0..1
     val filePath: String?,                     // 音频工件相对路径
     val bytes: Long,                           // 已落盘字节
@@ -71,12 +71,5 @@ data class SyncMetaEntity(
     val value: String,
 )                            // "since"/"lastPullAt"/"lastPushAt"
 
-/** §11.4 downloads.state 取值域（字符串列——取词以本表注释为准） */
-object DownloadStates {
-    const val QUEUED = "QUEUED"
-    const val RUNNING = "RUNNING"
-    const val PAUSED = "PAUSED"
-    const val COMPLETED = "COMPLETED"
-    const val FAILED = "FAILED"
-    const val CANCELLED = "CANCELLED"
-}
+// §11.4 downloads.state 词表/迁移表/正交字段不变量 → DownloadState.kt
+//（密封枚举 + wire codec；CANCELLED 幽灵态已自词表移除）

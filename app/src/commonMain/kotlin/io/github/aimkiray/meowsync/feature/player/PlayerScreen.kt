@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
@@ -624,7 +625,7 @@ private fun PlayerContent(
     playback: PlaybackUiState,
     queue: QueueState,
     quality: Int,
-    downloadState: String?,
+    downloadState: DownloadState?,
     coverUrlsForSize: (Int) -> List<String>,
     onTogglePlayPause: () -> Unit,
     onPrev: () -> Unit,
@@ -1136,7 +1137,7 @@ private fun PlayerTransportRow(
  */
 @Composable
 private fun PlayerSecondaryActions(
-    downloadState: String?,
+    downloadState: DownloadState?,
     onQueueClick: () -> Unit,
     onLyricsClick: () -> Unit,
     onDownloadClick: () -> Unit,

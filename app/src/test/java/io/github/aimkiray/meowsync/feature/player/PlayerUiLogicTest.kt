@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,11 +61,11 @@ class PlayerUiLogicTest {
 
     @Test
     fun `download 状态判定`() {
-        assertTrue(isDownloaded("COMPLETED"))
-        assertFalse(isDownloaded("RUNNING"))
-        assertTrue(isDownloading("QUEUED"))
-        assertTrue(isDownloading("RUNNING"))
-        assertFalse(isDownloading("FAILED"))
+        assertTrue(isDownloaded(DownloadState.COMPLETED))
+        assertFalse(isDownloaded(DownloadState.RUNNING))
+        assertTrue(isDownloading(DownloadState.QUEUED))
+        assertTrue(isDownloading(DownloadState.RUNNING))
+        assertFalse(isDownloading(DownloadState.FAILED))
         assertFalse(isDownloading(null))
     }
 

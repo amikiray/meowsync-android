@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.feature.player
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
-import io.github.aimkiray.meowsync.core.data.DownloadStates
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -72,7 +72,7 @@ class QueueViewModelTest {
 
     private fun entity(
         trackId: String,
-        state: String,
+        state: DownloadState,
         coverPath: String? = null,
         filePath: String? = null,
     ) = DownloadEntity(
@@ -209,7 +209,7 @@ class QueueViewModelTest {
             writeBytes(byteArrayOf(1))
         }
         dao.upsert(
-            entity("t1", DownloadStates.COMPLETED, filePath = "downloads/t1.mp3"),
+            entity("t1", DownloadState.COMPLETED, filePath = "downloads/t1.mp3"),
         )
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
@@ -218,7 +218,7 @@ class QueueViewModelTest {
         scheduler.advanceUntilIdle()
         assertEquals("已下载", vm.notice.first())
         // 未被入队重写（仍 COMPLETED 单行）
-        assertEquals(DownloadStates.COMPLETED, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.COMPLETED, dao.rows["t1"]?.state)
         assertEquals(1, dao.rows.size)
     }
 
@@ -226,26 +226,26 @@ class QueueViewModelTest {
     fun `download on ghost completed row re-enqueues`() = runTest(scheduler) {
         // F2：filePath=null 的幽灵 COMPLETED——VM 以引擎判后回传为准，
         // 行变 QUEUED + 报「已加入下载队列」（旧快照早退会把自愈挡死）
-        dao.upsert(entity("t1", DownloadStates.COMPLETED))
+        dao.upsert(entity("t1", DownloadState.COMPLETED))
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
 
         vm.download(track("t1"))
         scheduler.advanceUntilIdle()
         assertEquals("已加入下载队列", vm.notice.first())
-        assertEquals(DownloadStates.QUEUED, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.QUEUED, dao.rows["t1"]?.state)
     }
 
     @Test
     fun `download on in-flight track reports 已在下载队列中`() = runTest(scheduler) {
-        dao.upsert(entity("t1", DownloadStates.RUNNING))
+        dao.upsert(entity("t1", DownloadState.RUNNING))
         scheduler.advanceUntilIdle()
         advanceUntilIdle()
 
         vm.download(track("t1"))
         scheduler.advanceUntilIdle()
         assertEquals("已在下载队列中", vm.notice.first())
-        assertEquals(DownloadStates.RUNNING, dao.rows["t1"]?.state)
+        assertEquals(DownloadState.RUNNING, dao.rows["t1"]?.state)
     }
 
     @Test
@@ -275,7 +275,7 @@ class QueueViewModelTest {
         // S8：COMPLETED + coverPath 在案 + 文件存在 → file:// URI 居首
         val cover = File(tmp.root, "t1.cover").apply { writeText("x") }
         coverLocator.coverFiles["t1"] = cover
-        dao.upsert(entity("t1", DownloadStates.COMPLETED, coverPath = "t1.cover"))
+        dao.upsert(entity("t1", DownloadState.COMPLETED, coverPath = "t1.cover"))
         scheduler.advanceUntilIdle()
 
         assertEquals(cover.toURI().toString(), vm.coverUrl(track("t1")))
