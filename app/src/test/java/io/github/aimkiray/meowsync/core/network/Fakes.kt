@@ -53,8 +53,11 @@ class StubMeowSyncApi : MeowSyncApi {
     override suspend fun authMe(): AuthMeResponse = error("unused")
     override suspend fun authSetup(body: CredentialsBody): AuthUserResponse = error("unused")
     override suspend fun authLogin(body: CredentialsBody): AuthUserResponse = error("unused")
-    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject =
-        error("unused")
+    override suspend fun neteaseApi(
+        apiName: String,
+        params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean,
+    ): JsonObject = error("unused")
     override suspend fun externalLyric(
         id: String,
         title: String,

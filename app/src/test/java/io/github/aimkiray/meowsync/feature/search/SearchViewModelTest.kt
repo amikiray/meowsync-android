@@ -370,7 +370,11 @@ private class FakeNeteaseApi : MeowSyncApi {
         error("unexpected neteaseApi call: $name")
     }
 
-    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
+    override suspend fun neteaseApi(
+        apiName: String,
+        params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean,
+    ): JsonObject {
         calls += apiName
         return responder(apiName, params)
     }

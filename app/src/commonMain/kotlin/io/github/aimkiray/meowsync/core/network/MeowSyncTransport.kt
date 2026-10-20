@@ -29,6 +29,7 @@ import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.IOException
 import kotlinx.serialization.decodeFromString
@@ -71,6 +72,15 @@ private const val TOKEN_HEADER = "x-download-token"
 
 /** PingRepository 探活固定打根级 /ping（剥离 base-path 前缀，恒等此值）——可达性记账豁免 */
 private const val PING_PATH = "/ping"
+
+/**
+ * §6.4b UI 直等档豁免标记——`MeowSyncApi.neteaseApi(exemptUiRequestTimeout=true)`
+ * 置位：下载侧侧车取数等非 UI 直等调用跳过 [RequestPolicies.requestTimeoutForPath]
+ * 判定（§6.4 socket 档不受影响）。属性随 builder 传递、不上 wire；UI 直等
+ * 调用缺省不置位，矩阵照旧。
+ */
+internal val EXEMPT_UI_REQUEST_TIMEOUT =
+    AttributeKey<Boolean>("meowsync-exempt-ui-request-timeout")
 
 private fun parseBaseUrl(raw: String): Url? = runCatching { Url(raw) }.getOrNull()
 
@@ -171,9 +181,17 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             // read+writeTimeout，即原 withReadTimeout 语义；
             // requestTimeout 档：§6.4b UI 直等路径的 20s 硬顶（协程级
             // killer，Send 阶段起跑——覆盖引擎 per-host=5 排队+执行全程，
-            // 排队无界等待收口）；长任务/媒体路径不命中（RequestPolicies 注释）
+            // 排队无界等待收口）；长任务/媒体路径不命中（RequestPolicies 注释）。
+            // 调用方豁免：EXEMPT_UI_REQUEST_TIMEOUT 置位（neteaseApi 的
+            // exemptUiRequestTimeout 参数——下载侧侧车等非 UI 直等调用）→
+            // 跳过本档判定；socket 档不受影响照常按路径覆写。
             val socketTierMs = RequestPolicies.timeoutForPath(request.url.encodedPath)
-            val requestTierMs = RequestPolicies.requestTimeoutForPath(request.url.encodedPath)
+            val requestTierMs =
+                if (request.attributes.getOrNull(EXEMPT_UI_REQUEST_TIMEOUT) == true) {
+                    null
+                } else {
+                    RequestPolicies.requestTimeoutForPath(request.url.encodedPath)
+                }
             if (socketTierMs != null || requestTierMs != null) {
                 request.timeout {
                     socketTierMs?.let { socketTimeoutMillis = it.toLong() }

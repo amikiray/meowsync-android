@@ -68,7 +68,8 @@ val downloadModule =
         }
 
         // P1：上提 commonMain 单源（qq/lyric 改经 `MeowSyncApi.neteaseApi`
-        // 代理通道，裸 OkHttp 直调退役）——ctor 不再要 OkHttpClient
+        // 代理通道，裸 OkHttp 直调退役；下载侧以 exemptUiRequestTimeout 豁免
+        // §6.4b 20s UI 直等档，复原基线无总时限口径）——ctor 不再要 OkHttpClient
         single { ApiDownloadPlanResolver(get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
         single { ContextDownloadServiceController(androidContext()) } bind DownloadServiceController::class
         single { ConnectivityManagerChangeSignal(androidContext()) } bind NetworkChangeSignal::class

@@ -387,8 +387,16 @@ class FakeMeowSyncApi : MeowSyncApi {
     var unbindManualLyricHandler: (String) -> OkResponse =
         { error("unexpected unbindManualLyric call") }
 
-    override suspend fun neteaseApi(apiName: String, params: Map<String, String>): JsonObject {
+    /** `neteaseApi(exemptUiRequestTimeout)` 置位记账——与 [calls] 逐次对位，钉下载侧豁免透传 */
+    val neteaseExemptFlags = mutableListOf<Boolean>()
+
+    override suspend fun neteaseApi(
+        apiName: String,
+        params: Map<String, String>,
+        exemptUiRequestTimeout: Boolean,
+    ): JsonObject {
         calls += "neteaseApi($apiName, $params)"
+        neteaseExemptFlags += exemptUiRequestTimeout
         return neteaseHandler(apiName, params)
     }
 

@@ -240,7 +240,7 @@ class ApiDownloadPlanResolverTest {
     }
 
     @Test
-    fun `lyricsArtifact - qq_ 走动态代理 qq-lyric 文本`() = runTest {
+    fun `lyricsArtifact - qq_ 走动态代理 qq-lyric 文本且豁免 UI 直等档`() = runTest {
         val h = newHarness()
         h.api.neteaseHandler = { name, params ->
             assertEquals("qq/lyric", name)
@@ -249,6 +249,26 @@ class ApiDownloadPlanResolverTest {
         }
         val a = h.resolver.lyricsArtifact("qq_001abc", null)
         assertEquals("[00:00] 词", (a as RemoteArtifact.Text).content)
+        // 下载侧非 UI 直等——钉 exemptUiRequestTimeout 置位（豁免 §6.4b 20s 硬顶，
+        // 复原裸 OkHttp 基线无总时限口径）；UI 侧 qqBundle 不置位保持 20s 档
+        assertEquals(listOf(true), h.api.neteaseExemptFlags)
+    }
+
+    @Test
+    fun `lyricsArtifact - qq_ 缺 base 抛 NO_SERVER_URL`() = runTest {
+        val api = FakeMeowSyncApi()
+        val resolver = ApiDownloadPlanResolver(
+            api = api,
+            music = MusicRepository(api, JsonUtil.json),
+            serverUrlProvider = FakeServerUrlProvider(null),   // base 缺失 → base() 抛
+            settings = testSettingsRepository(),
+            json = JsonUtil.json,
+        )
+        // 基线裸 OkHttp 径 `base()` 首句同语义——mid 解析在前、base 校验在后
+        val e = assertFailsWith<DownloadUnplayableException> {
+            resolver.lyricsArtifact("qq_001abc", null)
+        }
+        assertEquals("NO_SERVER_URL", e.reason)
     }
 
     @Test
