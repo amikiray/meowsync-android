@@ -244,8 +244,9 @@ class IosUrlSessionDownloadTransport(
      * 匹配本传输后台会话则登记 handler，delegate 在
      * `URLSessionDidFinishEventsForBackgroundURLSession` 回放后调用之
      *（一次性语义——交付即清槽，下一轮事件回放由系统再发 handleEvents 重新登记）。
-     * 会话须先于事件回放创建——本传输 `init` 即建 `session`，DI 侧
-     * `get<DownloadTransport>()` 即完成重建。返回是否登记/受理：
+     * 会话须先于事件回放创建——本传输 `init` 即建双轨会话（`sessionFg`
+     * 凭据轨恒建、`sessionBg` 净荷轨随 [backgroundSessionIdentifier] 非空
+     * 同建），DI 侧 `get<DownloadTransport>()` 即完成重建。返回是否登记/受理：
      * identifier 不匹配（本会话非后台配置）→ false，调用方须直调
      * completionHandler 防系统挂起。
      */
