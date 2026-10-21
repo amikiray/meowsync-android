@@ -271,9 +271,10 @@ class PlaybackControllerTest {
             val hits = countActivator()
             qm.playQueue(listOf(track("a1"), track("a2")), 0, src)   // 建队 hit=1
             controller.togglePlayPause()                // ensureController 先于 QM 调用
-            controller.next()                           // 未挂接期推进 index（暂停态不再拉起）
+            // B4：未挂接期推进 index——显式跳曲带播放意图 → requestPlayer 拉起
+            controller.next()
             assertEquals(1, builds)                     // 无重复建连——命中同一缓存
-            assertEquals(2, hits())
+            assertEquals(3, hits())
         } finally {
             scope.cancel()
         }

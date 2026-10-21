@@ -382,14 +382,16 @@ class PlaybackErrorHandlerTest {
             rig.handler.onPlayerError(err)                     // item0 attempt1
             rig.handler.onPlayerError(err)                     // item0 attempt2
             rig.qm.skipToNext()                                // 换项
+            // B4：显式跳曲补播 play×1——重锚 ops 基线，仅退避链的 play 入计数
+            val opsAfterSkip = rig.player.ops.size
             rig.handler.onMediaItemTransition(
                 null, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
             )
             rig.handler.onPlayerError(err)                     // item1 → 回 attempt1（1s 非 2s）
             advanceTimeBy(999); runCurrent()
-            assertTrue(rig.player.ops.drop(baseOps).none { it == "play" })
+            assertTrue(rig.player.ops.drop(opsAfterSkip).none { it == "play" })
             advanceTimeBy(1); runCurrent()
-            assertTrue(rig.player.ops.drop(baseOps).any { it == "play" })
+            assertTrue(rig.player.ops.drop(opsAfterSkip).any { it == "play" })
         } finally {
             Dispatchers.resetMain()
         }

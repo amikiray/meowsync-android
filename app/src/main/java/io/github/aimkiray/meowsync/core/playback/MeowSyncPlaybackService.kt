@@ -119,6 +119,18 @@ class MeowSyncPlaybackService : MediaSessionService() {
          * `RESULT_INFO_SKIPPED` 是「已收跳过」的正向 info 码（非错误），
          * 控制器拿到的 `SessionResult` 即此码。非命中一律 `super` 默认派发
          *（PAUSED 续播、seek、stop 等不受影响）。
+         *
+         * 同形态收口通知/锁屏/蓝牙 AVRCP 跳曲：`COMMAND_SEEK_TO_NEXT`/
+         * `COMMAND_SEEK_TO_PREVIOUS` 原生派发到 `exoPlayer.seekToNext()`/
+         * `seekToPrevious()` 直走播放器——绕过 QueueManager，暂停态按下
+         * 只换项不起播（原生不置播放意图），且 REPEAT_ALL 队尾回卷、
+         * REPEAT_OFF 队尾/队首夹取等边界与 `QueueOps.skipTarget` 漂移。
+         * 命中改路由 `queueManager.skipToNext()/skipToPrevious()`（suspend——
+         * serviceScope 主线程派发，同 togglePlayPause 先例），B4 换项后
+         * 恢复播放，边界由 `QueueOps.skipTarget` 统一裁决。严格相邻的
+         * `*_MEDIA_ITEM` 变体与索引/定位 seek 命令不拦（判定见
+         * `shouldRouteSkip`）；通知钮可用性（availableCommands）不变，
+         * 仅改派发路由。
          */
         override fun onPlayerCommandRequest(
             session: MediaSession,
@@ -127,6 +139,16 @@ class MeowSyncPlaybackService : MediaSessionService() {
         ): Int {
             if (shouldRouteEndedPlay(exoPlayer.playbackState, playerCommand)) {
                 serviceScope.launch { queueManager.togglePlayPause() }
+                return SessionResult.RESULT_INFO_SKIPPED
+            }
+            if (shouldRouteSkip(playerCommand)) {
+                serviceScope.launch {
+                    when (playerCommand) {
+                        Player.COMMAND_SEEK_TO_NEXT -> queueManager.skipToNext()
+                        // 谓词保证仅 NEXT/PREVIOUS 至此
+                        else -> queueManager.skipToPrevious()
+                    }
+                }
                 return SessionResult.RESULT_INFO_SKIPPED
             }
             return super.onPlayerCommandRequest(session, controller, playerCommand)
@@ -263,3 +285,31 @@ class MeowSyncPlaybackService : MediaSessionService() {
  */
 internal fun shouldRouteEndedPlay(playbackState: Int, playerCommand: Int): Boolean =
     playbackState == Player.STATE_ENDED && playerCommand == Player.COMMAND_PLAY_PAUSE
+
+/**
+ * 通知/锁屏/蓝牙 AVRCP 跳曲命令的 QM 路由判定（B4/§9.4）——media3 原生
+ * `COMMAND_SEEK_TO_NEXT`→`seekToNext()`、`COMMAND_SEEK_TO_PREVIOUS`→
+ * `seekToPrevious()` 经 session 直派播放器，绕过 `QueueManager`：暂停态
+ * 按下只换项不起播（原生不置播放意图），边界语义亦与
+ * `QueueOps.skipTarget` 分叉。命中改路由 `queueManager.skipToNext()`/
+ * `skipToPrevious()`（B4 用户显式跳曲：换项后恢复播放）——**状态无关**
+ * 全拦截归 QM：播放/暂停/ENDED 及空队、REPEAT_OFF 队尾等边界均由
+ * `skipTarget` 裁决，语义归一（iOS `IosLockScreenBridge` 同口径先例）。
+ *
+ * media3 1.8 `Player` seek 命令族核对（括号内为常量值）：
+ * - `COMMAND_SEEK_TO_NEXT`(9)/`COMMAND_SEEK_TO_PREVIOUS`(7)：通知钮、
+ *   AVRCP next/prev、`MediaController.seekToNext/Previous()` 的派发
+ *   命令——语义对应 QM 逐位跳曲（wrap/边界归 `skipTarget`）→ 拦截；
+ * - `COMMAND_SEEK_TO_NEXT_MEDIA_ITEM`(8)/`COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM`(6)
+ *  （弃用别名 `*_WINDOW` 同值）：严格相邻项、不 wrap——与 `skipTarget`
+ *   的 loop 回卷语义不等价 → 不拦；
+ * - `COMMAND_SEEK_TO_MEDIA_ITEM`(10)/`COMMAND_SEEK_TO_DEFAULT_POSITION`(4)/
+ *   `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM`(5)/`COMMAND_SEEK_BACK`(11)/
+ *   `COMMAND_SEEK_FORWARD`(12)：索引跳转/定位 seek，非逐位跳曲 → 不拦。
+ *
+ * 与 `shouldRouteEndedPlay` 命令集互斥（`COMMAND_PLAY_PAUSE` 不在本谓词
+ * 命中集），回调内两判序任意。顶层纯函数化原因同上（JVM 单测钉路由表）。
+ */
+internal fun shouldRouteSkip(playerCommand: Int): Boolean =
+    playerCommand == Player.COMMAND_SEEK_TO_NEXT ||
+        playerCommand == Player.COMMAND_SEEK_TO_PREVIOUS
