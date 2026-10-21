@@ -123,6 +123,68 @@ class ApiDownloadPlanResolverTest {
         )
     }
 
+    // ── qqUseNetease 腿（QQ 上游关停匿名取流——neteaseId 绑定曲未登录走网易支）──
+
+    @Test
+    fun `audioUrl - qq 绑 neteaseId 未登录走 song_url 网易腿`() = runTest {
+        val h = newHarness()   // 默认 qqLoggedIn=false
+        val track = Track(id = "qq_001abc", neteaseId = "777", qq = QqMeta(mid = "midX"))
+        h.api.neteaseHandler = { name, params ->
+            assertEquals("song_url", name)
+            assertEquals("777", params["id"])
+            json("""{"code":200,"data":[{"id":"777","url":"/proxy/ne.mp3","br":320000}]}""")
+        }
+        assertEquals(
+            "http://srv.local/proxy/ne.mp3",   // 网易腿产物同走 absolutize
+            h.resolver.audioUrl("qq_001abc", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - qq 绑 neteaseId 已登录保留 qq-stream 原径`() = runTest {
+        val h = newHarness()
+        h.settings.setQqLoggedIn(true)
+        val track = Track(id = "qq_001abc", neteaseId = "777", qq = QqMeta(mid = "midX", mediaMid = "mm"))
+        h.api.neteaseHandler = { _, _ -> error("已登录不应打 song_url") }
+        assertEquals(
+            "http://srv.local/qq/stream?mid=midX&mmid=mm&prefer=best",
+            h.resolver.audioUrl("qq_001abc", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - qq 无 neteaseId 未登录仍走 qq-stream`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { _, _ -> error("无 neteaseId 不应打 song_url") }
+        assertEquals(
+            "http://srv.local/qq/stream?mid=001abc&prefer=best",
+            h.resolver.audioUrl("qq_001abc", null),
+        )
+        val track = Track(id = "qq_001abc", qq = QqMeta(mid = "midX"))
+        assertEquals(
+            "http://srv.local/qq/stream?mid=midX&prefer=best",
+            h.resolver.audioUrl("qq_001abc", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - qq 网易腿不可播回退 qq-stream 端点不递归`() = runTest {
+        // allowNeteaseLeg 环回闸钉测：网易支 unlockFailed → provider 回退命中
+        // track.qq → 若回退腿再进网易支会无限递归；须直产 /qq/stream 端点链
+        val h = newHarness()
+        val track = Track(id = "qq_001abc", neteaseId = "777", qq = QqMeta(mid = "midX"))
+        var songUrlCalls = 0
+        h.api.neteaseHandler = { _, _ ->
+            songUrlCalls++
+            json("""{"code":200,"data":[{"id":"777","url":null,"unlockFailed":true}]}""")
+        }
+        assertEquals(
+            "http://srv.local/qq/stream?mid=midX&prefer=best",
+            h.resolver.audioUrl("qq_001abc", track),
+        )
+        assertEquals(1, songUrlCalls)   // 环回闸生效——song_url 只打一次
+    }
+
     @Test
     fun `audioUrl - 网易数字 id 单曲懒请求并 absolutize`() = runTest {
         val h = newHarness()

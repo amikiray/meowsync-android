@@ -36,13 +36,17 @@ class StreamUrlResolverTest {
     private lateinit var registry: TrackRegistry
     private lateinit var urlStore: FakeServerUrlStore
     private var quality = SettingsRepository.QUALITY_HIGH
+    private var qqLoggedIn = false
 
     private val resolver: StreamUrlResolver
         get() = StreamUrlResolver(
             music = music,
             downloads = downloads,
             settings = testSettingsRepository(
-                preferencesOf(SettingsRepository.KEY_AUDIO_QUALITY to quality),
+                preferencesOf(
+                    SettingsRepository.KEY_AUDIO_QUALITY to quality,
+                    SettingsRepository.KEY_QQ_LOGGED_IN to qqLoggedIn,
+                ),
             ),
             connectivity = connectivity,
             registry = registry,
@@ -83,6 +87,7 @@ class StreamUrlResolverTest {
         registry = TrackRegistry()
         urlStore = FakeServerUrlStore(base)
         quality = SettingsRepository.QUALITY_HIGH
+        qqLoggedIn = false
         api.neteaseHandler = { name, _ -> error("unexpected $name call") }
     }
 
@@ -178,6 +183,83 @@ class StreamUrlResolverTest {
             "http://test.local/base/qq/stream?mid=mid77",
             resolver.resolve("qq_mid77").uri,
         )
+    }
+
+    // ── qqUseNetease 腿（QQ 上游关停匿名取流——neteaseId 绑定曲未登录走网易支）──
+
+    @Test
+    fun `qq_ 绑 neteaseId 且未登录 - 改走网易 song_url 腿`() = runTest {
+        registry.put(
+            Track(id = "qq_m1", neteaseId = "99887", qq = QqMeta(mid = "m1", mediaMid = "mm")),
+        )
+        api.neteaseHandler = { _, params ->
+            assertEquals("99887", params["id"])
+            songUrlBody(item("99887", url = "https://cdn.x/ne.mp3"))
+        }
+        assertEquals("https://cdn.x/ne.mp3", resolver.resolve("qq_m1").uri)
+        // 走单曲懒请求腿——不打 /qq/stream 构建链之外的端点调用
+        assertTrue(songUrlCalls().any { it.contains("br=320000") })
+        // vault 相对链同走 absoluteUrl 归一（网易腿既有构造口径）
+        api.neteaseHandler = { _, _ -> songUrlBody(item("99887", url = "/vault/t/qq.mp3")) }
+        assertEquals(
+            "http://test.local/base/vault/t/qq.mp3",
+            resolver.resolveStream(Track(id = "qq_m2", neteaseId = "99887", qq = QqMeta(mid = "m2"))).uri,
+        )
+    }
+
+    @Test
+    fun `qq_ 绑 neteaseId 且已登录 - 保留 qq-stream 原径`() = runTest {
+        qqLoggedIn = true
+        registry.put(
+            Track(id = "qq_m1", neteaseId = "99887", qq = QqMeta(mid = "m1", mediaMid = "mm")),
+        )
+        api.neteaseHandler = { _, _ -> error("已登录不应打 song_url") }
+        assertEquals(
+            "http://test.local/base/qq/stream?mid=m1&mmid=mm&prefer=best",
+            resolver.resolve("qq_m1").uri,
+        )
+    }
+
+    @Test
+    fun `qq_ 无 neteaseId 且未登录 - 保留 qq-stream 原径`() = runTest {
+        api.neteaseHandler = { _, _ -> error("无 neteaseId 不应打 song_url") }
+        assertEquals(
+            "http://test.local/base/qq/stream?mid=m9&prefer=best",
+            resolver.resolve("qq_m9").uri,
+        )
+        // track 在场但 neteaseId 缺席（含空白串）同判无绑定
+        registry.put(Track(id = "qq_m2", neteaseId = "  ", qq = QqMeta(mid = "m2")))
+        assertEquals(
+            "http://test.local/base/qq/stream?mid=m2&prefer=best",
+            resolver.resolve("qq_m2").uri,
+        )
+    }
+
+    @Test
+    fun `qq_ 网易腿不可播 - 同曲 qq 凭据回退 qq-stream 端点`() = runTest {
+        // 网易支 unlockFailed → provider 回退命中 track.qq → 仍产 /qq/stream
+        // （服务端 unlock/凭据残口），链条终止不递归
+        registry.put(Track(id = "qq_m1", neteaseId = "99887", qq = QqMeta(mid = "m1")))
+        api.neteaseHandler = { _, _ -> songUrlBody(item("99887", unlockFailed = true)) }
+        assertEquals(
+            "http://test.local/base/qq/stream?mid=m1&prefer=best",
+            resolver.resolve("qq_m1").uri,
+        )
+    }
+
+    @Test
+    fun `非 qq 源不受 qqLoggedIn 闸影响`() = runTest {
+        // 未登录态下：bv_ 仍端点直连、网易数字 id 仍走 song_url——qqUseNetease
+        // 腿闸只挂 qq_ 分支
+        assertEquals(
+            "http://test.local/base/bilibili/stream?bvid=BV1&p=1&kind=audio",
+            resolver.resolve("bv_BV1").uri,
+        )
+        api.neteaseHandler = { _, _ -> songUrlBody(item("777", url = "https://cdn.x/n.mp3")) }
+        assertEquals("https://cdn.x/n.mp3", resolver.resolve("777").uri)
+        // 已登录亦不改变网易支
+        qqLoggedIn = true
+        assertEquals("https://cdn.x/n.mp3", resolver.resolve("777").uri)
     }
 
     // ── 网易云 song_url 链 ──

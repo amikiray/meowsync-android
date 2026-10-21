@@ -96,7 +96,9 @@ class StreamUrlResolver(
      * 0) 本地完成件 → `file://`（任何网络条件先查）
      * 1) 无网且未命中本地 → `NO_NETWORK_LOCAL_ONLY`
      * 2) `file_`→`/downloads/…/file`、`bv_`→`/bilibili/stream`、`yt_`→`/youtube/stream`、
-     *    `qq_`→`/qq/stream`（302 由 HTTP 栈跟随，§4.6 契约核查②）、数字 id→`resolveNetease`
+     *    `qq_`→`/qq/stream`（302 由 HTTP 栈跟随，§4.6 契约核查②）——neteaseId
+     *    词源绑定且 `qqLoggedIn==false` 时改走 `resolveNetease` 网易支
+     *    （qqUseNetease 腿，见 [resolveStream] qq 分支注）、数字 id→`resolveNetease`
      * @param forceRefresh P6 iOS 终链自愈口——`true` 时先逐出本键正缓存项再走
      *   原解析链：刚失败的终链不得经 60s TTL 再喂回（vault 表服务端重启即清，
      *   缓存项却仍「新鲜」）；成功结果照旧回写。默认 `false`——既有调用面与
@@ -219,10 +221,24 @@ class StreamUrlResolver(
                 ResolvedStream(youtubeStreamUrl(base, vid))
             }
             QQ_TRACK_ID_RE.matches(trackId) -> {
-                val mid = track?.qq?.mid
-                    ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
-                    ?: trackId
-                ResolvedStream(qqStreamUrl(base, mid, track?.qq?.mediaMid, preferBest(br)))
+                // qqUseNetease 腿（对齐 web usePlayer.js:qqUseNetease）——QQ 上游
+                // 关停匿名取流：`neteaseId` 词源绑定的曲在「明确未登录」
+                // （`qqLoggedIn==false`，/qq/status 缓存值）时不烧必死的匿名腿，
+                // 改走网易 song_url 支（复用 [resolveNetease] 全链——`absoluteUrl`
+                // 归一/回退/降档口径逐字同数字 id 支；回退命中 track.qq 凭据时仍
+                // 产 /qq/stream 端点链，与「服务端 unlock/凭据可播」残口同向）。
+                // `qqLoggedIn==true` 或无 neteaseId → 保留 /qq/stream 原路径。
+                // 已知边界：open 失败后不做二次换腿（web `_neFallback`
+                // onloaderror 腿暂未移植）。
+                val boundNeteaseId = track?.neteaseId?.takeIf { it.isNotBlank() }
+                if (boundNeteaseId != null && !settings.qqLoggedIn.first()) {
+                    resolveNetease(boundNeteaseId, track, base, br)
+                } else {
+                    val mid = track?.qq?.mid
+                        ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
+                        ?: trackId
+                    ResolvedStream(qqStreamUrl(base, mid, track?.qq?.mediaMid, preferBest(br)))
+                }
             }
             NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br)
             else -> throw UnplayableException(UnplayableReason.UNSUPPORTED_ID, trackId)
