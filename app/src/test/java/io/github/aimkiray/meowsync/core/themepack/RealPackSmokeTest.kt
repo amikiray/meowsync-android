@@ -7,7 +7,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import okio.FileSystem
+import okio.Path
 import okio.Path.Companion.toOkioPath
 import okio.Path.Companion.toPath
 import org.junit.Assume.assumeTrue
@@ -109,5 +111,95 @@ class RealPackSmokeTest {
         } finally {
             runCatching { fs.deleteRecursively(scratch) }
         }
+    }
+
+    // ── S8 烟测临时用例（双包 iOS 端到端前置解算；样本 zip 不进仓同例） ──
+
+    /** S8 夹具根：`$TMPDIR/qqmusic-theme`（macOS TMPDIR 恒在，免依赖 TEMP/TMP） */
+    private fun fixtureRoot(): File? {
+        val t = System.getenv("TEMP") ?: System.getenv("TMP") ?: System.getenv("TMPDIR")
+        return t?.let { File(it, "qqmusic-theme") }
+    }
+
+    /**
+     * 真包 10006190-zip 解算——库洛米同族断言之外仅钉结构面：
+     * Ok + packId=qq10006190 + 15 槽齐 + decor/skip 留档打印。
+     */
+    @Test
+    fun `真包 10006190-zip 解算`() {
+        val root = fixtureRoot() ?: return
+        val zipFile = root.resolve("10006190.zip")
+        assumeTrue("sample zip absent: ${zipFile.absolutePath}", zipFile.isFile)
+
+        val fs = FileSystem.SYSTEM
+        val scratch = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "meowsync-realpack-smoke-6190"
+        fs.createDirectories(scratch)
+        try {
+            val r = ThemePackParser.parse(
+                fs, zipFile.toOkioPath(), scratch, "10006190.zip",
+            )
+            assertIs<ThemePackParseResult.Ok>(r, "parse err: $r")
+            val d = r.draft
+            assertEquals("qq10006190", d.packId)
+            println("REALPACK6190 packId=${d.packId} name=${d.displayName} " +
+                "dark=${d.isDark} panelDark=${d.panelIsDark}")
+            println("REALPACK6190 matched=${d.matchedKeyCount} hash=${d.contentHashHex}")
+            d.colorSlots.toSortedMap().forEach { (k, v) ->
+                println("REALPACK6190 slot $k=#${v.toString(16).uppercase().padStart(8, '0')}")
+            }
+            println("REALPACK6190 decor=${d.decor.mapValues { it.value.fileName }.toSortedMap()}")
+            println("REALPACK6190 skipped=${d.skippedAssets}")
+            d.decor.forEach { (k, v) ->
+                println("REALPACK6190 np $k ${v.ninePatch}")
+            }
+            assertTrue(d.matchedKeyCount > 0)
+            assertEquals(15, d.colorSlots.size)
+        } finally {
+            runCatching { fs.deleteRecursively(scratch) }
+        }
+    }
+
+    /**
+     * 双真包经 ThemePackStore.import 落盘 staging——产物即 iOS
+     * `Documents/themes/<packId>` 目录树的同型生成物，宿主随后 ditto 进
+     * 模拟器容器。staging 根 = `$TMPDIR/qqmusic-theme/staging`（保活不删，
+     * 供宿主侧取证）。
+     */
+    @Test
+    fun `真包双zip经Store落盘staging`() = runTest {
+        val root = fixtureRoot() ?: return@runTest
+        val fs = FileSystem.SYSTEM
+        val stagingRoot = root.resolve("staging").toOkioPath()
+        val themes = stagingRoot / "themes"
+        val scratch = stagingRoot / "scratch"
+        fs.deleteRecursively(stagingRoot)
+        fs.createDirectories(themes)
+        fs.createDirectories(scratch)
+        val store = ThemePackStore(fs, themes, scratch)
+
+        for (name in listOf("10006048.zip", "10006190.zip")) {
+            val zip = root.resolve(name)
+            assumeTrue("sample zip absent: ${zip.absolutePath}", zip.isFile)
+            val r = store.import(zip.toOkioPath(), name)
+            val ok = assertIs<ThemePackImportResult.Ok>(r, "import $name err: $r")
+            val m = ok.manifest
+            println("STAGING imported $name -> ${m.packId} name=${m.displayName} " +
+                "qq=${m.qqPackId} matched=${m.matchedKeyCount} " +
+                "dark=${m.isDark} decor=${m.decor.size} schema=${m.schemaVersion}")
+            // §4 落盘布局钉：theme.json + config_rule.txt + decor/
+            val packDir = themes / m.packId
+            assertTrue(fs.exists(packDir / "theme.json"), "theme.json missing")
+            assertTrue(fs.exists(packDir / "config_rule.txt"), "config_rule missing")
+            assertTrue(fs.exists(packDir / "decor"), "decor/ missing")
+            val listed = fs.list(packDir / "decor").map { it.name }.sorted()
+            println("STAGING ${m.packId} decor files=$listed")
+            // load 快照还原复核（读口与 iOS 侧同码）
+            val pack = assertNotNull(store.load(m.packId))
+            assertEquals(m.packId, pack.packId)
+            println("STAGING ${m.packId} load ok decorPaths=${pack.decorPaths.keys.sorted()}")
+        }
+        val all = store.list().map { it.packId }
+        println("STAGING list=$all root=${stagingRoot}")
+        assertEquals(setOf("qq10006048", "qq10006190"), all.toSet())
     }
 }

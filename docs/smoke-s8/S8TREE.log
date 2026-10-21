@@ -1,0 +1,718 @@
+S8TREE s8homePixel button[0] label=搜索 id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8homePixel button[1] label=设置 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8homePixel button[2] label=本机下载 id= frame={{12, 124}, {185, 48}} hittable=1
+S8TREE s8homePixel button[3] label=播放历史 id= frame={{205, 124}, {185, 48}} hittable=1
+S8TREE s8homePixel button[4] label=普通朋友, 陶喆 id= frame={{0, 743}, {402, 48}} hittable=1
+S8TREE s8homePixel button[5] label=播放 id= frame={{294, 743}, {48, 40}} hittable=1
+S8TREE s8homePixel button[6] label=下一首 id= frame={{342, 743}, {48, 40}} hittable=1
+S8TREE s8homePixel button[7] label=我的歌单，与 Web 端同步, 我的歌单 id= frame={{0, 792.66668701171875}, {201, 48}} hittable=1
+S8TREE s8homePixel button[8] label=已下载，服务端歌单与下载镜像, 已下载 id= frame={{201, 792.66668701171875}, {201, 48}} hittable=1
+S8TREE s8homePixel button[9] label=切换为网格视图 id= frame={{342, 184}, {48, 48}} hittable=1
+S8TREE s8homePixel button[10] label=立即同步, 立即同步 id= frame={{161, 349}, {80, 48}} hittable=1
+S8TREE s8homePixel button[11] label=全部, 全部 id= frame={{342, 417}, {48, 48}} hittable=1
+S8TREE s8homePixel button[12] label=普通朋友, 陶喆 id= frame={{12, 469}, {112, 164}} hittable=1
+S8TREE s8homePixel static[0] label=MeowSync id= frame={{16, 82}, {286, 16}} hittable=1
+S8TREE s8homePixel static[1] label=我的歌单 id= frame={{12, 194}, {64, 16}} hittable=1
+S8TREE s8homePixel static[2] label=Web 端歌单库 · 下拉同步 id= frame={{12, 212}, {120, 10}} hittable=1
+S8TREE s8homePixel static[3] label=还没有我的歌单 id= frame={{145, 304}, {112, 16}} hittable=1
+S8TREE s8homePixel static[4] label=Web 端收藏的歌单会同步到这里 id= frame={{124, 326}, {154, 11}} hittable=1
+S8TREE s8homePixel static[5] label=最近播放 id= frame={{12, 433}, {64, 16}} hittable=1
+S8TREE s8homePixel static[6] label=普通朋友 id= frame={{72, 745}, {48, 12}} hittable=1
+S8TREE s8homePixel static[7] label=陶喆 id= frame={{72, 759}, {20.333335876464844, 14}} hittable=1
+S8TREE s8homePixel static[8] label=我的歌单 id= frame={{80.666664123535156, 824}, {40, 10}} hittable=1
+S8TREE s8homePixel static[9] label=已下载 id= frame={{286.66665649414062, 824}, {30, 10}} hittable=1
+S8TREE s8homePixel static[10] label=本机下载 id= frame={{50, 142.66667175292969}, {44, 11}} hittable=0
+S8TREE s8homePixel static[11] label=播放历史 id= frame={{243, 142.66667175292969}, {44, 11}} hittable=0
+S8TREE s8homePixel static[12] label=立即同步 id= frame={{177, 367}, {48, 12}} hittable=0
+S8TREE s8homePixel static[13] label=全部 id= frame={{356, 436}, {20, 10}} hittable=0
+S8TREE s8homePixel static[14] label=普通朋友 id= frame={{20, 588}, {48, 12}} hittable=0
+S8TREE s8homePixel static[15] label=陶喆 id= frame={{20, 609}, {20.333335876464844, 14}} hittable=0
+S8TREE s8homePixel other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[1] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[3] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixel other[7] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixel other[8] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[9] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[10] label= id= frame={{0, 0}, {402, 120}} hittable=1
+S8TREE s8homePixel other[11] label= id= frame={{0, 0}, {402, 727}} hittable=1
+S8TREE s8homePixel other[12] label= id= frame={{0, 0}, {402, 727}} hittable=1
+S8TREE s8homePixel other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixel other[15] label= id= frame={{0, 176}, {402, 551}} hittable=1
+S8TREE s8homePixel other[16] label=拖动调整播放进度 id= frame={{0, 727}, {402, 16}} hittable=1
+S8TREE s8homePixel other[17] label= id= frame={{0, 727}, {402, 64}} hittable=1
+S8TREE s8homePixel other[18] label= id= frame={{0, 727}, {402, 147}} hittable=1
+S8TREE s8homePixel other[19] label= id= frame={{0, 791}, {402, 49}} hittable=1
+S8TREE s8homePixel other[20] label= id= frame={{0, 791}, {402, 49}} hittable=1
+S8TREE s8homePixel other[21] label= id= frame={{0, 791}, {402, 83}} hittable=1
+S8TREE s8homePixel other[22] label= id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8homePixel other[23] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8homePixel other[24] label= id= frame={{12, 124}, {185, 48}} hittable=1
+S8TREE s8homePixel other[25] label= id= frame={{205, 124}, {185, 48}} hittable=1
+S8TREE s8homePixel other[26] label= id= frame={{0, 176}, {402, 551}} hittable=1
+S8TREE s8homePixel other[27] label= id= frame={{0, 469}, {136, 164}} hittable=1
+S8TREE s8homePixel other[28] label= id= frame={{12, 743}, {48, 40}} hittable=1
+S8TREE s8homePixel other[29] label= id= frame={{294, 743}, {48, 40}} hittable=0
+S8TREE s8homePixel other[30] label= id= frame={{342, 743}, {48, 40}} hittable=0
+S8TREE s8homePixel other[31] label= id= frame={{342, 184}, {48, 48}} hittable=1
+S8TREE s8homePixel other[32] label= id= frame={{177, 349}, {48, 48}} hittable=1
+S8TREE s8homePixel other[33] label= id= frame={{342, 417}, {48, 48}} hittable=1
+S8TREE s8homePixel other[34] label= id= frame={{0, 469}, {136, 164}} hittable=1
+S8TREE s8homePixel other[35] label= id= frame={{12, 743}, {48, 40}} hittable=0
+S8TREE s8homePixel other[36] label= id= frame={{12, 743}, {48, 40}} hittable=0
+S8TREE s8homePixel other[37] label= id= frame={{12, 469}, {112, 164}} hittable=1
+S8TREE s8homePixel other[38] label= id= frame={{20, 477}, {96, 96}} hittable=0
+S8TREE s8homePixel other[39] label= id= frame={{20, 477}, {96, 96}} hittable=0
+S8TREE s8sheet button[0] label= id= frame={{0, 463.66665649414062}, {402, 34}} hittable=1
+S8TREE s8sheet button[1] label=关闭工作表 id= frame={{0, 0}, {402, 463.66665649414062}} hittable=1
+S8TREE s8sheet button[2] label=像素主题, 内置配色 id= frame={{0, 582}, {402, 48}} hittable=1
+S8TREE s8sheet button[3] label= id= frame={{1, 582}, {48, 48}} hittable=1
+S8TREE s8sheet button[4] label=QQ 皮肤 #10006048, QQ 10006048 id= frame={{0, 630}, {402, 48}} hittable=1
+S8TREE s8sheet button[5] label= id= frame={{1, 630}, {48, 48}} hittable=1
+S8TREE s8sheet button[6] label=删除 QQ 皮肤 #10006048 id= frame={{342, 630}, {48, 48}} hittable=1
+S8TREE s8sheet button[7] label=QQ 皮肤 #10006190, QQ 10006190 id= frame={{0, 678}, {402, 48}} hittable=1
+S8TREE s8sheet button[8] label= id= frame={{1, 678}, {48, 48}} hittable=1
+S8TREE s8sheet button[9] label=删除 QQ 皮肤 #10006190 id= frame={{342, 678}, {48, 48}} hittable=1
+S8TREE s8sheet button[10] label=导入主题包, 导入主题包 id= frame={{16, 734}, {120, 48}} hittable=1
+S8TREE s8sheet static[0] label=主题包 id= frame={{16, 505.66665649414062}, {48, 15.999969482421875}} hittable=1
+S8TREE s8sheet static[1] label=导入 QQ 音乐皮肤包（.zip）；选中即应用配色与皮肤装饰，切回「像素主题」恢复内置样式；旧包重导可获得全部装饰 id= frame={{16, 529.66668701171875}, {370, 27.33331298828125}} hittable=1
+S8TREE s8sheet static[2] label=像素主题 id= frame={{49, 593.66668701171875}, {48, 12}} hittable=1
+S8TREE s8sheet static[3] label=内置配色 id= frame={{49, 607.66668701171875}, {44, 11}} hittable=1
+S8TREE s8sheet static[4] label=QQ 皮肤 #10006048 id= frame={{49, 648.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheet static[5] label=QQ 10006048 id= frame={{161, 649}, {63, 10.33331298828125}} hittable=1
+S8TREE s8sheet static[6] label=QQ 皮肤 #10006190 id= frame={{49, 696.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheet static[7] label=QQ 10006190 id= frame={{161, 697}, {62, 10.33331298828125}} hittable=1
+S8TREE s8sheet static[8] label=导入主题包 id= frame={{60, 752}, {60, 12}} hittable=0
+S8TREE s8sheet other[0] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[1] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[2] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[3] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[4] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[7] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[10] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[12] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[14] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[15] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[17] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet other[18] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet other[19] label= id= frame={{0, 479.66665649414062}, {402, 16}} hittable=1
+S8TREE s8sheet other[20] label= id= frame={{0, 479.66665649414062}, {402, 360.33334350585938}} hittable=1
+S8TREE s8sheet other[21] label= id= frame={{0, 479.66665649414062}, {402, 394.33334350585938}} hittable=1
+S8TREE s8sheet other[22] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheet other[23] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheet other[24] label= id= frame={{342, 630}, {48, 48}} hittable=0
+S8TREE s8sheet other[25] label= id= frame={{342, 678}, {48, 48}} hittable=0
+S8TREE s8sheet other[26] label= id= frame={{32, 734}, {88, 48}} hittable=1
+S8TREE packrow cand[0]=QQ 皮肤 #10006048, QQ 10006048 w=402
+S8TREE packrow cand[2]=QQ 皮肤 #10006048 w=102
+S8TREE packrow cand[3]=QQ 10006048 w=63
+S8TREE packrow cand[0]=QQ 皮肤 #10006190, QQ 10006190 w=402
+S8TREE packrow cand[2]=QQ 皮肤 #10006190 w=102
+S8TREE packrow cand[3]=QQ 10006190 w=62
+S8TREE sheet rows: pixel=1 a6048=1 b6190=1 import=1
+S8TREE s8sheet6048 button[0] label= id= frame={{0, 463.66665649414062}, {402, 34}} hittable=1
+S8TREE s8sheet6048 button[1] label=关闭工作表 id= frame={{0, 0}, {402, 463.66665649414062}} hittable=1
+S8TREE s8sheet6048 button[2] label=像素主题, 内置配色 id= frame={{0, 582}, {402, 48}} hittable=1
+S8TREE s8sheet6048 button[3] label= id= frame={{1, 582}, {48, 48}} hittable=1
+S8TREE s8sheet6048 button[4] label=QQ 皮肤 #10006048, QQ 10006048 id= frame={{0, 630}, {402, 48}} hittable=1
+S8TREE s8sheet6048 button[5] label= id= frame={{1, 630}, {48, 48}} hittable=1
+S8TREE s8sheet6048 button[6] label=删除 QQ 皮肤 #10006048 id= frame={{342, 630}, {48, 48}} hittable=1
+S8TREE s8sheet6048 button[7] label=QQ 皮肤 #10006190, QQ 10006190 id= frame={{0, 678}, {402, 48}} hittable=1
+S8TREE s8sheet6048 button[8] label= id= frame={{1, 678}, {48, 48}} hittable=1
+S8TREE s8sheet6048 button[9] label=删除 QQ 皮肤 #10006190 id= frame={{342, 678}, {48, 48}} hittable=1
+S8TREE s8sheet6048 button[10] label=导入主题包, 导入主题包 id= frame={{16, 734}, {120, 48}} hittable=1
+S8TREE s8sheet6048 static[0] label=主题包 id= frame={{16, 505.66665649414062}, {48, 15.999969482421875}} hittable=1
+S8TREE s8sheet6048 static[1] label=导入 QQ 音乐皮肤包（.zip）；选中即应用配色与皮肤装饰，切回「像素主题」恢复内置样式；旧包重导可获得全部装饰 id= frame={{16, 529.66668701171875}, {370, 27.33331298828125}} hittable=1
+S8TREE s8sheet6048 static[2] label=像素主题 id= frame={{49, 593.66668701171875}, {48, 12}} hittable=1
+S8TREE s8sheet6048 static[3] label=内置配色 id= frame={{49, 607.66668701171875}, {44, 11}} hittable=1
+S8TREE s8sheet6048 static[4] label=QQ 皮肤 #10006048 id= frame={{49, 648.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheet6048 static[5] label=QQ 10006048 id= frame={{161, 649}, {63, 10.33331298828125}} hittable=1
+S8TREE s8sheet6048 static[6] label=QQ 皮肤 #10006190 id= frame={{49, 696.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheet6048 static[7] label=QQ 10006190 id= frame={{161, 697}, {62, 10.33331298828125}} hittable=1
+S8TREE s8sheet6048 static[8] label=导入主题包 id= frame={{60, 752}, {60, 12}} hittable=0
+S8TREE s8sheet6048 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[10] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[12] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[15] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[17] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheet6048 other[18] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheet6048 other[19] label= id= frame={{0, 479.66665649414062}, {402, 16}} hittable=1
+S8TREE s8sheet6048 other[20] label= id= frame={{0, 479.66665649414062}, {402, 360.33334350585938}} hittable=1
+S8TREE s8sheet6048 other[21] label= id= frame={{0, 479.66665649414062}, {402, 394.33334350585938}} hittable=1
+S8TREE s8sheet6048 other[22] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheet6048 other[23] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheet6048 other[24] label= id= frame={{342, 630}, {48, 48}} hittable=0
+S8TREE s8sheet6048 other[25] label= id= frame={{342, 678}, {48, 48}} hittable=0
+S8TREE s8sheet6048 other[26] label= id= frame={{32, 734}, {88, 48}} hittable=1
+S8TREE sheet-open=0
+S8TREE tile-value-6048=1
+S8TREE s8home6048 button[0] label=搜索 id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8home6048 button[1] label=设置 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8home6048 button[2] label=本机下载 id= frame={{12, 122}, {185, 48}} hittable=1
+S8TREE s8home6048 button[3] label=播放历史 id= frame={{205, 122}, {185, 48}} hittable=1
+S8TREE s8home6048 button[4] label=普通朋友, 陶喆 id= frame={{0, 734}, {402, 48}} hittable=1
+S8TREE s8home6048 button[5] label=播放 id= frame={{294, 734}, {48, 40}} hittable=1
+S8TREE s8home6048 button[6] label=下一首 id= frame={{342, 734}, {48, 40}} hittable=1
+S8TREE s8home6048 button[7] label=我的歌单，与 Web 端同步, 我的歌单 id= frame={{0, 782}, {201, 58}} hittable=1
+S8TREE s8home6048 button[8] label=已下载，服务端歌单与下载镜像, 已下载 id= frame={{201, 782}, {201, 58}} hittable=1
+S8TREE s8home6048 button[9] label=切换为网格视图 id= frame={{342, 182}, {48, 48}} hittable=1
+S8TREE s8home6048 button[10] label=立即同步, 立即同步 id= frame={{161, 347}, {80, 48}} hittable=1
+S8TREE s8home6048 button[11] label=全部, 全部 id= frame={{342, 415}, {48, 48}} hittable=1
+S8TREE s8home6048 button[12] label=普通朋友, 陶喆 id= frame={{12, 467}, {112, 164}} hittable=1
+S8TREE s8home6048 static[0] label=MeowSync id= frame={{16, 82}, {286, 16}} hittable=1
+S8TREE s8home6048 static[1] label=我的歌单 id= frame={{12, 192}, {64, 16}} hittable=1
+S8TREE s8home6048 static[2] label=Web 端歌单库 · 下拉同步 id= frame={{12, 210}, {120, 10}} hittable=1
+S8TREE s8home6048 static[3] label=还没有我的歌单 id= frame={{145, 302}, {112, 16}} hittable=1
+S8TREE s8home6048 static[4] label=Web 端收藏的歌单会同步到这里 id= frame={{124, 324}, {154, 11}} hittable=1
+S8TREE s8home6048 static[5] label=最近播放 id= frame={{12, 431}, {64, 16}} hittable=1
+S8TREE s8home6048 static[6] label=普通朋友 id= frame={{72, 736}, {48, 12}} hittable=1
+S8TREE s8home6048 static[7] label=陶喆 id= frame={{72, 750}, {20.333335876464844, 14}} hittable=1
+S8TREE s8home6048 static[8] label=我的歌单 id= frame={{80.666664123535156, 824}, {40, 10}} hittable=1
+S8TREE s8home6048 static[9] label=已下载 id= frame={{286.66665649414062, 824}, {30, 10}} hittable=1
+S8TREE s8home6048 static[10] label=本机下载 id= frame={{50, 140.66667175292969}, {44, 11}} hittable=0
+S8TREE s8home6048 static[11] label=播放历史 id= frame={{243, 140.66667175292969}, {44, 11}} hittable=0
+S8TREE s8home6048 static[12] label=立即同步 id= frame={{177, 365}, {48, 12}} hittable=0
+S8TREE s8home6048 static[13] label=全部 id= frame={{356, 434}, {20, 10}} hittable=0
+S8TREE s8home6048 static[14] label=普通朋友 id= frame={{20, 586}, {48, 12}} hittable=0
+S8TREE s8home6048 static[15] label=陶喆 id= frame={{20, 607}, {20.333335876464844, 14}} hittable=0
+S8TREE s8home6048 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8home6048 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8home6048 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[10] label= id= frame={{0, 0}, {402, 118}} hittable=1
+S8TREE s8home6048 other[11] label= id= frame={{0, 0}, {402, 718}} hittable=1
+S8TREE s8home6048 other[12] label= id= frame={{0, 0}, {402, 718}} hittable=1
+S8TREE s8home6048 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6048 other[15] label= id= frame={{0, 174}, {402, 544}} hittable=1
+S8TREE s8home6048 other[16] label=拖动调整播放进度 id= frame={{0, 718}, {402, 16}} hittable=1
+S8TREE s8home6048 other[17] label= id= frame={{0, 718}, {402, 156}} hittable=1
+S8TREE s8home6048 other[18] label= id= frame={{0, 718}, {402, 156}} hittable=1
+S8TREE s8home6048 other[19] label= id= frame={{0, 782}, {402, 58}} hittable=1
+S8TREE s8home6048 other[20] label= id= frame={{0, 782}, {402, 92}} hittable=1
+S8TREE s8home6048 other[21] label= id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8home6048 other[22] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8home6048 other[23] label= id= frame={{12, 122}, {185, 48}} hittable=1
+S8TREE s8home6048 other[24] label= id= frame={{205, 122}, {185, 48}} hittable=1
+S8TREE s8home6048 other[25] label= id= frame={{0, 174}, {402, 544}} hittable=1
+S8TREE s8home6048 other[26] label= id= frame={{0, 467}, {136, 164}} hittable=1
+S8TREE s8home6048 other[27] label= id= frame={{12, 734}, {48, 40}} hittable=1
+S8TREE s8home6048 other[28] label= id= frame={{294, 734}, {48, 40}} hittable=0
+S8TREE s8home6048 other[29] label= id= frame={{342, 734}, {48, 40}} hittable=0
+S8TREE s8home6048 other[30] label= id= frame={{76.666664123535156, 782}, {48, 48}} hittable=1
+S8TREE s8home6048 other[31] label= id= frame={{277.66665649414062, 782}, {48, 48}} hittable=1
+S8TREE s8home6048 other[32] label= id= frame={{342, 182}, {48, 48}} hittable=1
+S8TREE s8home6048 other[33] label= id= frame={{177, 347}, {48, 48}} hittable=1
+S8TREE s8home6048 other[34] label= id= frame={{342, 415}, {48, 48}} hittable=1
+S8TREE s8home6048 other[35] label= id= frame={{0, 467}, {136, 164}} hittable=1
+S8TREE s8home6048 other[36] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE s8home6048 other[37] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE s8home6048 other[38] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE s8home6048 other[39] label= id= frame={{12, 467}, {112, 164}} hittable=1
+S8TREE song row[7]=正在播放, 普通朋友, VIP, 4:15, 陶喆 · I'm OK
+S8TREE 6048 miniplayer=1 frame={{0, 734}, {402, 48}}
+S8TREE s8player6048 button[0] label=关闭 id= frame={{4, 66}, {48, 48}} hittable=1
+S8TREE s8player6048 button[1] label=播放队列, 队列 id= frame={{52, 776}, {56, 48}} hittable=1
+S8TREE s8player6048 button[2] label=歌词, 歌词 id= frame={{132, 776}, {56, 48}} hittable=1
+S8TREE s8player6048 button[3] label=下载到本机, 下载到本机 id= frame={{212, 776}, {58, 48}} hittable=1
+S8TREE s8player6048 button[4] label=更多, 更多 id= frame={{294, 776}, {56, 48}} hittable=1
+S8TREE s8player6048 button[5] label=HQ id= frame={{162, 544.33331298828125}, {48, 48}} hittable=1
+S8TREE s8player6048 button[6] label=1.0x id= frame={{216, 544.33331298828125}, {53, 48}} hittable=1
+S8TREE s8player6048 button[7] label=乱序 id= frame={{41, 687}, {48, 48}} hittable=1
+S8TREE s8player6048 button[8] label=上一首 id= frame={{102, 685}, {52, 52}} hittable=1
+S8TREE s8player6048 button[9] label=暂停 id= frame={{167, 677}, {68, 68}} hittable=1
+S8TREE s8player6048 button[10] label=下一首 id= frame={{248, 685}, {52, 52}} hittable=1
+S8TREE s8player6048 button[11] label=循环：关 id= frame={{313, 687}, {48, 48}} hittable=1
+S8TREE s8player6048 static[0] label=正在播放 id= frame={{179, 76.666664123535156}, {44, 11}} hittable=1
+S8TREE s8player6048 static[1] label=搜索：陶喆 id= frame={{176, 89.666664123535156}, {50.333328247070312, 14}} hittable=1
+S8TREE s8player6048 static[2] label=普通朋友 id= frame={{169, 495}, {64, 16}} hittable=1
+S8TREE s8player6048 static[3] label=陶喆 · I'm OK id= frame={{28, 517}, {346, 15.33331298828125}} hittable=1
+S8TREE s8player6048 static[4] label=VIP id= frame={{137, 563.33331298828125}, {15, 10}} hittable=1
+S8TREE s8player6048 static[5] label=0:16 id= frame={{28, 656.33331298828125}, {25, 12.66668701171875}} hittable=1
+S8TREE s8player6048 static[6] label=8:24 id= frame={{347.66665649414062, 656.33331298828125}, {26.333343505859375, 12.66668701171875}} hittable=1
+S8TREE s8player6048 static[7] label=队列 id= frame={{70, 804}, {20, 10}} hittable=1
+S8TREE s8player6048 static[8] label=歌词 id= frame={{150, 804}, {20, 10}} hittable=1
+S8TREE s8player6048 static[9] label=下载到本机 id= frame={{216, 804}, {50, 10}} hittable=1
+S8TREE s8player6048 static[10] label=更多 id= frame={{312, 804}, {20, 10}} hittable=1
+S8TREE s8player6048 static[11] label=HQ id= frame={{188, 563.33331298828125}, {12, 10.33331298828125}} hittable=1
+S8TREE s8player6048 static[12] label=1.0x id= frame={{240, 563.33331298828125}, {21, 10.33331298828125}} hittable=1
+S8TREE s8player6048 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6048 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6048 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6048 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6048 other[10] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[12] label= id= frame={{177, 45}, {48, 44.666671752929688}} hittable=1
+S8TREE s8player6048 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[17] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6048 other[18] label= id= frame={{0, 121}, {402, 648}} hittable=1
+S8TREE s8player6048 other[19] label= id= frame={{4, 66}, {48, 48}} hittable=1
+S8TREE s8player6048 other[20] label= id= frame={{0, 121}, {402, 648}} hittable=1
+S8TREE s8player6048 other[21] label= id= frame={{28, 129}, {346, 346}} hittable=1
+S8TREE s8player6048 other[22] label= id= frame={{28, 129}, {346, 346}} hittable=1
+S8TREE s8player6048 other[23] label= id= frame={{28, 129}, {346, 346}} hittable=1
+S8TREE s8player6048 other[24] label= id= frame={{18, 624.33331298828125}, {366, 16}} hittable=1
+S8TREE s8player6048 other[25] label= id= frame={{27, 608.33331298828125}, {48, 48}} hittable=1
+S8TREE s8player6048 other[26] label= id= frame={{41, 687}, {48, 48}} hittable=1
+S8TREE s8player6048 other[27] label= id= frame={{102, 685}, {52, 52}} hittable=1
+S8TREE s8player6048 other[28] label= id= frame={{167, 677}, {68, 68}} hittable=1
+S8TREE s8player6048 other[29] label= id= frame={{248, 685}, {52, 52}} hittable=1
+S8TREE s8player6048 other[30] label= id= frame={{313, 687}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[0] label=返回 id= frame={{0, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[1] label=歌词显示：双语，点击切换, 双语 id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[2] label=换词, 换词 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[3] label=减少歌词偏移 0.5 秒, -0.5s id= frame={{4.6666665077209473, 749}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[4] label=增加歌词偏移 0.5 秒, +0.5s id= frame={{90.666664123535156, 749}, {47.999992370605469, 48}} hittable=1
+S8TREE s8lyrics6048 button[5] label=减小歌词字号, A- id= frame={{291, 749}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[6] label=增大歌词字号, A+ id= frame={{357, 749}, {45, 48}} hittable=1
+S8TREE s8lyrics6048 button[7] label=上一首 id= frame={{113, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[8] label=暂停 id= frame={{177, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[9] label=下一首 id= frame={{241, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 button[10] label=作词 : 陶喆/娃娃 id= frame={{0, 211.33332824707031}, {402, 42.333328247070312}} hittable=1
+S8TREE s8lyrics6048 button[11] label=作曲 : 陶喆 id= frame={{0, 253.66667175292969}, {402, 42.333328247070312}} hittable=1
+S8TREE s8lyrics6048 button[12] label=编曲 : 陶喆 id= frame={{0, 296}, {402, 42.333343505859375}} hittable=1
+S8TREE s8lyrics6048 button[13] label=制作人 : 陶喆 id= frame={{0, 338.33334350585938}, {402, 39}} hittable=1
+S8TREE s8lyrics6048 button[14] label=等待 id= frame={{0, 377.33334350585938}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[15] label=我随时随地在等待 id= frame={{0, 413.33334350585938}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[16] label=做你感情上的依赖 id= frame={{0, 449.33334350585938}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[17] label=我没有任何的疑问 id= frame={{0, 485.33334350585938}, {402, 36.000030517578125}} hittable=1
+S8TREE s8lyrics6048 button[18] label=这是爱 id= frame={{0, 521.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[19] label=我猜 id= frame={{0, 557.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[20] label=你早就想要说明白 id= frame={{0, 593.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[21] label=我觉得自己好失败 id= frame={{0, 629.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[22] label=从天堂掉落到深渊 id= frame={{0, 665.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6048 button[23] label=多无奈 id= frame={{0, 701.33331298828125}, {402, 42}} hittable=1
+S8TREE s8lyrics6048 button[24] label=我愿意改变 (what can I do) id= frame={{0, 743.33331298828125}, {402, 37.66668701171875}} hittable=1
+S8TREE s8lyrics6048 button[25] label= id= frame={{0, 792.33331298828125}, {402, 49}} hittable=0
+S8TREE s8lyrics6048 button[26] label= id= frame={{0, 841.33331298828125}, {402, 36}} hittable=0
+S8TREE s8lyrics6048 button[27] label= id= frame={{0, 877.33331298828125}, {402, 36}} hittable=0
+S8TREE s8lyrics6048 static[0] label=普通朋友 id= frame={{48, 74.333335876464844}, {48, 15.333335876464844}} hittable=1
+S8TREE s8lyrics6048 static[1] label=陶喆 id= frame={{48, 91.666664123535156}, {20.333335876464844, 14}} hittable=1
+S8TREE s8lyrics6048 static[2] label=+0.0s id= frame={{54, 766.66668701171875}, {35, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6048 static[3] label=100% id= frame={{333, 766.66668701171875}, {24, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6048 static[4] label=0:26/8:24 id= frame={{327, 809.66668701171875}, {59, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6048 static[5] label=-0.5s id= frame={{16, 768}, {25, 10}} hittable=1
+S8TREE s8lyrics6048 static[6] label=+0.5s id= frame={{102, 768}, {25, 10}} hittable=1
+S8TREE s8lyrics6048 static[7] label=A- id= frame={{310, 768}, {10, 10}} hittable=1
+S8TREE s8lyrics6048 static[8] label=A+ id= frame={{376, 768}, {10, 10}} hittable=1
+S8TREE s8lyrics6048 static[9] label=双语 id= frame={{316, 85}, {20, 10}} hittable=0
+S8TREE s8lyrics6048 static[10] label=换词 id= frame={{364, 85}, {20, 10}} hittable=0
+S8TREE s8lyrics6048 static[11] label=作词 : 陶喆/娃娃 id= frame={{28, 224}, {346, 22.333328247070312}} hittable=1
+S8TREE s8lyrics6048 static[12] label=作曲 : 陶喆 id= frame={{28, 266.33334350585938}, {346, 22.333343505859375}} hittable=1
+S8TREE s8lyrics6048 static[13] label=编曲 : 陶喆 id= frame={{28, 308.66665649414062}, {346, 22.333343505859375}} hittable=1
+S8TREE s8lyrics6048 static[14] label=制作人 : 陶喆 id= frame={{28, 351}, {346, 22.333343505859375}} hittable=1
+S8TREE s8lyrics6048 static[15] label=等待 id= frame={{28, 393.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[16] label=我随时随地在等待 id= frame={{28, 399.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[17] label=我没有任何的疑问 id= frame={{28, 465.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[18] label=这是爱 id= frame={{28, 501.33334350585938}, {346, 16.000030517578125}} hittable=1
+S8TREE s8lyrics6048 static[19] label=我猜 id= frame={{28, 537.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[20] label=你早就想要说明白 id= frame={{28, 573.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[21] label=我觉得自己好失败 id= frame={{28, 609.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[22] label=从天堂掉落到深渊 id= frame={{28, 645.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[23] label=多无奈 id= frame={{28, 681.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[24] label=我愿意改变 (what can I do) id= frame={{28, 717.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6048 static[25] label=（我能做什么呢？） id= frame={{28, 735.33331298828125}, {346, 11}} hittable=1
+S8TREE s8lyrics6048 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6048 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6048 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6048 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6048 other[10] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[12] label= id= frame={{0, 62}, {402, 56}} hittable=1
+S8TREE s8lyrics6048 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6048 other[17] label= id= frame={{0, 118}, {402, 639}} hittable=1
+S8TREE s8lyrics6048 other[18] label= id= frame={{0, 757}, {402, 83}} hittable=1
+S8TREE s8lyrics6048 other[19] label=当前歌词偏移 +0.0s id= frame={{50, 759}, {40.666671752929688, 28}} hittable=1
+S8TREE s8lyrics6048 other[20] label=当前歌词字号 100% id= frame={{329, 759}, {28, 28}} hittable=1
+S8TREE s8lyrics6048 other[21] label= id= frame={{0, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[22] label= id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[23] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[24] label= id= frame={{0, 118}, {402, 639}} hittable=1
+S8TREE s8lyrics6048 other[25] label= id= frame={{113, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[26] label= id= frame={{177, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[27] label= id= frame={{241, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6048 other[28] label= id= frame={{21, 412.33334350585938}, {360, 37}} hittable=1
+S8TREE packrow cand[0]=QQ 皮肤 #10006190, QQ 10006190 w=402
+S8TREE packrow cand[2]=QQ 皮肤 #10006190 w=102
+S8TREE packrow cand[3]=QQ 10006190 w=62
+S8TREE sheet-open=0
+S8TREE tile-value-6190=1
+S8TREE s8home6190 button[0] label=搜索 id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8home6190 button[1] label=设置 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8home6190 button[2] label=本机下载 id= frame={{12, 122}, {185, 48}} hittable=1
+S8TREE s8home6190 button[3] label=播放历史 id= frame={{205, 122}, {185, 48}} hittable=1
+S8TREE s8home6190 button[4] label=普通朋友, 陶喆 id= frame={{0, 734}, {402, 48}} hittable=1
+S8TREE s8home6190 button[5] label=播放 id= frame={{294, 734}, {48, 40}} hittable=1
+S8TREE s8home6190 button[6] label=下一首 id= frame={{342, 734}, {48, 40}} hittable=1
+S8TREE s8home6190 button[7] label=我的歌单，与 Web 端同步, 我的歌单 id= frame={{0, 782}, {201, 58}} hittable=1
+S8TREE s8home6190 button[8] label=已下载，服务端歌单与下载镜像, 已下载 id= frame={{201, 782}, {201, 58}} hittable=1
+S8TREE s8home6190 button[9] label=切换为网格视图 id= frame={{342, 182}, {48, 48}} hittable=1
+S8TREE s8home6190 button[10] label=立即同步, 立即同步 id= frame={{161, 347}, {80, 48}} hittable=1
+S8TREE s8home6190 button[11] label=全部, 全部 id= frame={{342, 415}, {48, 48}} hittable=1
+S8TREE s8home6190 button[12] label=普通朋友, 陶喆 id= frame={{12, 467}, {112, 164}} hittable=1
+S8TREE s8home6190 static[0] label=MeowSync id= frame={{16, 82}, {286, 16}} hittable=1
+S8TREE s8home6190 static[1] label=我的歌单 id= frame={{12, 192}, {64, 16}} hittable=1
+S8TREE s8home6190 static[2] label=Web 端歌单库 · 下拉同步 id= frame={{12, 210}, {120, 10}} hittable=1
+S8TREE s8home6190 static[3] label=还没有我的歌单 id= frame={{145, 302}, {112, 16}} hittable=1
+S8TREE s8home6190 static[4] label=Web 端收藏的歌单会同步到这里 id= frame={{124, 324}, {154, 11}} hittable=1
+S8TREE s8home6190 static[5] label=最近播放 id= frame={{12, 431}, {64, 16}} hittable=1
+S8TREE s8home6190 static[6] label=普通朋友 id= frame={{72, 736}, {48, 12}} hittable=1
+S8TREE s8home6190 static[7] label=陶喆 id= frame={{72, 750}, {20.333335876464844, 14}} hittable=1
+S8TREE s8home6190 static[8] label=我的歌单 id= frame={{80.666664123535156, 824}, {40, 10}} hittable=1
+S8TREE s8home6190 static[9] label=已下载 id= frame={{286.66665649414062, 824}, {30, 10}} hittable=1
+S8TREE s8home6190 static[10] label=本机下载 id= frame={{50, 140.66667175292969}, {44, 11}} hittable=0
+S8TREE s8home6190 static[11] label=播放历史 id= frame={{243, 140.66667175292969}, {44, 11}} hittable=0
+S8TREE s8home6190 static[12] label=立即同步 id= frame={{177, 365}, {48, 12}} hittable=0
+S8TREE s8home6190 static[13] label=全部 id= frame={{356, 434}, {20, 10}} hittable=0
+S8TREE s8home6190 static[14] label=普通朋友 id= frame={{20, 586}, {48, 12}} hittable=0
+S8TREE s8home6190 static[15] label=陶喆 id= frame={{20, 607}, {20.333335876464844, 14}} hittable=0
+S8TREE s8home6190 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8home6190 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8home6190 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[10] label= id= frame={{0, 0}, {402, 118}} hittable=1
+S8TREE s8home6190 other[11] label= id= frame={{0, 0}, {402, 718}} hittable=1
+S8TREE s8home6190 other[12] label= id= frame={{0, 0}, {402, 718}} hittable=1
+S8TREE s8home6190 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8home6190 other[15] label= id= frame={{0, 174}, {402, 544}} hittable=1
+S8TREE s8home6190 other[16] label=拖动调整播放进度 id= frame={{0, 718}, {402, 16}} hittable=1
+S8TREE s8home6190 other[17] label= id= frame={{0, 718}, {402, 156}} hittable=1
+S8TREE s8home6190 other[18] label= id= frame={{0, 718}, {402, 156}} hittable=1
+S8TREE s8home6190 other[19] label= id= frame={{301.33334350585938, 704}, {86.666656494140625, 48}} hittable=1
+S8TREE s8home6190 other[20] label= id= frame={{0, 782}, {402, 58}} hittable=1
+S8TREE s8home6190 other[21] label= id= frame={{0, 782}, {402, 92}} hittable=1
+S8TREE s8home6190 other[22] label= id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8home6190 other[23] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8home6190 other[24] label= id= frame={{12, 122}, {185, 48}} hittable=1
+S8TREE s8home6190 other[25] label= id= frame={{205, 122}, {185, 48}} hittable=1
+S8TREE s8home6190 other[26] label= id= frame={{0, 174}, {402, 544}} hittable=1
+S8TREE s8home6190 other[27] label= id= frame={{0, 467}, {136, 164}} hittable=1
+S8TREE s8home6190 other[28] label= id= frame={{12, 734}, {48, 40}} hittable=1
+S8TREE s8home6190 other[29] label= id= frame={{294, 734}, {48, 40}} hittable=0
+S8TREE s8home6190 other[30] label= id= frame={{342, 734}, {48, 40}} hittable=0
+S8TREE s8home6190 other[31] label= id= frame={{76.666664123535156, 782}, {48, 48}} hittable=1
+S8TREE s8home6190 other[32] label= id= frame={{277.66665649414062, 782}, {48, 48}} hittable=1
+S8TREE s8home6190 other[33] label= id= frame={{342, 182}, {48, 48}} hittable=1
+S8TREE s8home6190 other[34] label= id= frame={{177, 347}, {48, 48}} hittable=1
+S8TREE s8home6190 other[35] label= id= frame={{342, 415}, {48, 48}} hittable=1
+S8TREE s8home6190 other[36] label= id= frame={{0, 467}, {136, 164}} hittable=1
+S8TREE s8home6190 other[37] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE s8home6190 other[38] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE s8home6190 other[39] label= id= frame={{12, 734}, {48, 40}} hittable=0
+S8TREE song row[7]=如愿, VIP, 4:25, 王菲 · 如愿
+S8TREE 6190 miniplayer=1 frame={{0, 734}, {402, 48}}
+S8TREE s8player6190 button[0] label=关闭 id= frame={{4, 66}, {48, 48}} hittable=1
+S8TREE s8player6190 button[1] label=播放队列, 队列 id= frame={{52, 776}, {56, 48}} hittable=1
+S8TREE s8player6190 button[2] label=歌词, 歌词 id= frame={{132, 776}, {56, 48}} hittable=1
+S8TREE s8player6190 button[3] label=下载到本机, 下载到本机 id= frame={{212, 776}, {58, 48}} hittable=1
+S8TREE s8player6190 button[4] label=更多, 更多 id= frame={{294, 776}, {56, 48}} hittable=1
+S8TREE s8player6190 button[5] label=HQ id= frame={{162, 542.33331298828125}, {48, 48}} hittable=1
+S8TREE s8player6190 button[6] label=1.0x id= frame={{216, 542.33331298828125}, {53, 48}} hittable=1
+S8TREE s8player6190 button[7] label=乱序 id= frame={{41, 685}, {48, 48}} hittable=1
+S8TREE s8player6190 button[8] label=上一首 id= frame={{102, 683}, {52, 52}} hittable=1
+S8TREE s8player6190 button[9] label=暂停 id= frame={{167, 675}, {68, 68}} hittable=1
+S8TREE s8player6190 button[10] label=下一首 id= frame={{248, 683}, {52, 52}} hittable=1
+S8TREE s8player6190 button[11] label=循环：关 id= frame={{313, 685}, {48, 48}} hittable=1
+S8TREE s8player6190 static[0] label=正在播放 id= frame={{179, 78.666664123535156}, {44, 11}} hittable=1
+S8TREE s8player6190 static[1] label=搜索：王菲 id= frame={{176, 91.666664123535156}, {50, 10}} hittable=1
+S8TREE s8player6190 static[2] label=如愿 id= frame={{185, 497.33334350585938}, {32, 16.000030517578125}} hittable=1
+S8TREE s8player6190 static[3] label=王菲 · 如愿 id= frame={{28, 519.33331298828125}, {346, 11}} hittable=1
+S8TREE s8player6190 static[4] label=VIP id= frame={{137, 561.33331298828125}, {15, 10}} hittable=1
+S8TREE s8player6190 static[5] label=0:12 id= frame={{28, 654.33331298828125}, {25, 12.66668701171875}} hittable=1
+S8TREE s8player6190 static[6] label=8:50 id= frame={{347.66665649414062, 654.33331298828125}, {26.333343505859375, 12.66668701171875}} hittable=1
+S8TREE s8player6190 static[7] label=队列 id= frame={{70, 804}, {20, 10}} hittable=1
+S8TREE s8player6190 static[8] label=歌词 id= frame={{150, 804}, {20, 10}} hittable=1
+S8TREE s8player6190 static[9] label=下载到本机 id= frame={{216, 804}, {50, 10}} hittable=1
+S8TREE s8player6190 static[10] label=更多 id= frame={{312, 804}, {20, 10}} hittable=1
+S8TREE s8player6190 static[11] label=HQ id= frame={{188, 561.33331298828125}, {12, 10.33331298828125}} hittable=1
+S8TREE s8player6190 static[12] label=1.0x id= frame={{240, 561.33331298828125}, {21, 10.33331298828125}} hittable=1
+S8TREE s8player6190 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6190 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6190 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6190 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8player6190 other[10] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[12] label= id= frame={{177, 45}, {48, 46.666671752929688}} hittable=1
+S8TREE s8player6190 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[17] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8player6190 other[18] label= id= frame={{0, 123.33333587646484}, {402, 643.66668701171875}} hittable=1
+S8TREE s8player6190 other[19] label= id= frame={{4, 66}, {48, 48}} hittable=1
+S8TREE s8player6190 other[20] label= id= frame={{0, 123.33333587646484}, {402, 643.66668701171875}} hittable=1
+S8TREE s8player6190 other[21] label= id= frame={{28, 131.33332824707031}, {346, 346}} hittable=1
+S8TREE s8player6190 other[22] label= id= frame={{28, 131.33332824707031}, {346, 346}} hittable=1
+S8TREE s8player6190 other[23] label= id= frame={{28, 131.33332824707031}, {346, 346}} hittable=1
+S8TREE s8player6190 other[24] label= id= frame={{18, 622.33331298828125}, {366, 16}} hittable=1
+S8TREE s8player6190 other[25] label= id= frame={{23.666666030883789, 606.33331298828125}, {48, 48}} hittable=1
+S8TREE s8player6190 other[26] label= id= frame={{41, 685}, {48, 48}} hittable=1
+S8TREE s8player6190 other[27] label= id= frame={{102, 683}, {52, 52}} hittable=1
+S8TREE s8player6190 other[28] label= id= frame={{167, 675}, {68, 68}} hittable=1
+S8TREE s8player6190 other[29] label= id= frame={{248, 683}, {52, 52}} hittable=1
+S8TREE s8player6190 other[30] label= id= frame={{313, 685}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[0] label=返回 id= frame={{0, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[1] label=换词, 换词 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[2] label=减少歌词偏移 0.5 秒, -0.5s id= frame={{4.6666665077209473, 749}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[3] label=增加歌词偏移 0.5 秒, +0.5s id= frame={{90.666664123535156, 749}, {47.999992370605469, 48}} hittable=1
+S8TREE s8lyrics6190 button[4] label=减小歌词字号, A- id= frame={{291, 749}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[5] label=增大歌词字号, A+ id= frame={{357, 749}, {45, 48}} hittable=1
+S8TREE s8lyrics6190 button[6] label=上一首 id= frame={{113, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[7] label=暂停 id= frame={{177, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[8] label=下一首 id= frame={{241, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 button[9] label=作词 : 唐恬 id= frame={{0, 158.33332824707031}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[10] label=作曲 : 钱雷 id= frame={{0, 194.33332824707031}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[11] label=编曲 : 钱雷 id= frame={{0, 230.33332824707031}, {402, 35.999984741210938}} hittable=1
+S8TREE s8lyrics6190 button[12] label=制作人 : 钱雷 id= frame={{0, 266.33334350585938}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[13] label=配唱编写 : 窦颖/林灵 id= frame={{0, 302.33334350585938}, {402, 42}} hittable=1
+S8TREE s8lyrics6190 button[14] label=如愿 (电影《我和我的父辈》主题推广曲) - 王菲 id= frame={{0, 344.33334350585938}, {402, 62}} hittable=1
+S8TREE s8lyrics6190 button[15] label=曲版权管理方：索尼音乐版权代理（北京）有限公司 id= frame={{0, 406.33334350585938}, {402, 56}} hittable=1
+S8TREE s8lyrics6190 button[16] label=你是 遥遥的路 id= frame={{0, 462.33334350585938}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[17] label=山野大雾里的灯 id= frame={{0, 498.33334350585938}, {402, 36.000030517578125}} hittable=1
+S8TREE s8lyrics6190 button[18] label=我是孩童啊 走在你的眼眸 id= frame={{0, 534.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[19] label=你是 明月清风 id= frame={{0, 570.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[20] label=我是你照拂的梦 id= frame={{0, 606.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[21] label=见与不见都一生 与你相拥 id= frame={{0, 642.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[22] label=而我将 爱你所爱的人间 id= frame={{0, 678.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[23] label=愿你所愿的笑颜 id= frame={{0, 714.33331298828125}, {402, 36}} hittable=1
+S8TREE s8lyrics6190 button[24] label= id= frame={{0, 750.33331298828125}, {357, 30.66668701171875}} hittable=1
+S8TREE s8lyrics6190 button[25] label= id= frame={{0, 792.33331298828125}, {402, 36}} hittable=0
+S8TREE s8lyrics6190 button[26] label= id= frame={{0, 828.33331298828125}, {402, 36}} hittable=0
+S8TREE s8lyrics6190 button[27] label= id= frame={{0, 864.33331298828125}, {402, 36}} hittable=0
+S8TREE s8lyrics6190 static[0] label=如愿 id= frame={{48, 76.333335876464844}, {24, 15.333335876464844}} hittable=1
+S8TREE s8lyrics6190 static[1] label=王菲 id= frame={{48, 93.666664123535156}, {20, 10}} hittable=1
+S8TREE s8lyrics6190 static[2] label=+0.0s id= frame={{54, 766.66668701171875}, {35, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6190 static[3] label=100% id= frame={{333, 766.66668701171875}, {24, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6190 static[4] label=0:21/8:50 id= frame={{328.33334350585938, 809.66668701171875}, {57.666656494140625, 12.66668701171875}} hittable=1
+S8TREE s8lyrics6190 static[5] label=-0.5s id= frame={{16, 768}, {25, 10}} hittable=1
+S8TREE s8lyrics6190 static[6] label=+0.5s id= frame={{102, 768}, {25, 10}} hittable=1
+S8TREE s8lyrics6190 static[7] label=A- id= frame={{310, 768}, {10, 10}} hittable=1
+S8TREE s8lyrics6190 static[8] label=A+ id= frame={{376, 768}, {10, 10}} hittable=1
+S8TREE s8lyrics6190 static[9] label=换词 id= frame={{364, 85}, {20, 10}} hittable=0
+S8TREE s8lyrics6190 static[10] label=作词 : 唐恬 id= frame={{28, 174.33332824707031}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[11] label=作曲 : 钱雷 id= frame={{28, 210.33332824707031}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[12] label=编曲 : 钱雷 id= frame={{28, 246.33332824707031}, {346, 15.999984741210938}} hittable=1
+S8TREE s8lyrics6190 static[13] label=制作人 : 钱雷 id= frame={{28, 282.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[14] label=配唱编写 : 窦颖/林灵 id= frame={{28, 318.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[15] label=如愿 (电影《我和我的父辈》主题推广曲) - 王菲 id= frame={{28, 354.33334350585938}, {346, 42}} hittable=1
+S8TREE s8lyrics6190 static[16] label=你是 遥遥的路 id= frame={{28, 478.33334350585938}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[17] label=山野大雾里的灯 id= frame={{28, 514.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[18] label=我是孩童啊 走在你的眼眸 id= frame={{28, 550.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[19] label=你是 明月清风 id= frame={{28, 586.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[20] label=我是你照拂的梦 id= frame={{28, 622.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[21] label=见与不见都一生 与你相拥 id= frame={{28, 658.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[22] label=而我将 爱你所爱的人间 id= frame={{28, 694.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[23] label=愿你所愿的笑颜 id= frame={{28, 730.33331298828125}, {346, 16}} hittable=1
+S8TREE s8lyrics6190 static[24] label=曲版权管理方：索尼音乐版权代理（北京）有限公司 id= frame={{21, 415.33334350585938}, {360, 44}} hittable=0
+S8TREE s8lyrics6190 other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6190 other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6190 other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[6] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6190 other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8lyrics6190 other[10] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[12] label= id= frame={{0, 62}, {402, 56}} hittable=1
+S8TREE s8lyrics6190 other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[14] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8lyrics6190 other[17] label= id= frame={{0, 118}, {402, 639}} hittable=1
+S8TREE s8lyrics6190 other[18] label= id= frame={{0, 757}, {402, 83}} hittable=1
+S8TREE s8lyrics6190 other[19] label=当前歌词偏移 +0.0s id= frame={{50, 759}, {40.666671752929688, 28}} hittable=1
+S8TREE s8lyrics6190 other[20] label=当前歌词字号 100% id= frame={{329, 759}, {28, 28}} hittable=1
+S8TREE s8lyrics6190 other[21] label= id= frame={{0, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 other[22] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 other[23] label= id= frame={{0, 118}, {402, 639}} hittable=1
+S8TREE s8lyrics6190 other[24] label= id= frame={{113, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 other[25] label= id= frame={{177, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 other[26] label= id= frame={{241, 792}, {48, 48}} hittable=1
+S8TREE s8lyrics6190 other[27] label= id= frame={{21, 412.33334350585938}, {360, 50}} hittable=1
+S8TREE s8sheetRevert button[0] label= id= frame={{0, 463.66665649414062}, {402, 34}} hittable=1
+S8TREE s8sheetRevert button[1] label=关闭工作表 id= frame={{0, 0}, {402, 463.66665649414062}} hittable=1
+S8TREE s8sheetRevert button[2] label=像素主题, 内置配色 id= frame={{0, 582}, {402, 48}} hittable=1
+S8TREE s8sheetRevert button[3] label= id= frame={{1, 582}, {48, 48}} hittable=1
+S8TREE s8sheetRevert button[4] label=QQ 皮肤 #10006048, QQ 10006048 id= frame={{0, 630}, {402, 48}} hittable=1
+S8TREE s8sheetRevert button[5] label= id= frame={{1, 630}, {48, 48}} hittable=1
+S8TREE s8sheetRevert button[6] label=删除 QQ 皮肤 #10006048 id= frame={{342, 630}, {48, 48}} hittable=1
+S8TREE s8sheetRevert button[7] label=QQ 皮肤 #10006190, QQ 10006190 id= frame={{0, 678}, {402, 48}} hittable=1
+S8TREE s8sheetRevert button[8] label= id= frame={{1, 678}, {48, 48}} hittable=1
+S8TREE s8sheetRevert button[9] label=删除 QQ 皮肤 #10006190 id= frame={{342, 678}, {48, 48}} hittable=1
+S8TREE s8sheetRevert button[10] label=导入主题包, 导入主题包 id= frame={{16, 734}, {120, 48}} hittable=1
+S8TREE s8sheetRevert static[0] label=主题包 id= frame={{16, 505.66665649414062}, {48, 15.999969482421875}} hittable=1
+S8TREE s8sheetRevert static[1] label=导入 QQ 音乐皮肤包（.zip）；选中即应用配色与皮肤装饰，切回「像素主题」恢复内置样式；旧包重导可获得全部装饰 id= frame={{16, 529.66668701171875}, {370, 27.33331298828125}} hittable=1
+S8TREE s8sheetRevert static[2] label=像素主题 id= frame={{49, 593.66668701171875}, {48, 12}} hittable=1
+S8TREE s8sheetRevert static[3] label=内置配色 id= frame={{49, 607.66668701171875}, {44, 11}} hittable=1
+S8TREE s8sheetRevert static[4] label=QQ 皮肤 #10006048 id= frame={{49, 648.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheetRevert static[5] label=QQ 10006048 id= frame={{161, 649}, {63, 10.33331298828125}} hittable=1
+S8TREE s8sheetRevert static[6] label=QQ 皮肤 #10006190 id= frame={{49, 696.33331298828125}, {102, 12}} hittable=1
+S8TREE s8sheetRevert static[7] label=QQ 10006190 id= frame={{161, 697}, {62, 10.33331298828125}} hittable=1
+S8TREE s8sheetRevert static[8] label=导入主题包 id= frame={{60, 752}, {60, 12}} hittable=0
+S8TREE s8sheetRevert other[0] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[4] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[6] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[10] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[11] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[12] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[13] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[14] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[16] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[17] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[18] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[19] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8sheetRevert other[20] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8sheetRevert other[21] label= id= frame={{0, 479.66665649414062}, {402, 16}} hittable=1
+S8TREE s8sheetRevert other[22] label= id= frame={{0, 479.66665649414062}, {402, 360.33334350585938}} hittable=1
+S8TREE s8sheetRevert other[23] label= id= frame={{0, 479.66665649414062}, {402, 394.33334350585938}} hittable=1
+S8TREE s8sheetRevert other[24] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheetRevert other[25] label= id= frame={{0, 497.66665649414062}, {402, 308.33334350585938}} hittable=1
+S8TREE s8sheetRevert other[26] label= id= frame={{342, 630}, {48, 48}} hittable=0
+S8TREE s8sheetRevert other[27] label= id= frame={{342, 678}, {48, 48}} hittable=0
+S8TREE s8sheetRevert other[28] label= id= frame={{32, 734}, {88, 48}} hittable=1
+S8TREE sheet-open=0
+S8TREE tile-value-pixel-back=1
+S8TREE s8homePixelRestored button[0] label=搜索 id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored button[1] label=设置 id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored button[2] label=本机下载 id= frame={{12, 124}, {185, 48}} hittable=1
+S8TREE s8homePixelRestored button[3] label=播放历史 id= frame={{205, 124}, {185, 48}} hittable=1
+S8TREE s8homePixelRestored button[4] label=如愿, 王菲 id= frame={{0, 743}, {402, 48}} hittable=1
+S8TREE s8homePixelRestored button[5] label=暂停 id= frame={{294, 743}, {48, 40}} hittable=1
+S8TREE s8homePixelRestored button[6] label=下一首 id= frame={{342, 743}, {48, 40}} hittable=1
+S8TREE s8homePixelRestored button[7] label=我的歌单，与 Web 端同步, 我的歌单 id= frame={{0, 792.66668701171875}, {201, 48}} hittable=1
+S8TREE s8homePixelRestored button[8] label=已下载，服务端歌单与下载镜像, 已下载 id= frame={{201, 792.66668701171875}, {201, 48}} hittable=1
+S8TREE s8homePixelRestored button[9] label=切换为网格视图 id= frame={{342, 184}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored button[10] label=立即同步, 立即同步 id= frame={{161, 349}, {80, 48}} hittable=1
+S8TREE s8homePixelRestored button[11] label=全部, 全部 id= frame={{342, 417}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored button[12] label=如愿, 王菲 id= frame={{12, 469}, {112, 164}} hittable=1
+S8TREE s8homePixelRestored button[13] label=普通朋友, 陶喆 id= frame={{134, 469}, {112, 164}} hittable=1
+S8TREE s8homePixelRestored static[0] label=MeowSync id= frame={{16, 82}, {286, 16}} hittable=1
+S8TREE s8homePixelRestored static[1] label=我的歌单 id= frame={{12, 194}, {64, 16}} hittable=1
+S8TREE s8homePixelRestored static[2] label=Web 端歌单库 · 下拉同步 id= frame={{12, 212}, {120, 10}} hittable=1
+S8TREE s8homePixelRestored static[3] label=还没有我的歌单 id= frame={{145, 304}, {112, 16}} hittable=1
+S8TREE s8homePixelRestored static[4] label=Web 端收藏的歌单会同步到这里 id= frame={{124, 326}, {154, 11}} hittable=1
+S8TREE s8homePixelRestored static[5] label=最近播放 id= frame={{12, 433}, {64, 16}} hittable=1
+S8TREE s8homePixelRestored static[6] label=如愿 id= frame={{72, 747}, {24, 12}} hittable=1
+S8TREE s8homePixelRestored static[7] label=王菲 id= frame={{72, 761}, {20, 10}} hittable=1
+S8TREE s8homePixelRestored static[8] label=我的歌单 id= frame={{80.666664123535156, 824}, {40, 10}} hittable=1
+S8TREE s8homePixelRestored static[9] label=已下载 id= frame={{286.66665649414062, 824}, {30, 10}} hittable=1
+S8TREE s8homePixelRestored static[10] label=本机下载 id= frame={{50, 142.66667175292969}, {44, 11}} hittable=0
+S8TREE s8homePixelRestored static[11] label=播放历史 id= frame={{243, 142.66667175292969}, {44, 11}} hittable=0
+S8TREE s8homePixelRestored static[12] label=立即同步 id= frame={{177, 367}, {48, 12}} hittable=0
+S8TREE s8homePixelRestored static[13] label=全部 id= frame={{356, 436}, {20, 10}} hittable=0
+S8TREE s8homePixelRestored static[14] label=如愿 id= frame={{20, 588}, {24, 12}} hittable=0
+S8TREE s8homePixelRestored static[15] label=王菲 id= frame={{20, 611}, {20, 10}} hittable=0
+S8TREE s8homePixelRestored static[16] label=普通朋友 id= frame={{142, 588}, {48, 12}} hittable=0
+S8TREE s8homePixelRestored static[17] label=陶喆 id= frame={{142, 609}, {20.333328247070312, 14}} hittable=0
+S8TREE s8homePixelRestored other[0] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[1] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixelRestored other[2] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[3] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixelRestored other[4] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[5] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[6] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[7] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[8] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixelRestored other[9] label= id= frame={{0, 0}, {402, 874}} hittable=0
+S8TREE s8homePixelRestored other[10] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[11] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[12] label= id= frame={{0, 0}, {402, 120}} hittable=1
+S8TREE s8homePixelRestored other[13] label= id= frame={{0, 0}, {402, 727}} hittable=1
+S8TREE s8homePixelRestored other[14] label= id= frame={{0, 0}, {402, 727}} hittable=1
+S8TREE s8homePixelRestored other[15] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[16] label= id= frame={{0, 0}, {402, 874}} hittable=1
+S8TREE s8homePixelRestored other[17] label= id= frame={{0, 176}, {402, 551}} hittable=1
+S8TREE s8homePixelRestored other[18] label=拖动调整播放进度 id= frame={{0, 727}, {402, 16}} hittable=1
+S8TREE s8homePixelRestored other[19] label= id= frame={{0, 727}, {402, 64}} hittable=1
+S8TREE s8homePixelRestored other[20] label= id= frame={{0, 727}, {402, 147}} hittable=1
+S8TREE s8homePixelRestored other[21] label= id= frame={{0, 791}, {402, 49}} hittable=1
+S8TREE s8homePixelRestored other[22] label= id= frame={{0, 791}, {402, 49}} hittable=1
+S8TREE s8homePixelRestored other[23] label= id= frame={{0, 791}, {402, 83}} hittable=1
+S8TREE s8homePixelRestored other[24] label= id= frame={{302, 66}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored other[25] label= id= frame={{350, 66}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored other[26] label= id= frame={{12, 124}, {185, 48}} hittable=1
+S8TREE s8homePixelRestored other[27] label= id= frame={{205, 124}, {185, 48}} hittable=1
+S8TREE s8homePixelRestored other[28] label= id= frame={{0, 176}, {402, 551}} hittable=1
+S8TREE s8homePixelRestored other[29] label= id= frame={{0, 469}, {258, 164}} hittable=1
+S8TREE s8homePixelRestored other[30] label= id= frame={{12, 743}, {48, 40}} hittable=1
+S8TREE s8homePixelRestored other[31] label= id= frame={{294, 743}, {48, 40}} hittable=0
+S8TREE s8homePixelRestored other[32] label= id= frame={{342, 743}, {48, 40}} hittable=0
+S8TREE s8homePixelRestored other[33] label= id= frame={{342, 184}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored other[34] label= id= frame={{177, 349}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored other[35] label= id= frame={{342, 417}, {48, 48}} hittable=1
+S8TREE s8homePixelRestored other[36] label= id= frame={{0, 469}, {258, 164}} hittable=1
+S8TREE s8homePixelRestored other[37] label= id= frame={{12, 743}, {48, 40}} hittable=0
+S8TREE s8homePixelRestored other[38] label= id= frame={{12, 743}, {48, 40}} hittable=0
+S8TREE s8homePixelRestored other[39] label= id= frame={{12, 469}, {112, 164}} hittable=1

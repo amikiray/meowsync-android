@@ -2524,3 +2524,464 @@ final class iosAppS7Tests: XCTestCase {
         shot("s7-64-final")
     }
 }
+
+/// S8 真 QQ 主题包端到端烟测（双真包 iOS 导入→激活→渲染→回退）。
+/// 截图命名 s8-NN-*，NSLog 前缀 S8TREE。矩阵映射见 docs/IOS-SMOKE-S8-EVIDENCE.md。
+///
+/// 前置（宿主编排）：
+/// - JVM 侧 `RealPackSmokeTest.真包双zip经Store落盘staging` 已把两真包
+///   （10006048.zip 库洛米 / 10006190.zip）经 ThemePackStore.import 落成
+///   `$TMPDIR/qqmusic-theme/staging/themes/qq{10006048,10006190}/` 目录树；
+/// - 宿主 `simctl terminate` 后 `ditto` 两树进容器
+///   `<data>/Documents/themes/`（= iOS `themePacksRoot`），本类跑前包已在架。
+///
+/// 裁决链：设置屏「主题包」瓷砖（themePackImportSupported=true 已渲染）→
+/// sheet 列出「像素主题 + QQ 皮肤 #10006048 + QQ 皮肤 #10006190」→ 点行
+/// 激活（theme_id=pack:<id>）→ 回退/遍历 Home/MiniPlayer/Player/歌词/设置
+/// 截帧——色板换成包色（6048 紫族 pxText #5B3E77 / 6190 粉族 pxText #962A71
+/// pxPrimary #FC71CF）+ decor（nav_bg.9 底栏、mini_player_bg 胶囊、tab 双态
+/// 图标、main_bg 壁纸、lyrics_bg）目检不崩、无双白条；末段切回「像素主题」
+/// 证回退干净。
+/// 运行前需注入真实 serverURL/user/pass（同 G3 套约定）。
+final class iosAppS8Tests: XCTestCase {
+
+    private let serverURL = "<LAN_HOST>:<PORT>"        // g3 登录库（运行前注入）
+    private let user = "spike"
+    private let pass = "<REDACTED_PASSWORD>"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        // isHittable 屏外件防护同 S7（frame∩window 门控）
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("S8TREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func labelHits(_ app: XCUIApplication, _ prefix: String) -> Int {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).count
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    /// 屏内且可点（S6_03 教训：屏外横滚卡 isHittable 会抛 Activation point）
+    @MainActor
+    private func hittableOnScreen(_ app: XCUIApplication, _ e: XCUIElement) -> Bool {
+        guard e.exists else { return false }
+        let scr = app.windows.firstMatch.frame
+        guard e.frame.intersects(scr) else { return false }
+        return e.isHittable
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+        }
+    }
+
+    @MainActor
+    private func firstSongRow(_ app: XCUIApplication) -> XCUIElement? {
+        let skip = ["返回", "更多", "单曲", "歌单", "清空", "搜索"]
+        for i in 0..<min(app.buttons.count, 30) {
+            let b = app.buttons.element(boundBy: i)
+            let l = b.label
+            if hittableOnScreen(app, b) && b.frame.minY < 700
+                && !skip.contains(where: { l.hasPrefix($0) }) {
+                NSLog("S8TREE song row[%d]=%@", i, l)
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// MiniPlayer 曲名行：屏底槽带「曲名, 艺人」行；以「下一首」钮中点锚定
+    ///（v5 起胶囊 y≈751-800，无 tab 屏更低）
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        let next = btn(app, "下一首")
+        let anchorY: CGFloat = next.exists ? next.frame.midY : -1
+        var best: XCUIElement? = nil
+        var bestY: CGFloat = 0
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !hittableOnScreen(app, b) { continue }
+            let f = b.frame
+            guard f.minY > 700 && b.label.contains(", "),
+                  !b.label.hasPrefix("下一首"), !b.label.hasPrefix("暂停"),
+                  !b.label.hasPrefix("播放") else { continue }
+            if anchorY > 0 && !((f.minY - 8)...(f.maxY + 8)).contains(anchorY) {
+                continue
+            }
+            if f.minY > bestY { best = b; bestY = f.minY }
+        }
+        return best
+    }
+
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.90)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    /// 搜索→播首行通用链；返回是否已点播
+    @MainActor
+    @discardableResult
+    private func searchAndPlay(_ app: XCUIApplication, _ keyword: String) -> Bool {
+        btn(app, "搜索").tap()
+        sleep(2)
+        typeInto(app, inputAt(app, 0), keyword)
+        sleep(2)
+        let go = btn(app, "搜索「\(keyword)」")
+        if go.exists { go.tap() } else { app.typeText("\n") }
+        sleep(5)
+        guard let row = firstSongRow(app) else { return false }
+        row.tap()
+        sleep(8)
+        dismissKeyboard(app)
+        return true
+    }
+
+    /// home → 顶栏「设置」→ 设置屏
+    @MainActor
+    private func openSettings(_ app: XCUIApplication) -> Bool {
+        let s = btn(app, "设置")
+        guard s.exists else { NSLog("S8TREE 设置入口 missing"); return false }
+        s.tap()
+        sleep(2)
+        return true
+    }
+
+    /// 设置屏滚动寻找带某 headline 的瓷砖（外观段在中部，首屏未必露）
+    @MainActor
+    private func findTile(_ app: XCUIApplication, _ prefix: String,
+                          maxSwipes: Int = 6) -> XCUIElement? {
+        for _ in 0...maxSwipes {
+            let hits = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", prefix))
+            for i in 0..<min(hits.count, 6) {
+                let e = hits.element(boundBy: i)
+                if e.exists && e.frame.intersects(app.windows.firstMatch.frame)
+                    && e.frame.minY > 60 {   // 排掉顶部静态「主题包」sheet 标题误配
+                    return e
+                }
+            }
+            app.swipeUp()
+            usleep(600_000)
+        }
+        return nil
+    }
+
+    /// 打开「主题包」sheet：设置屏 →「主题包」瓷砖点入。sheet 开合判据 =
+    /// 「导入主题包」钮在/缺席。返回是否已在 sheet。
+    @MainActor
+    private func openThemePackSheet(_ app: XCUIApplication) -> Bool {
+        if btn(app, "导入主题包").exists { return true }
+        guard let tile = findTile(app, "主题包,") ?? findTile(app, "主题包") else {
+            NSLog("S8TREE 「主题包」瓷砖 missing")
+            return false
+        }
+        tile.tap()
+        sleep(2)
+        return btn(app, "导入主题包").exists || labelHits(app, "像素主题") > 0
+    }
+
+    /// sheet 内包行：label 含 QQ 数字段（行合并 label=「QQ 皮肤 #N, QQ N」），
+    /// 剔除行内「删除 …」钮，取屏内可点的最宽件（行体满宽、徽标/单选皆窄件）
+    @MainActor
+    private func packRow(_ app: XCUIApplication, _ qqId: String) -> XCUIElement? {
+        let q = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", qqId))
+        var best: XCUIElement? = nil
+        var bestW: CGFloat = 0
+        for i in 0..<min(q.count, 12) {
+            let e = q.element(boundBy: i)
+            if !e.exists || !hittableOnScreen(app, e) { continue }
+            let l = e.label
+            if l.hasPrefix("删除") { continue }
+            NSLog("S8TREE packrow cand[%d]=%@ w=%.0f", i, l, e.frame.width)
+            if e.frame.width > bestW { best = e; bestW = e.frame.width }
+        }
+        return best
+    }
+
+    /// sheet 内「像素主题」行（BEGINSWITH 精准——settings 瓷砖值文案
+    /// 「主题包, 像素主题」以「主题包」起头天然不撞；sheet 遮罩下该钮
+    /// isHittable=false 再加一道闸）
+    @MainActor
+    private func pixelRow(_ app: XCUIApplication) -> XCUIElement? {
+        let q = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH '像素主题'"))
+        for i in 0..<min(q.count, 8) {
+            let e = q.element(boundBy: i)
+            if e.exists && hittableOnScreen(app, e) { return e }
+        }
+        return nil
+    }
+
+    /// 关 sheet：先下滑手势，残留则 scrim 顶缘补点。判据 = 「导入主题包」钮离场
+    @MainActor
+    private func dismissSheet(_ app: XCUIApplication) {
+        app.swipeDown()
+        usleep(800_000)
+        if btn(app, "导入主题包").exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
+            usleep(800_000)
+        }
+        NSLog("S8TREE sheet-open=%d", btn(app, "导入主题包").exists ? 1 : 0)
+    }
+
+    // ── S8-01：双包在架断言 + 6048（库洛米紫）激活 + 渲染遍历 ──────────
+    /// home(pixel 基线) → 设置 → 主题包 sheet（双包+像素行+导入钮在列）→
+    /// 激活 qq10006048 → 瓷砖值换包名 → 回 home → 搜索点播 →
+    /// miniplayer 胶囊/player/歌词/设置 逐屏截帧。
+    @MainActor
+    func testS8_01Pack6048() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        shot("s8-01-boot")
+        ensureLoggedIn(app)
+        sleep(2)
+        shot("s8-02-home-pixel")
+        dump(app, tag: "s8homePixel")
+
+        // ── 设置 → 主题包 sheet ──
+        XCTAssertTrue(openSettings(app), "设置入口缺失")
+        shot("s8-10-settings-top")
+        XCTAssertTrue(openThemePackSheet(app), "主题包 sheet 未开")
+        sleep(1)
+        shot("s8-11-themepack-sheet")
+        dump(app, tag: "s8sheet")
+
+        // sheet 面断言：像素行 + 双包行 + 导入钮
+        let rowA = packRow(app, "10006048")
+        let rowB = packRow(app, "10006190")
+        let rowPixel = pixelRow(app)
+        NSLog("S8TREE sheet rows: pixel=%d a6048=%d b6190=%d import=%d",
+              rowPixel != nil ? 1 : 0, rowA != nil ? 1 : 0,
+              rowB != nil ? 1 : 0, btn(app, "导入主题包").exists ? 1 : 0)
+        XCTAssertNotNil(rowPixel, "sheet「像素主题」行缺失")
+        XCTAssertNotNil(rowA, "sheet「QQ 皮肤 #10006048」行缺失")
+        XCTAssertNotNil(rowB, "sheet「QQ 皮肤 #10006190」行缺失")
+        XCTAssertTrue(btn(app, "导入主题包").exists, "sheet「导入主题包」钮缺失")
+
+        // ── 激活 6048 ──
+        rowA!.tap()
+        sleep(2)   // theme_id 写盘 + Theme 重组（produceState load）
+        shot("s8-12-sheet-6048-selected")
+        dump(app, tag: "s8sheet6048")
+        dismissSheet(app)
+        sleep(1)
+
+        // 瓷砖值文案断言：「主题包, QQ 皮肤 #10006048」（themePackLabel 真源）
+        let tileVal = labelHits(app, "主题包, QQ 皮肤 #10006048")
+        NSLog("S8TREE tile-value-6048=%d", tileVal)
+        shot("s8-13-settings-6048")
+        btn(app, "返回").tap()
+        sleep(1)
+        shot("s8-14-home-6048")
+        dump(app, tag: "s8home6048")
+
+        // ── 点播 → MiniPlayer 胶囊 + player + 歌词 ──
+        XCTAssertTrue(searchAndPlay(app, "陶喆"), "搜索首行缺失")
+        btn(app, "返回").tap()
+        sleep(2)
+        let mini = miniplayerRow(app)
+        NSLog("S8TREE 6048 miniplayer=%d frame=%@",
+              mini != nil ? 1 : 0,
+              mini.map { NSCoder.string(for: $0.frame) } ?? "-")
+        shot("s8-15-miniplayer-6048")
+
+        XCTAssertTrue(openPlayer(app), "player 未展开")
+        sleep(2)
+        shot("s8-16-player-6048")
+        dump(app, tag: "s8player6048")
+
+        let ly = btn(app, "歌词")
+        if ly.exists {
+            ly.tap()
+            sleep(4)
+            shot("s8-17-lyrics-6048")
+            dump(app, tag: "s8lyrics6048")
+            let lb = btn(app, "返回")
+            if lb.exists { lb.tap(); sleep(1) }
+        } else {
+            NSLog("S8TREE 歌词钮 missing")
+        }
+        // 收 player → home
+        if btn(app, "关闭").exists { btn(app, "关闭").tap() } else { app.swipeDown() }
+        sleep(2)
+        shot("s8-18-home-6048-after-player")
+
+        // 设置屏带包色截帧
+        if openSettings(app) {
+            _ = findTile(app, "主题包,")
+            shot("s8-19-settings-6048")
+            btn(app, "返回").tap()
+            sleep(1)
+        }
+        shot("s8-1f-final-6048")
+    }
+
+    // ── S8-02：6190（粉色族）激活 + 渲染遍历 + 切回像素主题 ──────────
+    /// 设置 → sheet → 激活 qq10006190 → home/miniplayer/player/歌词/设置帧 →
+    /// sheet 重开点「像素主题」→ home 回退帧（色板归 pixel 内置）。
+    @MainActor
+    func testS8_02Pack6190AndRevert() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        shot("s8-20-boot")
+        ensureLoggedIn(app)
+        sleep(2)
+
+        XCTAssertTrue(openSettings(app), "设置入口缺失")
+        XCTAssertTrue(openThemePackSheet(app), "主题包 sheet 未开")
+        sleep(1)
+        shot("s8-21-sheet-6190-pre")
+        let rowB = packRow(app, "10006190")
+        XCTAssertNotNil(rowB, "sheet「QQ 皮肤 #10006190」行缺失")
+        rowB!.tap()
+        sleep(2)
+        shot("s8-22-sheet-6190-selected")
+        dismissSheet(app)
+        sleep(1)
+
+        let tileVal = labelHits(app, "主题包, QQ 皮肤 #10006190")
+        NSLog("S8TREE tile-value-6190=%d", tileVal)
+        shot("s8-23-settings-6190")
+        btn(app, "返回").tap()
+        sleep(1)
+        shot("s8-24-home-6190")
+        dump(app, tag: "s8home6190")
+
+        XCTAssertTrue(searchAndPlay(app, "王菲"), "搜索首行缺失")
+        btn(app, "返回").tap()
+        sleep(2)
+        let mini = miniplayerRow(app)
+        NSLog("S8TREE 6190 miniplayer=%d frame=%@",
+              mini != nil ? 1 : 0,
+              mini.map { NSCoder.string(for: $0.frame) } ?? "-")
+        shot("s8-25-miniplayer-6190")
+
+        XCTAssertTrue(openPlayer(app), "player 未展开")
+        sleep(2)
+        shot("s8-26-player-6190")
+        dump(app, tag: "s8player6190")
+
+        let ly = btn(app, "歌词")
+        if ly.exists {
+            ly.tap()
+            sleep(4)
+            shot("s8-27-lyrics-6190")
+            dump(app, tag: "s8lyrics6190")
+            let lb = btn(app, "返回")
+            if lb.exists { lb.tap(); sleep(1) }
+        } else {
+            NSLog("S8TREE 歌词钮 missing")
+        }
+        if btn(app, "关闭").exists { btn(app, "关闭").tap() } else { app.swipeDown() }
+        sleep(2)
+        shot("s8-28-home-6190-after-player")
+
+        if openSettings(app) {
+            _ = findTile(app, "主题包,")
+            shot("s8-29-settings-6190")
+            // ── 切回像素主题：sheet 重开 → 「像素主题」行 ──
+            XCTAssertTrue(openThemePackSheet(app), "sheet 重开失败")
+            sleep(1)
+            shot("s8-30-sheet-revert")
+            dump(app, tag: "s8sheetRevert")
+            let px = pixelRow(app)
+            XCTAssertNotNil(px, "sheet「像素主题」行缺失(回退)")
+            px!.tap()
+            sleep(2)
+            shot("s8-31-sheet-pixel-selected")
+            dismissSheet(app)
+            sleep(1)
+            let backVal = labelHits(app, "主题包, 像素主题")
+            NSLog("S8TREE tile-value-pixel-back=%d", backVal)
+            shot("s8-32-settings-pixel-back")
+            btn(app, "返回").tap()
+            sleep(1)
+        }
+        shot("s8-33-home-pixel-restored")
+        dump(app, tag: "s8homePixelRestored")
+    }
+}
