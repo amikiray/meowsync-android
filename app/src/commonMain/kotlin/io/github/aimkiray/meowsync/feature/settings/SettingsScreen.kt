@@ -92,7 +92,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalPlatformContext.current
 
-    // themepack-A §5.5：SAF 文件选择缝——Android 返回 launcher，iOS 恒 null（入口不渲染）
+    // themepack-A §5.5：系统文件选择缝——双端均返回 launcher（iOS 经 UIDocumentPickerViewController）
     val themePackPicker = rememberThemePackPicker { path, hint ->
         viewModel.importThemePack(path, hint)
     }
@@ -224,7 +224,7 @@ fun SettingsScreen(
                 leading = { TileIcon(PixelIcons.Sliders) },
                 onClick = { showThemeDialog = true },
             )
-            // themepack-A §5.5：主题包导入入口仅 Android 渲染（iOS themePackImportSupported=false）
+            // themepack-A §5.5：主题包导入入口由 themePackImportSupported 门控（双端均已开）
             if (themePackImportSupported) {
                 PixelSettingTile(
                     headline = "主题包",

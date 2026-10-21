@@ -57,8 +57,8 @@ data class AccountInfo(
  * `Context` typealias，Screen 侧调用面零变）——由 Screen 在点击时传入，
  * 保持本 VM 可 JVM 构造。
  *
- * `themePackStore` 可空（themepack-A §8.2）：iOS v1 不注册 Store/不渲染
- * 导入入口——DI 侧零接线走默认 null，包相关口全部退化为空态 no-op。
+ * `themePackStore` 可空（themepack-A §8.2）：双端 DI 均已注册真 store；
+ * 可空兜底留给无 DI 装配的宿主（预览/测试），包相关口退化为空态 no-op。
  */
 @OptIn(ExperimentalAtomicApi::class)
 class SettingsViewModel(
@@ -176,7 +176,7 @@ class SettingsViewModel(
 
     /**
      * 已导主题包清单（§5.5）——独立流不入 UiState（包列表只有管理面板消费，
-     * 不与其余设置项同 churn）；store 缺位（iOS）恒空。导入/删除后 [refreshThemePacks]。
+     * 不与其余设置项同 churn）；store 缺位（无 DI 装配宿主）恒空。导入/删除后 [refreshThemePacks]。
      */
     private val _themePacks = MutableStateFlow<List<ThemePackManifest>>(emptyList())
     val themePacks: StateFlow<List<ThemePackManifest>> = _themePacks.asStateFlow()

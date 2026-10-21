@@ -12,11 +12,12 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDomainMask
 
 /**
- * iOS actual（§5.2 平台缝 / §8.2 v1 导入降级）：
+ * iOS actual（§5.2 平台缝）：
  * `themes` 落 `NSDocumentDirectory/themes`（context 忽略），暂存落
  * `NSCachesDirectory/themepack-scratch`（系统可回收）。
- * v1 导入入口不渲染——[themePackImportSupported]=false；store/parser 本体
- * KMP 干净（okio 双端日用），开导入 = picker actual + DI + 开关，不改契约。
+ * 导入通道已开（picker actual 归 `SettingsPlatform.ios.kt` +
+ * `iosDataModule` ThemePackStore 单件），[themePackImportSupported]=true
+ * 渲染「主题包」入口——原 §8.2 v1 降级解除。
  */
 internal actual fun themePacksRoot(context: Any?): Path =
     "${documentDirectoryPath()}/themes".toPath()
@@ -24,7 +25,7 @@ internal actual fun themePacksRoot(context: Any?): Path =
 internal actual fun themePacksScratch(context: Any?): Path =
     "${cachesDirectoryPath()}/themepack-scratch".toPath()
 
-internal actual val themePackImportSupported: Boolean = false
+internal actual val themePackImportSupported: Boolean = true
 
 /** okio `FileSystem.openZip`（okio zlibMain 声明）——native 侧同型委托 */
 internal actual fun openZipFileSystem(fs: FileSystem, zipPath: Path): FileSystem =

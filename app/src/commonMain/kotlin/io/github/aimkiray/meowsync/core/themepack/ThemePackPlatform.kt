@@ -17,7 +17,7 @@ internal expect fun themePacksScratch(context: Any?): Path
 /** packId 取值域（SettingsRepository 白名单共用此正则——单一事实源，规格 §4.1/D8） */
 val PACK_ID_PATTERN = Regex("qq\\d{5,10}|p[0-9a-f]{12}")
 
-/** 皮肤包导入能力：androidMain = true；iosMain v1 = false（导入入口不渲染，规格 §8.2） */
+/** 皮肤包导入能力：双端 = true（iOS 导入通道已开——picker actual + DI + 本开关三件齐活；原 §8.2 v1 降级解除） */
 internal expect val themePackImportSupported: Boolean
 
 /**
