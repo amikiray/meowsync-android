@@ -388,9 +388,15 @@ class QueueManager(
 
     suspend fun skipToPrevious() = skipByOffset(-1)
 
-    /** §9.4 边界语义见 `QueueOps.skipTarget` */
+    /**
+     * §9.4 边界语义见 `QueueOps.skipTarget`。
+     * B4 用户显式跳曲语义：**换项后恢复播放**（主流播放器口径——暂停态
+     * next/prev 不空换）——公开入口统一 `resumePlayback=true`；内部收口
+     *（`noteFailureAndSkip` 自动跳曲）走 `resumePlayback=false` 原语义，
+     * 换项不动播放意图（pause 态不被内部路径反夺）。
+     */
     suspend fun skipByOffset(offset: Int) = mutex.withLock {
-        skipByOffsetLocked(offset)
+        skipByOffsetLocked(offset, resumePlayback = true)
     }
 
     suspend fun seekTo(positionMs: Long) = mutex.withLock {
@@ -776,7 +782,15 @@ class QueueManager(
 
     // ── 内部 ──
 
-    private fun skipByOffsetLocked(offset: Int) {
+    /**
+     * @param resumePlayback B4：用户显式跳曲（skipToNext/skipToPrevious/
+     *   `skipByOffset` 公开入口）——`Index` 落点后恢复播放；内部收口路径
+     *   （`noteFailureAndSkip` 失败跳曲）传 false 保持「不动播放意图」原语义。
+     *   `ToEnd`/null（REPEAT_OFF 越界=自然播完 / 空队或 currentIndex 越界）
+     *   两分支对所有调用方同口径——显式跳曲越过队尾不救回（自然 ENDED
+     *   即终态），不误起播。
+     */
+    private fun skipByOffsetLocked(offset: Int, resumePlayback: Boolean = false) {
         val s = store.state
         when (val target = QueueOps.skipTarget(s.currentIndex, offset, s.items.size, s.loopMode)) {
             null -> Unit
@@ -798,12 +812,22 @@ class QueueManager(
                     //（offset=0 / size=1 回卷原位的边界）
                     store.state = s.afterAdvanceTo(target.index)
                     lastPositionMs = 0
+                    // B4：用户显式跳曲 → 恢复播放意图（attachPlayer 按此回放起播）；
+                    // 内部收口路径不动记账
+                    if (resumePlayback) shouldBePlaying = true
                     // P2：播放意图仍活时跳曲须拉起——detach 态记账+拉起闭环
                     if (shouldBePlaying) requestPlayer()
                     refreshPlayback()
                     schedulePersist()
                 } else {
                     player?.seekToIndex(target.index, 0)
+                    // B4：用户显式跳曲 → 换项后起播——与 `playAtLocked` 同序
+                    //（先 seek 落项/出 ENDED，再记账+补播；`play()` 触发 pWR
+                    // 事件沿回写同值记账，幂等无害）。内部收口路径不动意图。
+                    if (resumePlayback) {
+                        shouldBePlaying = true
+                        player?.play()
+                    }
                 }
             }
         }

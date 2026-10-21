@@ -201,7 +201,7 @@ class IosPlaybackErrorMapperTest {
                 source = QueueSource(QueueItemSourceType.QUEUE, null, "q"),
             )
         }
-        val baseOps = rig.player.ops.size
+        var baseOps = rig.player.ops.size
         val err = transientNetError()
         fun playCount() = rig.player.ops.drop(baseOps).count { it == "play" }
 
@@ -210,6 +210,8 @@ class IosPlaybackErrorMapperTest {
         assertEquals("网络中断，稍后自动重试", rig.qm.playback.value.error)
         runBlocking { rig.qm.skipToNext() }                       // 换项 → queueId 边沿
         assertEquals(1, rig.qm.queueState.value.currentIndex)
+        // B4：显式跳曲补播 play×1——重锚 ops 基线，仅退避链 play 入计数
+        baseOps = rig.player.ops.size
         pump(1.3)                                                 // 越过原 1s 到点
         assertEquals(0, playCount(), "换项后陈旧退避仍触发 retryCurrent")
 

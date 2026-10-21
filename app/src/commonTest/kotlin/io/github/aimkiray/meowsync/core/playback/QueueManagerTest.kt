@@ -143,6 +143,128 @@ class QueueManagerTest {
         assertTrue(player.ops.contains("seekToIndex(0,0)"))
     }
 
+    // ── B4：用户显式跳曲 → 换项后恢复播放（暂停态 next/prev 不空换）──
+
+    @Test
+    fun `skipToNext - 暂停态换项后起播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.pause()                                            // 落暂停态
+        assertFalse(player.playWhenReady)
+        val opsBefore = player.ops.size
+        qm.skipToNext()
+        assertEquals(1, qm.queueState.value.currentIndex)
+        // seek 落项 → 记账 → 补播（与 playAtLocked 同序）
+        assertEquals(listOf("seekToIndex(1,0)", "play"), player.ops.drop(opsBefore))
+        assertTrue(player.playWhenReady)
+        assertTrue(player.isPlaying)
+        assertTrue(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `skipToPrevious - 暂停态回退后起播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 2, source = src)
+        qm.pause()
+        val opsBefore = player.ops.size
+        qm.skipToPrevious()
+        assertEquals(1, qm.queueState.value.currentIndex)
+        assertEquals(listOf("seekToIndex(1,0)", "play"), player.ops.drop(opsBefore))
+        assertTrue(player.playWhenReady)
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `skipToNext - 播放态回归换项续播不破坏`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        assertTrue(player.isPlaying)
+        val opsBefore = player.ops.size
+        qm.skipToNext()
+        assertEquals(1, qm.queueState.value.currentIndex)
+        // 显式跳曲重断言 pWR——seek 照常、play 补播幂等同值（无事件沿）
+        assertEquals(listOf("seekToIndex(1,0)", "play"), player.ops.drop(opsBefore))
+        assertTrue(player.isPlaying)
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test
+    fun `noteFailureAndSkip - 暂停态内部收口跳曲不置播放意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.pause()
+        val opsBefore = player.ops.size
+        assertTrue(qm.noteFailureAndSkip("HTTP_404"))
+        assertEquals(1, qm.queueState.value.currentIndex)     // 换项照常
+        // 内部路径不动播放意图——pause 态不被失败跳曲反夺
+        assertTrue(player.ops.drop(opsBefore).none { it == "play" })
+        assertFalse(player.playWhenReady)
+        assertFalse(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `skipToNext - REPEAT_ALL 暂停态队尾回卷起播`() = runTest {
+        qm = newManager()
+        qm.setLoopMode(LoopMode.ALL)
+        qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
+        qm.pause()
+        qm.skipToNext()
+        assertEquals(0, qm.queueState.value.currentIndex)     // 模回卷队首
+        assertTrue(player.ops.contains("seekToIndex(0,0)"))
+        assertTrue(player.playWhenReady)
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `skipToNext - REPEAT_OFF 暂停态队尾自然 ENDED 不救回`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
+        qm.pause()
+        val opsBefore = player.ops.size
+        qm.skipToNext()
+        // 非循环越界 = 播完即止——显式跳曲也不把 ENDED 救成播放
+        assertEquals(listOf("seekToEnd"), player.ops.drop(opsBefore))
+        assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)
+        assertFalse(player.playWhenReady)
+        assertFalse(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `skipToNext - 空队 no-op 不误起播`() = runTest {
+        qm = newManager()                                     // 未建队
+        qm.skipToNext()
+        assertTrue(player.ops.none { it == "play" || it.startsWith("seekTo") })
+        assertFalse(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `skipToPrevious - 暂停态队首夹取重启当前曲起播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
+        qm.pause()
+        val opsBefore = player.ops.size
+        qm.skipToPrevious()
+        assertEquals(0, qm.queueState.value.currentIndex)     // NONE 头部夹 0
+        assertEquals(listOf("seekToIndex(0,0)", "play"), player.ops.drop(opsBefore))
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test
+    fun `skipToNext - 未挂接期显式跳曲带播放意图 attach 续播`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), backgroundScope)
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        qm.playQueue(tracks("n", 3), startIndex = 0, source = src, playWhenReady = false)
+        assertEquals(0, activated)                            // 暂停意图建队不拉起
+        qm.skipToNext()
+        assertEquals(1, qm.queueState.value.currentIndex)
+        assertEquals(1, activated)                            // 显式跳曲→意图活→拉起闭环
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.ops.contains("setQueue(3,1,0)"))
+        assertTrue(late.isPlaying)                            // attach 按意图起播
+    }
+
     @Test
     fun `moveQueueItem - 区间限制与 NextUp 重算`() = runTest {
         qm = newManager()
