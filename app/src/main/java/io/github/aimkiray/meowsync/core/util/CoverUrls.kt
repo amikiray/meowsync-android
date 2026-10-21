@@ -96,6 +96,9 @@ private val IMG_PROXY_HOSTS = listOf(
     "hdslb.com",
     "music.126.net",
     "gtimg.cn", "qpic.cn",
+    // QQ 歌单封面实测宿主（imgurl/diss_cover/logo 落点）——收窄两个专用
+    // 子域而非全 y.qq.com（u./c./shc 是 musicu/fcg JSON 端点域）
+    "music-file.y.qq.com", "qpic.y.qq.com",
     "kuwo.cn",
 )
 
@@ -196,7 +199,12 @@ private fun thumbUrl(url: String, sizePx: Int): String {
                 if (sizePx <= 320) "/mqdefault.jpg" else "/hqdefault.jpg",
             )
         host == "y.gtimg.cn" || host.endsWith(".gtimg.cn") ->
-            url.replace(Regex("T002R\\d+x\\d+"), "T002R${sizePx}x$sizePx")
+            // T002R{w}x{h} 尺寸值不可任意直写——上游只认 QQ_COVER_SIZE_BUCKETS
+            // 离散桶，其余值 404，故 sizePx 先吸附成桶值再落令牌（桶表/吸附
+            // 函数为 commonMain `CoverThumbs.kt` 的 internal 单源，同包直取）
+            qqCoverBucket(sizePx).let { b ->
+                url.replace(Regex("T002R\\d+x\\d+"), "T002R${b}x$b")
+            }
         else -> url
     }
 }

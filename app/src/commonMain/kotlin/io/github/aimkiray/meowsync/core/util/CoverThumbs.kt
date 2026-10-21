@@ -103,6 +103,9 @@ private val IMG_PROXY_HOSTS = listOf(
     "hdslb.com",
     "music.126.net",
     "gtimg.cn", "qpic.cn",
+    // QQ 歌单封面实测宿主（imgurl/diss_cover/logo 落点）——收窄两个专用
+    // 子域而非全 y.qq.com（u./c./shc 是 musicu/fcg JSON 端点域）
+    "music-file.y.qq.com", "qpic.y.qq.com",
     "kuwo.cn",
 )
 
@@ -178,6 +181,20 @@ private fun String.toHttps(): String = when {
 private val NETEASE_PARAM_RE = Regex("([?&]param=)\\d+y\\d+", RegexOption.IGNORE_CASE)
 private val HDSLB_SIZED_RE = Regex("@\\d+w_")
 
+// QQ 专辑封面 T002R{w}x{h} 尺寸段只认离散桶——上游实测（2026-04 实机逐档
+// 探测 y.gtimg.cn/music/photo_new/）仅 68/90/150/180/300/500/800 返 200，
+// 96/200/240/320/1000 等任意值一律 404（对齐服务端 song.js:qqCoverBucket；
+// px=96 曾产出 T002R96x96 致 QQ 歌单全曲目封面裂图）。internal 供
+// androidMain `CoverUrls.kt`（同包 android 变体）复用——双端逐字同口径。
+internal val QQ_COVER_SIZE_BUCKETS = listOf(68, 90, 150, 180, 300, 500, 800)
+
+/**
+ * px 向上吸附最近 ≥px 的桶值（retina 安全、宁大勿小：宁可多解码一点不可
+ * 裂图）；>800 钳 800，≤68（含负值）归最小桶 68。
+ */
+internal fun qqCoverBucket(px: Int): Int =
+    QQ_COVER_SIZE_BUCKETS.firstOrNull { it >= px } ?: QQ_COVER_SIZE_BUCKETS.last()
+
 /** §8.7 CDN 缩略改写（幂等——web coverSizeUrl 同口径） */
 private fun thumbUrl(url: String, sizePx: Int): String {
     val host = url.substringAfter("://", "").substringBefore('/').substringBefore(':').lowercase()
@@ -205,7 +222,11 @@ private fun thumbUrl(url: String, sizePx: Int): String {
                 if (sizePx <= 320) "/mqdefault.jpg" else "/hqdefault.jpg",
             )
         host == "y.gtimg.cn" || host.endsWith(".gtimg.cn") ->
-            url.replace(Regex("T002R\\d+x\\d+"), "T002R${sizePx}x$sizePx")
+            // T002R{w}x{h} 尺寸值不可任意直写——上游只认 QQ_COVER_SIZE_BUCKETS
+            // 离散桶，其余值 404，故 sizePx 先吸附成桶值再落令牌
+            qqCoverBucket(sizePx).let { b ->
+                url.replace(Regex("T002R\\d+x\\d+"), "T002R${b}x$b")
+            }
         else -> url
     }
 }

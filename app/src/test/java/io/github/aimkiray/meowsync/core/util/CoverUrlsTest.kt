@@ -139,8 +139,9 @@ class CoverUrlsTest {
             "https://i0.hdslb.com/bfs/xx.jpg@1080w_1080h_1c.jpg",
             coverThumbUrl("https://i0.hdslb.com/bfs/xx.jpg", 1080, httpUrlNull),
         )
+        // qq gtimg 尺寸段只认离散桶——1080 向上吸附钳到最大桶 800（非透传）
         assertEquals(
-            "https://y.gtimg.cn/music/photo_new/T002R1080x1080M000abc.jpg",
+            "https://y.gtimg.cn/music/photo_new/T002R800x800M000abc.jpg",
             coverThumbUrl("https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg", 1080, httpUrlNull),
         )
         // 非 CDN host 原样（已升 https）透传
@@ -148,9 +149,47 @@ class CoverUrlsTest {
     }
 
     @Test
-    fun `qq gtimg 封面改 T002R 尺寸`() {
+    fun `qq gtimg 封面改 T002R 尺寸——px 向上吸附离散桶`() {
+        // 上游只认 68/90/150/180/300/500/800 离散桶，任意 px（如 96）直写
+        // 会 404——对齐服务端 song.js:qqCoverBucket 向上吸附口径
         val t = Track(id = "1", picUrl = "https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg")
-        assertEquals("https://y.gtimg.cn/music/photo_new/T002R96x96M000abc.jpg", t.coverUrl(null, 96))
+        assertEquals("https://y.gtimg.cn/music/photo_new/T002R150x150M000abc.jpg", t.coverUrl(null, 96))
+    }
+
+    @Test
+    fun `qq gtimg T002R 桶吸附边界——96→150、320→500、超界钳 800、小位归 68`() {
+        val url = "https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg"
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R150x150M000abc.jpg",
+            coverThumbUrl(url, 96, httpUrlNull),
+        )
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R500x500M000abc.jpg",
+            coverThumbUrl(url, 320, httpUrlNull),
+        )
+        // 桶值本身幂等（300/800 原样落桶）；>800 钳最大桶
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg",
+            coverThumbUrl(url, 300, httpUrlNull),
+        )
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R800x800M000abc.jpg",
+            coverThumbUrl(url, 801, httpUrlNull),
+        )
+        // ≤最小桶（含负值脏入参）归 68——任意入参都产合法桶值
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R68x68M000abc.jpg",
+            coverThumbUrl(url, 30, httpUrlNull),
+        )
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R68x68M000abc.jpg",
+            coverThumbUrl(url, -5, httpUrlNull),
+        )
+        // 非 T002R 形态的 gtimg URL 不改写（replace 无命中原样）
+        assertEquals(
+            "https://y.gtimg.cn/other/x.jpg",
+            coverThumbUrl("https://y.gtimg.cn/other/x.jpg", 96, httpUrlNull),
+        )
     }
 
     @Test
@@ -163,7 +202,7 @@ class CoverUrlsTest {
 
     @Test
     fun `白名单图床域各一例包 img-proxy——与 img-proxy-hosts-js 同表`() {
-        // 与 src/shared/img-proxy-hosts.js 逐字对齐的七域——改表须双端同改
+        // 与 src/shared/img-proxy-hosts.js 逐字对齐的九域——改表须双端同改
         val cases = listOf(
             "https://i.ytimg.com/vi/x/hqdefault.jpg",
             "https://yt3.ggpht.com/a/b/c=s88",
@@ -171,6 +210,9 @@ class CoverUrlsTest {
             "https://p1.music.126.net/a/b.jpg",
             "https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg",
             "https://p.qpic.cn/music_cover/x/123.jpg",
+            // QQ 歌单封面实测宿主（imgurl/diss_cover/logo 落点，http 明文侧同名单）
+            "https://music-file.y.qq.com/imgurl/x.jpg",
+            "https://qpic.y.qq.com/diss_cover/x.jpg",
             "https://img.kuwo.cn/star/x.jpg",
         )
         for (target in cases) {

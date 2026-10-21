@@ -102,7 +102,27 @@ class ApiDownloadPlanResolver(
         else -> throw DownloadUnplayableException("UNSUPPORTED_ID", trackId)
     }
 
-    private suspend fun qqStreamUrl(trackId: String, track: Track?): String {
+    /**
+     * qq 取流腿闸（与 `StreamUrlResolver` qq 分支逐字同口径，对齐 web
+     * usePlayer.js:qqUseNetease）——QQ 上游关停匿名取流：`neteaseId` 词源
+     * 绑定且「明确未登录」（`qqLoggedIn==false`）时不烧必死匿名腿，改走
+     * 网易 `song_url` 支（[resolveNetease] 全链——absolutize/回退/降档同
+     * 数字 id 口径）；否则保留 `/qq/stream` 原路径（服务端 unlock/凭据仍
+     * 可播）。
+     *
+     * [allowNeteaseLeg] 环回闸：`providerFallbackUrl` 的 qq 凭据回退调入时
+     * 必须置 `false`——否则 `resolveNetease → providerFallbackUrl →
+     * qqStreamUrl → resolveNetease` 对「qq+neteaseId 双绑」曲无限递归。
+     */
+    private suspend fun qqStreamUrl(
+        trackId: String,
+        track: Track?,
+        allowNeteaseLeg: Boolean = true,
+    ): String {
+        val boundNeteaseId = track?.neteaseId?.takeIf { it.isNotBlank() }
+        if (allowNeteaseLeg && boundNeteaseId != null && !settings.qqLoggedIn.first()) {
+            return resolveNetease(boundNeteaseId, track)
+        }
         val mid = track?.qq?.mid ?: QQ_TRACK_ID_RE.find(trackId)!!.groupValues[1]
         val builder = base().addPathSegments("qq/stream")
             .addQueryParameter("mid", mid)
@@ -152,7 +172,8 @@ class ApiDownloadPlanResolver(
             .addQueryParameter("kind", "audio")
             .build()
 
-        track?.qq?.mid != null -> qqStreamUrl(track.id, track)
+        // 环回闸：qq 凭据回退腿只产端点链——再进网易腿会递归回 resolveNetease
+        track?.qq?.mid != null -> qqStreamUrl(track.id, track, allowNeteaseLeg = false)
 
         else -> null
     }
