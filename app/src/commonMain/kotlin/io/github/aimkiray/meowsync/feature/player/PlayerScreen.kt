@@ -612,7 +612,7 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
                 maxLines = 1,
             )
             if (sourceName != null) {
-                Spacer(Modifier.height(2.dp))   // v5 C-11 双行 2dp 行距
+                Spacer(Modifier.height(6.dp))   // 双行行距——2dp 过紧反馈后放宽至 6
                 PixelText(
                     text = sourceName,
                     style = PixelTypography.caption,
