@@ -38,8 +38,8 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
  * （displayName + `qqPackId` 徽标 + `matchedKeyCount`<5 「近似配色」提示 +
  * 选中态 `themeId == "pack:<id>"` + 行内删除）+ 「导入主题包」入口按钮。
  *
- * 仅 Android 可达：入口行由 `themePackImportSupported` 门控渲染；
- * `onPick == null`（iOS/无 picker 能力）时导入按钮不渲染作兜底。
+ * 入口行由 `themePackImportSupported` 门控渲染（双端均已开）；
+ * `onPick == null`（无 picker 能力的平台兜底）时导入按钮不渲染。
  */
 @OptIn(ExperimentalMaterial3Api::class) // PixelBottomSheet 签名含 SheetState（行为壳仍 M3）
 @Composable

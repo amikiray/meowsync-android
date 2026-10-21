@@ -332,7 +332,13 @@ object ThemePackParser {
         val packId = qqStem?.let { "qq$it" } ?: "p${contentHashHex.take(12)}"
         val qqPackId = qqStem
         val displayName = stem
-            ?.replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
+            // char-wise 白名单（\p{L}∪\p{N}∪"._-" → 其余 '_'）——不走 regex：
+            // K/N regex 引擎对 `\p{...}` 一般类目后接 `._-` 尾的类解析有平台
+            // 分歧（`.`/`-` 被静默剔除，iOS 实测钉测对拍；ASCII 类后正常）；
+            // `isLetter`=\p{L}（JVM Character / K/N ICU 同判据），
+            // category∈{Nd,Nl,No}=\p{N}——双端逐字同语义
+            ?.map { ch -> if (ch.isDisplayNameChar()) ch else '_' }
+            ?.joinToString("")
             ?.takeIf { it.isNotEmpty() && it.any(Char::isLetterOrDigit) }
             ?.takeIf { !it.matches(Regex("\\d+")) }
             ?.takeIf {
@@ -1006,6 +1012,18 @@ object ThemePackParser {
             "$key.${file.substringAfterLast('.', "").lowercase()}"
         }
     }
+
+    /**
+     * displayName 白名单单字判定（\p{L}∪\p{N}∪"._-"）：
+     * `isLetter` 覆盖 L* 全类目（CJK 保留，§4.1 显示名语义）；
+     * `category` ∈ {Nd,Nl,No} 精确等价 \p{N}（含 ²Ⅻ 等非十进制数字）。
+     */
+    private fun Char.isDisplayNameChar(): Boolean =
+        isLetter() ||
+            category == CharCategory.DECIMAL_DIGIT_NUMBER ||
+            category == CharCategory.LETTER_NUMBER ||
+            category == CharCategory.OTHER_NUMBER ||
+            this in "._-"
 
     /** §3.5 槽位解算结果（value=ARGB Long；keyHit=是否消费 config 键/派生自消费键槽） */
     private class Slot(val value: Long, val keyHit: Boolean)

@@ -120,7 +120,7 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
     )
 }
 
-/** ThemePackStore 的 CompositionLocal 面——null = 无包能力（iOS 默认态），theme_id 包值自动退化为 pixel */
+/** ThemePackStore 的 CompositionLocal 面——null = 无包能力（未装配/预览壳），theme_id 包值自动退化为 pixel */
 val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
 
 /**
@@ -135,7 +135,7 @@ val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
  * 休眠——值留着，切回 pixel 即恢复）；色板/decor 经内层
  * CompositionLocalProvider 覆写 `LocalPixelColors`/`LocalPixelDecor`
  * （`PixelTheme` 签名零改动，D6）。`LocalThemePackSource` 未装配
- * （iOS/预览壳）或 `load` 空/抛 → 恒 pixel（读侧防御自愈，§5.3）。
+ * （预览壳/降级屏）或 `load` 空/抛 → 恒 pixel（读侧防御自愈，§5.3）。
  *
  * 系统栏图标对比度：MainActivity 的裸 `enableEdgeToEdge()`（SystemBarStyle.auto）
  * 只在 onCreate 按系统 uiMode 打一次 isAppearance 标——in-app `theme_mode`
@@ -155,7 +155,7 @@ fun MeowSyncTheme(
     val source = LocalThemePackSource.current
     val packId = themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX)
         .takeIf { themeId != SettingsRepository.THEME_ID_PIXEL }
-    // id 变化沿重载；source==null（iOS/未装配）→ 恒 null → pixel（D6 零接线降级）
+    // id 变化沿重载；source==null（未装配）→ 恒 null → pixel（D6 零接线降级）
     val pack by produceState<ThemePack?>(null, packId, source) {
         value = packId?.let { id ->
             runCatching { source?.load(id) }.getOrElse {

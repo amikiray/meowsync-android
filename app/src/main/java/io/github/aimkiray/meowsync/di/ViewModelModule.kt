@@ -132,7 +132,7 @@ val viewModelModule =
                 json = get(),
                 appScope = get(applicationScopeQualifier),
                 // themepack-A §5.5：Android 注入真 store（databaseModule 注册）；
-                // iOS 走默认 null（iosViewModelModule 零接线，§8.2 导入降级）
+                // iOS 同位接线（iosViewModelModule——iosDataModule 单件）
                 themePackStore = get(),
             )
         }

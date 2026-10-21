@@ -18,8 +18,9 @@ internal expect val appVersionCode: String
  * 主题包文件选择缝（themepack-A §5.5）：
  * - Android：SAF `OpenDocument`（zip mime + 通配兜底）→ contentResolver 有界流拷到
  *   `themePacksScratch` 暂存件后回调 Path + DISPLAY_NAME 文件名（取不到则 null）；
- * - iOS：v1 无导入能力返回 null（导入入口受 `themePackImportSupported` 门控
- *   不渲染，§8.2）。
+ * - iOS：`UIDocumentPickerViewController`（UTTypeZIP + UTTypeData 兜底）→
+ *   security-scoped 源经 `NSFileHandle` 有界流拷到 `themePacksScratch` 暂存件
+ *   后回调 Path + `lastPathComponent` 文件名。
  *
  * 返回值为「拉起系统选择器」的 launcher 闭包；选择器取消 → 静默不回调。
  * 拷贝层只保证有界（64MiB 硬上限截断）——大小/格式护栏仍归 parser/store

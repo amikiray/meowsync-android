@@ -23,7 +23,7 @@ internal actual fun themePacksScratch(context: Any?): Path {
     return ctx.cacheDir.resolve("themepack-scratch").absolutePath.toPath()
 }
 
-/** Android = true（导入入口渲染；§8.2 iOS 降级不适用本端） */
+/** Android = true（导入入口渲染；双端均已开） */
 internal actual val themePackImportSupported: Boolean = true
 
 /**

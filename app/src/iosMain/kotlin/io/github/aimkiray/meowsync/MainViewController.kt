@@ -33,6 +33,7 @@ import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.IosPlaybackHost
 import io.github.aimkiray.meowsync.core.playback.IosQueuePlayer
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.di.startIosKoin
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
@@ -45,6 +46,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelPanel
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.theme.LocalThemePackSource
 import io.github.aimkiray.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -132,6 +134,7 @@ private class IosShellDeps(koin: Koin) {
     val serverReachability: ServerReachability = koin.get()
     val serverUrlProvider: ServerUrlProvider = koin.get()
     val downloadedCovers: DownloadedCoverIndex = koin.get()
+    val themePackStore: ThemePackStore = koin.get()
     val serverSwitchJanitor: ServerSwitchJanitor = koin.get()
     val cookieJar: SessionCookieJar = koin.get()
 }
@@ -149,6 +152,10 @@ private class IosShellDeps(koin: Koin) {
 private fun IosAppRoot(deps: IosShellDeps) {
     val themeMode by deps.settings.themeMode
         .collectAsState(initial = SettingsRepository.DEFAULT_THEME_MODE)
+    // 主题包维度 theme_id（themepack-A §5.3/§5.4；与 theme_mode 三态正交）——
+    // android MainActivity 同缝；iOS 导入通道开后本流驱动 pack 激活
+    val themeId by deps.settings.themeId
+        .collectAsState(initial = SettingsRepository.DEFAULT_THEME_ID)
     val pixelScanlines by deps.settings.pixelScanlines
         .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
     val pixelDither by deps.settings.pixelDither
@@ -168,35 +175,41 @@ private fun IosAppRoot(deps: IosShellDeps) {
         ).resumePendingServerSwitch()
         value = decideStartDestination(deps)
     }
-    MeowSyncTheme(
-        themeMode = themeMode,
-        scanlinesEnabled = pixelScanlines,
-        ditherEnabled = pixelDither,
-    ) {
-        CompositionLocalProvider(
-            // S8 本地封面索引与 server provider 同缝（trackCoverUrls 消费面）
-            LocalServerUrlProvider provides deps.serverUrlProvider,
-            LocalDownloadedCovers provides deps.downloadedCovers,
+    // LocalThemePackSource 的消费者是 MeowSyncTheme 本体——provider 须包到
+    // 其外侧（CompositionLocal 只向下游可见；android MainActivity 同位记档）。
+    // iOS 导入通道开后本装配使 `pack:<id>` 激活链可达（Theme.kt produceState 消费端）
+    CompositionLocalProvider(LocalThemePackSource provides deps.themePackStore) {
+        MeowSyncTheme(
+            themeMode = themeMode,
+            themeId = themeId,
+            scanlinesEnabled = pixelScanlines,
+            ditherEnabled = pixelDither,
         ) {
-            Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
-                when (val d = dest) {
-                    null -> {
-                        // Q8 同款：探针长等 2.5s 未决补「连接中」文案
-                        var showProbeHint by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) {
-                            delay(PROBE_HINT_DELAY_MS)
-                            showProbeHint = true
+            CompositionLocalProvider(
+                // S8 本地封面索引与 server provider 同缝（trackCoverUrls 消费面）
+                LocalServerUrlProvider provides deps.serverUrlProvider,
+                LocalDownloadedCovers provides deps.downloadedCovers,
+            ) {
+                Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
+                    when (val d = dest) {
+                        null -> {
+                            // Q8 同款：探针长等 2.5s 未决补「连接中」文案
+                            var showProbeHint by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                delay(PROBE_HINT_DELAY_MS)
+                                showProbeHint = true
+                            }
+                            LoadingBox(
+                                hint = if (showProbeHint) "正在连接服务器…" else null,
+                            )
                         }
-                        LoadingBox(
-                            hint = if (showProbeHint) "正在连接服务器…" else null,
+                        else -> AppScaffold(
+                            startDestination = d,
+                            sessionManager = deps.sessionManager,
+                            playbackController = deps.playbackController,
+                            serverReachability = deps.serverReachability,
                         )
                     }
-                    else -> AppScaffold(
-                        startDestination = d,
-                        sessionManager = deps.sessionManager,
-                        playbackController = deps.playbackController,
-                        serverReachability = deps.serverReachability,
-                    )
                 }
             }
         }

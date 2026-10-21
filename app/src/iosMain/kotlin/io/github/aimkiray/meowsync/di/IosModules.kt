@@ -69,6 +69,9 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
+import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
+import io.github.aimkiray.meowsync.core.themepack.themePacksRoot
+import io.github.aimkiray.meowsync.core.themepack.themePacksScratch
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
@@ -92,6 +95,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
+import okio.FileSystem
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
 import org.koin.core.module.Module
@@ -175,6 +179,21 @@ val iosDataModule: Module =
         single<DataStore<Preferences>> { createSettingsDataStore(null) }
 
         single { SettingsRepository(get<DataStore<Preferences>>(), get<KeyValueStore>()) }
+
+        /**
+         * 主题包存取（themepack-A §5.2，android `databaseModule` 同条目）：
+         * FileSystem.SYSTEM + NSDocumentDirectory/themes +
+         * NSCachesDirectory/themepack-scratch（context 忽略——iOS 两缝传 null）。
+         * `SettingsViewModel.themePackStore` 注入 + MainViewController
+         * `LocalThemePackSource` 装配共用本单件。
+         */
+        single {
+            ThemePackStore(
+                FileSystem.SYSTEM,
+                themePacksRoot(null),
+                themePacksScratch(null),
+            )
+        }
 
         /** NWPathMonitor——「有可用路径」信号（§7.5：可达性裁决恒归 ServerReachability） */
         single<ConnectivityObserver> { IosConnectivityObserver() }
@@ -672,6 +691,9 @@ val iosViewModelModule: Module =
                 pingRepository = get(),
                 json = get(),
                 appScope = get(applicationScopeQualifier),
+                // themepack-A §5.5：iOS 导入通道已开——注入真 store
+                // （iosDataModule 单件，android viewModelModule 同位接线）
+                themePackStore = get(),
             )
         }
     }
