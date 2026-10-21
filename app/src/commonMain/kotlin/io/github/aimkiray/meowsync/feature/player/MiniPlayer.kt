@@ -1,5 +1,8 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
@@ -24,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,6 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -64,6 +69,7 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -77,7 +83,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * §6.9 像素换皮（Finamp `now_playing_bar.dart` 对应）：
  * - 顶部 `3dp` 分段进度线（`PixelProgressBar`，quantized 整段跳变）——
  *   外壳（`pxSurface` 底 + 顶边上光 + 硬上投影）归 W1 `MiniPlayerSlot`，本件只出内容；
- * - 40dp `TrackCover`（steps=2 切角 + 1dp 描边；胶囊态 steps=0 退化矩形——
+ * - 48dp `TrackCover`（steps=2 切角 + 1dp 描边；胶囊态 steps=0 退化矩形——
  *   v4 §0#13，阶梯切角与圆胶囊轮廓冲突）+ marquee 曲名 + caption 艺人；
  * - play/next = ghost `PixelIconButton`（透明按压变 `pxPrimary`）。
  */
@@ -152,6 +158,16 @@ private fun MiniPlayerBody(
     val currentPositionMs by rememberUpdatedState(positionMs)
     val currentOnSeek by rememberUpdatedState(vm::seekTo)
 
+    // R2 横滑切歌：手势挂外层 Box（主体容器）；swipeOffset 为视觉随指位移
+    //（px，夹取上限），totalX 为判定用净位移累计——位移与判定分离：
+    // 净位移可超上限继续累计，视觉克制不飞出
+    val scope = rememberCoroutineScope()
+    val swipeOffset = remember(trackId) { Animatable(0f) }
+    val swipeThresholdPx = with(LocalDensity.current) { SWIPE_SKIP_THRESHOLD.toPx() }
+    val swipeMaxOffsetPx = with(LocalDensity.current) { SWIPE_MAX_TRANSLATE.toPx() }
+    val currentOnSkipNext by rememberUpdatedState(vm::next)
+    val currentOnSkipPrevious by rememberUpdatedState(vm::previous)
+
     // themepack-visual-v3 §0#8/§4+§1 评审增补（S-1）：胶囊态判定改 painter
     // Success 门控——自订阅与 MiniPlayerSlot 同源的 coil Path 链（同模型请求
     // 共享缓存、零额外解码），Success 时槽侧同帧画胶囊 → 进度线内缩骑胶囊
@@ -186,20 +202,64 @@ private fun MiniPlayerBody(
         pendingSeekFromMs = null
     }
 
-    // §6.9：顶部 3dp 分段进度线 + 56dp 内容行；底/上光/投影归 MiniPlayerSlot。
-    // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56，
-    // 内容中心=胶囊中心=28dp（修流内 ~7dp 进度条下推内容 3.5dp）；进度条
+    // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
+    // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56→64
+    //（行高加高 8dp，帽半径 24→28、封面 40→48 同步重锚——链见文件底常量），
+    // 内容中心=胶囊中心=32dp（修流内 ~7dp 进度条下推内容 3.5dp）；进度条
     // 原位顶锚（骑胶囊上缘语义不变）。外层 Box：透明手势带叠最顶 z
     //（hit-order 先天抢占行区），通栏 16dp 顶对齐 = 覆盖进度线 + 行顶
     // ~13dp——带体透明，视觉零改动；挂件条为最末子节点（纯视觉 Image 无
     // pointer 消费，seek 命中不被抢）
-    Box(Modifier.fillMaxWidth()) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            // R2 横滑切歌：手势挂主体容器（外层 Box），左滑→next /
+            // 右滑→previous，走 vm.next()/previous() = QueueManager 既有入口。
+            // 冲突口径：子节点 Main pass 先见事件——seek 带内位移被带体
+            // 消费后本检测 slop 永不越过（带内仍是 seek）；行内 tap/长按、
+            // play/next 钮不越水平 slop 照常走 clickable；竖向滑动不触发
+            //（detectHorizontalDragGestures 只认水平 slop）
+            .pointerInput(trackId) {
+                var totalX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        totalX = 0f
+                        // 新手势打断在跑回弹（snapTo 亦经 MutatorMutex 抢占，双保险）
+                        scope.launch { swipeOffset.stop() }
+                    },
+                    onDragEnd = {
+                        // 单手势一次判定：净位移过阈才跳曲，否则仅回弹
+                        when (miniSwipeAction(totalX, swipeThresholdPx)) {
+                            MiniSwipeAction.NEXT -> currentOnSkipNext()
+                            MiniSwipeAction.PREVIOUS -> currentOnSkipPrevious()
+                            null -> Unit
+                        }
+                        totalX = 0f
+                        scope.launch { swipeOffset.animateTo(0f, SWIPE_RETURN_SPEC) }
+                    },
+                    onDragCancel = {
+                        totalX = 0f
+                        scope.launch { swipeOffset.animateTo(0f, SWIPE_RETURN_SPEC) }
+                    },
+                ) { change, dragAmount ->
+                    change.consume()
+                    totalX += dragAmount
+                    scope.launch {
+                        swipeOffset.snapTo(
+                            (swipeOffset.value + dragAmount)
+                                .coerceIn(-swipeMaxOffsetPx, swipeMaxOffsetPx),
+                        )
+                    }
+                }
+            },
+    ) {
         // themepack-visual-v3 §0#8/§4+§1 评审增补：胶囊态（胶囊 painter
         // Success）进度线 top 4dp 对齐胶囊 bg 顶缘（槽内缩 vertical 4dp——
-        // 线段骑在胶囊上缘=QQ 语义）+ 左右内缩恒 38dp ≈ 8 槽边距 + ~30
-        // 帽半径，落在胶囊平顶区内不探出正圆帽；v6 §5#5 删 pendantEnd
-        // 计算改两端对称 38dp——挂件 Image 为外层 Box 最末子、图层层序
-        // 在上，线段滑入挂件画布下自然收边——画布左半透明不再算宽；
+        // 线段骑在胶囊上缘=QQ 语义）+ 左右内缩恒 MINI_PROGRESS_INSET =
+        // 8 槽边距 + 帽半径 + 6 平顶余量（行高 64 → 帽半径 28 → 内缩 42，
+        // 帽径随行高同步），落在胶囊平顶区内不探出正圆帽；v6 §5#5 删
+        // pendantEnd 计算改两端对称——挂件 Image 为外层 Box 最末子、
+        // 图层层序在上，线段滑入挂件画布下自然收边——画布左半透明不再算宽；
         // 非胶囊态原通栏（透明手势带仍通栏覆盖，seek 几何不变）。
         // v5 §0#1：叠加态原位顶锚不占流高——下层内容 Box 顶区 ~8dp 内无绘制
         // 内容，线段视觉与点按（combinedClickable 行区）语义照旧
@@ -210,18 +270,21 @@ private fun MiniPlayerBody(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
-                    .padding(start = 38.dp, end = 38.dp)
+                    .padding(start = MINI_PROGRESS_INSET, end = MINI_PROGRESS_INSET)
             } else {
                 Modifier.fillMaxWidth()
             },
         )
         // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中。
-        // v5 §0#1：align(Center) 叠层定中心=胶囊中心 28dp
+        // v5 §0#1：align(Center) 叠层定中心=胶囊中心 32dp（行高 64/2）。
+        // R2：translationX 只挂内容行——横滑时封面/标题/按钮随指位移，
+        // 顶部进度线与挂件钉槽几何不动（chrome 属槽层语义）
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(MINI_ROW_HEIGHT)
+                .graphicsLayer { translationX = swipeOffset.value }
                 .combinedClickable(
                     onClick = onExpand,
                     onLongClick = { menuTrack = item.track },
@@ -232,10 +295,11 @@ private fun MiniPlayerBody(
                 modifier = Modifier
                     .centeredMaxWidth(AdaptiveWidths.List)
                     // v9 §0#1（v5 §0#1/v6 §5#7 沿革）：start 按 capsuleActive
-                    // 门控——胶囊态封面正圆 R20 与左帽同心：帽心 = 槽内缩 8 +
-                    // 帽半径 24 = (32,28)，环缝逐角等距的唯一几何解即两圆同心
+                    // 门控——胶囊态封面正圆 R24 与左帽同心：帽心 = 槽内缩 8 +
+                    // 帽半径 28 = (36,32)，环缝逐角等距的唯一几何解即两圆同心
                     //（缝恒 R_cap−R_cover = 4dp）→ 封面左缘 =
-                    // miniCoverLeftInset(8+24−20) = 12dp；数值巧合收敛非胶囊
+                    // miniCoverLeftInset(8+28−24) = 12dp；行高 56→64 后帽半径/
+                    // 封面半径同步跟涨（24→28/20→24）保缝，左缘仍巧合收敛非胶囊
                     // 基准 12dp（全站行缘）但语义两源——槽侧胶囊几何（8/4
                     // 内缩、50% clip，MiniPlayerSlot Spacer 链持有）变更只
                     // 调公式支实参。溯源：旧值 20dp 为 v4 方形封面弦约束
@@ -245,7 +309,11 @@ private fun MiniPlayerBody(
                     // centeredMaxWidth 内列偏移自然失效（v4 起既有 caveat）
                     .padding(
                         start = if (capsuleActive) {
-                            miniCoverLeftInset(capInset = 8.dp, capRadius = 24.dp, coverRadius = 20.dp)
+                            miniCoverLeftInset(
+                                capInset = MINI_CAP_INSET,
+                                capRadius = MINI_CAP_RADIUS,
+                                coverRadius = MINI_COVER_SIZE / 2,
+                            )
                         } else {
                             12.dp
                         },
@@ -256,13 +324,13 @@ private fun MiniPlayerBody(
                 TrackCover(
                     track = item.track,
                     sizePx = MINI_COVER_PX,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(MINI_COVER_SIZE),
                     contentDescription = null,   // 行内标题/艺人紧随其后，封面仅装饰
                     // v4 §0#13 + v8：胶囊态 steps=0 保底（shape 覆盖失效时仍
                     // 非阶梯矩形）；非胶囊态保持 2 阶切角
                     steps = if (capsuleActive) 0 else 2,
                     // v8 §3.1/§3.3：胶囊态正圆封面——与胶囊左右端帽同族
-                    // （端帽 R24 正半圆、封面 R20 正圆）；非胶囊 null →
+                    // （端帽 R28 正半圆、封面 R24 正圆）；非胶囊 null →
                     // steps=2 像素切角路径
                     shape = miniCoverShape(capsuleActive),
                     // themepack-decor-v2 §5.7：mini_cover=迷你条默认封面语义，
@@ -450,6 +518,41 @@ private const val MINI_COVER_PX = 96
 /** 细进度线手势带高：透明覆盖 3dp 进度线 + 下行顶 ~13dp */
 private val SEEK_BAND_HEIGHT = 16.dp
 
+// ── 槽几何常量链（行高加高后重锚；MiniPlayerSlot 侧 8/4 内缩、50% clip 不变——
+//    槽实测高 = MINI_ROW_HEIGHT 由内容撑出，胶囊/帽径/封面同心几何随之推导）──
+
+/** 内容行高 = 槽实测总高（56→64 加高；进度线/挂件叠层不占流高） */
+internal val MINI_ROW_HEIGHT = 64.dp
+
+/** 胶囊左右内缩——镜像 MiniPlayerSlot Spacer 链 `padding(horizontal = 8)` */
+internal val MINI_CAP_INSET = 8.dp
+
+/** 胶囊端帽正圆半径 = (行高 − vertical 4×2) / 2 = 28dp */
+internal val MINI_CAP_RADIUS = 28.dp
+
+/** 封面边长：胶囊态正圆 R24 与端帽同心（环缝恒 4dp）；像素态 steps=2 切角 */
+internal val MINI_COVER_SIZE = 48.dp
+
+/**
+ * 胶囊态进度线两端内缩 = 槽边距 8 + 帽半径 28 + 6dp 平顶余量 = 42dp——
+ * 线段两端不探出正圆帽（帽径随行高同步：旧 38 = 8+24+6）
+ */
+internal val MINI_PROGRESS_INSET = 42.dp
+
+// ── R2 横滑切歌 ──
+
+/** 跳曲净水平位移阈值：未达阈松手仅回弹，不跳曲 */
+private val SWIPE_SKIP_THRESHOLD = 48.dp
+
+/** 视觉随指位移上限（px 夹取）——像素风克制：仅小幅位移动效 */
+private val SWIPE_MAX_TRANSLATE = 56.dp
+
+/** 松手回弹动画：无弹跳中刚度——克制回位，不加花哨元素 */
+private val SWIPE_RETURN_SPEC = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMedium,
+)
+
 /**
  * pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度（同 SeekBar；
  * 追平容差窗 750ms 收在共享 `pendingSeekSettled` 内——PlayerScreen.kt）
@@ -476,8 +579,26 @@ internal fun miniCoverShape(capsuleActive: Boolean): Shape? =
 /**
  * v9 §0#1：胶囊左帽同心封面左缘 = 帽心 x − 封面半径 = 槽内缩 [capInset] +
  * 帽半径 [capRadius] − 封面半径 [coverRadius]。同心时环缝全局恒
- * [capRadius]−[coverRadius]；槽常量 (8,24,20) → 12dp，缝 4dp——与非胶囊
- * 行缘基准 12dp 数值巧合相等，调用点保两支分语义。
+ * [capRadius]−[coverRadius]；槽常量 (8,28,24) → 12dp，缝 4dp——与非胶囊
+ * 行缘基准 12dp 数值巧合相等（行高 56→64 重锚后仍收敛），调用点保两支分语义。
  */
 internal fun miniCoverLeftInset(capInset: Dp, capRadius: Dp, coverRadius: Dp): Dp =
     capInset + capRadius - coverRadius
+
+/** R2 横滑切歌判定结果：净水平位移过阈后的跳曲方向。 */
+internal enum class MiniSwipeAction { NEXT, PREVIOUS }
+
+/**
+ * R2 横滑切歌映射（纯函数可测）：手势净水平位移 [totalDragPx]（左滑为负）
+ * 达阈 [thresholdPx] 才跳曲——左滑 ≤−阈 → [MiniSwipeAction.NEXT]、
+ * 右滑 ≥+阈 → [MiniSwipeAction.PREVIOUS]（标准方向）；阈内/阈值非正 →
+ * null（仅回弹、不跳曲）。位移取物理方向，RTL 下口径不变。
+ */
+internal fun miniSwipeAction(totalDragPx: Float, thresholdPx: Float): MiniSwipeAction? {
+    if (thresholdPx <= 0f) return null
+    return when {
+        totalDragPx <= -thresholdPx -> MiniSwipeAction.NEXT
+        totalDragPx >= thresholdPx -> MiniSwipeAction.PREVIOUS
+        else -> null
+    }
+}
