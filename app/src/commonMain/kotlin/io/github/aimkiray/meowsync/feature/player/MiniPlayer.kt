@@ -1,8 +1,5 @@
 package io.github.aimkiray.meowsync.feature.player
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
@@ -27,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -158,13 +154,9 @@ private fun MiniPlayerBody(
     val currentPositionMs by rememberUpdatedState(positionMs)
     val currentOnSeek by rememberUpdatedState(vm::seekTo)
 
-    // R2 横滑切歌：手势挂外层 Box（主体容器）；swipeOffset 为视觉随指位移
-    //（px，夹取上限），totalX 为判定用净位移累计——位移与判定分离：
-    // 净位移可超上限继续累计，视觉克制不飞出
-    val scope = rememberCoroutineScope()
-    val swipeOffset = remember(trackId) { Animatable(0f) }
+    // R2 横滑切歌：手势挂外层 Box（主体容器）——纯手势无位移反馈，
+    // totalX 为判定用净位移累计，画面全程静止
     val swipeThresholdPx = with(LocalDensity.current) { SWIPE_SKIP_THRESHOLD.toPx() }
-    val swipeMaxOffsetPx = with(LocalDensity.current) { SWIPE_MAX_TRANSLATE.toPx() }
     val currentOnSkipNext by rememberUpdatedState(vm::next)
     val currentOnSkipPrevious by rememberUpdatedState(vm::previous)
 
@@ -222,34 +214,21 @@ private fun MiniPlayerBody(
             .pointerInput(trackId) {
                 var totalX = 0f
                 detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalX = 0f
-                        // 新手势打断在跑回弹（snapTo 亦经 MutatorMutex 抢占，双保险）
-                        scope.launch { swipeOffset.stop() }
-                    },
+                    onDragStart = { totalX = 0f },
                     onDragEnd = {
-                        // 单手势一次判定：净位移过阈才跳曲，否则仅回弹
+                        // 单手势一次判定：净位移过阈才跳曲——无位移反馈，
+                        // 视觉完全静止（用户要求：滑切不动画面）
                         when (miniSwipeAction(totalX, swipeThresholdPx)) {
                             MiniSwipeAction.NEXT -> currentOnSkipNext()
                             MiniSwipeAction.PREVIOUS -> currentOnSkipPrevious()
                             null -> Unit
                         }
                         totalX = 0f
-                        scope.launch { swipeOffset.animateTo(0f, SWIPE_RETURN_SPEC) }
                     },
-                    onDragCancel = {
-                        totalX = 0f
-                        scope.launch { swipeOffset.animateTo(0f, SWIPE_RETURN_SPEC) }
-                    },
+                    onDragCancel = { totalX = 0f },
                 ) { change, dragAmount ->
                     change.consume()
                     totalX += dragAmount
-                    scope.launch {
-                        swipeOffset.snapTo(
-                            (swipeOffset.value + dragAmount)
-                                .coerceIn(-swipeMaxOffsetPx, swipeMaxOffsetPx),
-                        )
-                    }
                 }
             },
     ) {
@@ -277,14 +256,11 @@ private fun MiniPlayerBody(
         )
         // 点击区整条通栏（gutter 仍可点开展开播放页）；内容行限宽 720 居中。
         // v5 §0#1：align(Center) 叠层定中心=胶囊中心 32dp（行高 64/2）。
-        // R2：translationX 只挂内容行——横滑时封面/标题/按钮随指位移，
-        // 顶部进度线与挂件钉槽几何不动（chrome 属槽层语义）
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
                 .height(MINI_ROW_HEIGHT)
-                .graphicsLayer { translationX = swipeOffset.value }
                 .combinedClickable(
                     onClick = onExpand,
                     onLongClick = { menuTrack = item.track },
@@ -541,17 +517,8 @@ internal val MINI_PROGRESS_INSET = 42.dp
 
 // ── R2 横滑切歌 ──
 
-/** 跳曲净水平位移阈值：未达阈松手仅回弹，不跳曲 */
+/** 跳曲净水平位移阈值：未达阈松手不跳曲（无位移反馈——纯手势判定） */
 private val SWIPE_SKIP_THRESHOLD = 48.dp
-
-/** 视觉随指位移上限（px 夹取）——像素风克制：仅小幅位移动效 */
-private val SWIPE_MAX_TRANSLATE = 56.dp
-
-/** 松手回弹动画：无弹跳中刚度——克制回位，不加花哨元素 */
-private val SWIPE_RETURN_SPEC = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMedium,
-)
 
 /**
  * pending 兜底超时：seek 未生效/轮询停滞时 1.5s 归还实时进度（同 SeekBar；
@@ -592,7 +559,7 @@ internal enum class MiniSwipeAction { NEXT, PREVIOUS }
  * R2 横滑切歌映射（纯函数可测）：手势净水平位移 [totalDragPx]（左滑为负）
  * 达阈 [thresholdPx] 才跳曲——左滑 ≤−阈 → [MiniSwipeAction.NEXT]、
  * 右滑 ≥+阈 → [MiniSwipeAction.PREVIOUS]（标准方向）；阈内/阈值非正 →
- * null（仅回弹、不跳曲）。位移取物理方向，RTL 下口径不变。
+ * null（不跳曲）。位移取物理方向，RTL 下口径不变。
  */
 internal fun miniSwipeAction(totalDragPx: Float, thresholdPx: Float): MiniSwipeAction? {
     if (thresholdPx <= 0f) return null
