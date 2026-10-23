@@ -131,6 +131,18 @@ class QueueViewModel(
         )
     }
 
+    // ── 行 ⋮「删除已下载」（download-refresh §5.4）──
+
+    /** 行 ⋮ 双闸查表：`trackId → DownloadState?`（downloads Room 流驱动） */
+    val downloadStates = downloads.downloads
+        .map { rows -> rows.associate { it.trackId to it.state } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
+    fun deleteTrackDownload(track: Track) = launch {
+        downloads.removeDownloads(listOf(track.id))
+    }
+
     private fun notify(message: String) {
         _notice.trySend(message)
     }

@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
@@ -45,8 +46,14 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
  * @param onSwitchSource 「换源」（手选媒体源绑定面板入口，unlock-manual.js）：
  *   callback 未接 **或** `isNeteaseManualUnlockableId(track.id)` 数值闸不过
  *  （`qq_`/`bv_`/`yt_`/`file_`/`>20 位数字` 天然不过——自有源曲收下=存了
- *   永不消费的僵尸绑定）都不渲染；位次在「下载到本机」后、move/remove 前
+ *   永不消费的僵尸绑定）都不渲染；位次在「删除已下载」后、move/remove 前
  *  （与 web more 菜单「换源」位次同向）。
+ * @param downloadState 本曲 downloads 行状态（任意状态行均可删——进行中的
+ *   下载一并取消）；与 [onDeleteDownload] **双闸缺一不可显行**——两者
+ *   缺省 null 时行为与旧签名逐字一致。
+ * @param onDeleteDownload 「删除已下载」行点击：本函数先被调（宿主据此
+ *   置 PixelDialog 确认态），随后 sheet dismiss；位次「下载到本机」后、
+ *   「换源」前。
  *
  * §6.13 像素换皮：`PixelBottomSheet` 外壳；头部 = `PixelListItem`
  *（44dp `TrackCover` + 曲名 marquee + 艺人，不可点）+ `PixelDivider`；
@@ -66,6 +73,8 @@ fun TrackMenuSheet(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
     onSwitchSource: (() -> Unit)? = null,
+    downloadState: DownloadState? = null,
+    onDeleteDownload: (() -> Unit)? = null,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
         Column {
@@ -101,6 +110,16 @@ fun TrackMenuSheet(
                 label = "下载到本机",
                 onClick = { onDownload(); onDismiss() },
             )
+            // 「删除已下载」行出场闸：downloads 行在场（任意状态）且 callback
+            // 已接——双闸缺一不可；行点击 = 通知宿主置确认态 + dismiss
+            if (downloadState != null && onDeleteDownload != null) {
+                MenuActionRow(
+                    icon = PixelIcons.Trash,
+                    label = "删除已下载",
+                    tint = PixelColors.pxError,
+                    onClick = { onDeleteDownload(); onDismiss() },
+                )
+            }
             // 「换源」行出场闸：callback 未接与数值闸不过都不渲染
             //（图标库无 Broadcast 件——SortHorizontal 取「切换来源」语义最近形）
             if (onSwitchSource != null && isNeteaseManualUnlockableId(track.id)) {

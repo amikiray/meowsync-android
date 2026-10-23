@@ -3,11 +3,13 @@ package io.github.aimkiray.meowsync.feature.playlist
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.data.SyncedPlaylistEntity
+import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.ImportPlaylistBody
 import io.github.aimkiray.meowsync.core.model.NeteasePlaylistDetail
@@ -24,6 +26,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
+import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -92,6 +96,7 @@ class PlaylistViewModel(
     private val playlistCache: PlaylistCacheRepository,
     private val sync: SyncRepository,
     private val downloads: TrackDownloadManager,
+    private val refresher: DownloadRefreshScanner,
     private val controller: PlaybackController,
     private val queueManager: QueueManager,
     settings: SettingsRepository,
@@ -140,6 +145,17 @@ class PlaylistViewModel(
         viewModelScope.launch {
             runCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
+        }
+        // 「检查音源更新」终态 → 屏级 snackbar：ownerKey 过滤只报本屏发起轮
+        // （扫描器 appScope 单飞，Done 驻留——他屏/他单终态不吃）
+        viewModelScope.launch {
+            refresher.state.collect { s ->
+                if (s is DownloadRefreshScanner.ScanState.Done &&
+                    s.ownerKey == ref?.encoded
+                ) {
+                    notify(scanSummaryText(s))
+                }
+            }
         }
     }
 
@@ -448,8 +464,11 @@ class PlaylistViewModel(
             .onFailure { notify(it.userMessage()) }
     }
 
-    /** trackId → 下载态（批量下载反馈状态感知；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel） */
-    private val downloadStates: StateFlow<Map<String, DownloadState>> = downloads.downloads
+    /**
+     * trackId → 下载态（批量下载反馈状态感知 + TrackMenuSheet「删除已下载」
+     * 行 gating 数据源；Eagerly 保活供点击时同步读值——对齐 PlayerViewModel）
+     */
+    val downloadStates: StateFlow<Map<String, DownloadState>> = downloads.downloads
         .map { rows -> rows.associate { it.trackId to it.state } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -477,6 +496,77 @@ class PlaylistViewModel(
             }
             else -> notify(notice)
         }
+    }
+
+    // ── 下载域（音源更新检查 + 删除已下载；download-refresh §5.1）──
+
+    /** 歌单成员的下载行视图（⋮ 菜单 gating + 删除域的单一事实源） */
+    private val memberRows: StateFlow<Map<String, DownloadEntity>> = combine(
+        state, downloads.downloads,
+    ) { st, rows ->
+        val ids = ((st as? ScreenState.Ready)?.data?.tracks
+            ?: return@combine emptyMap())
+            .mapTo(HashSet()) { it.id }
+        rows.asSequence().filter { it.trackId in ids }.associateBy { it.trackId }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** ⋮ 菜单下载域 gating（屏侧两个 item 各取一值；internal——DownloadMenuFacts 纯函数口径不跨模块） */
+    internal val downloadMenu: StateFlow<DownloadMenuFacts> = memberRows
+        .map { downloadMenuFacts(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, DownloadMenuFacts(0, 0))
+
+    /** 音源更新扫描进度（appScope 单例透传——离页续跑，回屏经 ownerKey 续显） */
+    val scanState: StateFlow<DownloadRefreshScanner.ScanState?> = refresher.state
+
+    /**
+     * 「检查音源更新」点击：双闸防重——Running 快查先给文案，`start` 返
+     * false（并发竞到单飞位）报同文案；可检集空（无 COMPLETED+数值 id
+     * 成员行）直接报空；起跑成功不报（进度横幅自显，终态经 init collector）。
+     */
+    fun checkDownloadUpdates() {
+        if (refresher.state.value is DownloadRefreshScanner.ScanState.Running) {
+            notify("已有检查任务进行中")
+            return
+        }
+        if (downloadMenu.value.updatable == 0) {
+            notify("没有可检查的已下载曲目")
+            return
+        }
+        val started = refresher.start(
+            ownerKey = ref?.encoded,
+            tracks = currentTracks(),
+            playlistId = ref?.encoded,
+        )
+        if (!started) notify("已有检查任务进行中")
+    }
+
+    /** 横幅「取消」：只断探测循环——已重排入队的下载不回滚（意图已发生） */
+    fun cancelScan() = refresher.cancel()
+
+    /**
+     * ⋮ 菜单「删除已下载」确认落点：本歌单成员曲**任意状态** downloads 行
+     * 全清（removeDownloads 挂起回数实报；进行中任务同口径取消）。
+     */
+    fun deleteDownloaded() {
+        val ids = memberRows.value.keys
+        if (ids.isEmpty()) {
+            notify("没有已下载的曲目")
+            return
+        }
+        launch {
+            val n = downloads.removeDownloads(ids)
+            notify("已删除 $n 首本地下载")
+        }
+    }
+
+    /**
+     * TrackMenuSheet 行级「删除已下载」（PixelDialog 确认后落点）：
+     * 与批量删同原语——任意状态行可删，进行中任务一并取消。
+     * 全静默口径（其余四宿主同款，对齐 DownloadsScreen 行删先例——
+     * Room 流驱动行消失即反馈；确认框二击双发不再产矛盾 notice）。
+     */
+    fun deleteTrackDownload(track: Track) = launch {
+        downloads.removeDownloads(listOf(track.id))
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──
@@ -620,3 +710,31 @@ class PlaylistViewModel(
 // ── 纯逻辑 helpers（JVM 可测）──
 // `downloadStateNotice` 已迁至 feature/downloads/DownloadNotices.kt
 // （S5：Search/History/Queue/Player 共享同口径——避免跨屏判定漂移）
+
+/**
+ * ⋮ 菜单下载域 gating 事实（download-refresh §5.1）：
+ * - `updatable` = COMPLETED 且数值 id 的成员行数（「检查音源更新」挂载闸——
+ *   file_/bv_/yt_/qq_ 自有源无绑定概念，天然滤除）；
+ * - `downloaded` = 任意状态成员行数（「删除已下载（N）」挂载闸+计数文案）。
+ */
+internal data class DownloadMenuFacts(val updatable: Int, val downloaded: Int)
+
+/** 成员行表 → [DownloadMenuFacts]（memberRows combine 的纯映射段） */
+internal fun downloadMenuFacts(rows: Map<String, DownloadEntity>): DownloadMenuFacts =
+    DownloadMenuFacts(
+        updatable = rows.values.count {
+            it.state == DownloadState.COMPLETED && isNeteaseManualUnlockableId(it.trackId)
+        },
+        downloaded = rows.size,
+    )
+
+/** 音源更新扫描终态 → notice 文案（download-refresh §5.1 四态映射） */
+internal fun scanSummaryText(s: DownloadRefreshScanner.ScanState.Done): String = when {
+    s.cancelled ->
+        "已取消检查" + if (s.requeued > 0) "，已重下 ${s.requeued} 首" else ""
+    s.requeued > 0 ->
+        "发现 ${s.requeued} 首音源更新，已重新加入下载" +
+            if (s.failed > 0) "（${s.failed} 首检查失败）" else ""
+    s.failed > 0 -> "检查完成：音源均为最新（${s.failed} 首未能检查）"
+    else -> "已下载歌曲音源均为最新"
+}

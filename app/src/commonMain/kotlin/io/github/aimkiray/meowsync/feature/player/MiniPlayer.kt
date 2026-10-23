@@ -54,6 +54,7 @@ import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
@@ -142,6 +143,9 @@ private fun MiniPlayerBody(
     }
 
     var menuTrack by remember { mutableStateOf<Track?>(null) }
+    // download-refresh §5.4：sheet「删除已下载」双闸查表 + 确认候选
+    val downloadStates by vm.downloadStates.collectAsStateWithLifecycle()
+    var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
 
     // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
     //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
@@ -496,6 +500,26 @@ private fun MiniPlayerBody(
             onRemove = null,
             onDismiss = { menuTrack = null },
             onSwitchSource = { sourceVm.openPicker(track) },
+            downloadState = downloadStates[track.id],
+            onDeleteDownload = { deleteTrackCandidate = track },
+        )
+    }
+
+    // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
+    // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
+    deleteTrackCandidate?.let { t ->
+        PixelDialog(
+            title = "删除下载任务",
+            text = "将删除「${t.name}」的下载任务与已下载文件，确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                vm.deleteTrackDownload(t)
+                deleteTrackCandidate = null
+            },
+            confirmDestructive = true,
+            dismissLabel = "取消",
+            onDismiss = { deleteTrackCandidate = null },
         )
     }
 

@@ -109,6 +109,18 @@ class HistoryViewModel(
         _notice.tryEmit(enqueueResultNotice(downloads.enqueue(track, null)))
     }
 
+    // ── 行 ⋮「删除已下载」（download-refresh §5.4）──
+
+    /** 行 ⋮ 双闸查表：`trackId → DownloadState?`（downloads Room 流驱动） */
+    val downloadStates = downloads.downloads
+        .map { rows -> rows.associate { it.trackId to it.state } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
+    fun deleteTrackDownload(track: Track) = viewModelScope.launch {
+        downloads.removeDownloads(listOf(track.id))
+    }
+
     /**
      * 「最近歌单」行点击——按 id 形态选路由（历史条目记的是 Web 侧原始
      * playlist id，不是编码路由 id，一律 encodeLib 会把未入库数字单/

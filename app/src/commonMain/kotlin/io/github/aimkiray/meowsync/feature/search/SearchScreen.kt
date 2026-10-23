@@ -49,8 +49,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.NeteasePlaylistBrief
 import io.github.aimkiray.meowsync.core.model.SuggestItem
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
@@ -67,6 +69,7 @@ import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -102,6 +105,9 @@ fun SearchScreen(
     // S-04 当前曲高亮：结果行 TrackRow 的 isCurrent/isPlaying 数据源
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    // download-refresh §5.4：行 ⋮「删除已下载」双闸查表 + 确认候选
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -181,16 +187,36 @@ fun SearchScreen(
                         playlists = playlists,
                         currentTrackId = queueState.current?.track?.id,
                         isPlaying = isPlaying,
+                        downloadStates = downloadStates,
                         onRetry = viewModel::retry,
                         onPlayAt = viewModel::playAt,
                         onPlayNext = viewModel::addNext,
                         onAddToQueue = viewModel::addToQueue,
                         onDownload = viewModel::downloadTrack,
+                        onDeleteDownload = { deleteTrackCandidate = it },
                         onOpenPlaylist = onOpenPlaylist,
                     )
                 }
             }
         }
+    }
+
+    // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
+    // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
+    deleteTrackCandidate?.let { t ->
+        PixelDialog(
+            title = "删除下载任务",
+            text = "将删除「${t.name}」的下载任务与已下载文件，确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                viewModel.deleteTrackDownload(t)
+                deleteTrackCandidate = null
+            },
+            confirmDestructive = true,
+            dismissLabel = "取消",
+            onDismiss = { deleteTrackCandidate = null },
+        )
     }
 }
 
@@ -385,11 +411,13 @@ private fun SearchResults(
     playlists: ScreenState<List<NeteasePlaylistBrief>>,
     currentTrackId: String?,
     isPlaying: Boolean,
+    downloadStates: Map<String, DownloadState>,
     onRetry: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onPlayNext: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
     onAddToQueue: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
     onDownload: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
+    onDeleteDownload: (Track) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -424,6 +452,8 @@ private fun SearchResults(
                                             onPlayNext = { onPlayNext(track) },
                                             onAddToQueue = { onAddToQueue(track) },
                                             onDownload = { onDownload(track) },
+                                            downloadState = downloadStates[track.id],
+                                            onDeleteDownload = { onDeleteDownload(track) },
                                         )
                                     },
                                 )

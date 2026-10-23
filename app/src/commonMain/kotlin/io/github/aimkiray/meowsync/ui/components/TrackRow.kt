@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.SourceKind
 import io.github.aimkiray.meowsync.core.util.sourceKind
@@ -174,6 +175,11 @@ fun TrackMenuButton(
     onAddToQueue: () -> Unit,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
+    // 「删除已下载」双闸透传（缺省 null = 旧行为）：downloads 行状态 +
+    // 宿主确认态回调——sheet 内点击先调本回调再 dismiss，PixelDialog
+    // 由宿主屏渲染
+    downloadState: DownloadState? = null,
+    onDeleteDownload: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -193,6 +199,8 @@ fun TrackMenuButton(
             onDownload = onDownload,
             onRemove = null,
             onDismiss = { expanded = false },
+            downloadState = downloadState,
+            onDeleteDownload = onDeleteDownload,
         )
     }
 }

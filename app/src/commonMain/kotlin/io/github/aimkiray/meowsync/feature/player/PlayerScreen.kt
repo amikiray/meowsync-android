@@ -89,6 +89,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
@@ -107,6 +108,7 @@ import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
+import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -249,6 +251,8 @@ fun AnimatedContentScope.PlayerScreen(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    // download-refresh §5.4：sheet「删除已下载」确认候选
+    var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
 
     // pop 时容器 snap 收缩（底栏重现缩高、Expanded NavRail 缩宽），整层仍按冻结
     // 前尺寸绘制：底衬 Crop 不重采样、内层布局零感知、sheet 全身下滑盖过重现的
@@ -409,8 +413,28 @@ fun AnimatedContentScope.PlayerScreen(
                 onRemove = null,
                 onDismiss = { showMenu = false },
                 onSwitchSource = { sourceVm.openPicker(track) },
+                downloadState = downloadStates[track.id],
+                onDeleteDownload = { deleteTrackCandidate = track },
             )
         }
+    }
+
+    // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
+    // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
+    deleteTrackCandidate?.let { t ->
+        PixelDialog(
+            title = "删除下载任务",
+            text = "将删除「${t.name}」的下载任务与已下载文件，确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                vm.deleteTrackDownload(t)
+                deleteTrackCandidate = null
+            },
+            confirmDestructive = true,
+            dismissLabel = "取消",
+            onDismiss = { deleteTrackCandidate = null },
+        )
     }
 
     // 换源面板挂载点：非 Closed 即挂（Loading/Ready 都在壳内分态渲染；

@@ -118,6 +118,8 @@ val viewModelModule =
                 playlistCache = get(),
                 sync = get(),
                 downloads = get(),
+                // download-refresh §5.1：检查音源更新扫描器（appScope 单例）
+                refresher = get(),
                 controller = get(),
                 queueManager = get(),
                 settings = get(),
