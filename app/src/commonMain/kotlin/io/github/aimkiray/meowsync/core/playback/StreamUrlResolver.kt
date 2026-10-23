@@ -4,9 +4,9 @@ import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.platformFileUri
-import io.github.aimkiray.meowsync.core.model.SongUrlItem
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.isPlayable
+import io.github.aimkiray.meowsync.core.model.isTrialLike
 import io.github.aimkiray.meowsync.core.network.HttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
@@ -27,8 +27,10 @@ import kotlinx.coroutines.sync.withLock
 /**
  * §8.6 `StreamUrlResolver`——播放地址唯一入口（离线优先 + provider 分支 + 回退链）。
  *
- * - 纯 URL 路径不含本地自检：`resolveStream(track)`（U4 下载器复用口径，§11.2）。
- *   `resolve(trackId)`/`resolveUri(uri)` 才做本地下载优先。
+ * - 纯 URL 路径不含本地自检：`resolveStream(track)`（当前无生产调用方——下载
+ *   链路走 `ApiDownloadPlanResolver` 自有计划解析，见该侧 KDoc；本口留作
+ *   「去掉本地/联网判定的裸解析」测试面）。`resolve(trackId)`/`resolveUri(uri)`
+ *   才做本地下载优先。
  * - KMP 化（Phase-2 P1）：文件本体驻 commonMain——JVM 单测零改动（URL 构建
  *   本就不触 `android.net.Uri`，走 `HttpUrlBuilder` 缝等价物）；平台窄桥：
  *   `platformHttpUrlBuilder`（okhttp Builder / ktor URLBuilder 同构）、
@@ -59,6 +61,16 @@ class StreamUrlResolver(
      * `removeEldestEntry`——手动等价：命中/覆写重插尾部（首键=最久未用），超界删首键。
      */
     private val resolveCache = LinkedHashMap<String, CacheEntry>()
+
+    /**
+     * F-02 每曲缓存世代（key=`trackId`，非全键形）：`invalidate` bump 本曲世代，
+     * `resolve` 发起时快照、成功回写前比对——世代变即弃写，封死「在途 resolve
+     *（旧 MediaSource open/重试、邻曲预热）于 invalidate 后回填旧链」窗口。
+     * 与 `resolveCache` 同帽有界收口（超 `CACHE_MAX` 删最老——驱逐只丢写不错写，
+     * 保守方向）；`epochSeq` 全局单调源保证驱逐后重建的世代与旧快照永不撞值。
+     */
+    private val resolveEpoch = LinkedHashMap<String, Long>()
+    private var epochSeq = 0L
 
     private class CacheEntry(val atMs: Long, val stream: ResolvedStream)
 
@@ -118,7 +130,8 @@ class StreamUrlResolver(
         // miss 出锁走原链，成功后再回锁写入。并发同键 miss 会双跑解析，
         // 幂等无害（服务端另有 inflight 单飞）。
         val key = cacheKey(trackId, br, base?.host)
-        cacheMutex.withLock {
+        // F-02：世代快照与命中检查同锁——invalidate 落在检查与快照之间时本发必带新世代
+        val epochAtStart = cacheMutex.withLock {
             if (forceRefresh) {
                 // P6：逐出正缓存项——自愈调用方已证本链死，即便重打失败也不留陈链
                 resolveCache.remove(key)
@@ -131,6 +144,7 @@ class StreamUrlResolver(
                     resolveCache.remove(key)                       // 过期即删，防僵尸驻留
                 }
             }
+            resolveEpoch[trackId] ?: 0L
         }
         val track = registry.get(trackId)
         val resolved = resolveStream(
@@ -141,7 +155,13 @@ class StreamUrlResolver(
         )
         // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）
         if (!resolved.uri.startsWith("file:")) {
-            cacheMutex.withLock { putCacheLocked(key, CacheEntry(nowMs(), resolved)) }
+            cacheMutex.withLock {
+                // F-02 世代闸：解析在途期间 invalidate 已 bump 本曲世代——
+                // 旧绑定语境产出的陈旧链弃写（调用方仍拿返回值，只是不落缓存）
+                if ((resolveEpoch[trackId] ?: 0L) == epochAtStart) {
+                    putCacheLocked(key, CacheEntry(nowMs(), resolved))
+                }
+            }
         }
         return resolved
     }
@@ -183,7 +203,24 @@ class StreamUrlResolver(
         }
     }
 
-    /** 纯 URL 路径（不含本地/联网判定）——U4 下载器复用（§11.2 步骤 2）；br 自读一次 */
+    /** 换源绑定变更逐出口：`trackId|br|host` 全键逐出 60s 正缓存——br（音质档）
+     *  与 host（base）任意变体都不该再喂旧解析产物；负结果本就不入缓存无连锁。 */
+    suspend fun invalidate(trackId: String) {
+        cacheMutex.withLock {
+            resolveCache.keys.toSet().forEach { if (it.startsWith("$trackId|")) resolveCache.remove(it) }
+            // F-02：bump 本曲世代——invalidate 之前发起的在途 resolve 回写时
+            // 比对世代即弃写（`resolveCache` 逐出只清既有键，挡不住在途回填）；
+            // 世代表重插尾部保 LRU、超帽删最老（驱逐是丢写方向，不误放陈旧链）
+            resolveEpoch.remove(trackId)
+            resolveEpoch[trackId] = ++epochSeq
+            if (resolveEpoch.size > CACHE_MAX) {
+                resolveEpoch.remove(resolveEpoch.keys.first())
+            }
+        }
+    }
+
+    /** 纯 URL 路径（不含本地/联网判定）——当前无生产调用方（下载链走
+     *  `ApiDownloadPlanResolver` 自有计划解析）；保留作测试面，br 自读一次 */
     suspend fun resolveStream(track: Track): ResolvedStream =
         resolveStream(
             track.id,
@@ -287,10 +324,6 @@ class StreamUrlResolver(
             id,
         )
     }
-
-    /** §4.5 试听片判定：freeTrialInfo 或时长启发式（`0 < time ≤ 60s && fee > 0`） */
-    private fun SongUrlItem.isTrialLike(): Boolean =
-        freeTrialInfo != null || (time != null && time in 1..60_000 && (fee ?: 0) > 0)
 
     /** 同曲多源凭据回退：bilibili → youtube → qq（命中第一个有凭据的源） */
     private fun providerFallback(track: Track, base: HttpUrlBuilder, br: Int): String? = when {

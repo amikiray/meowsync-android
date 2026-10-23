@@ -111,6 +111,28 @@ class ExoQueuePlayer(
         player.seekTo(positionMs)
     }
 
+    /**
+     * 换源重物化（§5.2）：同 `meowsync://resolve/<id>` MediaItem 入替当前槽——
+     * 物化产物换的是底层 MediaSource 而非 MediaItem：新 MediaSource 重建即重走
+     * `ResolvingDataSource.open`→`resolver.resolve`（正缓存已被调用方逐出，
+     * 重打吃新绑定）。replace 对 current 项位置归默认位——`seekTo` 归位 +
+     * `playWhenReady` 先掐灭后还原（晋位间隙不发声、意图序列尾复原）。
+     * 非 current 项 no-op（F-01 免疫面）：槽内无已物化终链可清——MediaItem
+     * 只携带 `meowsync://resolve/<id>` 懒解析占位 URI，每次 activate/open
+     * 都重走 `ResolvingDataSource.open` 自解析，天然吃新绑（与 iOS 槽缓存
+     * 滞留 `AVPlayerItem` 的模型不同——那边须显式清物化账）。
+     */
+    override fun refreshItem(index: Int) {
+        if (index != player.currentMediaItemIndex || index !in 0 until player.mediaItemCount) return
+        val mediaItem = player.getMediaItemAt(index)
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val pwr = player.playWhenReady
+        player.playWhenReady = false
+        player.replaceMediaItem(index, mediaItem)
+        player.seekTo(index, pos)
+        player.playWhenReady = pwr
+    }
+
     override fun seekCurrentToEnd() {
         // §9.4 Finamp 同款 hack；曲长未知时 seek 到窗口末（ExoPlayer 侧夹取/判负兜底）
         runCatching {

@@ -11,8 +11,12 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlStore
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -26,7 +30,8 @@ import org.junit.Test
 
 /**
  * §3.1 补 `StreamUrlResolver` 正缓存：`resolve(trackId)` 成功结果 60s TTL 复用，
- * 失败/file:// 不入缓存，键 `trackId|br` 随音质档变化。fake `nowMs` 时钟驱动 TTL。
+ * 失败/file:// 不入缓存，键 `trackId|br|host` 随音质档/base host 变化。
+ * fake `nowMs` 时钟驱动 TTL。
  */
 class StreamUrlResolverCacheTest {
 
@@ -281,5 +286,78 @@ class StreamUrlResolverCacheTest {
         // 探视不动 LRU/不删过期项——超 TTL 仍报真实龄（调用方判预热）
         fakeNow.addAndGet(StreamUrlResolver.TTL_MS)
         assertEquals(30_000L + StreamUrlResolver.TTL_MS, resolver.cacheEntryAgeMs("42"))
+    }
+
+    // ── §5.1 invalidate(trackId)（换源绑定变更——trackId|br|host 全键逐出）──
+
+    @Test
+    fun `invalidate - 同 trackId 多 br 与 host 键全逐出 他曲键不受影响`() = runTest {
+        resolver.resolve("42")                                      // 42|320000|test.local
+        settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        resolver.resolve("42")                                      // 42|192000|test.local
+        resolver.resolve("99")                                      // 他曲键
+        urlStore.url = "http://other.local/base/".toHttpUrl()       // 切 host
+        resolver.resolve("42")                                      // 42|192000|other.local
+        assertEquals(4, songUrlCalls().size)
+
+        resolver.invalidate("42")
+        // 当前 host 直接 miss 重打——缓中条失效后照走上游
+        assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+        assertEquals(5, songUrlCalls().size)
+        // 切回原 host——旧 host 的两档键同样已逐出（非只逐当前 host 键）
+        urlStore.url = base
+        resolver.resolve("42")
+        assertEquals(6, songUrlCalls().size)
+        // 他曲键不受 trackId 前缀逐出波及——99 在原 host/原档键仍命中零上游
+        //（断言须落在其键写入的 host 语境下——切服后新 host 键 miss 属键域语义本身）
+        assertEquals("https://cdn.x/99.mp3", resolver.resolve("99").uri)
+        assertEquals(6, songUrlCalls().size)
+        settings.setAudioQuality(SettingsRepository.QUALITY_HIGH)
+        resolver.resolve("42")                                      // 42|320000|test.local 也 miss
+        assertEquals(7, songUrlCalls().size)
+    }
+
+    @Test
+    fun `invalidate - notePrefetchedStream 写入条同逐出`() = runTest {
+        // 预热 302 终链回写条与 resolve 同键域——换源后不得再喂旧链
+        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/xyz")
+        resolver.invalidate("42")
+        assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+        assertEquals(1, songUrlCalls().size)
+    }
+
+    @Test
+    fun `invalidate - 空缓存与无该曲键幂等`() = runTest {
+        resolver.invalidate("42")                                   // 空缓存逐出 no-op
+        resolver.resolve("42")
+        assertEquals(1, songUrlCalls().size)
+        resolver.invalidate("43")                                   // 异曲键不存在逐出 no-op
+        assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+        assertEquals(1, songUrlCalls().size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `invalidate - 在途 resolve 回写被世代闸拒 不落旧链`() = runTest {
+        // F-02：绑定前发起的在途 resolve（旧 MediaSource open/重试/邻曲预热面）
+        // 于 invalidate 后完成——世代快照已变，旧解析产物弃写不进正缓存
+        val gate = CompletableDeferred<Unit>()
+        api.neteaseHandler = { _, params ->
+            gate.await()                                            // 挂住=在途
+            songUrlBody(songItem(params["id"] ?: "0", url = "https://cdn.x/stale.mp3"))
+        }
+        val inFlight = async { resolver.resolve("42") }
+        runCurrent()                                                // 推进到 song_url 挂起点
+        resolver.invalidate("42")                                   // 绑定变更——bump 世代
+        gate.complete(Unit)
+        // 在途返回值照常给调用方（本次 open 的播放不受扰），只是回写被拒
+        assertEquals("https://cdn.x/stale.mp3", inFlight.await().uri)
+
+        api.neteaseHandler = { _, params ->
+            songUrlBody(songItem(params["id"] ?: "0", url = "https://cdn.x/fresh.mp3"))
+        }
+        // 若陈旧产物落进正缓存，这里会命中 stale 零上游；世代闸拒写 → 重打取新链
+        assertEquals("https://cdn.x/fresh.mp3", resolver.resolve("42").uri)
+        assertEquals(2, songUrlCalls().size)
     }
 }

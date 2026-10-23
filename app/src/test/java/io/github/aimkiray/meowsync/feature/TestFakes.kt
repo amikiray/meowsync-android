@@ -30,6 +30,9 @@ import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import kotlinx.coroutines.Dispatchers
@@ -203,6 +206,26 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse =
         error("unused")
     override suspend fun unbindManualLyric(id: String): OkResponse = error("unused")
+
+    // 手选媒体源四口（§2.2 接口扩展补位）：suspend 类型以便测例模拟在途请求
+    // 挂起（CE 取消释槽路径）；默认 error 防未编程调用静默通过
+    var unlockCandidatesHandler: suspend (String, String?) -> UnlockCandidatesResponse =
+        { _, _ -> error("unexpected unlockCandidates call") }
+    var manualUnlockHandler: suspend (String) -> UnlockManualHitResponse =
+        { error("unexpected manualUnlock call") }
+    var bindManualUnlockHandler: suspend (UnlockManualPickBody) -> UnlockManualHitResponse =
+        { error("unexpected bindManualUnlock call") }
+    var unbindManualUnlockHandler: suspend (String) -> OkResponse =
+        { error("unexpected unbindManualUnlock call") }
+
+    override suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse =
+        unlockCandidatesHandler(id, keyword)
+    override suspend fun manualUnlock(id: String): UnlockManualHitResponse =
+        manualUnlockHandler(id)
+    override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse =
+        bindManualUnlockHandler(body)
+    override suspend fun unbindManualUnlock(id: String): OkResponse =
+        unbindManualUnlockHandler(id)
 
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =

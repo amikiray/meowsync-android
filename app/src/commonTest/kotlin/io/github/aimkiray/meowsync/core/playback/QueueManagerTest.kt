@@ -1207,4 +1207,109 @@ class QueueManagerTest {
         assertFalse(late.playWhenReady, "结构性 ENDED 意图误留——attach 回放陈旧意图")
         assertFalse(late.isPlaying)
     }
+
+    // ── 换源重物化（§5.3 refreshCurrentStream）──
+
+    @Test
+    fun `refreshCurrentStream - 非正播同曲走清物化支 零播放扰动`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)   // current=n2
+        val opsBefore = player.ops.size
+        qm.refreshCurrentStream("n1")                                 // n1 在队非 current → F-01 清物化支
+        qm.refreshCurrentStream("nonexistent")                        // 不在队 → 零调用
+        // 非 current 同 id 项也收 refreshItem——fake 记账即调用面缝；
+        // fake 无物化槽模型行为 no-op，真实缝在 iOS 槽清账（iosTest 钉）
+        assertEquals(listOf("refreshItem(0)"), player.ops.drop(opsBefore))
+        assertEquals("n2", qm.queueState.value.current?.track?.id)
+        assertTrue(player.isPlaying)                                  // 在播意图零扰动
+    }
+
+    @Test
+    fun `refreshCurrentStream - 同曲双份入队 current 与非 current 副本同刷`() = runTest {
+        qm = newManager()
+        // 同 track.id 双份入队（F-01 附带面——非 current 副本的滞留物化槽同清）
+        qm.playQueue(listOf(track("n1"), track("n2"), track("n1")), startIndex = 2, source = src)
+        val opsBefore = player.ops.size
+        qm.refreshCurrentStream("n1")
+        // 下标 0（非 current→清物化支）+ 下标 2（current→保位重物化支）同达
+        assertEquals(listOf("refreshItem(0)", "refreshItem(2)"), player.ops.drop(opsBefore))
+        assertEquals(2, qm.queueState.value.currentIndex)
+    }
+
+    @Test
+    fun `refreshCurrentStream - refreshItem 平台异常吞掉 尾步不跳过`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        player.positionMs = 42_000
+        // F-04：平台层抛错（非 looper/released player）不穿透——意图重断言/
+        // refreshPlayback/schedulePersist 尾步照走（记账不被改写故无腐化）
+        player.refreshItemInterceptor = { throw RuntimeException("platform boom") }
+        qm.refreshCurrentStream("n2")
+        qm.writeSnapshot()
+        val snap = JsonUtil.json.decodeFromString<QueueSnapshot>(dao.stored!!.json)
+        assertEquals(42_000, snap.positionMs)                         // 位置簿记尾步留证
+        // 意图未丢：detach→attach 按 shouldBePlaying 回放仍续播
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.playWhenReady, "refreshItem 异常穿透丢了意图重断言")
+        assertTrue(late.isPlaying)
+    }
+
+    @Test
+    fun `refreshCurrentStream - 未挂接同曲 no-op 不拉起`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), backgroundScope)
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        // playQueue 未挂接建队+播放意图自身走一次拉起钩（P2 语义）——归零后只测 refresh 腿
+        activated = 0
+        qm.refreshCurrentStream("n2")
+        assertEquals(0, activated)                                    // 无物化产物——不白拉起
+        // attach 回放自会走新链（§5.3）——挂接照旧按记账意图续播
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.ops.contains("setQueue(3,1,0)"))
+        assertTrue(late.isPlaying)
+    }
+
+    @Test
+    fun `refreshCurrentStream - 正播同曲 refreshItem 保位+意图间隙改写后重断言`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        player.positionMs = 42_000
+        // 间隙改写模拟：物化序列中途外部控制把 pWR 翻 false（Exo 序列的
+        // playWhenReady=false 断声沿/ENDED 检出同通道）——QM 序列尾重断言
+        player.refreshItemInterceptor = { player.flipPlayWhenReady(false) }
+        val opsBefore = player.ops.size
+        qm.refreshCurrentStream("n2")
+        assertEquals(listOf("refreshItem(1)"), player.ops.drop(opsBefore))
+        // 位置簿记：refreshPlayback 采样实时位——快照载荷留 42s
+        qm.writeSnapshot()
+        val snap = JsonUtil.json.decodeFromString<QueueSnapshot>(dao.stored!!.json)
+        assertEquals(42_000, snap.positionMs)
+        // 意图重断言证据：detach→attach 按 shouldBePlaying 回放——若间隙
+        // 清零未被重断言，回放落定的是暂停而非续播
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.playWhenReady, "间隙改写未被重断言——attach 回放丢播放意图")
+        assertTrue(late.isPlaying)
+        assertTrue(late.ops.contains("setQueue(3,1,42000)"))          // 原位续播
+    }
+
+    @Test
+    fun `refreshCurrentStream - 暂停态同曲 refreshItem 后不反夺意图`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src, playWhenReady = false)
+        assertFalse(player.playWhenReady)
+        val opsBefore = player.ops.size
+        qm.refreshCurrentStream("n2")
+        assertEquals(listOf("refreshItem(1)"), player.ops.drop(opsBefore))
+        qm.detachPlayer()
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertFalse(late.playWhenReady)                               // 暂停意图保真
+        assertFalse(late.isPlaying)
+    }
 }

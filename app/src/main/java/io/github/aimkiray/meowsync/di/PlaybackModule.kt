@@ -22,6 +22,7 @@ import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamResolvingDataSourceFactory
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
+import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
@@ -122,6 +123,10 @@ val playbackModule =
 
         // lyrics 域单体（消费侧挂播放链，归本模块）
         single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }
+
+        // unlock-manual 域单体（手选媒体源绑定 repo——消费侧挂换源面板链，
+        // 与 LyricsRepository 同条目口径）
+        single { UnlockRepository(api = get(), json = get()) }
     }
 
 @OptIn(UnstableApi::class)    // setLoadControl/DefaultLoadControl 为 unstable

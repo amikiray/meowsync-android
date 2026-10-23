@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.core.network
 
 import app.cash.turbine.test
 import io.github.aimkiray.meowsync.core.model.LyricManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.di.buildMeowSyncHttpClient
 import io.github.aimkiray.meowsync.di.buildOkHttpClient
@@ -434,6 +435,114 @@ class ApiContractTest {
         val d = server.takeRequest()
         assertEquals("DELETE", d.method)
         assertEquals("/lyric/manual", d.requestUrl!!.encodedPath)
+        assertEquals("123", d.requestUrl!!.queryParameter("id"))
+        assertEquals(200, resp.code)
+    }
+
+    // ⑫ 手选媒体源绑定四端点（unlock-manual.js 契约）：路径/参数/体与 404 归一
+    @Test
+    fun `unlock candidates GET 参数与候选-errors 字段解析`() = runTest {
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"keyword":"kw回显","candidates":[{"source":"youtube","mediaId":"dQw4w9WgXcQ","title":"T","owner":"O","durationSec":201.5,"cover":"https://i.ytimg.com/vi/x/hq.jpg","publishedTimeText":"3年前","channelId":"UCx"}],"errors":[{"source":"bilibili","msg":"上游风控"}]}""",
+            ),
+        )
+        val resp = api.unlockCandidates("123", "歌 艺人")
+        val req = server.takeRequest()
+        assertEquals("/unlock/candidates", req.requestUrl!!.encodedPath)
+        assertEquals("123", req.requestUrl!!.queryParameter("id"))
+        assertEquals("歌 艺人", req.requestUrl!!.queryParameter("keyword"))
+        assertEquals("kw回显", resp.keyword)
+        assertEquals(1, resp.candidates.size)
+        val c = resp.candidates[0]
+        assertEquals("youtube", c.source)
+        assertEquals("dQw4w9WgXcQ", c.mediaId)
+        assertEquals("O", c.owner)
+        assertEquals(201.5, c.durationSec!!, 0.001)
+        assertEquals("https://i.ytimg.com/vi/x/hq.jpg", c.cover)
+        assertEquals("3年前", c.publishedTimeText)
+        assertEquals("UCx", c.channelId)
+        // errors[] 键名恒 msg（非 message/error——服务端 unlock-manual.js 契约）
+        assertEquals(1, resp.errors.size)
+        assertEquals("bilibili", resp.errors[0].source)
+        assertEquals("上游风控", resp.errors[0].msg)
+    }
+
+    @Test
+    fun `unlock candidates keyword 空白与 null 不捎参`() = runTest {
+        // keyword 空白→takeIf{isNotBlank} 拦截（服务端走兜底派生）；null 同样不落参
+        server.enqueue(jsonResponse(200, """{"code":200,"candidates":[]}"""))
+        api.unlockCandidates("123", "  ")
+        val blank = server.takeRequest()
+        assertNull(blank.requestUrl!!.queryParameter("keyword"))
+        assertEquals("123", blank.requestUrl!!.queryParameter("id"))
+        server.enqueue(jsonResponse(200, """{"code":200,"candidates":[]}"""))
+        api.unlockCandidates("123", null)
+        assertNull(server.takeRequest().requestUrl!!.queryParameter("keyword"))
+    }
+
+    @Test
+    fun `unlock manual GET 命中-404 归一 ApiException`() = runTest {
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"hit":{"source":"bilibili","mediaId":"BV1xx411c7mD","title":"t","owner":"o","durationSec":210,"updatedAt":"2026-10-23 01:02:03"}}""",
+            ),
+        )
+        val resp = api.manualUnlock("123")
+        val g = server.takeRequest()
+        assertEquals("/unlock/manual", g.requestUrl!!.encodedPath)
+        assertEquals("123", g.requestUrl!!.queryParameter("id"))
+        assertEquals("bilibili", resp.resolvedHit?.source)
+        assertEquals("BV1xx411c7mD", resp.resolvedHit?.mediaId)
+        assertEquals(210, resp.resolvedHit?.durationSec)
+        // 未绑 404 → 传输层归一 ApiException（repo 包装层归 null）
+        server.enqueue(jsonResponse(404, """{"code":404,"message":"未绑定手选媒体源"}"""))
+        try {
+            api.manualUnlock("123")
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals(404, e.code)
+            assertEquals(404, e.httpStatus)
+        }
+        server.takeRequest()
+    }
+
+    @Test
+    fun `unlock manual POST 体键位与 null 不落键-durationSec 落 Int`() = runTest {
+        server.enqueue(
+            jsonResponse(200, """{"code":200,"hit":{"source":"youtube","mediaId":"dQw4w9WgXcQ"}}"""),
+        )
+        api.bindManualUnlock(
+            UnlockManualPickBody(
+                id = "123",
+                source = "youtube",
+                mediaId = "dQw4w9WgXcQ",
+                durationSec = 200,
+            ),
+        )
+        val p = server.takeRequest()
+        assertEquals("POST", p.method)
+        assertEquals("/unlock/manual", p.requestUrl!!.encodedPath)
+        val body = JsonUtil.json.parseToJsonElement(p.body.readUtf8()).jsonObject
+        assertEquals(JsonPrimitive("123"), body["id"])
+        assertEquals(JsonPrimitive("youtube"), body["source"])
+        assertEquals(JsonPrimitive("dQw4w9WgXcQ"), body["mediaId"])
+        // durationSec 落 Int（服务端 zod int>0≤7200——非小数）
+        assertEquals(JsonPrimitive(200), body["durationSec"])
+        // title/owner=null 不落 body（explicitNulls=false）
+        assertNull(body["title"])
+        assertNull(body["owner"])
+    }
+
+    @Test
+    fun `unlock manual DELETE 路径与幂等 200`() = runTest {
+        server.enqueue(jsonResponse(200, """{"code":200}"""))
+        val resp = api.unbindManualUnlock("123")
+        val d = server.takeRequest()
+        assertEquals("DELETE", d.method)
+        assertEquals("/unlock/manual", d.requestUrl!!.encodedPath)
         assertEquals("123", d.requestUrl!!.queryParameter("id"))
         assertEquals(200, resp.code)
     }

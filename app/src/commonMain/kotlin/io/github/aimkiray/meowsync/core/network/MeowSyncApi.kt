@@ -24,6 +24,9 @@ import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -74,6 +77,15 @@ interface MeowSyncApi {
     suspend fun manualLyric(id: String): LyricManualHitResponse
     suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse
     suspend fun unbindManualLyric(id: String): OkResponse
+
+    // ── 手选媒体源绑定（unlock-manual.js：绑定行在服务端 pyncmd 之后、自动
+    //    搜索之前命中——客户端不存绑定、不拼媒体 URL。GET /unlock/manual 未绑
+    //    404 由包装层归一，与 manualLyric 同口径；candidates 的 keyword 恒显式
+    //    传派生词——服务端在场即跳过 song_detail 兜底派生零多一跳）──
+    suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse
+    suspend fun manualUnlock(id: String): UnlockManualHitResponse
+    suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse
+    suspend fun unbindManualUnlock(id: String): OkResponse
 
     // ── AI 歌词翻译（§10.3 后处理；id = 网易云数字 / qq_<mid> / ytm|lrclib|kugou_<x>）──
     suspend fun aiStatus(): AiStatusResponse

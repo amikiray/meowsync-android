@@ -72,6 +72,7 @@ import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.themepack.themePacksRoot
 import io.github.aimkiray.meowsync.core.themepack.themePacksScratch
+import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
@@ -83,6 +84,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.OnboardingViewModel
 import io.github.aimkiray.meowsync.feature.player.LyricsViewModel
 import io.github.aimkiray.meowsync.feature.player.PlayerViewModel
 import io.github.aimkiray.meowsync.feature.player.QueueViewModel
+import io.github.aimkiray.meowsync.feature.player.SourcePickerViewModel
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistViewModel
 import io.github.aimkiray.meowsync.feature.search.SearchViewModel
 import io.github.aimkiray.meowsync.feature.settings.SettingsViewModel
@@ -436,6 +438,9 @@ val iosPlaybackModule: Module =
 
         // lyrics 域单体（消费侧挂播放链，归本模块——android playbackModule 同条目）
         single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }
+
+        // unlock-manual 域单体（android playbackModule 同条目）
+        single { UnlockRepository(api = get(), json = get()) }
     }
 
 /**
@@ -657,6 +662,16 @@ val iosViewModelModule: Module =
                 settings = get(),
                 appScope = get(applicationScopeQualifier),
                 localCovers = get(),
+            )
+        }
+        // unlock-manual §6.4：换源面板 VM（android viewModelModule 同条目——
+        // 宿主屏各持实例）
+        viewModel {
+            SourcePickerViewModel(
+                unlock = get(),
+                resolver = get(),
+                controller = get(),
+                serverUrlStore = get(),
             )
         }
         viewModel {

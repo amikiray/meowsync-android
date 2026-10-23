@@ -24,6 +24,9 @@ import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.HttpRequestBuilder
@@ -41,7 +44,7 @@ import io.ktor.http.contentType
 import kotlinx.serialization.json.JsonObject
 
 /**
- * [MeowSyncApi] 的 Ktor client 实现（27 端点，与原 Retrofit 接口一一对应）。
+ * [MeowSyncApi] 的 Ktor client 实现（31 端点，与原 Retrofit 接口一一对应）。
  * 请求一律发往占位 host `meowsync.invalid`——与 Retrofit 时代 `baseUrl` 约定
  * 一致，由 [meowSyncHttpClient] 装配的传输插件重写到当前 serverUrl。
  * 路径变量字面拼接（原接口 `@Path` 参数）：`neteaseApi` 原注解为
@@ -127,6 +130,23 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
 
     override suspend fun unbindManualLyric(id: String): OkResponse =
         client.delete(placeholder("/lyric/manual")) { parameter("id", id) }.body()
+
+    // ── 手选媒体源绑定 ──
+    override suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse =
+        client.get(placeholder("/unlock/candidates")) {
+            parameter("id", id)
+            // keyword 恒显式传（非空时）——服务端在场即跳过 song_detail 兜底派生零多跳
+            keyword?.takeIf { it.isNotBlank() }?.let { parameter("keyword", it) }
+        }.body()
+
+    override suspend fun manualUnlock(id: String): UnlockManualHitResponse =
+        client.get(placeholder("/unlock/manual")) { parameter("id", id) }.body()
+
+    override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse =
+        client.post(placeholder("/unlock/manual")) { jsonBody(body) }.body()
+
+    override suspend fun unbindManualUnlock(id: String): OkResponse =
+        client.delete(placeholder("/unlock/manual")) { parameter("id", id) }.body()
 
     // ── AI 歌词翻译 ──
     override suspend fun aiStatus(): AiStatusResponse =
