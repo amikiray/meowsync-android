@@ -7,7 +7,9 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.model.QqMeta
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
@@ -961,6 +963,136 @@ class DownloadStateMachineTest {
         )
         scope.advanceUntilIdle()
         assertEquals(DownloadState.COMPLETED, row("stale")!!.state)
+    }
+
+    // ── F-01/R1 凭据持久化（downloads.trackJson → trackRefs 摘头回填） ──
+
+    @Test
+    fun `enqueue 随重排队落库 trackJson 凭据快照`() = runTest(scheduler) {
+        connectivity.unmetered = false          // wifi 阻塞——行停 QUEUED 纯看入队写点
+        manager.enqueue(
+            Track(
+                id = "qq_m7", name = "n", neteaseId = "777",
+                qq = QqMeta(mid = "m7", mediaMid = "mm7"),
+            ),
+            "pl",
+        )
+        scope.runCurrent()
+        val r = row("qq_m7")!!
+        assertEquals(DownloadState.QUEUED, r.state)
+        // v4 列随 enqueue 落库——解码还原完整凭据（恢复续跑的前提面）
+        val decoded = JsonUtil.json.decodeFromString(Track.serializer(), r.trackJson!!)
+        assertEquals("qq_m7", decoded.id)
+        assertEquals("777", decoded.neteaseId)
+        assertEquals("m7", decoded.qq?.mid)
+        assertEquals("mm7", decoded.qq?.mediaMid)
+    }
+
+    @Test
+    fun `冷启恢复：QUEUED 行 trackJson 回填——worker 拿完整 Track 凭据`() = runTest(scheduler) {
+        // 模拟杀进程前落库的 QUEUED 行：trackJson 凭据在位、进程内 trackRefs 已失
+        dao.upsert(
+            dlRow("qq_m1", DownloadState.QUEUED, error = null).copy(
+                trackJson = JsonUtil.json.encodeToString(
+                    Track.serializer(),
+                    Track(
+                        id = "qq_m1", neteaseId = "777",
+                        qq = QqMeta(mid = "m1", mediaMid = "mm1"),
+                    ),
+                ),
+            ),
+        )
+        val seen = mutableListOf<Track?>()
+        resolver.audioUrlHandler = { id, t -> seen += t; "http://fake/$id" }
+        // 新实例 = 进程重启等价物（trackRefs 空）；原 manager 泵睡空队列不摘行
+        TrackDownloadManager(
+            dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
+            controller, networkSignal, scope, dispatcher, { nowMs },
+        )
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("qq_m1")!!.state)
+        // track!=null 即回填生效——id 前缀兜底产不出 neteaseId/mediaMid
+        assertEquals(1, seen.size)
+        assertEquals("777", seen[0]?.neteaseId)
+        assertEquals("m1", seen[0]?.qq?.mid)
+        assertEquals("mm1", seen[0]?.qq?.mediaMid)
+    }
+
+    @Test
+    fun `存量行无 trackJson → id 前缀兜底行为不变`() = runTest(scheduler) {
+        dao.upsert(dlRow("bv_BV9_p2", DownloadState.QUEUED, error = null))   // 迁移存量行 trackJson=null
+        var seenTrack: Track? = Track(id = "sentinel")
+        resolver.audioUrlHandler = { id, t -> seenTrack = t; "http://fake/$id" }
+        TrackDownloadManager(
+            dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
+            controller, networkSignal, scope, dispatcher, { nowMs },
+        )
+        scope.advanceUntilIdle()
+        assertNull(seenTrack)   // 无凭据 → 仍按 id 前缀解析（行为零回退）
+        assertEquals(DownloadState.COMPLETED, row("bv_BV9_p2")!!.state)
+    }
+
+    @Test
+    fun `坏 trackJson 载荷与错位行 → decode 跳过走 id 前缀兜底`() = runTest(scheduler) {
+        // 降级面钉测：trackJson 在场的两种作废形态——runCatching 吞坏载荷、
+        // it.id==row.trackId 拦错位行——均不触 putIfAbsent，凭据缺席兜底不变
+        dao.upsert(
+            dlRow("bv_BV9_p3", DownloadState.QUEUED, error = null)
+                .copy(trackJson = "{not-json"),
+        )
+        dao.upsert(
+            dlRow("yt_x1", DownloadState.QUEUED, error = null).copy(
+                trackJson = JsonUtil.json.encodeToString(
+                    Track.serializer(),
+                    Track(id = "yt_OTHER"),   // 解码成功但 id 错位 → takeIf 跳过
+                ),
+            ),
+        )
+        val seen = mutableListOf<Pair<String, Track?>>()
+        resolver.audioUrlHandler = { id, t -> seen += id to t; "http://fake/$id" }
+        TrackDownloadManager(
+            dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
+            controller, networkSignal, scope, dispatcher, { nowMs },
+        )
+        scope.advanceUntilIdle()
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { it.second == null })   // 两行均走 id 前缀兜底
+        assertEquals(DownloadState.COMPLETED, row("bv_BV9_p3")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("yt_x1")!!.state)
+    }
+
+    @Test
+    fun `trackRefs 在场凭据不被 trackJson 解码副本顶替`() = runTest(scheduler) {
+        // 同进程 enqueue 已把凭据写进 trackRefs；摘头回填仅缺席生效——
+        // worker 必须拿到 enqueue 原实例（同一引用），非 JSON 解码副本
+        val track = Track(id = "qq_m3", qq = QqMeta(mid = "m3", mediaMid = "mm3"))
+        var seen: Track? = null
+        resolver.audioUrlHandler = { id, t -> seen = t; "http://fake/$id" }
+        manager.enqueue(track, null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("qq_m3")!!.state)
+        assertTrue(seen === track)
+    }
+
+    @Test
+    fun `FAILED 终态清凭据后 resume 重跑——trackJson 再回填`() = runTest(scheduler) {
+        val seen = mutableListOf<Track?>()
+        resolver.audioUrlHandler = { id, t -> seen += t; "http://fake/$id" }
+        transport.handler = { _, _, _, _ -> throw IOException("boom") }
+        manager.enqueue(
+            Track(id = "qq_m9", qq = QqMeta(mid = "m9", mediaMid = "mm9")),
+            null,
+        )
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.FAILED, row("qq_m9")!!.state)   // 在线 IO 败 → FAILED 非 PAUSED
+        assertEquals(1, seen.size)
+        // trackRefs 随 FAILED 收口已清；行内 trackJson 保留——resume 回队
+        // 经摘头回填再补水（纯 bootstrap 回填盖不住的本进程形态）
+        manager.resume("qq_m9")
+        scope.advanceUntilIdle()
+        assertEquals(2, seen.size)
+        assertEquals("mm9", seen[1]?.qq?.mediaMid)
+        assertTrue(seen[1] !== seen[0])   // 回填产物=trackJson 解码新实例（非残留旧引用）
     }
 
     // ── 副工件失败不置 FAILED（§11.3 流程 4） ──────────────────

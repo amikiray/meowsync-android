@@ -7,6 +7,7 @@ import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
+import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 
 /**
  * §11.2 单曲幂等入队结果（F2）——判定与写入在同一 per-id 条纹锁事务内
@@ -98,6 +100,13 @@ class TrackDownloadManager internal constructor(
     private val clock: () -> Long,
     private val wakeLock: DownloadWakeLock = DownloadWakeLock.NOOP,
     private val logger: DownloadLogger = DownloadLogger.NOOP,
+    /**
+     * F-01/R1：`downloads.trackJson` 的 Track 凭据序列化器——默认即 DI 登记的
+     * 全局 `JsonUtil.json`（两端 `single<Json>` 同实例），调用点零改动；
+     * 测试可注入异构实例。Track 全字段经同一序列化面 round-trip（与
+     * QueueSnapshot 持久化整 Track 同口径）。
+     */
+    private val json: Json = JsonUtil.json,
 ) : LocalFileLocator {
 
     /**
@@ -109,7 +118,11 @@ class TrackDownloadManager internal constructor(
     val downloads: StateFlow<List<DownloadEntity>> =
         dao.observeAll().stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** enqueue 带入的 Track 凭据（进程内）；恢复场景缺失时仅 id 前缀解析 */
+    /**
+     * enqueue 带入的 Track 凭据（进程内）；缺席时 worker 摘头先经
+     * `downloads.trackJson` 回填（[hydrateTrackRef]），仍缺席才按
+     * id 前缀解析兜底。
+     */
     private val trackRefs = PlatformConcurrentMap<String, Track>()
 
     /**
@@ -240,11 +253,43 @@ class TrackDownloadManager internal constructor(
             wake.receive()          // 队列空——睡到下个事件
             return
         }
+        hydrateTrackRef(next)
         startWorker(next.trackId)
     }
 
     private suspend fun wifiBlocked(): Boolean =
         settings.wifiOnly.first() && !connectivity.isUnmeteredNow()
+
+    /**
+     * F-01/R1 凭据持久化恢复面：`downloads.trackJson`（重排队写落库的整
+     * Track 序列化快照）→ 进程内 [trackRefs] 缺席回填。
+     *
+     * 回填点钉在 pump 摘头→worker 起跑的唯一通道（`startWorker` 仅由
+     * [pumpOnce] 调用）——覆盖两类凭据缺席形态：
+     * - 冷启恢复：`recoverStaleRunning` 回队的 RUNNING 残留与跨进程留存的
+     *   QUEUED/PAUSED→resume 行——重启即丢的 trackRefs 由此补回，恢复续跑
+     *   `track!=null` 走完整解析（qq 腿闸/mmid/provider 回退链），与试听侧
+     *   队列快照恢复完整 Track 同口径（R1-F-01 要求的全场景「下载音源==
+     *   试听音源」）；
+     * - FAILED 终态清凭据后的重试：`trackRefs.remove` 于 FAILED 收口，但
+     *   行内 trackJson 保留——resume/retryFailed 回队后同一门补回（纯
+     *   bootstrap 回填盖不住此形态，故选摘头懒回填而非启动批量回填）。
+     *
+     * 仅缺席回填（`putIfAbsent` 原子）：进程内 enqueue 时刻快照恒为最新值，
+     * 不被同值旧解码顶替；坏载荷/`trackId` 错位行跳过 = id 前缀解析兜底
+     * （与凭据本就缺席的旧行为逐位一致，无回退风险）。
+     */
+    private fun hydrateTrackRef(row: DownloadEntity) {
+        // 在场凭据恒为最新值（enqueue 写点）——每行每进程至多摘头一次，
+        // 仍先挡掉这一次无效解码；锁语义不变（putIfAbsent 原子兜底竞争）
+        if (trackRefs.containsKey(row.trackId)) return
+        row.trackJson
+            ?.let { payload ->
+                runCatching { json.decodeFromString(Track.serializer(), payload) }.getOrNull()
+            }
+            ?.takeIf { it.id == row.trackId }
+            ?.let { trackRefs.putIfAbsent(row.trackId, it) }
+    }
 
     // ── 公开 API（§11.2 签名） ──────────────────────────────────
 
@@ -339,6 +384,12 @@ class TrackDownloadManager internal constructor(
                         // v3 曲长快照：与 title/artist 同款入队写点——冷启后
                         // playDownloaded 桩补水 dt 用（DEF-02/05）
                         durationMs = track.durationMs,
+                        // v4 凭据快照（F-01/R1）：整 Track 序列化随重排队落库，
+                        // 与 trackRefs 写同事务——恢复续跑经 hydrateTrackRef
+                        // 回填；序列化失败不阻入队（null → id 前缀解析兜底）
+                        trackJson = runCatching {
+                            json.encodeToString(Track.serializer(), track)
+                        }.getOrNull(),
                         state = DownloadState.QUEUED,
                         progress = if (hasPart) existing?.progress ?: 0f else 0f,
                         filePath = null,

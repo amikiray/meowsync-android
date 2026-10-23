@@ -53,6 +53,13 @@ data class DownloadEntity(
     // v3 新增（MIGRATION_2_3）：曲长快照（ms）——playDownloaded 桩补水与行展示
     // 回退链用；存量行迁移补 0 → 回退 registry/0 同 v2 空串口径
     @ColumnInfo(defaultValue = "0") val durationMs: Long = 0,
+    // v4 新增（MIGRATION_3_4，R1-F-01）：整 Track 序列化快照——下载凭据
+    // （neteaseId/qq.mid/mediaMid/bilibili.bvid+page/youtube.videoId/file 元
+    // 数据/标题艺人曲长等解析+副工件全量依赖）随重排队写落库；进程重启
+    // 或 FAILED 终态清凭据后 worker 摘头经此回填 trackRefs，恢复续跑行
+    // track!=null 走完整解析（对齐试听侧队列快照恢复完整 Track 口径）。
+    // 可空：存量行/直建行无凭据 → null，按 id 前缀解析兜底（旧行为）
+    val trackJson: String? = null,
     val state: DownloadState,                  // §11.4 词表密封枚举（列仍 TEXT——codec 见 DownloadStateConverters）
     val progress: Float,                       // 0..1
     val filePath: String?,                     // 音频工件相对路径
