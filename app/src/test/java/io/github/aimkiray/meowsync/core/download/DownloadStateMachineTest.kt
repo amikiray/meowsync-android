@@ -652,6 +652,198 @@ class DownloadStateMachineTest {
         assertTrue(!layout.partFile("z").exists())
     }
 
+    // ── redownload / removeDownloads（download-refresh 批次）──
+
+    @Test
+    fun `redownload COMPLETED → 锁内删行删件+新 QUEUED（playlistId 承旧）`() = runTest(scheduler) {
+        manager.enqueue(track("rd"), "pl-old")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("rd")!!.state)
+        val audio = layout.audioFile("rd", "mp3")
+        assertTrue(audio.exists())
+        assertNotNull(row("rd")!!.downloadedAt)
+        connectivity.unmetered = false                    // 挡 pump——新 QUEUED 行定格检视
+        assertEquals(EnqueueResult.ENQUEUED, manager.redownload(track("rd"), null))
+        scope.runCurrent()
+        val r = row("rd")!!
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl-old", r.playlistId)              // playlistId 缺省承被删行
+        assertEquals(0f, r.progress)
+        assertEquals(0L, r.bytes)
+        assertNull(r.filePath)
+        assertNull(r.downloadedAt)
+        assertNull(r.error)
+        assertNotNull(r.trackJson)                        // v4 凭据随新行重写
+        assertTrue(!audio.exists())                       // 旧三件工件已删
+        assertTrue(!layout.partFile("rd").exists())
+    }
+
+    @Test
+    fun `redownload 显式 playlistId 覆盖旧行 + totalBytes 承旧`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        dao.upsert(
+            DownloadEntity(
+                trackId = "rd2", playlistId = "pl-old", state = DownloadState.COMPLETED,
+                progress = 1f, filePath = null, bytes = 0, totalBytes = 999L,
+                coverPath = null, lyricsPath = null, downloadedAt = 500L,
+                error = null, updatedAt = 1,
+            ),
+        )
+        assertEquals(EnqueueResult.ENQUEUED, manager.redownload(track("rd2"), "pl-new"))
+        scope.runCurrent()
+        val r = row("rd2")!!
+        assertEquals("pl-new", r.playlistId)
+        assertEquals(999L, r.totalBytes)                  // 承旧行预期量
+    }
+
+    @Test
+    fun `redownload 无行 → 纯入队`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        assertEquals(EnqueueResult.ENQUEUED, manager.redownload(track("nope"), "pl"))
+        scope.runCurrent()
+        val r = row("nope")!!
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl", r.playlistId)
+    }
+
+    @Test
+    fun `redownload 在飞 worker join 后删行重排`() = runTest(scheduler) {
+        val gate = CompletableDeferred<Unit>()
+        transport.handler = { _, part, onStart, _ ->
+            onStart(10_000)
+            part.writeBytes(byteArrayOf(9))               // 半截 .part
+            gate.await()                                  // 挂起直到 cancel
+            DownloadResult(1, 10_000, null, null, "http://fake")
+        }
+        manager.enqueue(track("rw"), "pl-w")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.RUNNING, row("rw")!!.state)
+        connectivity.unmetered = false                    // 新 QUEUED 行定格
+        assertEquals(EnqueueResult.ENQUEUED, manager.redownload(track("rw"), null))
+        scope.advanceUntilIdle()
+        val r = row("rw")!!
+        // join 先于删行：worker 尾段条件写未复活已删行，新 QUEUED 行在案
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl-w", r.playlistId)
+        assertTrue(!layout.partFile("rw").exists())
+        assertEquals(1, transport.calls.get())            // 旧 worker 已取消，无第二发
+    }
+
+    @Test
+    fun `redownload 持锁期间同曲 enqueue 不插队`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        dao.upsert(dlRow("lk", DownloadState.COMPLETED, error = null))
+        val inLock = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // deleteLocked 的 byTrackId 在锁内挂起 → 条纹锁被占住，
+        // 同曲 enqueue 必排在其后（锁序钉测）
+        dao.byTrackIdHook = { id ->
+            if (id == "lk" && !inLock.isCompleted) {
+                inLock.complete(Unit)
+                release.await()
+            }
+        }
+        val rd = async { manager.redownload(track("lk"), "pl") }
+        inLock.await()
+        val enq = async { manager.enqueue(track("lk"), "pl2") }
+        scope.runCurrent()
+        assertFalse(enq.isCompleted)                      // 锁外等待，不插队
+        release.complete(Unit)
+        dao.byTrackIdHook = null
+        assertEquals(EnqueueResult.ENQUEUED, rd.await())
+        // enqueue 后到见的是 redownload 落的 QUEUED 行 → 幂等早退（不双排）
+        assertEquals(EnqueueResult.ALREADY_QUEUED, enq.await())
+        assertEquals(DownloadState.QUEUED, row("lk")!!.state)
+    }
+
+    @Test
+    fun `redownload requireState 守卫 - 删除方先赢条纹锁不重排队`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        dao.upsert(dlRow("gd", DownloadState.COMPLETED, error = null))
+        val inLock = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // removeDownloads 的锁内 byTrackId 挂起 → 条纹锁被删除方占住；
+        // redownload 排在其后落锁时行已删——锁外 flow 复检（scanner 侧）
+        // 到落锁之间的跨锁窗由 requireState 守卫收口，已删曲不复活重排
+        dao.byTrackIdHook = { id ->
+            if (id == "gd" && !inLock.isCompleted) {
+                inLock.complete(Unit)
+                release.await()
+            }
+        }
+        val rm = async { manager.removeDownloads(listOf("gd")) }
+        inLock.await()
+        val rd = async {
+            manager.redownload(track("gd"), "pl", requireState = DownloadState.COMPLETED)
+        }
+        scope.runCurrent()
+        assertFalse(rd.isCompleted)                     // 等锁中——不插队
+        release.complete(Unit)
+        dao.byTrackIdHook = null
+        assertEquals(1, rm.await())                     // 删除方先赢锁删行
+        assertEquals(EnqueueResult.SKIPPED, rd.await()) // 锁内复检行已缺——不重排
+        assertNull(row("gd"))                           // 用户删除不复活
+    }
+
+    @Test
+    fun `redownload requireState 守卫 - 行在但态已转移不重排`() = runTest(scheduler) {
+        connectivity.unmetered = false
+        dao.upsert(dlRow("gs", DownloadState.QUEUED, error = null))
+        assertEquals(
+            EnqueueResult.SKIPPED,
+            manager.redownload(track("gs"), "pl", requireState = DownloadState.COMPLETED),
+        )
+        scope.runCurrent()
+        assertEquals(DownloadState.QUEUED, row("gs")!!.state)  // 原行原态不动
+    }
+
+    @Test
+    fun `removeDownloads 混合态批量删 + 缺行跳过`() = runTest(scheduler) {
+        manager.enqueue(track("m1"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("m1")!!.state)
+        val audio = layout.audioFile("m1", "mp3")
+        assertTrue(audio.exists())
+        connectivity.unmetered = false
+        dao.upsert(dlRow("m2", DownloadState.QUEUED, error = null))
+        dao.upsert(dlRow("m3", DownloadState.FAILED))
+        dao.upsert(dlRow("m4", DownloadState.PAUSED, error = null))
+        val n = manager.removeDownloads(listOf("m1", "m2", "m3", "m4", "ghost"))
+        scope.runCurrent()
+        assertEquals(4, n)                                // ghost 缺行不计
+        assertNull(row("m1"))
+        assertNull(row("m2"))
+        assertNull(row("m3"))
+        assertNull(row("m4"))
+        assertTrue(!audio.exists())
+    }
+
+    @Test
+    fun `removeDownloads 在飞 worker join 后删`() = runTest(scheduler) {
+        val gate = CompletableDeferred<Unit>()
+        transport.handler = { _, part, onStart, _ ->
+            onStart(10_000)
+            part.writeBytes(byteArrayOf(7))
+            gate.await()
+            DownloadResult(1, 10_000, null, null, "http://fake")
+        }
+        manager.enqueue(track("mw"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.RUNNING, row("mw")!!.state)
+        val n = manager.removeDownloads(listOf("mw"))
+        scope.advanceUntilIdle()
+        assertEquals(1, n)
+        assertNull(row("mw"))
+        assertTrue(!layout.partFile("mw").exists())
+        assertEquals(1, transport.calls.get())
+    }
+
+    @Test
+    fun `removeDownloads 空集与全缺行 → 0`() = runTest(scheduler) {
+        assertEquals(0, manager.removeDownloads(emptyList()))
+        assertEquals(0, manager.removeDownloads(listOf("ghost1", "ghost2")))
+    }
+
     @Test
     fun `pump 摘头与 markRunning 间 pause → CAS 失败不复活 RUNNING`() = runTest(scheduler) {
         // 预置 QUEUED 行；markRunning CAS 判定瞬间先落 PAUSED（模拟 pause 抢先）

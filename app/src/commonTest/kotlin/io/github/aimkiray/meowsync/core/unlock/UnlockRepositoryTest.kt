@@ -456,6 +456,92 @@ class UnlockRepositoryTest {
         assertFailsWith<CancellationException> { repo.unbindManualUnlock("123") }
     }
 
+    // ── probe（GET /unlock/manual 三态——download-refresh 扫描器读口）──
+
+    @Test
+    fun `probe 命中 - Bound 全字段且坍缩给 binding`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        val hit0 = UnlockManualHit(
+            source = "bilibili", mediaId = "BV1xx411c7mD",
+            title = "标题", owner = "UP主", durationSec = 210,
+            updatedAt = "2026-10-23 01:02:03",
+        )
+        api.manualUnlockHandler = { UnlockManualHitResponse(code = 200, hit = hit0) }
+        val p = assertIs<ManualProbe.Bound>(repo.probe("123"))
+        assertEquals(hit0, p.hit)
+        // 坍缩口径同值：Bound→hit
+        assertEquals(hit0, repo.manualUnlockBinding("123"))
+    }
+
+    @Test
+    fun `probe 未绑双形 - HTTP 404 与体 code 404 归 NotBound`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        api.manualUnlockHandler = {
+            throw ApiException(404, "未绑定手选媒体源", httpStatus = 404)
+        }
+        assertEquals(ManualProbe.NotBound, repo.probe("123"))
+        api.manualUnlockHandler = { UnlockManualHitResponse(code = 404) }
+        assertEquals(ManualProbe.NotBound, repo.probe("123"))
+        // httpStatus 非 404 但业务 code 404 的漂移形同归
+        api.manualUnlockHandler = {
+            throw ApiException(404, "not bound", httpStatus = 200)
+        }
+        assertEquals(ManualProbe.NotBound, repo.probe("123"))
+    }
+
+    @Test
+    fun `probe 残行与 200 无 hit - 归 NotBound`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        api.manualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit(source = "youtube", mediaId = "  "))
+        }
+        assertEquals(ManualProbe.NotBound, repo.probe("123"))
+        api.manualUnlockHandler = { UnlockManualHitResponse(200, hit = null) }
+        assertEquals(ManualProbe.NotBound, repo.probe("123"))
+        // 坍缩回归：NotBound→null
+        assertNull(repo.manualUnlockBinding("123"))
+    }
+
+    @Test
+    fun `probe 429 - Failed rateLimited 透传 retryAfterMs`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        api.manualUnlockHandler = {
+            throw ApiException(429, "too many", httpStatus = 429, retryAfterMs = 15_000)
+        }
+        val f = assertIs<ManualProbe.Failed>(repo.probe("123"))
+        assertTrue(f.rateLimited)
+        assertEquals(15_000L, f.retryAfterMs)
+        // 坍缩回归：Failed→null
+        assertNull(repo.manualUnlockBinding("123"))
+    }
+
+    @Test
+    fun `probe 其余读故障 - Failed(false)`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        api.manualUnlockHandler = { throw ApiException(500, "server boom", httpStatus = 500) }
+        assertEquals(ManualProbe.Failed(rateLimited = false), repo.probe("123"))
+        api.manualUnlockHandler = { throw IOException("net down") }
+        assertEquals(ManualProbe.Failed(rateLimited = false), repo.probe("123"))
+        // 非 200 体（含 code 429 漂移形——非 ApiException 面不算限流信号）
+        api.manualUnlockHandler = { UnlockManualHitResponse(code = 502) }
+        assertEquals(ManualProbe.Failed(rateLimited = false), repo.probe("123"))
+        api.manualUnlockHandler = { UnlockManualHitResponse(code = 429) }
+        assertEquals(ManualProbe.Failed(rateLimited = false), repo.probe("123"))
+    }
+
+    @Test
+    fun `probe - CancellationException 外抛不吞`() = runTest {
+        val api = UnlockFakeApi()
+        val repo = newRepo(api)
+        api.manualUnlockHandler = { throw CancellationException("cancelled") }
+        assertFailsWith<CancellationException> { repo.probe("123") }
+    }
+
     // ── 内部 ──
 
     private fun newRepo(api: UnlockFakeApi) = UnlockRepository(api, JsonUtil.json)

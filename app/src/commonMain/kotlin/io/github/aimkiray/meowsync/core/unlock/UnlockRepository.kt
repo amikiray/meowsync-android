@@ -25,7 +25,7 @@ import kotlinx.serialization.json.Json
  * 语义与缓存生命周期。四口与 `LyricsRepository` 手选词源系同型镜像
  *（候选池读口/绑定读口/pick/unbind 写口），分诊枚举改挂媒体源语义。
  */
-class UnlockRepository(private val api: MeowSyncApi, private val json: Json) {
+class UnlockRepository(private val api: MeowSyncApi, private val json: Json) : ManualBindingProbe {
 
     /** 手选媒体源绑定变更事件（trackId）——仅在 pick/unbind 写成功时发射 */
     private val _bindingEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -54,23 +54,45 @@ class UnlockRepository(private val api: MeowSyncApi, private val json: Json) {
     }
 
     /**
-     * `GET /unlock/manual` 归一读口（web `getManualUnlock` 同口径）：「没绑过」
-     * 是常态结局不是错误——HTTP 404（传输层已归一 `ApiException`）与体
-     * `code==404` 双查归 `null`；hit 的 `source`/`mediaId` 缺一或空白按未绑
-     *（残行防御，web `!hit?.source || !hit?.mediaId` 同口径）；其余读故障
-     *（含传输异常）同归 `null`——「读不到绑定」与「检索挂了」两种结局不混。
-     * CE 照常外抛。
+     * `GET /unlock/manual` 归一读口（web `getManualUnlock` 同口径）：
+     * [probe] 三态的坍缩形——`Bound→hit`、其余（NotBound/Failed）同归
+     * `null`（「没绑过」是常态结局不是错误，「读不到绑定」与「检索挂了」
+     * 在本口不混——须分桶的消费方用 [probe]）。CE 照常外抛。
      */
-    suspend fun manualUnlockBinding(trackId: String): UnlockManualHit? {
-        val resp = runCatching {
+    suspend fun manualUnlockBinding(trackId: String): UnlockManualHit? =
+        (probe(trackId) as? ManualProbe.Bound)?.hit
+
+    /**
+     * `GET /unlock/manual` 三态探测（download-refresh 扫描器读口）：
+     * - HTTP 404 / 体 `code==404`（契约漂移防御，web 读口同查）/残行
+     *  （`source`/`mediaId` 缺一或空白）/200 无 hit → `NotBound`；
+     * - `ApiException` 429（httpStatus|code 任一）→ `Failed(true, retryAfterMs)`——
+     *    限流退避凭证原样透传；其余异常与非 200 体 → `Failed(false)`；
+     * - CE 照常外抛。
+     * 与 [manualUnlockBinding] 同一判定源——坍缩只在本口出口发生，两口径不漂。
+     */
+    override suspend fun probe(trackId: String): ManualProbe {
+        val resp = try {
             apiCall(json) { api.manualUnlock(trackId) }
-        }.getOrElse { e -> if (e is CancellationException) throw e else null }
-            ?: return null                    // HTTP 404（ApiException）与其余故障同归 null
-        if (resp.code == 404) return null     // 体 code 404（契约漂移防御，web 读口同查）
-        val hit = resp.takeIf { it.code == 200 }?.resolvedHit ?: return null
-        // 残行按未绑——source/mediaId 缺一或空白不构成有效绑定指针
-        if (hit.source.isNullOrBlank() || hit.mediaId.isNullOrBlank()) return null
-        return hit
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (e is ApiException) {
+                return when {
+                    e.httpStatus == 404 || e.code == 404 -> ManualProbe.NotBound
+                    e.httpStatus == 429 || e.code == 429 ->
+                        ManualProbe.Failed(rateLimited = true, retryAfterMs = e.retryAfterMs)
+                    else -> ManualProbe.Failed(rateLimited = false)
+                }
+            }
+            return ManualProbe.Failed(rateLimited = false)
+        }
+        if (resp.code == 404) return ManualProbe.NotBound    // 体 code 404
+        if (resp.code != 200) return ManualProbe.Failed(rateLimited = false)
+        // 200 无 hit / 残行（source|mediaId 缺一或空白）按未绑——不构成有效绑定指针
+        val hit = resp.resolvedHit ?: return ManualProbe.NotBound
+        if (hit.source.isNullOrBlank() || hit.mediaId.isNullOrBlank()) return ManualProbe.NotBound
+        return ManualProbe.Bound(hit)
     }
 
     // ── 写口 ──
@@ -171,6 +193,28 @@ data class UnlockPickFeed(
     val owner: String? = null,
     val durationSec: Int? = null,
 )
+
+/**
+ * 下载刷新扫描器对绑定读口的窄依赖面（`UnlockRepository` 实现）——
+ * 服务端若后续补 `GET /unlock/manual` 批量/列表端点，本口即平替缝
+ *（判据/重下/UI 零改动）。fun interface：测试直接传 lambda。
+ */
+fun interface ManualBindingProbe {
+    suspend fun probe(trackId: String): ManualProbe
+}
+
+/**
+ * `GET /unlock/manual` 三态探测：
+ * - [Bound]=有效绑定行（hit 全字段，含 `updatedAt` SQLite UTC 文本戳）；
+ * - [NotBound]=未绑（HTTP/体 404、200 无 hit、残行同归）；
+ * - [Failed]=读故障——`rateLimited` 区分 429 限流（`retryAfterMs` 原样透传
+ *   供退避），其余失败 `rateLimited=false`。
+ */
+sealed interface ManualProbe {
+    data class Bound(val hit: UnlockManualHit) : ManualProbe
+    data object NotBound : ManualProbe
+    data class Failed(val rateLimited: Boolean, val retryAfterMs: Long? = null) : ManualProbe
+}
 
 /** 写口三态分诊：Bound=绑定落库；Cleared=幂等解绑；MediaDead=源已失效（内联提示）；
  *  RateLimited=写桶限流（toast 稍后再试）；Failed=其余失败 */

@@ -45,6 +45,12 @@ enum class EnqueueResult {
     /** PAUSED 行幂等（仍停暂停态，等用户 resume） */
     PAUSED,
 
+    /**
+     * `redownload(requireState=)` 锁内前置态守卫未满足——行缺席或已被
+     * 并发转移（删除方先赢条纹锁），未重排队；`enqueue` 路径不可达。
+     */
+    SKIPPED,
+
     /** 入队路径异常（详情已落日志）——调用方报通用失败文案 */
     FAILED,
 }
@@ -369,42 +375,56 @@ class TrackDownloadManager internal constructor(
                     else -> EnqueueResult.ALREADY_QUEUED
                 }
             } else {
-                // FAILED/无行/COMPLETED 工件缺失（D9）→ （重）排队；
-                // .part 残件保留续传语义
-                // N6：Track 凭据仅随重排队驻留——COMPLETED/在飞幂等早退
-                // 不写（行不归本路径所有，凭据留着也是死重）
-                trackRefs[track.id] = track
-                val hasPart = layout.partFile(track.id).exists()
-                dao.upsert(
-                    DownloadEntity(
-                        trackId = track.id,
-                        playlistId = playlistId ?: existing?.playlistId,
-                        title = track.name,
-                        artist = track.artistsText,
-                        // v3 曲长快照：与 title/artist 同款入队写点——冷启后
-                        // playDownloaded 桩补水 dt 用（DEF-02/05）
-                        durationMs = track.durationMs,
-                        // v4 凭据快照（F-01/R1）：整 Track 序列化随重排队落库，
-                        // 与 trackRefs 写同事务——恢复续跑经 hydrateTrackRef
-                        // 回填；序列化失败不阻入队（null → id 前缀解析兜底）
-                        trackJson = runCatching {
-                            json.encodeToString(Track.serializer(), track)
-                        }.getOrNull(),
-                        state = DownloadState.QUEUED,
-                        progress = if (hasPart) existing?.progress ?: 0f else 0f,
-                        filePath = null,
-                        bytes = if (hasPart) existing?.bytes ?: 0L else 0L,
-                        totalBytes = existing?.totalBytes,
-                        coverPath = null,
-                        lyricsPath = null,
-                        downloadedAt = null,
-                        error = null,
-                        updatedAt = clock(),
-                    ),
-                )
-                EnqueueResult.ENQUEUED
+                // FAILED/无行/COMPLETED 工件缺失（D9）→ （重）排队
+                queueFreshLocked(track, playlistId, existing)
             }
         }
+
+    /**
+     * 锁内重排队段（须已在 `opLocks.mutex(track.id)` 内调用）——
+     * `enqueueInternal` else 支与 `redownload` 共用：Track 凭据重写 +
+     * .part 残件续传判定 + 全新 QUEUED 行 upsert。
+     * N6：Track 凭据仅随重排队驻留——COMPLETED/在飞幂等早退不写
+     * （行不归本路径所有，凭据留着也是死重）。
+     * [existing]：本锁内读到的前行（`redownload` 传被删行——
+     * playlistId/totalBytes/.part 进度承旧）。
+     */
+    private suspend fun queueFreshLocked(
+        track: Track,
+        playlistId: String?,
+        existing: DownloadEntity?,
+    ): EnqueueResult {
+        trackRefs[track.id] = track
+        val hasPart = layout.partFile(track.id).exists()
+        dao.upsert(
+            DownloadEntity(
+                trackId = track.id,
+                playlistId = playlistId ?: existing?.playlistId,
+                title = track.name,
+                artist = track.artistsText,
+                // v3 曲长快照：与 title/artist 同款入队写点——冷启后
+                // playDownloaded 桩补水 dt 用（DEF-02/05）
+                durationMs = track.durationMs,
+                // v4 凭据快照（F-01/R1）：整 Track 序列化随重排队落库，
+                // 与 trackRefs 写同事务——恢复续跑经 hydrateTrackRef
+                // 回填；序列化失败不阻入队（null → id 前缀解析兜底）
+                trackJson = runCatching {
+                    json.encodeToString(Track.serializer(), track)
+                }.getOrNull(),
+                state = DownloadState.QUEUED,
+                progress = if (hasPart) existing?.progress ?: 0f else 0f,
+                filePath = null,
+                bytes = if (hasPart) existing?.bytes ?: 0L else 0L,
+                totalBytes = existing?.totalBytes,
+                coverPath = null,
+                lyricsPath = null,
+                downloadedAt = null,
+                error = null,
+                updatedAt = clock(),
+            ),
+        )
+        return EnqueueResult.ENQUEUED
+    }
 
     fun pause(trackId: String) {
         scope.launch {
@@ -463,17 +483,7 @@ class TrackDownloadManager internal constructor(
         scope.launch {
             try {
                 opLocks.mutex(trackId).withLock {
-                    // 收敛窗：cancel 后先 join 等 worker 尾段（rename→sidecar→
-                    // 条件写）落定再删——否则在飞 worker 可复活已删行/工件，
-                    // cancel→立即 re-enqueue 双写 .part 损坏数据
-                    slots.job(trackId)?.let { job ->
-                        job.cancel()
-                        withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { job.join() }
-                    }
-                    val row = dao.byTrackId(trackId)
-                    dao.deleteById(trackId)
-                    sweeper.deleteFor(trackId, row)
-                    trackRefs.remove(trackId)
+                    deleteLocked(trackId)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -483,6 +493,90 @@ class TrackDownloadManager internal constructor(
                 wake.trySend(Unit)
             }
         }
+    }
+
+    /**
+     * 换源重下（歌单「检查音源更新」唯一正确路径）：同一 per-id 条纹锁事务内
+     * 「删行删件 → 全新 QUEUED 行」——无窗期：不存在 `cancel()`（fire-and-forget）
+     * 与 `enqueue()` 乱序下「enqueue 幂等早退后文件被删」的静默丢重下竞态，
+     * 也不存在在飞 worker 尾段写复活已删行（join 先于删行，与 cancel 同口径）。
+     * trackJson/凭据随新行重写；playlistId 缺省承被删行；.part 已删 →
+     * progress/bytes 归零重下（totalBytes 承旧行作预期提示）。
+     *
+     * [requireState] 在场时启用锁内前置态守卫：落锁后先复检 `dao.byTrackId`
+     * 行存在且 `state == requireState`，不满足返回 [EnqueueResult.SKIPPED]
+     * ——调用方的锁外现值复检（`downloads.downloads.value`）与本次落锁之间
+     * 留有跨锁窗，并发删除方（removeDownloads/cancel/cancelAll/
+     * purgeForServerSwitch）先赢锁删行后，守卫挡下「已删曲复活重排」。
+     * 缺省 null 不设防——既有裸调契约「无行→纯入队」不变。
+     */
+    suspend fun redownload(
+        track: Track,
+        playlistId: String?,
+        requireState: DownloadState? = null,
+    ): EnqueueResult =
+        try {
+            opLocks.mutex(track.id).withLock {
+                if (requireState != null &&
+                    dao.byTrackId(track.id)?.state != requireState
+                ) {
+                    return@withLock EnqueueResult.SKIPPED
+                }
+                val prior = deleteLocked(track.id)
+                queueFreshLocked(track, playlistId, prior)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logWarn("redownload(${track.id}) 失败", e)
+            EnqueueResult.FAILED
+        } finally {
+            wake.trySend(Unit)
+        }
+
+    /**
+     * 批量删除（歌单「删除已下载」）：逐 id 条纹锁内删行删件（与 cancel
+     * 同口径——在飞 worker 先 cancel+join，.part/.resume 残件同清）。
+     * 返回实际删除行数（调用方 notice 实报）；行缺席跳过（并发他删幂等）。
+     * 挂起 API——调用方 await 后提示，Room 流同步驱动列表行消失。
+     * 串行 join 上限：在飞 worker ≤ MAX_PARALLEL 个、各 ≤ CANCEL_JOIN_TIMEOUT_MS。
+     */
+    suspend fun removeDownloads(trackIds: Collection<String>): Int {
+        var deleted = 0
+        try {
+            trackIds.forEach { id ->
+                opLocks.mutex(id).withLock {
+                    if (dao.byTrackId(id) != null) {   // 行在才计——并发他删幂等
+                        deleteLocked(id)
+                        deleted++
+                    }
+                }
+            }
+        } finally {
+            wake.trySend(Unit)
+        }
+        return deleted
+    }
+
+    /**
+     * 锁内删除段（须已在 `opLocks.mutex(trackId)` 内调用）——`cancel` 原
+     * 删除体平移，cancel/redownload/removeDownloads 三路径共用：
+     * 在飞 worker cancel+join → 删行 → 删三件+.part/.resume → 摘凭据；
+     * 返回被删行（`redownload` 用它承 playlistId/totalBytes）。
+     */
+    private suspend fun deleteLocked(trackId: String): DownloadEntity? {
+        // 收敛窗：cancel 后先 join 等 worker 尾段（rename→sidecar→
+        // 条件写）落定再删——否则在飞 worker 可复活已删行/工件，
+        // cancel→立即 re-enqueue 双写 .part 损坏数据
+        slots.job(trackId)?.let { job ->
+            job.cancel()
+            withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { job.join() }
+        }
+        val row = dao.byTrackId(trackId)
+        dao.deleteById(trackId)
+        sweeper.deleteFor(trackId, row)
+        trackRefs.remove(trackId)
+        return row
     }
 
     fun cancelAll() {
