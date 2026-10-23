@@ -57,7 +57,7 @@ internal class DownloadTaskRunner(
                     // 条件写 totalBytes：pause 落库后在飞帧不复活 RUNNING
                     dao.byTrackId(trackId)?.let {
                         dao.updateProgressIfRunning(
-                            trackId, it.progress, it.bytes, total, clock(),
+                            trackId, it.progress, it.bytes, total,
                         )
                     }
                 },

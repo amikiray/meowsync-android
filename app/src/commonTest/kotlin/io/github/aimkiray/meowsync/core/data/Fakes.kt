@@ -374,7 +374,6 @@ class FakeDownloadDao : DownloadDao {
         progress: Float,
         bytes: Long,
         totalBytes: Long?,
-        now: Long,
     ): Int = error("unused")
 
     override suspend fun completeIfRunning(

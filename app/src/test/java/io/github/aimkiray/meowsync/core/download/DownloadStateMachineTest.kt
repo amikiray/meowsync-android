@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -126,13 +127,14 @@ private class FakeDownloadDao : DownloadDao {
         progress: Float,
         bytes: Long,
         totalBytes: Long?,
-        now: Long,
     ): Int {
         val row = rows[trackId] ?: return 0
         if (row.state != DownloadState.RUNNING) return 0
+        // 不 bump updatedAt（与 SQL 语义逐字镜像）——DESC 排序键不被
+        // 进度写搅动，并行 RUNNING 行序稳定
         rows[trackId] = row.copy(
             progress = progress, bytes = bytes,
-            totalBytes = totalBytes ?: row.totalBytes, updatedAt = now,
+            totalBytes = totalBytes ?: row.totalBytes,
         )
         emit()
         return 1
@@ -265,8 +267,8 @@ private class SynchronizedDownloadDao(private val d: FakeDownloadDao) : Download
     override suspend fun markRunningIfQueued(trackId: String, now: Long): Int =
         guarded { d.markRunningIfQueued(trackId, now) }
     override suspend fun updateProgressIfRunning(
-        trackId: String, progress: Float, bytes: Long, totalBytes: Long?, now: Long,
-    ): Int = guarded { d.updateProgressIfRunning(trackId, progress, bytes, totalBytes, now) }
+        trackId: String, progress: Float, bytes: Long, totalBytes: Long?,
+    ): Int = guarded { d.updateProgressIfRunning(trackId, progress, bytes, totalBytes) }
     override suspend fun completeIfRunning(
         trackId: String, filePath: String, coverPath: String?, lyricsPath: String?,
         bytes: Long, totalBytes: Long?, now: Long,
@@ -1507,6 +1509,25 @@ class DownloadStateMachineTest {
         gate.complete(Unit)
         scope.advanceUntilIdle()
         assertEquals(DownloadState.COMPLETED, row("ne")!!.state)
+    }
+
+    // ── 进度写不搅动 updatedAt DESC 排序键（并行 RUNNING 换位闪烁回归钉） ──
+
+    @Test
+    fun `两行 RUNNING 交替进度写——observeAll DESC 序不换位`() = runTest(scheduler) {
+        dao.upsert(dlRow("pa", DownloadState.RUNNING, error = null).copy(updatedAt = 2))
+        dao.upsert(dlRow("pb", DownloadState.RUNNING, error = null).copy(updatedAt = 1))
+        assertEquals(listOf("pa", "pb"), dao.all().map { it.trackId })
+        // 双 worker 节奏交替落帧——旧语义每写 bump updatedAt，DESC 序每 tick 互换
+        repeat(4) { i ->
+            assertEquals(1, dao.updateProgressIfRunning("pa", (i + 1) / 10f, (i + 1) * 100L, 1000L))
+            assertEquals(1, dao.updateProgressIfRunning("pb", (i + 1) / 10f, (i + 1) * 100L, 1000L))
+        }
+        val observed = dao.observeAll().first()
+        assertEquals(listOf("pa", "pb"), observed.map { it.trackId })
+        assertEquals(listOf(2L, 1L), observed.map { it.updatedAt })   // 排序键零扰动
+        assertEquals(0.4f, row("pa")!!.progress)                      // 进度值照常落
+        assertEquals(400L, row("pb")!!.bytes)
     }
 
     // ── F1：wakelock/FGS check-then-act 竞序 ──────────────────

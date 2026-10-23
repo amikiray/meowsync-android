@@ -162,10 +162,16 @@ interface DownloadDao {
     )
     suspend fun markRunningIfQueued(trackId: String, now: Long): Int
 
-    /** RUNNING 中进度落库：totalBytes 未知（null）时保留已学到的长度不清零 */
+    /**
+     * RUNNING 中进度落库：totalBytes 未知（null）时保留已学到的长度不清零。
+     * **不 bump updatedAt**——它是 observeAll/all 的 DESC 排序键（下载管理
+     * UI 行序），每 ~256KB/300ms 的进度写搅动会让并行 RUNNING 行每 tick
+     * 换位闪烁；排序键只在真实状态迁移（enqueue/RUNNING/COMPLETED/
+     * PAUSED/FAILED）时动。
+     */
     @Query(
         "UPDATE downloads SET progress = :progress, bytes = :bytes, " +
-            "totalBytes = COALESCE(:totalBytes, totalBytes), updatedAt = :now " +
+            "totalBytes = COALESCE(:totalBytes, totalBytes) " +
             "WHERE trackId = :trackId AND state = 'RUNNING'",
     )
     suspend fun updateProgressIfRunning(
@@ -173,7 +179,6 @@ interface DownloadDao {
         progress: Float,
         bytes: Long,
         totalBytes: Long?,
-        now: Long,
     ): Int
 
     /** RUNNING→COMPLETED 收口：三件式路径 + 完成戳；totalBytes 缺省回退实收 bytes */
