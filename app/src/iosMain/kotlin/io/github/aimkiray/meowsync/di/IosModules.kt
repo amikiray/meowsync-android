@@ -29,6 +29,7 @@ import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.DownloadLogger
 import io.github.aimkiray.meowsync.core.download.DownloadNetworkPort
 import io.github.aimkiray.meowsync.core.download.DownloadPlanResolver
+import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.core.download.DownloadServiceController
 import io.github.aimkiray.meowsync.core.download.DownloadTransport
 import io.github.aimkiray.meowsync.core.download.DownloadWakeLock
@@ -479,6 +480,22 @@ val iosDownloadModule: Module =
         } bind LocalFileLocator::class
 
         /**
+         * download-refresh §5.1：歌单「检查音源更新」扫描器——applicationScope
+         * 单例（android downloadModule 同条目）。`probe` 窄口由
+         * `UnlockRepository`（iosPlaybackModule 注册）实现；`intervalMs`
+         * 缺省 2.5s≈24/min。
+         */
+        single {
+            DownloadRefreshScanner(
+                probe = get<UnlockRepository>(),
+                downloads = get(),
+                scope = get(applicationScopeQualifier),
+                clock = ::epochMillisNow,
+                logger = get(),
+            )
+        }
+
+        /**
          * S8 本地封面索引（trackId → `file://` 同步读表）——trackCoverUrls/
          * PlayingTrackCoverHydrator 的同步消费面桥接挂起型
          * `LocalFileLocator.coverFile`；`start()` 归 `startIosKoin`（android
@@ -682,6 +699,8 @@ val iosViewModelModule: Module =
                 playlistCache = get(),
                 sync = get(),
                 downloads = get(),
+                // download-refresh §5.1：检查音源更新扫描器（appScope 单例）
+                refresher = get(),
                 controller = get(),
                 queueManager = get(),
                 settings = get(),

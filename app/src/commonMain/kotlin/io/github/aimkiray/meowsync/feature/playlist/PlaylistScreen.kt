@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.coverThumbUrlCandidates
@@ -56,6 +59,7 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
+import io.github.aimkiray.meowsync.ui.components.GhostTextAction
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.Render
 import io.github.aimkiray.meowsync.ui.components.ScreenState
@@ -93,10 +97,15 @@ import org.koin.compose.viewmodel.koinViewModel
  * W4 像素换皮：顶部菜单仍挂 `DropdownMenu` 行为壳（切角/`pxSurfaceHi` 底/
  * `pxBorder` 描边注入，同 `TrackMenuButton` 口径）。
  *
- * ⋮ 菜单按 scope 分档（local_uploads 伪单整组不挂）：
+ * ⋮ 菜单按 scope 分档（local_uploads 伪单藏全部管理项——「删除歌单」服务端
+ * 硬拒属死入口；下载域两项仍挂，download-refresh：file_ 行可删，「检查音源
+ * 更新」被 updatable 闸天然滤空）：
  * srv_ →「从网易云重新拉取」（仅 `refreshable` 数字 nid 行——镜像/uploads
- * 服务端必败 400）+「删除歌单」；lib_ →「从曲库移除」；nc_ →「导入到我的
- * 歌单」+「在网易云打开」（两项均仅数字 nid 挂载）。删除/移除均先经
+ * 服务端必败 400）+「删除歌单」（`!isUploads` 闸）；lib_ →「从曲库移除」；
+ * nc_ →「导入到我的歌单」+「在网易云打开」（两项均仅数字 nid 挂载）。
+ * 管理项后垫底下载域段（管理段空时分隔线不挂，不浮首行）：
+ * 「检查音源更新」（updatable>0 挂载，扫描在飞 disabled）+「删除已下载（N）」
+ * （downloaded>0 挂载，pxError 同「删除歌单」档）。删除/移除均先经
  * `PixelDialog` 轻确认（srv_ 删除级联清服务器文件，lib_ 移除同步删 Web
  * 端歌单+镜像；确认钮 fire-once 防重组前连点重发）。
  */
@@ -110,6 +119,10 @@ fun PlaylistScreen(
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val pullRefreshing by viewModel.pullRefreshing.collectAsStateWithLifecycle()
+    // download-refresh：⋮ 菜单下载域 gating + 扫描横幅 + 行级「删除已下载」查表
+    val downloadMenu by viewModel.downloadMenu.collectAsStateWithLifecycle()
+    val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // 屏内事件触发的 snackbar（外链无接收应用等）——VM notice 之外的本地提示通道
     val coroutineScope = rememberCoroutineScope()
@@ -127,10 +140,11 @@ fun PlaylistScreen(
 
     val detail = (state as? ScreenState.Ready)?.data
     val scope = detail?.scope
-    // local_uploads 伪单：刷新/删除均被服务端硬拒——整组菜单直接不挂
-    val isUploads = detail?.isUploadsPlaylist == true
     val refreshable = detail?.refreshable == true
     val isMirror = detail?.provenance == ServerProvenance.Mirror
+    // uploads 伪单：服务端硬拒删除（VM currentIsUploads 静默早退）——「删除歌单」
+    // 属死入口须藏；下载域两项不受此闸
+    val isUploads = detail?.isUploadsPlaylist == true
     // nc_ 原单网易云数字 id——菜单「导入到我的歌单」/「在网易云打开」仅数字 id 时挂载
     val ncNeteaseId = detail
         ?.takeIf { it.scope == PlaylistIdCodec.Scope.NC }
@@ -169,6 +183,9 @@ fun PlaylistScreen(
     // openUri 平台侧回落或抛错 → runCatching 屏内 snackbar
     val uriHandler = LocalUriHandler.current
     var confirmDelete by remember { mutableStateOf(false) }
+    // 「删除已下载」双确认：批量（⋮ 菜单）+ 单曲（行 ⋮ → sheet 行 → 本框）
+    var confirmDeleteDownloads by remember { mutableStateOf(false) }
+    var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
 
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
@@ -179,9 +196,12 @@ fun PlaylistScreen(
                 title = title,
                 onNavigation = onBack,
                 actions = {
-                    if ((scope == PlaylistIdCodec.Scope.SRV ||
-                            scope == PlaylistIdCodec.Scope.LIB ||
-                            scope == PlaylistIdCodec.Scope.NC) && !isUploads
+                    // 外壳放宽（download-refresh §5.2）：去 !isUploads——下载域
+                    // 两项对 uploads 伪单同样有效（file_ 行可删；update 项被
+                    // updatable==0 闸天然滤空），管理项原闸不动
+                    if (scope == PlaylistIdCodec.Scope.SRV ||
+                        scope == PlaylistIdCodec.Scope.LIB ||
+                        scope == PlaylistIdCodec.Scope.NC
                     ) {
                         var menuOpen by remember { mutableStateOf(false) }
                         Box {
@@ -217,19 +237,24 @@ fun PlaylistScreen(
                                                 },
                                             )
                                         }
-                                        DropdownMenuItem(
-                                            text = {
-                                                PixelText(
-                                                    "删除歌单",
-                                                    style = PixelTypography.body,
-                                                    color = PixelColors.pxError,
-                                                )
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                confirmDelete = true
-                                            },
-                                        )
+                                        // uploads 伪单不露「删除歌单」——服务端硬拒，
+                                        // 确认框走完 VM 静默早退=死入口（外壳去
+                                        // !isUploads 只放下载域段，管理项仍逐个守闸）
+                                        if (!isUploads) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    PixelText(
+                                                        "删除歌单",
+                                                        style = PixelTypography.body,
+                                                        color = PixelColors.pxError,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    confirmDelete = true
+                                                },
+                                            )
+                                        }
                                     }
                                     PlaylistIdCodec.Scope.LIB -> {
                                         DropdownMenuItem(
@@ -289,6 +314,62 @@ fun PlaylistScreen(
                                     }
                                     else -> Unit
                                 }
+                                // ── 下载域（download-refresh §5.2：管理项之后
+                                // 垫底；uploads 伪单同样有效——file_ 行可删，
+                                // update 项天然被 updatable==0 闸藏）──
+                                // 分隔线仅管理段非空时挂——uploads（管理段全藏）/
+                                // 无数字 nid 的 nc_ 单裸挂会让线浮在菜单首行
+                                val hasManagementItems = when (scope) {
+                                    PlaylistIdCodec.Scope.SRV -> !isUploads
+                                    PlaylistIdCodec.Scope.LIB -> true
+                                    PlaylistIdCodec.Scope.NC -> ncNeteaseId != null
+                                    else -> false
+                                }
+                                if (hasManagementItems &&
+                                    (downloadMenu.updatable > 0 ||
+                                        downloadMenu.downloaded > 0)
+                                ) {
+                                    PixelDivider()
+                                }
+                                if (downloadMenu.updatable > 0) {
+                                    val scanning =
+                                        scanState is DownloadRefreshScanner.ScanState.Running
+                                    DropdownMenuItem(
+                                        text = {
+                                            PixelText(
+                                                "检查音源更新",
+                                                style = PixelTypography.body,
+                                                // M3 对自定义 text 槽不自动置灰——
+                                                // disabled 态手动压 dim 保诚实可感性
+                                                color = if (scanning) {
+                                                    PixelColors.pxTextDim
+                                                } else {
+                                                    PixelColors.pxText
+                                                },
+                                            )
+                                        },
+                                        enabled = !scanning,
+                                        onClick = {
+                                            menuOpen = false
+                                            viewModel.checkDownloadUpdates()
+                                        },
+                                    )
+                                }
+                                if (downloadMenu.downloaded > 0) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            PixelText(
+                                                "删除已下载（${downloadMenu.downloaded}）",
+                                                style = PixelTypography.body,
+                                                color = PixelColors.pxError,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            confirmDeleteDownloads = true
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -298,6 +379,33 @@ fun PlaylistScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            // 「检查音源更新」进度横幅（download-refresh §5.2）：固定槽不滚走
+            // （长歌单进度恒可见）；仅本屏发起的 Running 态挂载——ownerKey 过滤，
+            // Done 态不占槽（终态由 notice 承担）
+            (scanState as? DownloadRefreshScanner.ScanState.Running)
+                ?.takeIf { it.ownerKey == detail?.routeId }
+                ?.let { running ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PixelText(
+                            text = "正在检查音源更新 ${running.checked}/${running.total}" +
+                                if (running.requeued > 0) " · 已重下 ${running.requeued}" else "",
+                            style = PixelTypography.caption,
+                            color = PixelColors.pxTextDim,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GhostTextAction(
+                            label = "取消",
+                            onClick = viewModel::cancelScan,
+                        )
+                    }
+                }
             state.Render(onRetry = viewModel::reload) { detail ->
                 // §6.6 PullToRefreshBox 仅包已加载曲目区——error/empty 由 Render 三态自持
                 // headerSpec 已上提屏顶（顶栏标题归属同消费，S-03）
@@ -353,6 +461,8 @@ fun PlaylistScreen(
                                         detail,
                                         queue.current?.track?.id,
                                         isPlaying,
+                                        downloadStates,
+                                        { track -> deleteTrackCandidate = track },
                                         viewModel,
                                     )
                                 }
@@ -379,6 +489,8 @@ fun PlaylistScreen(
                                     detail,
                                     queue.current?.track?.id,
                                     isPlaying,
+                                    downloadStates,
+                                    { track -> deleteTrackCandidate = track },
                                     viewModel,
                                 )
                             }
@@ -430,6 +542,47 @@ fun PlaylistScreen(
             )
             else -> Unit
         }
+    }
+
+    // 「删除已下载」批量确认（⋮ 菜单；任意状态行全清——进行中任务一并取消，
+    // 文案如实注明；fire-once 同上框先例）
+    if (confirmDeleteDownloads) {
+        var deleteDownloadsFired by remember { mutableStateOf(false) }
+        PixelDialog(
+            title = "删除已下载",
+            text = "将删除本歌单 ${downloadMenu.downloaded} 首已下载歌曲与下载文件" +
+                "（进行中的下载任务一并取消），确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                confirmDeleteDownloads = false
+                if (!deleteDownloadsFired) {
+                    deleteDownloadsFired = true
+                    viewModel.deleteDownloaded()
+                }
+            },
+            dismissLabel = "取消",
+            onDismiss = { confirmDeleteDownloads = false },
+            confirmDestructive = true,
+        )
+    }
+
+    // TrackMenuSheet「删除已下载」单曲轻确认（DownloadsScreen 行删同惯例——
+    // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
+    deleteTrackCandidate?.let { t ->
+        PixelDialog(
+            title = "删除下载任务",
+            text = "将删除「${t.name}」的下载任务与已下载文件，确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                viewModel.deleteTrackDownload(t)
+                deleteTrackCandidate = null
+            },
+            confirmDestructive = true,
+            dismissLabel = "取消",
+            onDismiss = { deleteTrackCandidate = null },
+        )
     }
 }
 
@@ -631,6 +784,8 @@ private fun LazyListScope.playlistTrackItems(
     detail: PlaylistDetail,
     currentTrackId: String?,
     isPlaying: Boolean,
+    downloadStates: Map<String, DownloadState>,
+    onDeleteDownload: (Track) -> Unit,
     viewModel: PlaylistViewModel,
 ) {
     if (detail.tracks.isEmpty()) {
@@ -657,6 +812,10 @@ private fun LazyListScope.playlistTrackItems(
                         onPlayNext = { viewModel.addNext(track) },
                         onAddToQueue = { viewModel.addToQueue(track) },
                         onDownload = { viewModel.downloadTrack(track) },
+                        // 「删除已下载」双闸：downloads 行在场即传 state——
+                        // 行点击 = 置确认态 + dismiss（PixelDialog 在屏顶渲染）
+                        downloadState = downloadStates[track.id],
+                        onDeleteDownload = { onDeleteDownload(track) },
                     )
                 },
             )

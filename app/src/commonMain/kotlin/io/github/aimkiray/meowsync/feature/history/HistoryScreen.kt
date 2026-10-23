@@ -19,11 +19,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
@@ -33,6 +36,7 @@ import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
@@ -62,6 +66,9 @@ fun HistoryScreen(
     val playlists by viewModel.recentPlaylists.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    // download-refresh §5.4：行 ⋮「删除已下载」双闸查表 + 确认候选
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val currentId = queueState.current?.track?.id
 
@@ -130,6 +137,10 @@ fun HistoryScreen(
                                         onPlayNext = { viewModel.addNext(track) },
                                         onAddToQueue = { viewModel.addToQueue(track) },
                                         onDownload = { viewModel.downloadTrack(track) },
+                                        downloadState = downloadStates[track.id],
+                                        onDeleteDownload = {
+                                            deleteTrackCandidate = track
+                                        },
                                     )
                                 },
                             )
@@ -139,6 +150,24 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
+    // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
+    deleteTrackCandidate?.let { t ->
+        PixelDialog(
+            title = "删除下载任务",
+            text = "将删除「${t.name}」的下载任务与已下载文件，确定继续？",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "删除",
+            onConfirm = {
+                viewModel.deleteTrackDownload(t)
+                deleteTrackCandidate = null
+            },
+            confirmDestructive = true,
+            dismissLabel = "取消",
+            onDismiss = { deleteTrackCandidate = null },
+        )
     }
 }
 

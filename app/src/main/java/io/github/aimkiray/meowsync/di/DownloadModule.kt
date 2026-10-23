@@ -11,6 +11,7 @@ import io.github.aimkiray.meowsync.core.download.DownloadLogger
 import io.github.aimkiray.meowsync.core.download.DownloadNetworkPort
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
 import io.github.aimkiray.meowsync.core.download.DownloadPlanResolver
+import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.core.download.DownloadServiceController
 import io.github.aimkiray.meowsync.core.download.DownloadTransport
 import io.github.aimkiray.meowsync.core.download.DownloadWakeLock
@@ -20,6 +21,7 @@ import io.github.aimkiray.meowsync.core.download.OkHttpDownloadTransport
 import io.github.aimkiray.meowsync.core.download.OkHttpDownloader
 import io.github.aimkiray.meowsync.core.download.PowerManagerDownloadWakeLock
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
+import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
 import kotlinx.coroutines.Dispatchers
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.bind
@@ -51,6 +53,22 @@ val downloadModule =
                 logger = get(),
             )
         } bind LocalFileLocator::class
+
+        /**
+         * download-refresh §5.1：歌单「检查音源更新」扫描器——applicationScope
+         * 单例（离页/屏销毁续跑；全局单飞防限流桶互踩）。`probe` 窄口由
+         * `UnlockRepository`（playbackModule 注册）实现；`intervalMs` 缺省
+         * 2.5s≈24/min。
+         */
+        single {
+            DownloadRefreshScanner(
+                probe = get<UnlockRepository>(),
+                downloads = get(),
+                scope = get(applicationScopeQualifier),
+                clock = System::currentTimeMillis,
+                logger = get(),
+            )
+        }
 
         /**
          * S8 本地封面索引（trackId → `file://` 同步读表）——MediaItemMapper/

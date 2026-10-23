@@ -1,6 +1,8 @@
 package io.github.aimkiray.meowsync.feature.playlist
 
+import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,7 +11,9 @@ import kotlin.test.assertNull
 /**
  * UX 修复落地的纯逻辑：下载反馈状态感知（`downloadStateNotice`——已迁
  * feature/downloads/DownloadNotices.kt 共享，本文件回归其判定契约）、
- * srv_ 删除确认正文（[srvDeleteDialogText]）、nc_ 外链（[neteasePlaylistUrl]）。
+ * srv_ 删除确认正文（[srvDeleteDialogText]）、nc_ 外链（[neteasePlaylistUrl]）、
+ * download-refresh ⋮ 菜单下载域 gating（[downloadMenuFacts]）与扫描终态
+ * notice（[scanSummaryText]）。
  */
 class PlaylistUxLogicTest {
 
@@ -111,6 +115,109 @@ class PlaylistUxLogicTest {
         assertEquals(
             "https://music.163.com/#/playlist?id=33894312",
             neteasePlaylistUrl("33894312"),
+        )
+    }
+
+    // ── downloadMenuFacts：⋮ 菜单「检查音源更新」/「删除已下载（N）」挂载闸 ──
+
+    private fun row(trackId: String, state: DownloadState) = DownloadEntity(
+        trackId = trackId,
+        playlistId = null,
+        state = state,
+        progress = 0f,
+        filePath = null,
+        bytes = 0,
+        totalBytes = null,
+        coverPath = null,
+        lyricsPath = null,
+        downloadedAt = null,
+        error = null,
+        updatedAt = 0,
+    )
+
+    @Test
+    fun `downloadMenuFacts - COMPLETED 数值 id 计 updatable，任意状态行计 downloaded`() {
+        val facts = downloadMenuFacts(
+            mapOf(
+                "111" to row("111", DownloadState.COMPLETED),
+                "222" to row("222", DownloadState.QUEUED),
+                "file_x" to row("file_x", DownloadState.COMPLETED),
+            ),
+        )
+        assertEquals(DownloadMenuFacts(updatable = 1, downloaded = 3), facts)
+    }
+
+    @Test
+    fun `downloadMenuFacts - 非数值 id 与超 20 位数字行不计 updatable`() {
+        val facts = downloadMenuFacts(
+            mapOf(
+                "qq_1" to row("qq_1", DownloadState.COMPLETED),
+                "bv_abc" to row("bv_abc", DownloadState.COMPLETED),
+                // 21 位数字——超 NETEASE_ID_BOUNDED_RE 闸（自有源曲不收僵尸绑定）
+                "123456789012345678901" to row("123456789012345678901", DownloadState.COMPLETED),
+            ),
+        )
+        assertEquals(DownloadMenuFacts(updatable = 0, downloaded = 3), facts)
+    }
+
+    @Test
+    fun `downloadMenuFacts - 空表双零`() {
+        assertEquals(DownloadMenuFacts(0, 0), downloadMenuFacts(emptyMap()))
+    }
+
+    // ── scanSummaryText：扫描终态 → snackbar 四态文案 ──
+
+    private fun done(
+        requeued: Int = 0,
+        failed: Int = 0,
+        cancelled: Boolean = false,
+    ) = DownloadRefreshScanner.ScanState.Done(
+        ownerKey = "srv_42",
+        total = 3,
+        requeued = requeued,
+        failed = failed,
+        cancelled = cancelled,
+    )
+
+    @Test
+    fun `scanSummaryText - 有重下无失败`() {
+        assertEquals(
+            "发现 2 首音源更新，已重新加入下载",
+            scanSummaryText(done(requeued = 2)),
+        )
+    }
+
+    @Test
+    fun `scanSummaryText - 有重下有失败`() {
+        assertEquals(
+            "发现 1 首音源更新，已重新加入下载（2 首检查失败）",
+            scanSummaryText(done(requeued = 1, failed = 2)),
+        )
+    }
+
+    @Test
+    fun `scanSummaryText - 全最新仅失败`() {
+        assertEquals(
+            "检查完成：音源均为最新（1 首未能检查）",
+            scanSummaryText(done(failed = 1)),
+        )
+    }
+
+    @Test
+    fun `scanSummaryText - 全最新无失败`() {
+        assertEquals("已下载歌曲音源均为最新", scanSummaryText(done()))
+    }
+
+    @Test
+    fun `scanSummaryText - 取消无重下`() {
+        assertEquals("已取消检查", scanSummaryText(done(cancelled = true)))
+    }
+
+    @Test
+    fun `scanSummaryText - 取消已重下优先报数`() {
+        assertEquals(
+            "已取消检查，已重下 2 首",
+            scanSummaryText(done(requeued = 2, cancelled = true)),
         )
     }
 }
