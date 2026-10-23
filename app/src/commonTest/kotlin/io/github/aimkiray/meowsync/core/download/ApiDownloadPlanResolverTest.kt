@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 
@@ -280,6 +281,25 @@ class ApiDownloadPlanResolverTest {
     }
 
     @Test
+    fun `audioUrl - 时长启发式残片同归 TRIAL_ONLY（F-02 共享 isTrialLike）`() = runTest {
+        // R1-F-02 复现面：unlock 失败清链但上游残留 time≤60s && fee>0 且
+        // freeTrialInfo==null——试听腿 isTrialLike 归 TRIAL_ONLY，下载腿
+        // 旧半截判据（仅 freeTrialInfo）归 UNLOCK_FAILED；共享谓词后同归
+        val h = newHarness()
+        h.settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)   // 免降档重试
+        h.api.neteaseHandler = { _, _ ->
+            json(
+                """{"code":200,"data":[{"id":"10001","url":null,"time":30000,"fee":1,""" +
+                    """"unlockFailed":true}]}""",
+            )
+        }
+        val e = assertFailsWith<DownloadUnplayableException> {
+            h.resolver.audioUrl("10001", null)
+        }
+        assertEquals("TRIAL_ONLY", e.reason)
+    }
+
+    @Test
     fun `audioUrl - 网易 id 查无结果 NOT_FOUND`() = runTest {
         val h = newHarness()
         h.api.neteaseHandler = { _, _ -> json("""{"code":200,"data":[]}""") }
@@ -287,6 +307,53 @@ class ApiDownloadPlanResolverTest {
             h.resolver.audioUrl("99999", null)
         }
         assertEquals("NOT_FOUND", e.reason)
+    }
+
+    // ── F-03/R1 单快照：br 与 base 顶层各取一次贯穿全链 ──
+
+    @Test
+    fun `audioUrl - 单快照：song_url 期间切档不混搭 prefer`() = runTest {
+        // 快照 br=192000（STANDARD）；song_url 应答途中用户切 HIGH——
+        // 旧实现 qqStreamUrl 现场重读 audioQuality 会搭 prefer=best 混档；
+        // 单快照下回退端点仍按摘头时 br 产参（同试听腿 preferBest(br)）。
+        // handler 非挂起——runBlocking 直落内存 DataStore（updateData 内联
+        // 完成不进调度器，确定性成立）
+        val h = newHarness()
+        h.settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        h.api.neteaseHandler = { _, _ ->
+            runBlocking { h.settings.setAudioQuality(SettingsRepository.QUALITY_HIGH) }
+            json("""{"code":200,"data":[{"id":"12345","url":null,"unlockFailed":true}]}""")
+        }
+        val track = Track(id = "12345", qq = QqMeta(mid = "midX"))
+        assertEquals(
+            "http://srv.local/qq/stream?mid=midX",          // 无 prefer=best
+            h.resolver.audioUrl("12345", track),
+        )
+    }
+
+    @Test
+    fun `audioUrl - 单快照：song_url 期间切服回退端点仍指旧 base`() = runTest {
+        // 快照 base=old.local；song_url 应答途中换服——旧实现 providerFallback
+        // 现场重取 base() 会把回退端点指向新服（song_url 却打在旧服）；
+        // 单快照下整链同一 base（同试听腿 S3-1「解析中途切服不写错键」口径）
+        val api = FakeMeowSyncApi()
+        val provider = FakeServerUrlProvider("http://old.local/")
+        val resolver = ApiDownloadPlanResolver(
+            api = api,
+            music = MusicRepository(api, JsonUtil.json),
+            serverUrlProvider = provider,
+            settings = testSettingsRepository(),
+            json = JsonUtil.json,
+        )
+        api.neteaseHandler = { _, _ ->
+            provider.url = "http://new.local/"
+            json("""{"code":200,"data":[{"id":"12345","url":null,"unlockFailed":true}]}""")
+        }
+        val track = Track(id = "12345", bilibili = BilibiliMeta(bvid = "BVfb", page = 2))
+        assertEquals(
+            "http://old.local/bilibili/stream?bvid=BVfb&p=2&kind=audio",
+            resolver.audioUrl("12345", track),
+        )
     }
 
     // ── lyricsArtifact 级联与端点 ──

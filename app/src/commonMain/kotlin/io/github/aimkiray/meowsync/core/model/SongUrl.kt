@@ -33,3 +33,14 @@ fun SongUrlItem.isPlayable(): Boolean = when {
     time != null && time in 1..60_000 && (fee ?: 0) > 0 -> false             // 4. 时长启发式
     else -> true                                                            // 5. 可播
 }
+
+/**
+ * §4.5 试听片判定（不可播终抛的分类谓词）：`freeTrialInfo` 或时长启发式
+ * （`0 < time ≤ 60s && fee > 0`——与 [isPlayable] 第 4 条同式）。
+ *
+ * R1-F-02 上提共享：原 `StreamUrlResolver` 私有副本与下载腿
+ * `freeTrialInfo != null` 半截判据归一本扩展——同一不可播响应两腿同归
+ * TRIAL_ONLY（试听腿消费侧收敛见该侧单元，本定义为唯一定点）。
+ */
+fun SongUrlItem.isTrialLike(): Boolean =
+    freeTrialInfo != null || (time != null && time in 1..60_000 && (fee ?: 0) > 0)

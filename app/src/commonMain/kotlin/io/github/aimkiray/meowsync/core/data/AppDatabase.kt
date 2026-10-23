@@ -14,7 +14,8 @@ import androidx.sqlite.execSQL
  * synced_playlist / synced_kv / playlist_tombstone / queue_snapshot / downloads / sync_meta。
  *
  * v1（§7.1 初版）→ v2：downloads +title/+artist 展示快照列；
- * v2 → v3：downloads +durationMs 曲长快照（ms，DEF-02/05 桩补水源）。
+ * v2 → v3：downloads +durationMs 曲长快照（ms，DEF-02/05 桩补水源）；
+ * v3 → v4：downloads +trackJson Track 凭据快照列（R1-F-01 恢复续跑凭据回填）。
  *
  * Room KMP：`@ConstructedBy` + expect `RoomDatabaseConstructor` 是非 Android 端的
  * 强制装配形态（无反射，impl 实例化走编译期生成的 actual constructor）；
@@ -30,7 +31,7 @@ import androidx.sqlite.execSQL
         DownloadEntity::class,
         SyncMetaEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 // downloads.state 枚举密封的列面 codec（列仍 TEXT，schema 不变）
@@ -61,6 +62,17 @@ abstract class AppDatabase : RoomDatabase() {
                 connection.execSQL("ALTER TABLE downloads ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0")
             }
         }
+
+        /**
+         * v3→v4：downloads 增 `trackJson TEXT`（R1-F-01 凭据持久化列）——
+         * 可空无默认：存量行 NULL = 无凭据快照，按 id 前缀解析兜底（与
+         * 纯内存 trackRefs 缺席同口径，无行为回退）。
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE downloads ADD COLUMN trackJson TEXT")
+            }
+        }
     }
 }
 
@@ -86,5 +98,5 @@ internal expect fun appDatabaseBuilder(context: Any? = null): RoomDatabase.Build
 /** 建库收口：builder + 迁移链注册 + build——Android DI 与 iOS 装配共用同一出口。 */
 internal fun buildAppDatabase(context: Any? = null): AppDatabase =
     appDatabaseBuilder(context)
-        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
         .build()

@@ -42,6 +42,37 @@ class SongUrlItemTest {
         assertTrue(SongUrlItem(id = "1", url = playableUrl).isPlayable())
     }
 
+    // ── isTrialLike（R1-F-02 共享分类谓词：试听/下载两腿同归 TRIAL_ONLY）──
+
+    @Test
+    fun `isTrialLike - freeTrialInfo 标记即试听片`() {
+        assertTrue(
+            SongUrlItem(id = "1", url = null, freeTrialInfo = JsonObject(emptyMap())).isTrialLike(),
+        )
+    }
+
+    @Test
+    fun `isTrialLike - 时长启发式：无 freeTrialInfo 的解锁残片同归试听`() {
+        // R1-F-02 复现面：unlock 失败清链但上游残留 time≤60s && fee>0
+        assertTrue(
+            SongUrlItem(id = "1", url = null, time = 30_000, fee = 1, unlockFailed = true)
+                .isTrialLike(),
+        )
+        assertTrue(SongUrlItem(id = "1", time = 60_000, fee = 8).isTrialLike())
+    }
+
+    @Test
+    fun `isTrialLike - 边界：整曲付费与免费短曲均非试听`() {
+        assertFalse(SongUrlItem(id = "1", url = null, time = 240_000, fee = 1).isTrialLike())
+        // time 越出 1..60_000 阈 → 不判试听（60_001 上界反例）
+        assertFalse(SongUrlItem(id = "1", url = null, time = 60_001, fee = 1).isTrialLike())
+        // fee 缺省 → (fee ?: 0) = 0 不满足 >0（time≤60s 也不判试听）
+        assertFalse(SongUrlItem(id = "1", url = null, time = 30_000, fee = null).isTrialLike())
+        assertFalse(SongUrlItem(id = "1", url = null, time = 30_000, fee = 0).isTrialLike())
+        assertFalse(SongUrlItem(id = "1", url = null, time = 0, fee = 1).isTrialLike())
+        assertFalse(SongUrlItem(id = "1", url = null, unlockFailed = true).isTrialLike())
+    }
+
     @Test
     fun `wire 解码 - 数字 id 与解锁字段`() {
         val resp = json.decodeFromString(

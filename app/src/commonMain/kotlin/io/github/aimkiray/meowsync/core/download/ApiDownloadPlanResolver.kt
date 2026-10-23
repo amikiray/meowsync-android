@@ -5,6 +5,7 @@ import io.github.aimkiray.meowsync.core.model.LyricResponse
 import io.github.aimkiray.meowsync.core.model.QqLyricResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.isPlayable
+import io.github.aimkiray.meowsync.core.model.isTrialLike
 import io.github.aimkiray.meowsync.core.network.HttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
@@ -44,9 +45,10 @@ import kotlinx.serialization.json.decodeFromJsonElement
  *   `NO_SERVER_URL`（基线 `base()` 首句同语义）。
  *
  * 取舍备注：
- * - Track 凭据内存化（manager `trackRefs`），进程恢复后缺失时仅凭 id 前缀
- *   解析——`bv_`/`yt_`/`qq_`/`file_` id 自带最小凭据；缺 `page`/`mmid` 用
- *   缺省值（§8.6 同口径）。
+ * - Track 凭据内存化（manager `trackRefs`）+ `downloads.trackJson` 持久化
+ *   （F-01/R1：worker 摘头回填后 track!=null 走完整解析）；凭据仍缺席时
+ *   仅凭 id 前缀解析——`bv_`/`yt_`/`qq_`/`file_` id 自带最小凭据；缺
+ *   `page`/`mmid` 用缺省值（§8.6 同口径）。
  * - 网易数字 id 走 `song_url` 单曲懒请求（服务端 30/min 限流，禁批量），
  *   `isPlayable` 判定链与 §4.5/§8.6 一致：试听/解锁失败 → 同曲 provider
  *   回退 → 降档 192000 重试一次 → 抛 `DownloadUnplayableException`。
@@ -66,40 +68,57 @@ class ApiDownloadPlanResolver(
         serverUrlProvider.currentHttpUrlString()?.let(::platformHttpUrlBuilder)
             ?: throw DownloadUnplayableException("NO_SERVER_URL", "")
 
-    override suspend fun audioUrl(trackId: String, track: Track?): String = when {
-        FILE_TRACK_ID_RE.matches(trackId) -> base()
-            .addPathSegments("downloads/songs")
-            .addPathSegment(trackId)
-            .addPathSegment("file")
-            .addQueryParameter("playlistId", "local_uploads")
-            .addQueryParameter("kind", "audio")
-            .build()
-
-        BV_TRACK_ID_RE.matches(trackId) -> {
-            val m = BV_TRACK_ID_RE.find(trackId)!!
-            val bvid = track?.bilibili?.bvid ?: m.groupValues[1]
-            val p = track?.bilibili?.page ?: m.groupValues[2].toIntOrNull() ?: 1
-            base().addPathSegments("bilibili/stream")
-                .addQueryParameter("bvid", bvid)
-                .addQueryParameter("p", p.toString())
+    override suspend fun audioUrl(trackId: String, track: Track?): String {
+        // S3-1 单快照（F-03/R1，对齐 StreamUrlResolver.resolve 顶层口径）：
+        // br 与 base 顶层各取一次贯穿全链签名——解析中途切档/切服不产混搭
+        // 组合（如 prefer=best 搭 br=192000、回退端点指向新 base 而
+        // song_url 打旧服）。base 缺失全分支统一前置 NO_SERVER_URL（对齐
+        // 试听腿 SERVER_NOT_CONFIGURED 前置语义；file_/bv_/yt_/qq_ 旧口径
+        // 同抛，仅 netease 支原在 song_url 后经 absolutize 归 BAD_URL/传输
+        // 错——前置化提前失败且归因更准）。br 仅 netease/qq 支相关，其余
+        // id 置 0 不读设置（同试听腿 qualityBitRate 口径）。
+        val br = if (NETEASE_ID_RE.matches(trackId) || QQ_TRACK_ID_RE.matches(trackId)) {
+            settings.audioQuality.first()
+        } else {
+            0
+        }
+        val base = serverUrlProvider.currentHttpUrlString()?.let(::platformHttpUrlBuilder)
+            ?: throw DownloadUnplayableException("NO_SERVER_URL", trackId)
+        return when {
+            FILE_TRACK_ID_RE.matches(trackId) -> base
+                .addPathSegments("downloads/songs")
+                .addPathSegment(trackId)
+                .addPathSegment("file")
+                .addQueryParameter("playlistId", "local_uploads")
                 .addQueryParameter("kind", "audio")
                 .build()
+
+            BV_TRACK_ID_RE.matches(trackId) -> {
+                val m = BV_TRACK_ID_RE.find(trackId)!!
+                val bvid = track?.bilibili?.bvid ?: m.groupValues[1]
+                val p = track?.bilibili?.page ?: m.groupValues[2].toIntOrNull() ?: 1
+                base.addPathSegments("bilibili/stream")
+                    .addQueryParameter("bvid", bvid)
+                    .addQueryParameter("p", p.toString())
+                    .addQueryParameter("kind", "audio")
+                    .build()
+            }
+
+            YT_TRACK_ID_RE.matches(trackId) -> {
+                val vid = track?.youtube?.videoId
+                    ?: YT_TRACK_ID_RE.find(trackId)!!.groupValues[1]
+                base.addPathSegments("youtube/stream")
+                    .addQueryParameter("v", vid)
+                    .addQueryParameter("kind", "audio")
+                    .build()
+            }
+
+            QQ_TRACK_ID_RE.matches(trackId) -> qqStreamUrl(trackId, track, base, br)
+
+            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br)
+
+            else -> throw DownloadUnplayableException("UNSUPPORTED_ID", trackId)
         }
-
-        YT_TRACK_ID_RE.matches(trackId) -> {
-            val vid = track?.youtube?.videoId
-                ?: YT_TRACK_ID_RE.find(trackId)!!.groupValues[1]
-            base().addPathSegments("youtube/stream")
-                .addQueryParameter("v", vid)
-                .addQueryParameter("kind", "audio")
-                .build()
-        }
-
-        QQ_TRACK_ID_RE.matches(trackId) -> qqStreamUrl(trackId, track)
-
-        NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track)
-
-        else -> throw DownloadUnplayableException("UNSUPPORTED_ID", trackId)
     }
 
     /**
@@ -117,30 +136,37 @@ class ApiDownloadPlanResolver(
     private suspend fun qqStreamUrl(
         trackId: String,
         track: Track?,
+        base: HttpUrlBuilder,
+        br: Int,
         allowNeteaseLeg: Boolean = true,
     ): String {
         val boundNeteaseId = track?.neteaseId?.takeIf { it.isNotBlank() }
         if (allowNeteaseLeg && boundNeteaseId != null && !settings.qqLoggedIn.first()) {
-            return resolveNetease(boundNeteaseId, track)
+            return resolveNetease(boundNeteaseId, track, base, br)
         }
         val mid = track?.qq?.mid ?: QQ_TRACK_ID_RE.find(trackId)!!.groupValues[1]
-        val builder = base().addPathSegments("qq/stream")
+        val builder = base.addPathSegments("qq/stream")
             .addQueryParameter("mid", mid)
         track?.qq?.mediaMid?.let { builder.addQueryParameter("mmid", it) }
-        // §8.6 prefer=best 映射高音质档
-        if (settings.audioQuality.first() == SettingsRepository.QUALITY_HIGH) {
+        // §8.6 prefer=best 映射高音质档（F-03：读顶层快照 br，同试听腿
+        // preferBest(br)——解析中途切档不混搭进本链）
+        if (br == SettingsRepository.QUALITY_HIGH) {
             builder.addQueryParameter("prefer", "best")
         }
         return builder.build()
     }
 
-    private suspend fun resolveNetease(trackId: String, track: Track?): String {
-        val br = settings.audioQuality.first()
+    private suspend fun resolveNetease(
+        trackId: String,
+        track: Track?,
+        base: HttpUrlBuilder,
+        br: Int,
+    ): String {
         val item = music.songUrl(listOf(trackId), br).firstOrNull { it.id == trackId }
             ?: throw DownloadUnplayableException("NOT_FOUND", trackId)
         if (item.isPlayable()) return absolutize(item.url!!, trackId)
         // §8.6 回退：同曲其他 provider 凭据
-        providerFallbackUrl(track)?.let { return it }
+        providerFallbackUrl(track, base, br)?.let { return it }
         // §8.6 回退：降档 192000 再试一次
         if (br != SettingsRepository.QUALITY_STANDARD) {
             val retry = music.songUrl(listOf(trackId), SettingsRepository.QUALITY_STANDARD)
@@ -148,7 +174,9 @@ class ApiDownloadPlanResolver(
             if (retry?.isPlayable() == true) return absolutize(retry.url!!, trackId)
         }
         throw DownloadUnplayableException(
-            if (item.freeTrialInfo != null) "TRIAL_ONLY" else "UNLOCK_FAILED",
+            // F-02/R1：分类谓词归一共享 `isTrialLike`——时长启发式与试听腿
+            // 同归 TRIAL_ONLY（原仅 freeTrialInfo 半截判据致两腿归因互斥）
+            if (item.isTrialLike()) "TRIAL_ONLY" else "UNLOCK_FAILED",
             trackId,
         )
     }
@@ -158,22 +186,26 @@ class ApiDownloadPlanResolver(
             ?: throw DownloadUnplayableException("BAD_URL", trackId)
 
     /** 同曲 provider 凭据回退链（§8.6 track.bilibili/youtube/qq → 对应 stream 端点） */
-    private suspend fun providerFallbackUrl(track: Track?): String? = when {
-        track?.bilibili?.bvid != null -> base()
+    private suspend fun providerFallbackUrl(
+        track: Track?,
+        base: HttpUrlBuilder,
+        br: Int,
+    ): String? = when {
+        track?.bilibili?.bvid != null -> base
             .addPathSegments("bilibili/stream")
             .addQueryParameter("bvid", track.bilibili.bvid)
             .addQueryParameter("p", (track.bilibili.page ?: 1).toString())
             .addQueryParameter("kind", "audio")
             .build()
 
-        track?.youtube?.videoId != null -> base()
+        track?.youtube?.videoId != null -> base
             .addPathSegments("youtube/stream")
             .addQueryParameter("v", track.youtube.videoId)
             .addQueryParameter("kind", "audio")
             .build()
 
         // 环回闸：qq 凭据回退腿只产端点链——再进网易腿会递归回 resolveNetease
-        track?.qq?.mid != null -> qqStreamUrl(track.id, track, allowNeteaseLeg = false)
+        track?.qq?.mid != null -> qqStreamUrl(track.id, track, base, br, allowNeteaseLeg = false)
 
         else -> null
     }
