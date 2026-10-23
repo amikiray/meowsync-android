@@ -38,6 +38,20 @@ interface QueuePlayer {
     fun seekToIndex(index: Int, positionMs: Long)
     fun seekToPosition(positionMs: Long)
 
+    /**
+     * 重物化 index 项的终链（换源绑定变更触发——懒解析重走 open/resolve 吃新绑定）。
+     * 契约（按分支）：
+     * - index==currentIndex：保位保态重物化——恢复原位 + 原 playWhenReady；
+     *   不得改队列内容、不得对异下标发 transition。
+     * - index!=currentIndex：**若该槽已物化，须清物化账**（iOS 槽缓存的
+     *   `playerItem`/`terminalUri`/`linkHealed` 等）——不 activate、零播放扰动，
+     *   下次激活自然重解吃新绑（F-01：槽位缓存跨切歌滞留旧终链，清账防
+     *   「曾激活→切走→绑定→切回」整会话回放旧链）；实现无物化产物可清时
+     *   可纯 no-op（ExoPlayer `meowsync://` URI 每次 open 自解析，无滞留面）。
+     * 同步非挂起（平台物化序列，解析仍在既有异步边界内）。
+     */
+    fun refreshItem(index: Int)
+
     /** loop NONE 越界 hack：seek 到当前曲尾让播放器自然结束（§9.4 skipByOffset） */
     fun seekCurrentToEnd()
 

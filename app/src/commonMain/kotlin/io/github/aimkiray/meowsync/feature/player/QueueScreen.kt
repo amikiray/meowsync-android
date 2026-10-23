@@ -127,6 +127,14 @@ fun QueueScreen(
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
+    // unlock-manual §6.4 换源面板：queue 屏自持 SourcePickerViewModel——
+    // 可对任意队列曲开面板（不限正播曲，绑/解绑是曲级写）
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
+    }
+
     // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
     //（防御性兜底：routeFor 不映射 queue，不会真作通知落地 startDestination）
     BackHandler { nav.popOrHome() }
@@ -285,6 +293,23 @@ fun QueueScreen(
             },
             onRemove = { vm.removeByQueueId(queueId) },
             onDismiss = { menuFor = null },
+            onSwitchSource = { sourceVm.openPicker(track) },
+        )
+    }
+
+    // 换源面板挂载点（非 Closed 即挂——含对非正播队列曲开面板的路径）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
         )
     }
 }

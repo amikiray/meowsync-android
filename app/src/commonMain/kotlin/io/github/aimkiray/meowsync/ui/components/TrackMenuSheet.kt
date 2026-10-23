@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -41,6 +42,11 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
  * @param onMoveUp/onMoveDown 队列上下文「上移/下移」——拖拽排序的无障碍替代，
  *   非队列上下文/不可移方向传 null 则不展示
  * @param onRemove null 则不展示移除项（MiniPlayer/player 屏的非队列上下文）
+ * @param onSwitchSource 「换源」（手选媒体源绑定面板入口，unlock-manual.js）：
+ *   callback 未接 **或** `isNeteaseManualUnlockableId(track.id)` 数值闸不过
+ *  （`qq_`/`bv_`/`yt_`/`file_`/`>20 位数字` 天然不过——自有源曲收下=存了
+ *   永不消费的僵尸绑定）都不渲染；位次在「下载到本机」后、move/remove 前
+ *  （与 web more 菜单「换源」位次同向）。
  *
  * §6.13 像素换皮：`PixelBottomSheet` 外壳；头部 = `PixelListItem`
  *（44dp `TrackCover` + 曲名 marquee + 艺人，不可点）+ `PixelDivider`；
@@ -59,6 +65,7 @@ fun TrackMenuSheet(
     onDismiss: () -> Unit,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
+    onSwitchSource: (() -> Unit)? = null,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
         Column {
@@ -94,6 +101,15 @@ fun TrackMenuSheet(
                 label = "下载到本机",
                 onClick = { onDownload(); onDismiss() },
             )
+            // 「换源」行出场闸：callback 未接与数值闸不过都不渲染
+            //（图标库无 Broadcast 件——SortHorizontal 取「切换来源」语义最近形）
+            if (onSwitchSource != null && isNeteaseManualUnlockableId(track.id)) {
+                MenuActionRow(
+                    icon = PixelIcons.SortHorizontal,
+                    label = "换源",
+                    onClick = { onSwitchSource(); onDismiss() },
+                )
+            }
             if (onMoveUp != null) {
                 MenuActionRow(
                     icon = PixelIcons.ChevronDown,

@@ -24,6 +24,9 @@ import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 
@@ -74,6 +77,12 @@ class StubMeowSyncApi : MeowSyncApi {
     override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse =
         error("unused")
     override suspend fun unbindManualLyric(id: String): OkResponse = error("unused")
+    override suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse =
+        error("unused")
+    override suspend fun manualUnlock(id: String): UnlockManualHitResponse = error("unused")
+    override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse =
+        error("unused")
+    override suspend fun unbindManualUnlock(id: String): OkResponse = error("unused")
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =
         error("unused")

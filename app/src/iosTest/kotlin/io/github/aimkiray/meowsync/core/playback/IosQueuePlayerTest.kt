@@ -5,12 +5,17 @@ package io.github.aimkiray.meowsync.core.playback
 import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.PlatformFile
+import io.github.aimkiray.meowsync.core.model.SongUrlItem
+import io.github.aimkiray.meowsync.core.model.SongUrlResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.util.JsonUtil
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -84,6 +89,8 @@ class IosQueuePlayerTest {
         val player: IosQueuePlayer,
         val av: AVPlayer,
         val locator: FakeLocalFileLocator,
+        val api: FakeMeowSyncApi,
+        val resolver: StreamUrlResolver,
         val transitions: MutableList<Int>,
         val repeatModes: MutableList<Int>,
         var stateChanges: Int,
@@ -135,7 +142,7 @@ class IosQueuePlayerTest {
             scope = CoroutineScope(Dispatchers.Main),
             player = av,
         )
-        val h = Harness(player, av, locator, mutableListOf(), mutableListOf(), 0)
+        val h = Harness(player, av, locator, api, resolver, mutableListOf(), mutableListOf(), 0)
         player.listener = h.listener()
         return h
     }
@@ -559,4 +566,194 @@ class IosQueuePlayerTest {
         assertEquals(listOf(QueuePlayer.REPEAT_ONE, QueuePlayer.REPEAT_OFF), h.repeatModes)
         h.player.release()
     }
+
+    /**
+     * §5.2 换源重物化：非 current **未物化**下标纯 no-op——槽无物化账可清，
+     * 下次激活自然重解（物化产物/播放位零扰动）。已物化非 current 槽的清账
+     * 支由下方 F-01 用例钉。
+     */
+    @Test
+    fun `refreshItem - 非 current 下标 no-op 物化项不动`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        val current = h.av.currentItem
+
+        h.player.refreshItem(1)                          // slot1 非 current → no-op
+        pump(0.3)
+        assertEquals(0, h.player.currentIndex)
+        assertTrue(h.av.currentItem == current, "非 current 刷新扰动了物化项")
+        h.player.release()
+    }
+
+    /**
+     * §5.2 换源重物化：物化槽作废→`activate(forceRefresh)` 重解析装载——
+     * 同步沿旧 item 卸下 + pendingResolve→BUFFERING；泵后新物化项落地
+     *（file:// 终链重打同一 WAV——产物不同例）；位置簿记（pendingSeekMs）
+     * 与 `playWhenReady` 意图全程不动。
+     */
+    @Test
+    fun `refreshItem - 物化槽重解析原位复原 意图位不动`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        val first = h.av.currentItem
+        h.player.play()
+        assertTrue(h.player.playWhenReady)
+        val posBefore = h.player.positionMs
+
+        h.player.refreshItem(0)
+        // 同步沿：旧物化卸下 + 重解析起（BUFFERING）——playWhenReady 意图未动
+        assertTrue(h.player.playWhenReady, "refreshItem 间隙改写 playWhenReady")
+        assertEquals(QueuePlayer.STATE_BUFFERING, h.player.playbackState)
+        assertTrue(h.av.currentItem == null, "旧物化项未卸下")
+        // 位置簿记：解析在途读 pendingSeekMs——原位簿记保留
+        assertEquals(posBefore, h.player.positionMs)
+        // 泵后新物化项落地（resolve→buildPlayerItem 全链重走）
+        assertTrue(await { h.av.currentItem != null }, "重解析未物化")
+        assertTrue(
+            h.av.currentItem != first,
+            "重物化未换底层 item（仍是旧物化产物）",
+        )
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true,
+            "重解终链非 a.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        assertTrue(h.player.playWhenReady)
+        h.player.release()
+    }
+
+    /**
+     * §5.2 世代闸：连发两次 refreshItem——第一发在途 resolve 被 `activate`
+     * 世代 bump + `resolveSlot` 的 slot.resolveJob cancel 作废，落地的是
+     * 末发物化（防陈旧 resolve 回盖新槽）。
+     */
+    @Test
+    fun `refreshItem - 连发在途解析世代作废 末发落地`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+
+        h.player.refreshItem(0)
+        h.player.refreshItem(0)                          // 再发——作废第一发落地权
+        assertEquals(QueuePlayer.STATE_BUFFERING, h.player.playbackState)
+        assertTrue(await { h.av.currentItem != null }, "末发重解析未物化")
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true,
+            "末发终链非 a.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    /**
+     * F-01 钉测（曾激活→切走→绑定→切回全链）：`refreshItem` 对**已物化非
+     * current 槽**清物化账（`playerItem`/`terminalUri`/`linkHealed` 等归
+     * 「未物化」初态）——不 activate、零播放扰动；切回时走 resolve 支重解
+     * 而非复用滞留旧 item（旧实现非 current 纯 no-op，槽缓存让旧终链跨切歌
+     * 滞留 → 绑定后整会话回放旧链）。
+     * 断言面：`debugSlotAccounts` 探视缝（Slot 私有——playerItem 在场位是
+     * 「物化账已清」的确定性判据，不依赖本环境 item status 恒 Failed 的
+     * 时序）。
+     */
+    @Test
+    fun `refreshItem - 曾激活非当前槽清物化账 切回重解`() {
+        val h = newHarness()
+        h.localWav("file_a", "a"); h.localWav("file_b", "b")
+        h.player.setQueue(items("file_a", "file_b"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "slot0 未物化")
+        val itemA = h.av.currentItem
+        assertEquals(true, h.player.debugSlotAccounts(0)?.first, "slot0 物化账前置锚")
+
+        h.player.seekToIndex(1, 0)                        // 切走——slot0 物化滞留
+        assertTrue(
+            await { h.av.currentItem != null && h.av.currentItem != itemA },
+            "slot1 未物化",
+        )
+        val itemB = h.av.currentItem
+        assertEquals(true, h.player.debugSlotAccounts(0)?.first, "slot0 物化滞留确证")
+
+        val transitionsBefore = h.transitions.size
+        h.player.refreshItem(0)                           // 绑定 → 非 current 清物化支
+        // F-01 钉：物化账清（旧实现此处滞留 → 切回复用旧链）
+        assertEquals(
+            false, h.player.debugSlotAccounts(0)?.first,
+            "非 current 已物化槽未清账——旧终链滞留",
+        )
+        // 零播放扰动：逻辑索引/在播项不动、无 transition 上报
+        assertEquals(1, h.player.currentIndex)
+        assertTrue(h.av.currentItem == itemB, "非 current 清账扰动了在播项")
+        assertEquals(transitionsBefore, h.transitions.size, "清物化支不应发 transition")
+
+        h.player.seekToIndex(0, 0)                        // 切回——物化账已清走 resolve 支
+        assertTrue(await { h.av.currentItem != null }, "切回未重物化")
+        assertTrue(
+            h.av.currentItem != itemA,
+            "切回复用了滞留物化项（旧链整会话回放）",
+        )
+        assertTrue(
+            h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true,
+            "切回终链非 a.wav: ${h.av.currentItem.assetUrl()}",
+        )
+        h.player.release()
+    }
+
+    /**
+     * F-03 钉测：refresh 腿产物**不**消费自愈预算——`linkHealed` 与
+     * `forceRefresh` 解耦（旧实现 `slot.linkHealed = forceRefresh` 使 refresh
+     * 落地的新链被标 healed，其携 401/403/404 死信时 `handleLoadedItemFailure`
+     * 的 `!linkHealed` 门拦死 P6① 自愈——vault 滑动 TTL 场景恰是自愈腿
+     * 设计对象）。本断言直接钉落地账（自愈可达性由 `!linkHealed` 蕴含）。
+     */
+    @Test
+    fun `refreshItem - refresh 产物 linkHealed 不落 自愈预算全新`() {
+        val h = newHarness()
+        h.localWav("file_a", "a")
+        h.player.setQueue(items("file_a"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+
+        h.player.refreshItem(0)                           // refresh 腿 forceRefresh=true
+        assertTrue(await { h.av.currentItem != null }, "重物化未落地")
+        assertEquals(
+            false, h.player.debugSlotAccounts(0)?.third,
+            "refresh 产物误标 linkHealed——新链死信时自愈预算被吃空",
+        )
+        h.player.release()
+    }
+
+    /**
+     * F-05 补钉：数值 id 曲走 `song_url` 正缓存链（file:// 不入缓存钉不住
+     * forceRefresh）——`refreshItem`→`activate(forceRefresh=true)` 经
+     * `resolve(forceRefresh)` 先逐出正缓存再重打上游：handler 计数即
+     * 「逐出正缓存重打」语义的可观测面。
+     */
+    @Test
+    fun `refreshItem - forceRefresh 逐出正缓存重打 song_url`() {
+        val h = newHarness()
+        var songUrlCalls = 0
+        h.api.neteaseHandler = { _, params ->
+            songUrlCalls++
+            songUrlBody(songItem(params["id"] ?: "0", url = "http://localhost/audio/x.mp3"))
+        }
+        h.player.setQueue(items("42"), 0, 0)
+        assertTrue(await { h.av.currentItem != null }, "item 未物化")
+        assertEquals(1, songUrlCalls)                     // 首次物化打入正缓存
+
+        h.player.refreshItem(0)
+        assertTrue(await { h.av.currentItem != null }, "重物化未落地")
+        // forceRefresh 语义钉：正缓存项被逐出 → 上游重打（命中则计数不涨）
+        assertEquals(2, songUrlCalls, "forceRefresh 未逐出正缓存重打")
+        h.player.release()
+    }
+
+    // ── song_url fake 响应（与 StreamUrlResolverCacheTest 同形）──
+
+    private fun songUrlBody(vararg items: SongUrlItem): JsonObject =
+        JsonUtil.json.parseToJsonElement(
+            JsonUtil.json.encodeToString(SongUrlResponse(200, items.toList())),
+        ).jsonObject
+
+    private fun songItem(id: String, url: String? = null) = SongUrlItem(id = id, url = url)
 }

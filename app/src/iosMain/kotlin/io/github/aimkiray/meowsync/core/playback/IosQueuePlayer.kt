@@ -419,6 +419,55 @@ class IosQueuePlayer(
         emitStateChanged()
     }
 
+    /**
+     * 换源重物化（§5.2）：
+     * - 当前槽：物化产物作废——`playerItem`/`terminalUri`/`linkHealed` 记账
+     *   清零（新绑定链是全新的自愈预算，`linkHealed` 残留会让新链死时跳过
+     *   P6① 自愈），`activate(forceRefresh=true)` 重解析装载。
+     * - 非当前槽（F-01）：槽缓存让「曾激活→切走」的曲滞留已物化
+     *   `AVPlayerItem`（终链烤死、跨切歌不失效）——`unloadCurrentItem` 不复位
+     *   槽面，`activate` 物化支会原样复用 → 旧链整会话回放。故槽已物化时
+     *   清物化账（`playerItem`/`terminalUri`/`linkIssuedAtMs`/`linkHealed`，
+     *   顺带清 `failed`/`healInFlight` + 作废在途 `resolveJob`——槽归位
+     *   「未物化」初态，下次激活走 resolve 支自然吃新绑）；不 activate、
+     *   不上报状态——零播放扰动。未物化槽纯 no-op。
+     */
+    override fun refreshItem(index: Int) {
+        val slot = slots.getOrNull(index) ?: return
+        if (index != logicalIndex) {
+            if (slot.playerItem == null && !slot.failed &&
+                slot.resolveJob == null && !slot.healInFlight
+            ) {
+                return                             // 未物化槽——纯 no-op
+            }
+            slot.resolveJob?.cancel()
+            slot.resolveJob = null
+            slot.playerItem = null
+            slot.terminalUri = null
+            slot.linkIssuedAtMs = 0L
+            slot.linkHealed = false
+            slot.healInFlight = false
+            slot.failed = false
+            return
+        }
+        val pos = positionMs                   // 解析在途时读 pendingSeekMs（getter 已收该口径）
+        slot.playerItem = null
+        slot.terminalUri = null
+        slot.linkHealed = false
+        activate(index, pos, forceRefresh = true)
+        emitStateChanged()
+    }
+
+    /**
+     * 测试探视口（iosTest F-01/F-03 钉测缝——`Slot` 私有不可达，物化账状态
+     * 无公开读面）：槽 `[playerItem != null, failed, linkHealed]` 三元组；
+     * 下标越界 → null。
+     */
+    internal fun debugSlotAccounts(index: Int): Triple<Boolean, Boolean, Boolean>? =
+        slots.getOrNull(index)?.let {
+            Triple(it.playerItem != null, it.failed, it.linkHealed)
+        }
+
     /** loop NONE 越界 hack：seek 至曲尾触发 DidPlayToEnd 自然推进/结束（§9.4） */
     override fun seekCurrentToEnd() {
         val item = player.currentItem ?: return
@@ -549,8 +598,12 @@ class IosQueuePlayer(
 
     // ── 激活/解析 ──
 
-    /** 激活 index 为逻辑 current：物化即装载+续位+按意图播放；未物化→BUFFERING+解析 */
-    private fun activate(index: Int, positionMs: Long) {
+    /**
+     * 激活 index 为逻辑 current：物化即装载+续位+按意图播放；未物化→BUFFERING+解析。
+     * [forceRefresh] 透传 `resolveSlot`（P6 自愈/换源重解析同源口）——`true` 时
+     * 已物化槽也按未物化支重解（逐出正缓存重打，吃换源新绑定/自愈新链）。
+     */
+    private fun activate(index: Int, positionMs: Long, forceRefresh: Boolean = false) {
         val gen = ++activationGen
         logicalIndex = index
         ended = false
@@ -566,16 +619,16 @@ class IosQueuePlayer(
         slot.healInFlight = false  // P6：新激活意图取代在途/挂起的自愈期，失败重入门复位
         failureReported = false    // 新激活=新失败面（每次激活至多上报一次）
         val item = slot.playerItem
-        if (item != null && !slot.failed) {
+        if (item != null && !slot.failed && !forceRefresh) {
             pendingResolve = false
             loadSlot(slot)
         } else {
-            // 未物化/上次解析失败——先卸载（防旧项续播），标 BUFFERING 再解析
+            // 未物化/上次解析失败/换源重解——先卸载（防旧项续播），标 BUFFERING 再解析
             slot.playerItem = null
             slot.failed = false
             unloadCurrentItem()
             pendingResolve = true
-            resolveSlot(slot, gen)
+            resolveSlot(slot, gen, forceRefresh)
         }
     }
 
@@ -591,13 +644,23 @@ class IosQueuePlayer(
      * 预热回写。失败记槽+错误面（ENDED，防转圈）；`CancellationException` 自然落空。
      *
      * P6①：`forceRefresh=true` 为终链自愈口——先逐出正缓存项再重打（刚失败
-     * 的死链不得经 60s TTL 原样喂回），成功落地即把槽标 `linkHealed`（自愈
-     * 产物链再失败不再二次自愈）。
+     * 的死链不得经 60s TTL 原样喂回）；`markHealed=true`（仅自愈调用点）且
+     * 落地为本槽 current 才把槽标 `linkHealed`（自愈产物链再失败不再二次自愈）。
+     * F-03 解耦：换源 refresh 腿（`refreshItem`→`activate(forceRefresh=true)`）
+     * 复用本口逐出语义但产物是**全新自愈预算**——`markHealed=false`，
+     * 「refresh 后新链携 401/403/404 死信」仍可达 `handleLoadedItemFailure`
+     * 的 `!linkHealed` 自愈门；stale-gen 落非 current 槽的产物亦不标
+     * （未上场的链不消费自愈预算）。
      * P6③：非自愈解析命中正缓存且条目龄 ≥ `CACHE_PREWARM_AGE_MS` → 后台
      * forceRefresh 静默回写新链预热——下次激活/自愈不再吃快到期条目
      * （预热失败静默，失败面由①兜底）。
      */
-    private fun resolveSlot(slot: Slot, gen: Long, forceRefresh: Boolean = false) {
+    private fun resolveSlot(
+        slot: Slot,
+        gen: Long,
+        forceRefresh: Boolean = false,
+        markHealed: Boolean = false,
+    ) {
         slot.resolveJob?.cancel()
         slot.resolveJob = scope.launch {
             val result = runCatching {
@@ -638,11 +701,16 @@ class IosQueuePlayer(
                             // 时点）；自愈产物链标 linkHealed——再失败即失败面
                             slot.terminalUri = stream.uri
                             slot.linkIssuedAtMs = resolver.nowMs() - (hitAgeMs ?: 0)
-                            slot.linkHealed = forceRefresh
                         }
                         // 落地守卫：世代 + 槽同一性——insert/remove/move 簿记只
                         // 平移 logicalIndex 不 bump gen，按下标比对会误作废
-                        if (gen == activationGen && slots.getOrNull(logicalIndex) === slot) {
+                        val landed = gen == activationGen &&
+                            slots.getOrNull(logicalIndex) === slot
+                        // F-03：linkHealed 与 forceRefresh 解耦——仅自愈腿
+                        //（markHealed）落地为本槽 current 才消费自愈预算；
+                        // refresh 腿与 stale-gen 落非 current 槽的产物均不标
+                        if (slot.playerItem != null) slot.linkHealed = landed && markHealed
+                        if (landed) {
                             pendingResolve = false
                             if (slot.playerItem != null) {
                                 loadSlot(slot)
@@ -873,7 +941,7 @@ class IosQueuePlayer(
         }
         slot.healInFlight = true
         pendingResolve = true
-        resolveSlot(slot, activationGen, forceRefresh = true)
+        resolveSlot(slot, activationGen, forceRefresh = true, markHealed = true)
     }
 
     // ── 终链→AVPlayerItem（S2 定案③凭据注入）：归 `IosQueuePlayerItemLoad.kt` ──

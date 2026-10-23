@@ -8,6 +8,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.OnboardingViewModel
 import io.github.aimkiray.meowsync.feature.player.LyricsViewModel
 import io.github.aimkiray.meowsync.feature.player.PlayerViewModel
 import io.github.aimkiray.meowsync.feature.player.QueueViewModel
+import io.github.aimkiray.meowsync.feature.player.SourcePickerViewModel
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistViewModel
 import io.github.aimkiray.meowsync.feature.search.SearchViewModel
 import io.github.aimkiray.meowsync.feature.settings.SettingsViewModel
@@ -97,6 +98,16 @@ val viewModelModule =
                 settings = get(),
                 appScope = get(applicationScopeQualifier),
                 localCovers = get(),
+            )
+        }
+        // unlock-manual §6.4：换源面板 VM——宿主屏各持实例（player/mini/queue
+        // 三入口的 koinViewModel() 天然 per-entry，非全局单件）
+        viewModel {
+            SourcePickerViewModel(
+                unlock = get(),
+                resolver = get(),
+                controller = get(),
+                serverUrlStore = get(),
             )
         }
         viewModel {

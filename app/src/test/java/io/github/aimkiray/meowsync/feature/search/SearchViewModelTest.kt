@@ -34,6 +34,9 @@ import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.playback.FakeLocalFileLocator
@@ -402,6 +405,13 @@ private class FakeNeteaseApi : MeowSyncApi {
     override suspend fun bindManualLyric(body: LyricManualPickBody): LyricManualHitResponse =
         error("unused")
     override suspend fun unbindManualLyric(id: String): OkResponse = error("unused")
+
+    override suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse =
+        error("unused")
+    override suspend fun manualUnlock(id: String): UnlockManualHitResponse = error("unused")
+    override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse =
+        error("unused")
+    override suspend fun unbindManualUnlock(id: String): OkResponse = error("unused")
 
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =

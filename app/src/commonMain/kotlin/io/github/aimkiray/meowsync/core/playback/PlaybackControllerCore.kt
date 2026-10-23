@@ -218,6 +218,13 @@ open class PlaybackControllerCore(
         queueManager.togglePlaybackOrder()
     }
 
+    /** 换源绑定变更→正播同曲重物化（门面收口：线程收口→委派 QueueManager）。
+     *  无 ensureServiceUp——未拉起=无物化产物，attach 回放自会走新链；
+     *  不为一次可能的 no-op 白拉起 service。 */
+    suspend fun refreshStreamFor(trackId: String) = onPlayerThread {
+        queueManager.refreshCurrentStream(trackId)
+    }
+
     /** §8.2 倍速：生效于当前播放器 + 持久化（SettingsRepository 为 common 实现，双端同语义） */
     suspend fun setSpeed(speed: Float) {
         onPlayerThread { queueManager.setSpeed(speed) }

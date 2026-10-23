@@ -176,6 +176,11 @@ fun AnimatedContentScope.PlayerScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    // unlock-manual §6.4 换源面板：本屏自持 SourcePickerViewModel
+    //（koinViewModel() per-entry——与 mini/queue 入口非共享实例）
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
+
     // 在场即抑制底部 chrome（含退场动画全程——本组合在 AnimatedContent 里活到
     // 转场最后一帧才 dispose）：NavHost 容器高在退出期间恒定，退场层与马赛克
     // 底衬不因容器骤缩被居中残差位移/重采样；dispose 沿即转场结束沿，chrome
@@ -186,6 +191,10 @@ fun AnimatedContentScope.PlayerScreen(
     // 本屏不再本地消费——消双弹
     LaunchedEffect(vm) {
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
+    }
+    // 换源面板成败提示走本屏 snackbar 管线（与 vm.notice 同槽共栈）
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
     // 通知落地单栈（player 可作 startDestination）上系统返回键与屏内关闭
@@ -399,8 +408,26 @@ fun AnimatedContentScope.PlayerScreen(
                 onDownload = { vm.download(track) },
                 onRemove = null,
                 onDismiss = { showMenu = false },
+                onSwitchSource = { sourceVm.openPicker(track) },
             )
         }
+    }
+
+    // 换源面板挂载点：非 Closed 即挂（Loading/Ready 都在壳内分态渲染；
+    // busy 期关窗闸收在 sheet 内部 onDismiss 包装）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
+        )
     }
 }
 

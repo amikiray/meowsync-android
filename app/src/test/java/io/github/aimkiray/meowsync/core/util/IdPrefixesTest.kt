@@ -56,6 +56,30 @@ class IdPrefixesTest {
     }
 
     @Test
+    fun `换源数值闸 - bounded 20 位边沿与前缀 id 拒收`() {
+        // 1-20 位纯数字放行（服务端 NETEASE_ID_BOUNDED_RE 逐字同口径；
+        // 前导零形放行——服务端 normSongId 归一 '000123'→'123'）
+        assertTrue(isNeteaseManualUnlockableId("33894312"))
+        assertTrue(isNeteaseManualUnlockableId("000123"))
+        assertTrue(isNeteaseManualUnlockableId("12345678901234567890"))   // 20 位过
+        // 21 位拒 / 空串拒 / 非数字拒
+        assertFalse(isNeteaseManualUnlockableId("123456789012345678901")) // 21 位
+        assertFalse(isNeteaseManualUnlockableId(""))
+        assertFalse(isNeteaseManualUnlockableId("33894312a"))
+        assertFalse(isNeteaseManualUnlockableId("1e5"))
+        // 自有源前缀 id 不进解锁链（收下=僵尸绑定）
+        assertFalse(isNeteaseManualUnlockableId("qq_0034abc"))
+        assertFalse(isNeteaseManualUnlockableId("bv_BV1xx411c7mD"))
+        assertFalse(isNeteaseManualUnlockableId("bv_BV1xx411c7mD_p2"))
+        assertFalse(isNeteaseManualUnlockableId("yt_dQw4w9WgXcQ"))
+        assertFalse(isNeteaseManualUnlockableId("file_uploads/a.mp3"))
+        // 常量本体同边沿（与服务端 \d{1,20} 同形——有上界别于 NETEASE_ID_RE）
+        assertTrue(NETEASE_ID_BOUNDED_RE.matches("0"))
+        assertFalse(NETEASE_ID_BOUNDED_RE.matches("000000000000000000000"))
+        assertTrue(NETEASE_ID_RE.matches("123456789012345678901")) // 旧常量无上界不变
+    }
+
+    @Test
     fun `sourceKind - provider 对象优先于 id 前缀`() {
         // 持久化老行：id 是数字但带 bilibili 凭据 → BILIBILI
         assertEquals(SourceKind.BILIBILI, Track(id = "33894312", bilibili = BilibiliMeta(bvid = "BV1")).sourceKind())

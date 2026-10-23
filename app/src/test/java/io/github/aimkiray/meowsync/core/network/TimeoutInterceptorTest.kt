@@ -1,8 +1,10 @@
 package io.github.aimkiray.meowsync.core.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** §6.4 超时矩阵抽查（末段匹配，含 base-path 前缀情形） */
@@ -36,6 +38,21 @@ class TimeoutInterceptorTest {
         assertEquals(45_000, t("/meowsync/lyric/candidates"))
         // /lyric/manual 三路动词走默认 30s（web pick 30s、读/删为廉价库读）
         assertNull(t("/lyric/manual"))
+    }
+
+    @Test
+    fun `unlock candidates 45s 与 manual 35s - web 换源扇出与验流预算`() {
+        assertEquals(45_000, t("/unlock/candidates"))
+        assertEquals(35_000, t("/unlock/manual"))
+        // base-path 前缀两变体
+        assertEquals(45_000, t("/meowsync/unlock/candidates"))
+        assertEquals(35_000, t("/meowsync/unlock/manual"))
+        // §2.4 互斥不变式：/unlock 不挂 requestTimeout 档——矩阵按路径判定
+        // 不分 method，POST /unlock/manual 需 35s（>20s 档硬顶），给同路径
+        // 挂 20s 会把验流窗口掐死在 20s（服务端 30s 子预算未到客户端先断）；
+        // GET /unlock/manual 读口秒级返回，35s socket 档上限只是兜底
+        assertNull(rt("/unlock/candidates"))
+        assertNull(rt("/unlock/manual"))
     }
 
     @Test
@@ -159,6 +176,7 @@ class TimeoutInterceptorTest {
         for (p in listOf(
             "/playlist_detail", "/playlist_track_all", "/song_detail",
             "/song_url", "/song_url_v1", "/lyric/external", "/lyric/candidates",
+            "/unlock/candidates", "/unlock/manual",
             "/match/retry", "/ai/lyric-translate",
             "/playlists/import", "/playlists/12/refresh",
             "/ping", "/sync/pull", "/sync/push",
@@ -206,5 +224,23 @@ class TimeoutInterceptorTest {
         // 未列路径
         assertNull(rt("/"))
         assertNull(rt(""))
+    }
+
+    // ── §4.9 写保护（needsToken——PROTECTED_SEGMENTS 段判定）──
+
+    private fun nt(method: String, path: String) =
+        RequestPolicies.needsToken(method, path.split('/').filter { it.isNotEmpty() })
+
+    @Test
+    fun `needsToken - unlock 写面命中受护段 - GET 读口不注`() {
+        // PROTECTED_SEGMENTS += "unlock"（§2.4/§1.5）——POST/DELETE /unlock/manual
+        // 是写面（DOWNLOAD_TOKEN 部署下无会话裸写恒 401 的同型缺口，连带收口）
+        assertTrue(nt("POST", "/unlock/manual"))
+        assertTrue(nt("DELETE", "/unlock/manual"))
+        assertTrue(nt("POST", "/meowsync/unlock/manual"))   // base-path 前缀下段判定不变
+        // GET 分支只看 qq/stream|bilibili/stream 属主——两读口不注 token
+        assertFalse(nt("GET", "/unlock/candidates"))
+        assertFalse(nt("GET", "/unlock/manual"))
+        assertFalse(nt("GET", "/meowsync/unlock/candidates"))
     }
 }

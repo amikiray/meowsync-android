@@ -131,6 +131,16 @@ private fun MiniPlayerBody(
         }
     }
 
+    // unlock-manual §6.4 换源面板：MiniPlayer 自持 SourcePickerViewModel
+    //（per-host 实例）；notice 同走 Toast 管线
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { msg ->
+            showShortToast(context, msg)
+        }
+    }
+
     var menuTrack by remember { mutableStateOf<Track?>(null) }
 
     // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
@@ -485,6 +495,23 @@ private fun MiniPlayerBody(
             onDownload = { vm.download(track) },
             onRemove = null,
             onDismiss = { menuTrack = null },
+            onSwitchSource = { sourceVm.openPicker(track) },
+        )
+    }
+
+    // 换源面板挂载点（player 屏同款——非 Closed 即挂，busy 关窗闸在 sheet 内）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
         )
     }
 }

@@ -406,6 +406,39 @@ class QueueManager(
         schedulePersist()
     }
 
+    /**
+     * 换源绑定变更后的原位重物化/清物化：**items 内所有 `track.id == trackId`
+     * 的下标逐个 `refreshItem`**——current 项走 player 层保位保态重物化支；
+     * 非 current 项（含同曲双份入队的滞留副本）走 player 层清物化支
+     *（F-01：iOS 槽缓存跨切歌滞留旧终链，清账后下次激活自然重解吃新绑——
+     * web onUnlockManualChange 同口径）。trackId 不在队/未挂接一律 no-op。
+     * 意图记账（shouldBePlaying）在物化序列间隙可能被事件沿改写——序列尾重断言。
+     */
+    suspend fun refreshCurrentStream(trackId: String) = mutex.withLock {
+        val s = store.state
+        val indices = s.items.mapIndexedNotNull { i, item ->
+            if (item.track.id == trackId) i else null
+        }
+        if (indices.isEmpty()) return@withLock
+        val p = player ?: return@withLock      // 未挂接——无物化产物可清，attach 回放自会走新链
+        val onCurrent = s.currentIndex in indices
+        val wantPlay = shouldBePlaying
+        if (onCurrent) {
+            lastPositionMs = p.positionMs      // 与 seekTo 记账惯例同——重物化前把实时位入簿
+        }
+        indices.forEach { i ->
+            // F-04：平台层异常（非 looper 调用/released player/IllegalSeek）
+            // 逐条吞——单槽异常不阻其余槽清账，意图重断言/refreshPlayback/
+            // schedulePersist 尾步也不再被跳过
+            runCatching { p.refreshItem(i) }
+        }
+        if (onCurrent) {
+            shouldBePlaying = wantPlay         // pWR 边沿/ENDED 检出在间隙可能已改写——重断言意图
+        }
+        refreshPlayback()
+        schedulePersist()
+    }
+
     suspend fun setSpeed(speed: Float) = mutex.withLock {
         player?.setSpeed(speed)
         refreshPlayback()

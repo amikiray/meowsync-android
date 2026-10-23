@@ -34,6 +34,9 @@ import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionManager
@@ -177,6 +180,27 @@ class FakeQueuePlayer : QueuePlayer {
         rec("seekToPosition")
         if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
         this.positionMs = positionMs
+    }
+
+    /**
+     * 换源重物化（§5.2）——记录面照常记账（ops+rec 先于闸：F-01 起 QM 对
+     * 非 current 同 id 项也调本口走「清物化支」，ops 序即该调用面的可测缝）；
+     * fake 无物化槽模型，非 current 项行为 no-op（契约闸）。
+     * [refreshItemInterceptor] 是物化序列间隙的平台事件注入缝——测试挂
+     * `flipPlayWhenReady`/ENDED 检出沿模拟「间隙改写 QM 记账意图」，钉
+     * `QueueManager.refreshCurrentStream` 的序列尾重断言；也可 throw 模拟
+     * 平台层异常（F-04 runCatching 护栏钉）。
+     */
+    var refreshItemInterceptor: ((Int) -> Unit)? = null
+
+    override fun refreshItem(index: Int) {
+        ops += "refreshItem($index)"
+        rec("refreshItem")
+        if (index != currentIndex) return
+        // ENDED → READY 转写（重物化=新生命周期——setQueue/seekTo* 的 ENDED 出清同口径）
+        if (playbackState == QueuePlayer.STATE_ENDED) playbackState = QueuePlayer.STATE_READY
+        refreshItemInterceptor?.invoke(index)
+        listener?.onStateChanged()
     }
 
     override fun seekCurrentToEnd() {
@@ -366,7 +390,9 @@ expect fun testSessionManager(): SessionManager
 class FakeMeowSyncApi : MeowSyncApi {
     val calls = mutableListOf<String>()
 
-    var neteaseHandler: (String, Map<String, String>) -> JsonObject = { name, _ ->
+    // suspend 类型以便测例模拟在途 resolve 挂起（invalidate→在途回写世代闸钉测
+    // 需让 song_url 调用挂住）；非挂起 lambda 照旧可赋
+    var neteaseHandler: suspend (String, Map<String, String>) -> JsonObject = { name, _ ->
         error("unexpected neteaseApi call: $name")
     }
     var externalLyricHandler: (String, String, String, Long) -> ExternalLyricResponse =
@@ -394,6 +420,16 @@ class FakeMeowSyncApi : MeowSyncApi {
         { error("unexpected bindManualLyric call") }
     var unbindManualLyricHandler: (String) -> OkResponse =
         { error("unexpected unbindManualLyric call") }
+    // 手选媒体源四口：manualUnlock 默认 error——绑定读口闸吞非 CE 异常归「未绑」
+    // 常态，与 manualLyric 默认安全态同口径；suspend 类型留挂起模拟面
+    var unlockCandidatesHandler: suspend (String, String?) -> UnlockCandidatesResponse =
+        { _, _ -> error("unexpected unlockCandidates call") }
+    var manualUnlockHandler: suspend (String) -> UnlockManualHitResponse =
+        { error("unexpected manualUnlock call") }
+    var bindManualUnlockHandler: suspend (UnlockManualPickBody) -> UnlockManualHitResponse =
+        { error("unexpected bindManualUnlock call") }
+    var unbindManualUnlockHandler: suspend (String) -> OkResponse =
+        { error("unexpected unbindManualUnlock call") }
 
     /** `neteaseApi(exemptUiRequestTimeout)` 置位记账——与 [calls] 逐次对位，钉下载侧豁免透传 */
     val neteaseExemptFlags = mutableListOf<Boolean>()
@@ -455,6 +491,26 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun unbindManualLyric(id: String): OkResponse {
         calls += "unbindManualLyric($id)"
         return unbindManualLyricHandler(id)
+    }
+
+    override suspend fun unlockCandidates(id: String, keyword: String?): UnlockCandidatesResponse {
+        calls += "unlockCandidates($id,$keyword)"
+        return unlockCandidatesHandler(id, keyword)
+    }
+
+    override suspend fun manualUnlock(id: String): UnlockManualHitResponse {
+        calls += "manualUnlock($id)"
+        return manualUnlockHandler(id)
+    }
+
+    override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse {
+        calls += "bindManualUnlock(${body.id},${body.source},${body.mediaId})"
+        return bindManualUnlockHandler(body)
+    }
+
+    override suspend fun unbindManualUnlock(id: String): OkResponse {
+        calls += "unbindManualUnlock($id)"
+        return unbindManualUnlockHandler(id)
     }
 
     override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {

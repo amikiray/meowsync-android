@@ -49,6 +49,9 @@ expect class PlaybackController {
     suspend fun toggleLoop()
     suspend fun toggleShuffle()
 
+    /** 换源绑定变更→正播同曲保位保态重物化（非正播同曲/未挂接 no-op，§5 重解析链门面） */
+    suspend fun refreshStreamFor(trackId: String)
+
     /** §8.2 倍速：生效于当前播放器 + 持久化 DataStore */
     suspend fun setSpeed(speed: Float)
 
