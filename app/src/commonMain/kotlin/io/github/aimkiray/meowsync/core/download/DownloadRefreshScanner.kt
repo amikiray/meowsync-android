@@ -1,0 +1,202 @@
+package io.github.aimkiray.meowsync.core.download
+
+import io.github.aimkiray.meowsync.core.data.DownloadEntity
+import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.model.UnlockManualHit
+import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
+import io.github.aimkiray.meowsync.core.unlock.ManualProbe
+import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.sqliteUtcMs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+private const val SCAN_INTERVAL_MS = 2_500L        // ≈24/min 自占——unlock-manual 30/min 桶与 picker/换源面板读口共享留余量
+private const val RATE_LIMIT_BACKOFF_MS = 15_000L  // 429 无 Retry-After 时的默认退避
+private const val RATE_LIMIT_BACKOFF_CAP_MS = 60_000L  // CTO裁注#3：retryAfterMs 封顶 60s
+internal const val FUTURE_SKEW_MS = 5L * 60 * 1000     // 未来戳防御窗（服务端钟疯快不批量误报）
+
+/**
+ * 歌单级「检查音源更新」执行体（download-refresh 批次新增，DI appScope 单例）：
+ * 对候选集逐曲 `GET /unlock/manual`（经 [probe] 窄口），`hit.updatedAt >`
+ * `downloadedAt` 判旧音源 → `TrackDownloadManager.redownload` 原子删行+重排。
+ *
+ * - **全局单飞**：限流桶是全局资源——两屏并发扫必互踩 429，`start` 在飞返回
+ *   false；扫的是分钟级长任务，挂 [scope]（applicationScope）离页续跑。
+ * - **串行节奏**：每发起间隔 ≥ [intervalMs]，天然自限流；
+ *   429 按 `retryAfterMs`（封顶 60s）退避一次后跳过该曲计 failed 桶（CTO裁注#3——
+ *   不重发第二发，退避后该曲由下轮扫描兜底）。
+ * - **快照语义**：候选集在起跑时一次算定（扫中完成的下载不补进本轮）；
+ *   重下前双层复检（CTO裁注#2——扫描期间被用户删/转移的曲不得复活入队）：
+ *   锁外 `downloads.downloads.value` 现值快路径 + `redownload(requireState=
+ *   COMPLETED)` 条纹锁内前置守卫（复检到落锁间的跨锁窗由守卫收口）。
+ * - **进度上报**：[state] StateFlow——Running.checked 每曲 +1（含失败）；
+ *   Done 驻留至下次 start（后打开的屏仍能读到刚结束的终态，ownerKey 过滤）。
+ */
+class DownloadRefreshScanner(
+    private val probe: ManualBindingProbe,        // 窄口——UnlockRepository 实现；批量端点平替缝
+    private val downloads: TrackDownloadManager,
+    private val scope: CoroutineScope,            // applicationScope——离页扫描续跑
+    private val clock: () -> Long,
+    private val intervalMs: Long = SCAN_INTERVAL_MS,   // 测试可注 0
+    private val logger: DownloadLogger = DownloadLogger.NOOP,
+) {
+
+    /** 扫描进度（StateFlow；null=空闲）。ownerKey=发起方路由 id——屏侧据此过滤「本屏发起的扫描才挂横幅」。 */
+    sealed interface ScanState {
+        data class Running(
+            val ownerKey: String?,
+            val total: Int,          // 候选曲数（过滤后）
+            val checked: Int,        // 已完成探测数（含失败）
+            val requeued: Int,       // 已重下数
+            val failed: Int,         // 探测失败数（含 429/解析失败）
+        ) : ScanState
+
+        data class Done(
+            val ownerKey: String?,
+            val total: Int,
+            val requeued: Int,
+            val failed: Int,
+            val cancelled: Boolean,
+        ) : ScanState
+    }
+
+    private val _state = MutableStateFlow<ScanState?>(null)
+    val state: StateFlow<ScanState?> = _state.asStateFlow()
+
+    /** start/cancel 的 check-then-act 非挂起互斥（同包 PlatformLock 薄口） */
+    private val jobLock = PlatformLock()
+    private var job: Job? = null
+
+    /**
+     * 发起扫描。返回 false = 已有扫描在飞（全局单飞）；调用方报「已有检查任务进行中」。
+     */
+    fun start(ownerKey: String?, tracks: List<Track>, playlistId: String?): Boolean =
+        jobLock.withLock {
+            if (job?.isActive == true) {
+                false
+            } else {
+                job = scope.launch { scan(ownerKey, tracks, playlistId) }
+                true
+            }
+        }
+
+    /**
+     * 取消在飞扫描：job.cancel——在途 GET/退避 abort（CE 沿链路传播）；
+     * 已重排队的下载保留在队列（用户意图已发生，不回滚）。
+     * `job` 读写与 `start` 同持 [jobLock]——裸读存在跨线程读旧引用窗。
+     */
+    fun cancel() {
+        jobLock.withLock { job?.cancel() }
+    }
+
+    private suspend fun scan(ownerKey: String?, tracks: List<Track>, playlistId: String?) {
+        // 起跑快照：候选集一次算定（扫中完成的下载不补进本轮）
+        val rows = downloads.downloads.value.associateBy { it.trackId }
+        val candidates = scanCandidates(tracks, rows)
+        var requeued = 0
+        var failed = 0
+        try {
+            _state.value = ScanState.Running(ownerKey, candidates.size, 0, 0, 0)
+            candidates.forEachIndexed { i, track ->
+                currentCoroutineContext().ensureActive()     // CE 点——取消即时断
+                val t0 = clock()
+                when (val p = probeWithRateLimitBackoff(track.id)) {
+                    is ManualProbe.Bound -> {
+                        val row = rows[track.id]                   // 起跑快照行
+                        if (row != null && isStaleBinding(p.hit, row, clock()) &&
+                            // CTO裁注#2：重下前现值复检——快照行起跑后可能被
+                            // 用户删/转移态，非 COMPLETED 现值不复活入队。
+                            // 本复检是锁外快路径（免锁早退）；复检到落锁间的
+                            // 跨锁窗由 redownload(requireState=) 锁内守卫收口
+                            downloads.downloads.value
+                                .firstOrNull { it.trackId == track.id }
+                                ?.state == DownloadState.COMPLETED
+                        ) {
+                            val r = downloads.redownload(
+                                track,
+                                playlistId,
+                                requireState = DownloadState.COMPLETED,
+                            )
+                            if (r == EnqueueResult.ENQUEUED) {
+                                requeued++
+                            }
+                        }
+                    }
+                    is ManualProbe.Failed -> failed++
+                    ManualProbe.NotBound -> {}                     // 未绑=非过期
+                }
+                _state.value = ScanState.Running(ownerKey, candidates.size, i + 1, requeued, failed)
+                // 节奏闸：每发起间隔 ≥ intervalMs
+                delay(maxOf(0L, intervalMs - (clock() - t0)))
+            }
+            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = false)
+        } catch (e: CancellationException) {
+            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = true)
+            throw e
+        } catch (e: Throwable) {
+            // 防御：probe 实现/redownload 的意外异常不留 Running 僵尸态
+            // （在飞那曲按失败收口）。吞掉不上抛——appScope SupervisorJob 根
+            // 无 CoroutineExceptionHandler，rethrow 在 Android 即进程崩；
+            // 语义承认：单曲级故障扩散为整轮提前终止（已完成曲的计数保留）
+            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed + 1, cancelled = false)
+            logWarn("扫描循环异常终止", e)
+        }
+    }
+
+    private fun logWarn(msg: String, e: Throwable?) = logger.warn(msg, e)
+
+    /**
+     * 429 单退避（CTO裁注#3）：限流首发 → 按 `retryAfterMs`（封顶 60s，
+     * 缺席取 [RATE_LIMIT_BACKOFF_MS]）退避一次后原样返回——该曲落 failed
+     * 桶继续下一曲，不重发第二发。退避期间 `checked` 不前进（进度行如实停住）；
+     * delay 照常吃 CE——取消不吃退避。
+     */
+    private suspend fun probeWithRateLimitBackoff(trackId: String): ManualProbe {
+        val first = probe.probe(trackId)
+        if (first is ManualProbe.Failed && first.rateLimited) {
+            delay((first.retryAfterMs ?: RATE_LIMIT_BACKOFF_MS).coerceIn(0L, RATE_LIMIT_BACKOFF_CAP_MS))
+        }
+        return first
+    }
+}
+
+/**
+ * 起跑快照候选集（纯函数）：同曲多入列只扫一次；`qq_`/`bv_`/`yt_`/`file_`
+ * 自有源无绑定概念（数值闸同 `SourcePicker` 出场口径）；仅本地 COMPLETED
+ * 下载行（QUEUED/PAUSED/FAILED/无行都非「已下载旧音源」）。
+ */
+internal fun scanCandidates(
+    tracks: List<Track>,
+    rows: Map<String, DownloadEntity>,
+): List<Track> = tracks
+    .distinctBy { it.id }
+    .filter { isNeteaseManualUnlockableId(it.id) }
+    .filter { rows[it.id]?.state == DownloadState.COMPLETED }
+
+/**
+ * 过期判定（纯函数）：绑定更新晚于下载完成 = 旧音源。
+ * - `downloadedAt` null → 按 0 比（COMPLETED 行该列恒非空，null 即异常行，
+ *   有绑定即重下自愈）；
+ * - `updatedAt` 解析失败 → 不算过期（误报重下代价比漏报大，漏报留由下轮兜底）；
+ * - 秒精度截断假阴性（spec §8.2 声明）：`updatedAt` 秒级 vs `downloadedAt`
+ *   ms 级——同秒「先绑后下」`boundAt floor < downloadedAt` 漏检（窗口 ≤1s；
+ *   不做 +1s 上界补偿——会把「绑完即下」常态误报成 stale）；
+ * - 未来戳防御：服务端钟疯快会让全曲假过期——超 `nowMs + FUTURE_SKEW_MS`
+ *   的戳按不可判定跳过；
+ * - 不比对 mediaId：行上没记下载时用的哪条绑定，无从比（同 mediaId 重绑
+ *   是幂等无害假阳性）。
+ */
+internal fun isStaleBinding(hit: UnlockManualHit, row: DownloadEntity, nowMs: Long): Boolean {
+    val boundAtMs = sqliteUtcMs(hit.updatedAt) ?: return false
+    if (boundAtMs > nowMs + FUTURE_SKEW_MS) return false
+    return boundAtMs > (row.downloadedAt ?: 0L)
+}

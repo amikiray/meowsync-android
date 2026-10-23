@@ -46,7 +46,9 @@ internal fun enqueueResultNotice(result: EnqueueResult): String = when (result) 
     EnqueueResult.ENQUEUED -> "已加入下载队列"
     EnqueueResult.ALREADY_DOWNLOADED -> "已下载"
     EnqueueResult.ALREADY_QUEUED, EnqueueResult.PAUSED -> "已在下载队列中"
-    EnqueueResult.FAILED -> "操作失败，请重试"
+    // SKIPPED 仅 redownload(requireState=) 锁内守卫产出——enqueue 路径
+    // 不可达，防御归通用兜底文案
+    EnqueueResult.SKIPPED, EnqueueResult.FAILED -> "操作失败，请重试"
 }
 
 /**

@@ -73,6 +73,8 @@ class DownloadNoticesTest {
         assertEquals("已下载", enqueueResultNotice(EnqueueResult.ALREADY_DOWNLOADED))
         assertEquals("已在下载队列中", enqueueResultNotice(EnqueueResult.ALREADY_QUEUED))
         assertEquals("已在下载队列中", enqueueResultNotice(EnqueueResult.PAUSED))
+        // SKIPPED 仅 redownload 守卫产出（enqueue 不可达）——归通用兜底
+        assertEquals("操作失败，请重试", enqueueResultNotice(EnqueueResult.SKIPPED))
         assertEquals("操作失败，请重试", enqueueResultNotice(EnqueueResult.FAILED))
     }
 
