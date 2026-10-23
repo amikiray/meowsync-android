@@ -38,7 +38,6 @@ internal class DownloadProgressLedger(
             total?.takeIf { it > 0 }?.let { (bytes.toFloat() / it).coerceIn(0f, 1f) } ?: 0f,
             bytes,
             total,
-            now,
         )
         lastPersistAt[trackId] = now
         lastPersistBytes[trackId] = bytes
