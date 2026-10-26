@@ -144,6 +144,19 @@ import platform.darwin.NSObject
  *   事件回放入 `transfers` 空表早返、daemon tmp 被弃）引擎全量重下，
  *   即「DB 行恢复兜底」——不再由 `.part` Range 兜底（downloadTask
  *   路径 `.part` 恒 0）。
+ * - 旧代 task 事件回放撞键（T-GEN）：`taskIdentifier` 仅在会话单代内
+ *   唯一——重建同 identifier 会话后 daemon 回放旧代 task 积存事件，
+ *   可与本代新建 task 同号（同表同轨同型），键命中≠本体相符；六条
+ *   task 级数据回调（didReceiveResponse/didReceiveData/didWriteData/
+ *   didFinishToFile/didResume/didCompleteWithError）经
+ *   [lookupTransferForTask]/[claimTransferForCompletion] 做
+ *   `sameTaskIdentity` 本体对拍（`isEqual` 同底层 ObjC 对象；跨代必
+ *   异实例），不符即孤儿收口——旧代字节不进新 `.part`、旧代完成不摘
+ *   新登记不收新任务尾。`willPerformHTTPRedirection` 例外：该门仅在
+ *   [sessionFg] 真触发（bg 会话恒自动跟跳不回调），而 fg task 随进程
+ *   同亡、daemon 不代管亦不回放其事件——无跨代撞键暴露面，同代内
+ *   `taskIdentifier` 唯一，凭据门查表止步轨型判据即足（就地记档见
+ *   `stripRedirectSessionCredentials` 回查点注释）。
  * - data task 路径（S1b 凭据轨，含无 backgroundSessionIdentifier 部署）
  *   无 resumeData 机制——`.part`+Range 原语义不动；中断即盘内残件
  *   续传，杀进程后 DB 行恢复+Range 同兜底。
@@ -234,6 +247,14 @@ class IosUrlSessionDownloadTransport(
      * nil-identifier 会话判等防 null==null 误命中。runCatching 护界：
      * delegate 回调内 Throwable 逸出 ObjC 边界=crash——判等异常按
      * 凭据轨收口（miss→孤儿兜底，不炸进程）。
+     *
+     * 边界记档（T-GEN 收口归下层键级对拍）：本件只负 session→分表；
+     * `taskIdentifier` 键仅在会话**单代**内唯一——杀进程重建同
+     * identifier 会话后，daemon 回放旧代 task 积存事件可与本代新建
+     * task 同号撞键（同表同轨同型）。键命中≠本体相符——同号异代
+     * 截流归 [lookupTransferForTask]/[claimTransferForCompletion] 的
+     * `sameTaskIdentity` 判据（旧代 `didFinishToFile` 错源字节并入新
+     * `.part`、旧代完成误摘新登记两形态皆堵于此）。
      * internal：iosTest 钉测口（同会话异实例/异包装引用路由钉测）。
      */
     internal fun transfersFor(session: NSURLSession): HashMap<ULong, IosDownloadTransfer> =
@@ -248,6 +269,65 @@ class IosUrlSessionDownloadTransport(
         } else {
             transfersFg
         }
+
+    /**
+     * delegate 事件查表口（T-ROUTE 轨型 + T-GEN 本体 双重对拍同一落点，
+     * 读径 handler 共用）：`transfersFor(session)` 分表 → `taskIdentifier`
+     * 键 → 轨型须符 [expectDownloadTask] 且 task **本体相符**
+     *（`sameTaskIdentity`——`==`/`isEqual:` 同底层 ObjC 对象）。
+     *
+     * **T-GEN 为何还要本体对拍（本修根因）**：7208d83 只堵了跨轨撞键
+     *（fg/bg 异表），同轨**跨代**撞键仍裸奔——`taskIdentifier` 仅在会话
+     * 单代内唯一：杀进程重建 sessionBg（同 identifier 重绑 daemon）后，
+     * daemon 把旧代 task 的积存 delegate 事件回放到新会话（旧 task 以
+     * 新材料化 ObjC 实例承载、id 沿用旧值），而引擎 DB 行恢复重跑
+     * `download()` 新建的 task 会再占同号——旧代 `didFinishToFile`/
+     * `didCompleteWithError`/`didWriteData` 即撞键误路由到同号新
+     * transfer：错源字节并入新 `.part`（赃数据落盘）、或旧代完成误摘
+     * 新登记把新任务收尾。
+     * 本体不符/miss/异轨 → 返回 null，调用点统一按孤儿路收口
+     *（`cancelOrphan`/`Cancel` disposition——cancel 告知 daemon 杀旧代
+     * 残留任务，**不喂字节、不摘在册登记**）。
+     * internal：iosTest 钉测口（同号异代撞键路由钉测——键位任意可造，
+     * 钉面即「同键位的值可持异本体」）。
+     */
+    internal fun lookupTransferForTask(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        expectDownloadTask: Boolean,
+    ): IosDownloadTransfer? = locked {
+        transfersFor(session)[task.taskIdentifier]
+            ?.takeIf {
+                it.isDownloadTask == expectDownloadTask &&
+                    sameTaskIdentity(it.task, task)
+            }
+    }
+
+    /**
+     * `didCompleteWithError` 摘表口（[lookupTransferForTask] 同判据 +
+     * 误摘归位，完成径单认领）：摘出的 transfer 与本 task 异轨
+     *（T-ROUTE 跨轨撞键）或本体不符（T-GEN 同号异代完成事件误摘
+     * 新代登记）→ 原键归位（其自有事件链仍须收口）+ 返回 null →
+     * 调用点孤儿收口。摘→判→归位全段在 stateLock 内原子完成，
+     * 无「摘后判前」竞窗。
+     */
+    internal fun claimTransferForCompletion(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+    ): IosDownloadTransfer? {
+        val table = transfersFor(session)
+        val isDl = task is NSURLSessionDownloadTask
+        return locked {
+            val t = table.remove(task.taskIdentifier) ?: return@locked null
+            if (t.isDownloadTask != isDl || !sameTaskIdentity(t.task, task)) {
+                // 误摘归位——本键登记仍属在册（新代/异轨）transfer
+                table[task.taskIdentifier] = t
+                null
+            } else {
+                t
+            }
+        }
+    }
 
     /**
      * §3 后台会话事件回放收口（登记/竞序记位/DidFinishEvents 交付）——
@@ -514,11 +594,11 @@ class IosUrlSessionDownloadTransport(
         response: NSURLResponse,
         handler: (Long) -> Unit,
     ) {
-        val t = locked { transfersFor(session)[task.taskIdentifier] }
-        // T-ROUTE 不变式：dataTask 回调命中 downloadTask transfer=跨轨撞键
-        //（异轨 taskIdentifier 同号回放在表）——不喂不摘，仅拒本响应
-        //（同下方 miss 径；误触的 transfer 属异轨自有事件链收口）
-        if (t == null || t.isDownloadTask) {
+        // T-ROUTE+T-GEN 不变式：miss/异轨命中/同号异代本体不符——不喂不摘，
+        // 仅拒本响应（判据明细见 lookupTransferForTask；被保护的 transfer
+        // 属异轨/新代，自有事件链仍收口）
+        val t = lookupTransferForTask(session, task, expectDownloadTask = false)
+        if (t == null) {
             handler(NSURLSessionResponseCancel)
             return
         }
@@ -540,10 +620,9 @@ class IosUrlSessionDownloadTransport(
     private fun onData(session: NSURLSession, task: NSURLSessionDataTask, data: NSData) {
         // S4：查表 miss=孤儿 task（杀进程后回放入空表/旧 identifier 残留）
         // ——cancel 兜底不让 daemon 侧续传烧带宽（已完成 task cancel 为 no-op）。
-        // T-ROUTE：dataTask 回调命中 downloadTask transfer=跨轨撞键，
-        // 同孤儿收口——防字节误并异轨 .part
-        val t = locked { transfersFor(session)[task.taskIdentifier] }
-            ?.takeUnless { it.isDownloadTask }
+        // T-ROUTE+T-GEN：异轨命中/同号异代本体不符同孤儿收口——
+        // 防字节误并异轨 .part、防旧代 data 块写入新代同号登记名下
+        val t = lookupTransferForTask(session, task, expectDownloadTask = false)
             ?: return cancelOrphan(task)
         val len = data.length.toInt()
         val bytes = data.bytes
@@ -573,9 +652,9 @@ class IosUrlSessionDownloadTransport(
         task: NSURLSessionDownloadTask,
         totalBytesWritten: Long,
     ) {
-        // T-ROUTE：downloadTask 回调命中 dataTask transfer=跨轨撞键——孤儿收口
-        val t = locked { transfersFor(session)[task.taskIdentifier] }
-            ?.takeIf { it.isDownloadTask }
+        // T-ROUTE+T-GEN：异轨命中/同号异代本体不符——孤儿收口
+        //（防旧代 didWriteData 进度误记新代同号 transfer 账面）
+        val t = lookupTransferForTask(session, task, expectDownloadTask = true)
             ?: return cancelOrphan(task)
         t.ensureStarted(task)
         val progress = locked {
@@ -590,10 +669,10 @@ class IosUrlSessionDownloadTransport(
      * （系统在本回调返回后删除 tmp；收口在 maybeFinalize 统一并入 .part）。
      */
     private fun onFinishedToFile(session: NSURLSession, task: NSURLSessionDownloadTask, location: NSURL) {
-        // T-ROUTE：同 onWriteData——异轨命中按孤儿收口
-        //（防异号 replay 的 tmp 误并进 dataTask transfer 的 .part）
-        val t = locked { transfersFor(session)[task.taskIdentifier] }
-            ?.takeIf { it.isDownloadTask }
+        // T-ROUTE+T-GEN：同 onWriteData——异轨命中/同号异代本体不符按孤儿收口
+        //（防异轨/异代 replay 的 tmp 改名并进新代 transfer 的 .part——
+        // 错源错字节落盘即本修所堵形态）
+        val t = lookupTransferForTask(session, task, expectDownloadTask = true)
             ?: return cancelOrphan(task)
         t.ensureStarted(task)   // 0 字节响应不触发 didWriteData——此处兜底分类
         val tmp = location.path?.toPath()
@@ -622,16 +701,11 @@ class IosUrlSessionDownloadTransport(
     }
 
     private fun onComplete(session: NSURLSession, task: NSURLSessionTask, error: NSError?) {
-        val isDl = task is NSURLSessionDownloadTask
-        val table = transfersFor(session)
-        val t = locked { table.remove(task.taskIdentifier) }
+        // T-ROUTE+T-GEN 同一误摘归位径（claim 口内摘→判→归位原子完成）：
+        // 异轨撞键/同号异代本体不符——在册登记保留收口自有事件链，
+        // 外来/旧代 task 按孤儿取消（防旧代完成误摘新登记把新任务收尾）
+        val t = claimTransferForCompletion(session, task)
             ?: return cancelOrphan(task)
-        // T-ROUTE：摘出的 transfer 与本 task 异轨=跨轨撞键误摘——归位
-        //（其自有事件链仍须收口），外来 task 按孤儿取消
-        if (t.isDownloadTask != isDl) {
-            locked { table[task.taskIdentifier] = t }
-            return cancelOrphan(task)
-        }
         // N1② downloadTask 失败/取消捕获：错误 userInfo 可携带
         // NSURLSessionDownloadTaskResumeData——持久化供 download() 下轮
         // downloadTaskWithResumeData 续传。外部 Cancelled（系统停任务）
@@ -697,8 +771,9 @@ class IosUrlSessionDownloadTransport(
         offset: Long,
         expectedTotalBytes: Long,
     ) {
-        val t = locked { transfersFor(session)[task.taskIdentifier] }
-            ?.takeIf { it.isDownloadTask }
+        // T-ROUTE+T-GEN：异轨命中/同号异代本体不符——孤儿收口
+        //（防旧代 didResume 偏移戳污染新代同号 transfer 的续传口径）
+        val t = lookupTransferForTask(session, task, expectDownloadTask = true)
             ?: return cancelOrphan(task)
         locked {
             t.resumedOffset = offset
@@ -711,12 +786,18 @@ class IosUrlSessionDownloadTransport(
     }
 
     /**
-     * S4 孤儿 task 收口：查表 miss（杀进程后回放入 `transfers` 空表、或旧
-     * identifier 残留任务）——downloadTask 在 daemon 侧会继续烧带宽，统一
-     * `cancel()` 兜底；dataTask/已完成 task cancel 为无害 no-op。
+     * S4 孤儿 task 收口（外来 task 统一出口）：查表 miss（杀进程后回放
+     * 入 `transfers` 空表、旧 identifier 残留任务）、异轨撞键
+     *（T-ROUTE）、同号异代本体不符（T-GEN——daemon 回放旧代 task
+     * 事件撞同号新代登记）皆归此——downloadTask 在 daemon 侧会继续
+     * 烧带宽，统一 `cancel()` 兜底（顺带杀旧代 daemon 残留任务）；
+     * dataTask/已完成 task cancel 为无害 no-op。
      */
     private fun cancelOrphan(task: NSURLSessionTask) {
-        iosNsLog("DLTransport: 孤儿 task id=${task.taskIdentifier}（查表 miss）——cancel")
+        iosNsLog(
+            "DLTransport: 孤儿 task id=${task.taskIdentifier}" +
+                "（查表 miss/轨型·本体不符）——cancel",
+        )
         task.cancel()
     }
 
@@ -781,6 +862,10 @@ class IosUrlSessionDownloadTransport(
          * S1b：本门只在 [sessionFg]（前台会话）上真实触发——background
          * 会话恒自动跟跳不回调；净荷轨请求构造期即零凭据（`buildDownloadRequest`
          * 出站摘帽），即使本门在 daemon 上缺席亦无凭据可泄。
+         * T-GEN 边界：本入口不走 [lookupTransferForTask] 本体对拍（六条
+         * 数据回调的对拍面不覆盖此门）——fg task 随进程同亡、daemon
+         * 不代管不回放其事件，无跨代撞键面；同代内 `taskIdentifier`
+         * 唯一，查表止步轨型判据即足。
          */
         override fun URLSession(
             session: NSURLSession,

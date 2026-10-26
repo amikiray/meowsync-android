@@ -5,6 +5,7 @@ package io.github.aimkiray.meowsync.core.download
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
+import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -12,23 +13,37 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSData
+import platform.Foundation.NSLock
+import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSPOSIXErrorDomain
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
+import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.NSURLErrorCannotCreateFile
 import platform.Foundation.NSURLErrorCannotMoveFile
@@ -55,7 +70,11 @@ import platform.Foundation.dataWithBytes
  * - [serverHostPortMatch]：server host:port 精确匹配 + `/ping` 豁免 +
  *   base/req 非法或缺位 → null（`noteContact`/`noteFailure` 记账门）；
  * - [stagedSiblingFileName]/[resumeSiblingFileName]：`.staged.part`/`.resume`
- *   派生命名——`.part` 尾段精确剥除，非 `.part` 名原样加缀。
+ *   派生命名——`.part` 尾段精确剥除，非 `.part` 名原样加缀；
+ * - [sameTaskIdentity]/`IosUrlSessionDownloadTransport.lookupTransferForTask`/
+ *   `claimTransferForCompletion`：T-GEN 同轨跨代撞键守卫——task 本体
+ *   `isEqual:` 对拍；同号异代 task 事件不误并不误摘在册新代 transfer
+ *   （daemon 回放判据钉测，见下方 T-GEN 段）。
  *
  * NSError/NSHTTPURLResponse/NSData 均为可公开构造的 ObjC 类型，本件不依赖
  * 真会话/真网络。
@@ -467,6 +486,163 @@ class IosUrlSessionDownloadTransportLogicTest {
         } finally {
             foreign.invalidateAndCancel()
             fg.invalidateAndCancel()
+        }
+    }
+
+    // ── T-GEN 同轨跨代撞键（task 本体对拍——daemon 回放不误并不误摘新 transfer）──
+    //
+    // 遗留缺口钉面：taskIdentifier 仅在会话**单代**内唯一——杀进程重建
+    // 同 identifier 会话后，daemon 以新材料化 ObjC 实例回放旧代 task
+    // 积存事件（id 沿用旧值），可与本代新建 task 同号（同表同轨同型）。
+    // 钉测建模：分表键位任意可造——「旧代 id 键位上登记本体=newTask
+    // 的新 transfer」即真机 id 回卷等价形态；异 ObjC 实例的 oldTask
+    // 模拟旧代回放事件的回调 task 实参。
+
+    private fun newDownloadReq(url: String): NSURLRequest =
+        NSMutableURLRequest.requestWithURL(checkNotNull(NSURL.URLWithString(url)))
+
+    /**
+     * 钉测用最小 transfer——构造要素里 cont 以泊停协程取得真
+     * CancellableContinuation 后即刻收口（lookup/claim 判定面不回填
+     * cont，完成态实例仅占位）；`task` 登记期一次性赋值（生产路径在
+     * locked 内——钉测单线程面无并发）。
+     */
+    private fun newTransfer(
+        task: NSURLSessionTask?,
+        isDownloadTask: Boolean,
+    ): IosDownloadTransfer {
+        val gate = CompletableDeferred<CancellableContinuation<DownloadResult>>()
+        CoroutineScope(Job() + Dispatchers.Default).launch {
+            suspendCancellableCoroutine<DownloadResult> { gate.complete(it) }
+        }
+        val cont = runBlocking { gate.await() }
+        cont.resume(DownloadResult(0L, null, null, null, ""))
+        return IosDownloadTransfer(
+            partFile = PlatformFile(
+                "${NSTemporaryDirectory()}tgen-${Random.nextInt(Int.MAX_VALUE)}.part",
+            ),
+            requestUrl = "http://srv.local/tgen",
+            resumeFrom = 0L,
+            isDownloadTask = isDownloadTask,
+            onStart = { _, _ -> },
+            scope = CoroutineScope(Job() + Dispatchers.Default),
+            progressChan = Channel(Channel.UNLIMITED),
+            cont = cont,
+            stateLock = NSLock(),
+            noteServerContact = {},
+        ).also { it.task = task }
+    }
+
+    @Test
+    fun `task本体对拍 - 同实例命中且异实例与null不命中`() {
+        val session = newBgSession("test.bg.gen.id")
+        val t1 = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/a"))
+        val t2 = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/a"))
+        try {
+            assertTrue(sameTaskIdentity(t1, t1))      // 同底层 ObjC 对象（isEqual 指针语义）
+            assertFalse(sameTaskIdentity(t1, t2))     // 异实例=旧代回放交付的等价形态
+            assertFalse(sameTaskIdentity(null, t1))   // 登记 task 缺位防御面
+        } finally {
+            session.invalidateAndCancel()
+        }
+    }
+
+    @Test
+    fun `跨代撞键 - 同号旧代 task 事件不误并新 transfer`() {
+        val transport = newTransport("test.bg.gen.a")
+        val session = checkNotNull(transport.sessionBg)
+        val oldTask = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/old"))
+        val newTask = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/new"))
+        val table = transport.transfersFor(session)
+        try {
+            // 撞键建模：旧代 id 键位上登记的是新代 transfer（本体=newTask）
+            val tNew = newTransfer(newTask, isDownloadTask = true)
+            table[oldTask.taskIdentifier] = tNew
+            // 旧代 downloadTask 事件（didWriteData/didFinishToFile/didResume
+            // 同径同判据）→ null → 调用点孤儿收口：不喂字节、不误触新登记
+            assertNull(
+                transport.lookupTransferForTask(session, oldTask, expectDownloadTask = true),
+            )
+            // 轨型谓词同不破（异轨查询亦拒）
+            assertNull(
+                transport.lookupTransferForTask(session, oldTask, expectDownloadTask = false),
+            )
+            // 读径无副作——在册新代登记原样保留
+            assertSame(tNew, table[oldTask.taskIdentifier])
+        } finally {
+            // delegate 绑定的真会话：invalidate 会真发 didComplete 回放——
+            // 先清钉测植入项使拆会事件的查表落 miss→孤儿路，不触 cont
+            table.clear()
+            session.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
+        }
+    }
+
+    @Test
+    fun `跨代撞键 - 旧代完成事件不误摘新代登记且新代完成正常摘出`() {
+        val transport = newTransport("test.bg.gen.b")
+        val session = checkNotNull(transport.sessionBg)
+        val oldTask = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/old2"))
+        val newTask = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/new2"))
+        val table = transport.transfersFor(session)
+        try {
+            val tNew = newTransfer(newTask, isDownloadTask = true)
+            table[oldTask.taskIdentifier] = tNew
+            // 旧代 didCompleteWithError 回放 → 误摘拒收：claim 返 null
+            //（调用点孤儿收口）且登记原位保留——新任务不被旧代完成收尾
+            assertNull(transport.claimTransferForCompletion(session, oldTask))
+            assertSame(tNew, table[oldTask.taskIdentifier])
+            // 新代 task 自身完成（其本体登记在自有键位）→ 正常摘出移交收口
+            table[newTask.taskIdentifier] = tNew
+            assertSame(tNew, transport.claimTransferForCompletion(session, newTask))
+            assertNull(table[newTask.taskIdentifier])
+        } finally {
+            table.clear()   // 拆会事件落 miss→孤儿路，不触 cont
+            session.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
+        }
+    }
+
+    @Test
+    fun `跨代撞键 - 新代 task 事件正常命中不误杀`() {
+        val transport = newTransport("test.bg.gen.c")
+        val session = checkNotNull(transport.sessionBg)
+        val newTask = session.downloadTaskWithRequest(newDownloadReq("http://srv.local/n3"))
+        val table = transport.transfersFor(session)
+        try {
+            val tNew = newTransfer(newTask, isDownloadTask = true)
+            table[newTask.taskIdentifier] = tNew
+            assertSame(
+                tNew,
+                transport.lookupTransferForTask(session, newTask, expectDownloadTask = true),
+            )
+            // 轨型谓词不破：downloadTask transfer 对 dataTask 型查询仍拒
+            assertNull(
+                transport.lookupTransferForTask(session, newTask, expectDownloadTask = false),
+            )
+            // 凭据轨 dataTask 同口径——同代同型同本体命中、异轨仍拒
+            val fgTask = transport.sessionFg.dataTaskWithRequest(
+                newDownloadReq("http://srv.local/f"),
+            )
+            val tFg = newTransfer(fgTask, isDownloadTask = false)
+            transport.transfersFor(transport.sessionFg)[fgTask.taskIdentifier] = tFg
+            assertSame(
+                tFg,
+                transport.lookupTransferForTask(
+                    transport.sessionFg, fgTask, expectDownloadTask = false,
+                ),
+            )
+            assertNull(
+                transport.lookupTransferForTask(
+                    transport.sessionFg, fgTask, expectDownloadTask = true,
+                ),
+            )
+        } finally {
+            // 两轨植入项清表后拆会——didComplete 回放落 miss→孤儿路
+            table.clear()
+            transport.transfersFor(transport.sessionFg).clear()
+            session.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
         }
     }
 
