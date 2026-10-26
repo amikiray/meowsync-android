@@ -93,10 +93,15 @@ private fun Url.sameServerAs(base: Url): Boolean = host == base.host && port == 
  *   传播 JobCancellationException）
  * - 链上 IOException("Canceled")——okhttp `call.cancel()` 的表面形态
  *   （engine.close、底层取消等不经协程 job 取消的路径仍会以它上报）
+ * - 链上平台引擎私有取消形态（[isPlatformCancellation]）——Darwin 端
+ *   NSURLSession 非协程 task 级取消表面化为 `DarwinHttpRequestException`
+ *  （IOException、message≠"Canceled"），漏判即被下方失败记账误计失联；
+ *   Android 恒 false 无扩展面
  */
 private fun Throwable.isCancellation(): Boolean =
     generateSequence(this) { it.cause }.any {
-        it is CancellationException || (it is IOException && it.message == "Canceled")
+        it is CancellationException || (it is IOException && it.message == "Canceled") ||
+            isPlatformCancellation(it)
     }
 
 /**
@@ -245,7 +250,10 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
     // ApiException 不算失败（已拿到服务端应答、且 onResponse 已记账）。
     // 取消豁免：实测 Ktor/OkHttp 引擎取消在途请求传播的是 JobCancellationException
     //（非 IOException，天然豁免）；engine.close/底层 call.cancel() 等不经协程取消的
-    // 路径则以 IOException("Canceled") 表面化——两者均非服务器失联证据，跳过记账。
+    // 路径则以 IOException("Canceled") 表面化；Darwin 同型路径（非协程 task
+    // 取消/会话失效/系统掐断）表面化为 DarwinHttpRequestException(NSError -999)——
+    // 经 isCancellation 的 isPlatformCancellation 平台钩豁免。
+    // 三者均非服务器失联证据，跳过记账。
     // 超时翻译：ktor 引擎超时族（HttpRequestTimeoutException/ConnectTimeoutException）
     // 非 java.net.SocketTimeoutException 子类，而域外消费方（ScreenState/
     // PlaybackErrorHandler/PingRepository）判 java.net.SocketTimeoutException——

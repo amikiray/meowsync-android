@@ -140,6 +140,9 @@ kotlin {
         }
         iosTest.dependencies {
             implementation(kotlin("test"))
+            // R-iOS-2：MockEngine 注入引擎侧异常钉传输层取消豁免记账
+            //（DarwinHttpRequestException 公开构造 + NSError 可合成，免真 NSURLSession）
+            implementation(libs.ktor.client.mock)
         }
     }
 }
