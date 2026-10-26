@@ -21,6 +21,7 @@ import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSData
@@ -453,6 +455,10 @@ class IosUrlSessionDownloadTransportLogicTest {
             bgA.invalidateAndCancel()
             bgB.invalidateAndCancel()
             fg.invalidateAndCancel()
+            // transport 自建双轨会话绑真 delegate——同 T-GEN 钉测卫生口径，
+            // invalidate 回收防 daemon 侧绑定跨测试残留
+            transport.sessionBg?.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
         }
     }
 
@@ -468,6 +474,8 @@ class IosUrlSessionDownloadTransportLogicTest {
             assertTrue(transport.transfersFor(transport.sessionFg) !== bgTable)
         } finally {
             bgClone.invalidateAndCancel()
+            transport.sessionBg?.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
         }
     }
 
@@ -479,13 +487,17 @@ class IosUrlSessionDownloadTransportLogicTest {
         val transport = newTransport("test.bg.route.c")
         val foreign = newBgSession("test.bg.route.other")
         val fg = newFgSession()
+        val noBg = newTransport(null)
         try {
             assertTrue(transport.transfersFor(foreign) === transport.transfersFor(fg))
-            val noBg = newTransport(null)
             assertTrue(noBg.transfersFor(foreign) === noBg.transfersFor(fg))
         } finally {
             foreign.invalidateAndCancel()
             fg.invalidateAndCancel()
+            // transport 自建双轨会话绑真 delegate——同 T-GEN 钉测卫生口径回收
+            transport.sessionBg?.invalidateAndCancel()
+            transport.sessionFg.invalidateAndCancel()
+            noBg.sessionFg.invalidateAndCancel()
         }
     }
 
@@ -517,21 +529,28 @@ class IosUrlSessionDownloadTransportLogicTest {
         }
         val cont = runBlocking { gate.await() }
         cont.resume(DownloadResult(0L, null, null, null, ""))
-        return IosDownloadTransfer(
-            partFile = PlatformFile(
-                "${NSTemporaryDirectory()}tgen-${Random.nextInt(Int.MAX_VALUE)}.part",
-            ),
-            requestUrl = "http://srv.local/tgen",
-            resumeFrom = 0L,
-            isDownloadTask = isDownloadTask,
-            onStart = { _, _ -> },
-            scope = CoroutineScope(Job() + Dispatchers.Default),
-            progressChan = Channel(Channel.UNLIMITED),
-            cont = cont,
-            stateLock = NSLock(),
-            noteServerContact = {},
-        ).also { it.task = task }
+        return contBoundTransfer(task, isDownloadTask, cont)
     }
+
+    /** cont 入参化 transfer 工厂——钉测自供 cont（悬停/预终态/取消态三形态） */
+    private fun contBoundTransfer(
+        task: NSURLSessionTask?,
+        isDownloadTask: Boolean,
+        cont: CancellableContinuation<DownloadResult>,
+    ): IosDownloadTransfer = IosDownloadTransfer(
+        partFile = PlatformFile(
+            "${NSTemporaryDirectory()}tgen-${Random.nextInt(Int.MAX_VALUE)}.part",
+        ),
+        requestUrl = "http://srv.local/tgen",
+        resumeFrom = 0L,
+        isDownloadTask = isDownloadTask,
+        onStart = { _, _ -> },
+        scope = CoroutineScope(Job() + Dispatchers.Default),
+        progressChan = Channel(Channel.UNLIMITED),
+        cont = cont,
+        stateLock = NSLock(),
+        noteServerContact = {},
+    ).also { it.task = task }
 
     @Test
     fun `task本体对拍 - 同实例命中且异实例与null不命中`() {
@@ -644,6 +663,97 @@ class IosUrlSessionDownloadTransportLogicTest {
             session.invalidateAndCancel()
             transport.sessionFg.invalidateAndCancel()
         }
+    }
+
+    // ── T-CONT cont 单次 resume 门闩（flake 钉面：双 resume 调用点尽数幂等）──
+    //
+    // iosTest 实证 signal 6 abort——`fail()`/`complete()` 是
+    // CancellableContinuation 的非幂等 resume：cont 终态
+    //（CompletedContinuation/CancelledContinuation 首发吸收额已耗）上第二发
+    // resumeImpl 抛 alreadyResumedError，经 delegate 回调/
+    // invokeOnCancellation 链逸出 ObjC 边界即 abort。`finishClaimed` 只保
+    //「finish() 每 transfer 跑一次」——不保 cont 本身（cont 可在收口域外
+    // 先行终态化）。钉测以「双 resume 调用点尽数幂等」结构收口：四枚用例
+    // 各自在 pre-fix 码上确定性复现 alreadyResumedError（取消竞帧/域外
+    // 预终态/正常重复/并发竞帧四形态），post-fix 全部静默吞不抛。
+
+    /**
+     * T-CONT 悬停 cont 探针：真 `CancellableContinuation` 挂起在后台协程，
+     * 挂起侧终态（结果值/异常）经 [resultGate] 回读——三终态形态共用。
+     */
+    private class SuspendedContProbe {
+        val contGate = CompletableDeferred<CancellableContinuation<DownloadResult>>()
+        val resultGate = CompletableDeferred<Result<DownloadResult>>()
+        val job = CoroutineScope(Job() + Dispatchers.Default).launch {
+            resultGate.complete(
+                runCatching {
+                    suspendCancellableCoroutine<DownloadResult> { contGate.complete(it) }
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `cont单resume - 取消竞帧后重复收口事件尽数幂等吞`() = runBlocking {
+        // flake 形态①（生产 cancel×complete 同帧竞跑）：job 取消把 cont 直转
+        // CancelledContinuation——发生于取消的首发 fail 被 kotlinx 吸收
+        //（makeResumed）；其后再发（完成/取消路径同帧第二收口事件）
+        // pre-fix 必抛 alreadyResumedError
+        val probe = SuspendedContProbe()
+        val t = contBoundTransfer(null, isDownloadTask = true, probe.contGate.await())
+        probe.contGate.await().cancel()
+        t.fail(IOException("post-cancel finish"))       // 取消后首发——kotlinx 吸收（post-fix 由 isCompleted 快照吞）
+        t.complete(DownloadResult(1L, null, null, null, "http://srv.local/tcont"))
+        t.fail(IOException("late duplicate finish"))    // 第二/三发——门闩静默吞
+        assertTrue(probe.resultGate.await().exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun `cont单resume - 域外预终态 cont 收口事件尽数吞`() = runBlocking {
+        // flake 形态②（实证同型）：cont 已被域外边 resume（占位/域外完成），
+        // transfer 收口径随后打到——pre-fix 首发 fail 即炸 alreadyResumedError
+        val probe = SuspendedContProbe()
+        val cont = probe.contGate.await()
+        val t = contBoundTransfer(null, isDownloadTask = true, cont)
+        cont.resume(DownloadResult(5L, null, null, null, "http://srv.local/pre"))
+        t.fail(IOException("late didComplete"))         // isCompleted 快照吞
+        t.complete(DownloadResult(9L, null, null, null, "http://srv.local/dup"))
+        assertEquals(5L, probe.resultGate.await().getOrThrow().bytes)
+    }
+
+    @Test
+    fun `cont单resume - 正常收口首发落地且重复事件尽数吞`() = runBlocking {
+        // 门闩不误伤首发语义：complete 放行后挂起侧即得结果；其后的
+        // 重复完成/晚到失败全吞——pre-fix 两发皆炸
+        val probe = SuspendedContProbe()
+        val t = contBoundTransfer(null, isDownloadTask = false, probe.contGate.await())
+        val ok = DownloadResult(7L, null, null, null, "http://srv.local/tcont")
+        t.complete(ok)
+        t.complete(ok.copy(bytes = -1))                 // 重复完成——吞
+        t.fail(IOException("late terminal event"))      // 晚到失败——吞
+        assertEquals(ok, probe.resultGate.await().getOrThrow())
+    }
+
+    @Test
+    fun `cont单resume - 并发收口竞帧下恰一发落地`() = runBlocking {
+        // 结构钉测：双 resume 调用点尽数幂等——多线程同帧竞
+        // complete/fail，门闩保恰一发落地、余者静默吞
+        //（pre-fix 竞发第二发即 alreadyResumedError）
+        val probe = SuspendedContProbe()
+        val t = contBoundTransfer(null, isDownloadTask = false, probe.contGate.await())
+        val j1 = launch(Dispatchers.Default) {
+            repeat(64) { t.fail(IOException("r1-$it")) }
+        }
+        val j2 = launch(Dispatchers.Default) {
+            repeat(64) {
+                t.complete(DownloadResult(it.toLong(), null, null, null, "http://srv.local/r2"))
+            }
+        }
+        j1.join()
+        j2.join()
+        // 恰一发落地——胜出者不定（竞帧本质），挂起侧必有终态且不炸
+        val outcome = probe.resultGate.await()
+        assertTrue(outcome.isSuccess || outcome.exceptionOrNull() is IOException)
     }
 
     // ── NSData ⇄ ByteArray 桥（与 transport persist/consume 同手法）──
