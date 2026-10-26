@@ -76,7 +76,10 @@ internal fun stripRedirectSessionCredentials(
 ) {
     val sourceUrl = willPerformHTTPRedirection.URL
         ?: task.originalRequest?.URL
+        // T-ROUTE：本门只在 dataTask 上触发——命中 downloadTask transfer
+        // 为跨轨撞键，其 requestUrl 不可作同源判据（按跨域兜底处理）
         ?: stateLock.locked { transfersFor(session)[task.taskIdentifier] }
+            ?.takeUnless { it.isDownloadTask }
             ?.let { NSURL.URLWithString(it.requestUrl) }
     val targetUrl = newRequest.URL
     if (sameOrigin(sourceUrl, targetUrl)) {

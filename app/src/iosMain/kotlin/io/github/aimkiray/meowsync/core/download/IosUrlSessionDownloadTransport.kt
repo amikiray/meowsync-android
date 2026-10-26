@@ -181,7 +181,8 @@ class IosUrlSessionDownloadTransport(
      * 构造口径见 `IosUrlSessionDownloadSession.kt`（`applyDownloadPolicy`/
      * `sessionWithConfiguration` 调用序逐字提取）。
      */
-    private val sessionFg: NSURLSession =
+    // internal：iosTest 钉测口（分轨路由钉测需对自有会话实参回查分表）
+    internal val sessionFg: NSURLSession =
         newForegroundDownloadSession(delegate, delegateQueue)
 
     /**
@@ -190,7 +191,8 @@ class IosUrlSessionDownloadTransport(
      * [backgroundSessionIdentifier] 缺位为 null——凭据轨兜底全部流量；
      * 杀进程后事件回放经 [handleEventsForBackgroundSession] 收口。
      */
-    private val sessionBg: NSURLSession? = backgroundSessionIdentifier?.let {
+    // internal：同 sessionFg——iosTest 分轨路由钉测口
+    internal val sessionBg: NSURLSession? = backgroundSessionIdentifier?.let {
         newBackgroundDownloadSession(it, delegate, delegateQueue)
     }
 
@@ -206,11 +208,46 @@ class IosUrlSessionDownloadTransport(
     private val transfersBg = HashMap<ULong, IosDownloadTransfer>()
 
     /**
-     * S1b：task 所属会话的分表——`session === sessionBg` 判净荷轨
-     *（sessionBg 缺位时恒凭据轨表；delegate 回调的 `session` 实参即路由依据）。
+     * S1b：task 所属会话的分表——**值语义**判净荷轨（delegate 回调的
+     * `session` 实参即路由依据），双信号任一命中 → transfersBg，否则
+     * transfersFg：
+     * - `session == sessionBg`——ObjC `isEqual:`：回调侧与字段持同一底层
+     *   会话对象即真（覆盖 K/N 包装引用非身份稳定面——同对象不同 Kotlin
+     *   包装实例 `===` 为假、`isEqual:` 为真）；
+     * - `session.configuration.identifier == sessionIdentifier`——值语
+     *   义：`backgroundSessionConfigurationWithIdentifier` 所建会话及其
+     *   回调侧交付对象的配置副本 identifier 恒为注册值（覆盖回调交付
+     *   不同底层 ObjC 实例/代理对象面）。
+     *
+     * 事故记档（为何弃 `session === sessionBg`）：Kotlin/Native 的
+     * NSURLSession 包装对象非身份稳定——delegate 回调回灌的 session 与
+     * `sessionBg` 字段可为不同 Kotlin 实例，`===` 失配使净荷轨回调全部
+     * 误路由 transfersFg：查表 miss → 孤儿收割误杀（nsurlsessiond 记
+     * `cancelTaskWithIdentifier`，烟测实证 sessionBg downloadTask 建后
+     * ~60-100ms 首个 delegate 回调即被杀——该时延即首个回调到达延迟，
+     * 非建任务/登记竞窗：登记 `table[task.taskIdentifier]=transfer` 在
+     * `task.resume()` 前完成，挂起态任务不可能先产回调）；或撞键误并
+     * 同号凭据轨 transfer（两轨 taskIdentifier 各自从 1 编号）。失配方
+     * 向不对称——凭据轨 sessionFg 任务判等失败时恰落正确的 fg 兜底表
+     * 不误伤，唯净荷轨显症。
+     * [sessionIdentifier] 缺位（无净荷轨部署）恒 transfersFg——
+     * nil-identifier 会话判等防 null==null 误命中。runCatching 护界：
+     * delegate 回调内 Throwable 逸出 ObjC 边界=crash——判等异常按
+     * 凭据轨收口（miss→孤儿兜底，不炸进程）。
+     * internal：iosTest 钉测口（同会话异实例/异包装引用路由钉测）。
      */
-    private fun transfersFor(session: NSURLSession): HashMap<ULong, IosDownloadTransfer> =
-        if (session === sessionBg) transfersBg else transfersFg
+    internal fun transfersFor(session: NSURLSession): HashMap<ULong, IosDownloadTransfer> =
+        if (
+            runCatching {
+                session == sessionBg ||
+                    (sessionIdentifier != null &&
+                        session.configuration.identifier == sessionIdentifier)
+            }.getOrDefault(false)
+        ) {
+            transfersBg
+        } else {
+            transfersFg
+        }
 
     /**
      * §3 后台会话事件回放收口（登记/竞序记位/DidFinishEvents 交付）——
@@ -478,7 +515,10 @@ class IosUrlSessionDownloadTransport(
         handler: (Long) -> Unit,
     ) {
         val t = locked { transfersFor(session)[task.taskIdentifier] }
-        if (t == null) {
+        // T-ROUTE 不变式：dataTask 回调命中 downloadTask transfer=跨轨撞键
+        //（异轨 taskIdentifier 同号回放在表）——不喂不摘，仅拒本响应
+        //（同下方 miss 径；误触的 transfer 属异轨自有事件链收口）
+        if (t == null || t.isDownloadTask) {
             handler(NSURLSessionResponseCancel)
             return
         }
@@ -499,8 +539,12 @@ class IosUrlSessionDownloadTransport(
     /** data task：写盘块——sink 已随 Allow 开好；写失败归因+取消 */
     private fun onData(session: NSURLSession, task: NSURLSessionDataTask, data: NSData) {
         // S4：查表 miss=孤儿 task（杀进程后回放入空表/旧 identifier 残留）
-        // ——cancel 兜底不让 daemon 侧续传烧带宽（已完成 task cancel 为 no-op）
-        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
+        // ——cancel 兜底不让 daemon 侧续传烧带宽（已完成 task cancel 为 no-op）。
+        // T-ROUTE：dataTask 回调命中 downloadTask transfer=跨轨撞键，
+        // 同孤儿收口——防字节误并异轨 .part
+        val t = locked { transfersFor(session)[task.taskIdentifier] }
+            ?.takeUnless { it.isDownloadTask }
+            ?: return cancelOrphan(task)
         val len = data.length.toInt()
         val bytes = data.bytes
         if (len <= 0 || bytes == null) return
@@ -529,7 +573,10 @@ class IosUrlSessionDownloadTransport(
         task: NSURLSessionDownloadTask,
         totalBytesWritten: Long,
     ) {
-        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
+        // T-ROUTE：downloadTask 回调命中 dataTask transfer=跨轨撞键——孤儿收口
+        val t = locked { transfersFor(session)[task.taskIdentifier] }
+            ?.takeIf { it.isDownloadTask }
+            ?: return cancelOrphan(task)
         t.ensureStarted(task)
         val progress = locked {
             t.written = totalBytesWritten
@@ -543,7 +590,11 @@ class IosUrlSessionDownloadTransport(
      * （系统在本回调返回后删除 tmp；收口在 maybeFinalize 统一并入 .part）。
      */
     private fun onFinishedToFile(session: NSURLSession, task: NSURLSessionDownloadTask, location: NSURL) {
-        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
+        // T-ROUTE：同 onWriteData——异轨命中按孤儿收口
+        //（防异号 replay 的 tmp 误并进 dataTask transfer 的 .part）
+        val t = locked { transfersFor(session)[task.taskIdentifier] }
+            ?.takeIf { it.isDownloadTask }
+            ?: return cancelOrphan(task)
         t.ensureStarted(task)   // 0 字节响应不触发 didWriteData——此处兜底分类
         val tmp = location.path?.toPath()
         if (tmp == null) {
@@ -571,8 +622,16 @@ class IosUrlSessionDownloadTransport(
     }
 
     private fun onComplete(session: NSURLSession, task: NSURLSessionTask, error: NSError?) {
-        val t = locked { transfersFor(session).remove(task.taskIdentifier) }
+        val isDl = task is NSURLSessionDownloadTask
+        val table = transfersFor(session)
+        val t = locked { table.remove(task.taskIdentifier) }
             ?: return cancelOrphan(task)
+        // T-ROUTE：摘出的 transfer 与本 task 异轨=跨轨撞键误摘——归位
+        //（其自有事件链仍须收口），外来 task 按孤儿取消
+        if (t.isDownloadTask != isDl) {
+            locked { table[task.taskIdentifier] = t }
+            return cancelOrphan(task)
+        }
         // N1② downloadTask 失败/取消捕获：错误 userInfo 可携带
         // NSURLSessionDownloadTaskResumeData——持久化供 download() 下轮
         // downloadTaskWithResumeData 续传。外部 Cancelled（系统停任务）
@@ -638,7 +697,9 @@ class IosUrlSessionDownloadTransport(
         offset: Long,
         expectedTotalBytes: Long,
     ) {
-        val t = locked { transfersFor(session)[task.taskIdentifier] } ?: return cancelOrphan(task)
+        val t = locked { transfersFor(session)[task.taskIdentifier] }
+            ?.takeIf { it.isDownloadTask }
+            ?: return cancelOrphan(task)
         locked {
             t.resumedOffset = offset
             if (expectedTotalBytes > 0) t.expectedTotal = expectedTotalBytes
