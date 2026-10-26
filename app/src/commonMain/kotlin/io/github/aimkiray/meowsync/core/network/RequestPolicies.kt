@@ -99,7 +99,24 @@ object RequestPolicies {
     /** §6.4b UI 直等路径总时限档（requestTimeout 硬顶） */
     const val UI_REQUEST_TIMEOUT_MS = 20_000
 
-    /** §6.4 超时矩阵：按路径末段取覆写值 ms；null = 用客户端默认（30s） */
+    /**
+     * §6.4 超时矩阵：按路径末段取覆写值 ms；null = 用客户端默认（30s）。
+     *
+     * 语义漂移登记（R-iOS-2 项3）：矩阵写口是 ktor `socketTimeoutMillis`——
+     * - OkHttp 引擎（Android）：映射 read+writeTimeout，即「已建连后逐次
+     *   I/O 空转」判据——持续传数的流永不触顶；connect 另有独立 10s 档；
+     * - Darwin 引擎（iOS）：映射 `NSURLRequest.timeoutInterval`
+     *  （ktor `setupSocketTimeout`）——NSURLSession 无分相超时，建连等待、
+     *   收数据空转、上传 body 在途共用同一计时面（仅收新数据重置计时，
+     *   上传在途不重置），实质偏「请求级计时」；`connectTimeoutMillis`
+     *   在 Darwin 无落点（IosModules 语义漂移登记同项）。
+     * 低档差集风险：35s/45s 贴身档（`/unlock/manual` 35s 贴服务端 30s 验流
+     * 子预算、`lyric|unlock/candidates` 45s 扇出档）在 iOS 把建连排队与
+     * 上传耗时计入同一预算——慢链路下比 Android 更易 -1001 触顶（Darwin
+     * `handleNSError` → `SocketTimeoutException`，域外超时归因口径不变）。
+     * 记档不改码：档位对齐服务端预算不动，iOS 余量收窄为已知差集；600s
+     * 长任务档两平台同为充裕预算、差集无实害。
+     */
     fun timeoutForPath(encodedPath: String): Int? {
         val segments = encodedPath.split('/').filter { it.isNotEmpty() }
         val last = segments.lastOrNull()
