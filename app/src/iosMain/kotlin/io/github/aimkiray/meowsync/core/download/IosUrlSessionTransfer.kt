@@ -62,6 +62,13 @@ internal class IosDownloadTransfer(
     val cont: CancellableContinuation<DownloadResult>,
     private val stateLock: NSLock,
     private val noteServerContact: (String) -> Unit,
+    /**
+     * N8 `.resume` 血缘门（null=无门——旧口调用/凭据轨不消费不抑制）：
+     * `consumeBarrier` 供 consumeResumeData 死信判定；`claimStamp` 随
+     * 信封落盘（产出代际自证）；`rowDeleted` 判「行代际已推进过本
+     * claim」（`.epoch` 戳 > 本 claim ⇒ 行已删重建）。
+     */
+    val resumeGate: DownloadResumeGate? = null,
 ) {
     var task: NSURLSessionTask? = null
     var finalUrl: String = requestUrl
@@ -90,6 +97,15 @@ internal class IosDownloadTransfer(
     var contentDisposition: String? = null
 
     private inline fun <T> locked(block: () -> T): T = stateLock.locked(block)
+
+    /**
+     * N8 落盘抑制：行代际戳（`.epoch`）推进过本 claim ⇒ 行已被删重建
+     *（旧 claim 的迟到 resumeData 回调 = 陈旧凭据）→ 不落盘。
+     * 无门（null gate）恒 false（不抑制）。在 ObjC 回调线程直调——
+     * 只读 .epoch 小件，无 suspend 依赖。
+     */
+    fun shouldDropResumeData(): Boolean =
+        resumeGate?.rowDeleted?.invoke() == true
 
     fun aborted(): Boolean = locked { aborted }
 

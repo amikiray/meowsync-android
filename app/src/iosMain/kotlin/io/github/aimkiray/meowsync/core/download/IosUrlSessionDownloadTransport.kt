@@ -270,6 +270,20 @@ class IosUrlSessionDownloadTransport(
         partFile: PlatformFile,
         onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
+    ): DownloadResult =
+        download(url, partFile, resumeGate = null, onStart, onProgress)
+
+    /**
+     * N8 `.resume` 血缘门口（common `DownloadTransport` 扩展 overload）：
+     * `resumeGate` 透到净荷轨 consume/persist 两径——`.resume` 消费经
+     * 门检（mtime/内嵌戳 vs 行代际戳），resumeData 落盘经「行已删」抑制。
+     */
+    override suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        resumeGate: DownloadResumeGate?,
+        onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
+        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
     ): DownloadResult {
         // 复刻 OkHttpDownloader.download：已落盘字节→Range；416/错位 206
         // 清档无 Range 重试一次
@@ -282,7 +296,7 @@ class IosUrlSessionDownloadTransport(
                     "url=${redactUrlForLog(url)}",
             )
             try {
-                return executeOnce(url, partFile, resumeFrom, onStart, onProgress)
+                return executeOnce(url, partFile, resumeFrom, resumeGate, onStart, onProgress)
             } catch (e: DownloadHttpException) {
                 // 服务端不满足 Range（本地残件可能比资源还长）——清档整下
                 if (shouldRetryRangeNotSatisfiable(e.code, resumeFrom, rangeRetried)) {
@@ -317,6 +331,7 @@ class IosUrlSessionDownloadTransport(
         url: String,
         partFile: PlatformFile,
         resumeFrom: Long,
+        resumeGate: DownloadResumeGate?,
         onStart: suspend (Long?, Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
     ): DownloadResult = coroutineScope {
@@ -354,6 +369,7 @@ class IosUrlSessionDownloadTransport(
                     cont = cont,
                     stateLock = stateLock,
                     noteServerContact = transportReachability::noteServerContact,
+                    resumeGate = resumeGate,
                 )
                 val task: NSURLSessionTask =
                     if (transfer.isDownloadTask) {
@@ -362,11 +378,20 @@ class IosUrlSessionDownloadTransport(
                         // Range-append 路径（老 .part 兼容面保留）。
                         // S1b：.resume 工件由净荷轨自产自销——内嵌原始请求
                         // 零凭据，跟跳无泄；凭据轨 URL 恒不产/不消费 .resume
+                        // N8：消费经血缘门——mtime/内嵌戳早于行代际戳
+                        //（.epoch）的死信件清除走整下，不喂 daemon
                         val bg = requireNotNull(sessionBg) {
                             "净荷轨缺 sessionBg（viaBackground 判定不一致）"
                         }
                         val resumeData =
-                            if (resumeFrom == 0L) consumeResumeData(transfer.resumeFile) else null
+                            if (resumeFrom == 0L) {
+                                consumeResumeData(
+                                    transfer.resumeFile,
+                                    transfer.resumeGate?.consumeBarrier ?: 0L,
+                                )
+                            } else {
+                                null
+                            }
                         if (resumeData != null) {
                             locked { transfer.usedResumeData = true }
                             iosNsLog(
@@ -421,7 +446,22 @@ class IosUrlSessionDownloadTransport(
             // 不可续）→ 不产 .resume，下轮整下。取消本身仍触发
             // didCompleteWithError(Cancelled)——收口径不变
             task.cancelByProducingResumeData { data ->
-                data?.let { persistResumeData(t.resumeFile, it, stateLock) }
+                // N8 行代际门：回调异步晚于行删除（deleteLocked→deleteFor
+                // 已把 .epoch 连戳同清，新代际或已重立戳）——本 attempt
+                // 属旧代际 → resumeData 不落盘（陈旧凭据防复活进新行）。
+                data?.let {
+                    if (t.shouldDropResumeData()) {
+                        iosNsLog(
+                            "DLTransport: 行代际已推进过本 claim（行已删重建）" +
+                                "——resumeData 不落盘（陈旧 .resume 防复活）",
+                        )
+                    } else {
+                        persistResumeData(
+                            t.resumeFile, it, stateLock,
+                            t.resumeGate?.claimStamp ?: 0L,
+                        )
+                    }
+                }
             }
         } else {
             task.cancel()
@@ -539,8 +579,22 @@ class IosUrlSessionDownloadTransport(
         // 同样可带本键；我方取消的 cancelByProducingResumeData 回调径
         // 自产 data——双径幂等（同内容后写覆盖）
         if (t.isDownloadTask && error != null) {
+            // N8：同门抑制——行已删重建的旧代际残件不落盘（与
+            // cancelByProducingResumeData 回调径同口径；双径幂等不变）
             (error.userInfo[NSURLSessionDownloadTaskResumeData] as? NSData)
-                ?.let { persistResumeData(t.resumeFile, it, stateLock) }
+                ?.let {
+                    if (t.shouldDropResumeData()) {
+                        iosNsLog(
+                            "DLTransport: 行代际已推进过本 claim（行已删重建）" +
+                                "——error.userInfo resumeData 不落盘",
+                        )
+                    } else {
+                        persistResumeData(
+                            t.resumeFile, it, stateLock,
+                            t.resumeGate?.claimStamp ?: 0L,
+                        )
+                    }
+                }
         }
         // S1 失败记账：非取消的传输层错误（无 HTTP 应答到手的 IO 失败面）
         // → noteFailure；取消（我方 abort/外部 cancelled）非失联证据豁免

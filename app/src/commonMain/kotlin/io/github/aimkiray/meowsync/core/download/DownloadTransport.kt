@@ -47,7 +47,48 @@ interface DownloadTransport {
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
     ): DownloadResult =
         download(url, partFile, { total -> onStart(total, total) }, onProgress)
+
+    /**
+     * N8 `.resume` 血缘门扩展口（iOS downloadTask 净荷轨 resumeData——
+     * `.part`+Range 续传面无此工件）：语义同上方二参 `download`，
+     * `resumeGate=null` 时逐位等价。默认桥忽略门参——android
+     * `OkHttpDownloadTransport` 与测试 fake 无需跟进。
+     */
+    suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        resumeGate: DownloadResumeGate?,
+        onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
+        onProgress: suspend (bytes: Long, total: Long?) -> Unit,
+    ): DownloadResult =
+        download(url, partFile, onStart, onProgress)
 }
+
+/**
+ * N8 `.resume` 血缘门参数——`resumeData` 工件与「当前行代际」的血缘判据。
+ * `.resume` 内嵌旧请求 URL 字节流、无 URL 血缘可校验（签名/短链逐轮轮换，
+ * 比对不可靠），改用**时间界标**：行当前代际的首个夺行戳（`.tmp/<safe>.epoch`
+ * 落盘件，`DownloadLayout.markResumeEpochIfAbsent` 维护——行删除经
+ * `sweeper.deleteFor` 连戳同清，新代际重立）。
+ *
+ * - [consumeBarrier]：消费界标（`.epoch` 现戳）。`.resume` 落盘 mtime 或
+ *   内嵌产出代际 claim 戳**早于**此戳 → 陈旧死信（已删行重建残件——
+ *   `cancelByProducingResumeData`/`didCompleteWithError` 的 resumeData
+ *   回调异步晚于 `deleteFor` 扫件的竞窗产物），清除走整下；`>=` 放行。
+ * - [claimStamp]：本 attempt 的夺行戳（`markRunningIfQueued` 的 `now`）——
+ *   persist 侧随信封落盘（产出代际自证）。
+ * - [rowDeleted]：惰性判「行代际已推进过本 claim」——`.epoch` 戳 >
+ *   claimStamp ⇒ 行已删重建（旧 claim 的迟到 resumeData 回调径不落盘，
+ *   防陈旧凭据复活）。
+ *
+ * 时钟同源：claim/界标戳取引擎 `clock()`（iOS `epochMillisNow` 墙钟），
+ * mtime 取 `FileSystem.metadata.lastModifiedAtMillis`（同域 epoch ms）。
+ */
+class DownloadResumeGate(
+    val consumeBarrier: Long,
+    val claimStamp: Long,
+    val rowDeleted: () -> Boolean,
+)
 
 /** 一次下载的最终事实 */
 data class DownloadResult(

@@ -33,7 +33,18 @@ internal class DownloadTaskRunner(
     suspend fun run(trackId: String) {
         // QUEUED→RUNNING 条件夺行：pump 摘头与 worker 起跑间的 pause/cancel
         // 已把行转走 → 0，直接退出（不读-改-写，绝无复活窗）
-        if (dao.markRunningIfQueued(trackId, clock()) == 0) return
+        val claimStamp = clock()
+        if (dao.markRunningIfQueued(trackId, claimStamp) == 0) return
+        // N8 `.resume` 血缘门：`.epoch` 行代际戳（缺件立戳=本代际首戳——
+        // deleteFor 连戳同清，删后重建的新代际重立新戳 → 旧代际残件
+        // 判死信整下；同代际续跑戳不推进 → 合法 `.resume` 放行）。
+        // rowDeleted：戳推进过本 claim（行已删重建）→ 迟到的
+        // resumeData 回调径不落盘（陈旧凭据防复活）。
+        val resumeGate = DownloadResumeGate(
+            consumeBarrier = layout.markResumeEpochIfAbsent(trackId, claimStamp),
+            claimStamp = claimStamp,
+            rowDeleted = { layout.resumeEpochStamp(trackId) > claimStamp },
+        )
         val row = dao.byTrackId(trackId)
         try {
             val track = trackRefs[trackId]
@@ -43,6 +54,7 @@ internal class DownloadTaskRunner(
             val result = transport.download(
                 url = url,
                 partFile = part,
+                resumeGate = resumeGate,
                 onStart = { total, remaining ->
                     // §11.4 存储门：enqueue 时 Content-Length 未知，响应头
                     // 到达后校验。D4：判「还需写入的字节」——206 续传时
@@ -75,8 +87,9 @@ internal class DownloadTaskRunner(
                 throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
             }
             val notes = mutableListOf<String>()
-            val coverPath = sidecars.fetchCover(trackId, track, ext, notes)
-            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes)
+            // N8：副工件 `.cover.resume`/`.lrc.resume` 同工件域——同门透传
+            val coverPath = sidecars.fetchCover(trackId, track, ext, notes, resumeGate)
+            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes, resumeGate)
             val completed = dao.completeIfRunning(
                 trackId = trackId,
                 filePath = layout.relative(target),

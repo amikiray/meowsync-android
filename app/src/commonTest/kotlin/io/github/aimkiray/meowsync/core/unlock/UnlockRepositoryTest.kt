@@ -520,7 +520,7 @@ class UnlockRepositoryTest {
     }
 
     @Test
-    fun `probe 其余读故障 - Failed(false)`() = runTest {
+    fun `probe 其余读故障 - Failed false`() = runTest {
         val api = UnlockFakeApi()
         val repo = newRepo(api)
         api.manualUnlockHandler = { throw ApiException(500, "server boom", httpStatus = 500) }
