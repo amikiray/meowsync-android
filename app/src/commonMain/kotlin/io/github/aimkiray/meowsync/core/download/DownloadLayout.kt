@@ -78,6 +78,40 @@ class DownloadLayout(
         PlatformFile(tmpDir, "${safeName(trackId)}.lrc.resume")
 
     /**
+     * `.tmp/<safe>.epoch`——N8 `.resume` 血缘门的**行代际戳**：当前行代际
+     * 首个 worker 夺行时立戳（[markResumeEpochIfAbsent] 缺件才写，同代际
+     * 续跑 claim 不推进）；行删除经 `sweeper.deleteFor` 连戳同清——删后
+     * 重建的新代际重立新戳，使「陈旧 `.resume`（落盘/内嵌戳早于此戳）
+     * = 死信」判据成立。合法 `.resume` 恒产自同代际某 claim 之后
+     *（mtime/内嵌戳 > 代际戳）自然放行。
+     */
+    fun resumeEpochFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.epoch")
+
+    /** `.epoch` 代际戳读口——缺席/坏件 → 0（无戳按无门处理由调用点定）。 */
+    fun resumeEpochStamp(trackId: String): Long =
+        resumeEpochFile(trackId)
+            .takeIf { it.exists() }
+            ?.let {
+                runCatching { platformReadText(it).trim().toLongOrNull() }.getOrNull()
+            } ?: 0L
+
+    /**
+     * 代际首戳**缺件才立**：`.epoch` 已存（同代际续跑）→ 返回旧戳；
+     * 缺件/坏件 → 重写为 [claimStamp] 并返回之。写失败静默返回
+     * [claimStamp]——无戳时按本 claim 戳兜底（方向安全：宁可杀信不放假）。
+     */
+    fun markResumeEpochIfAbsent(trackId: String, claimStamp: Long): Long {
+        val existing = resumeEpochStamp(trackId)
+        if (existing > 0L) return existing
+        runCatching {
+            if (!tmpDir.exists()) tmpDir.mkdirs()
+            platformWriteText(resumeEpochFile(trackId), claimStamp.toString())
+        }
+        return claimStamp
+    }
+
+    /**
      * rootDir 下该曲全部已落位工件（`<safeName>.<ext>[.cover|.lrc]` 前缀匹配）——
      * cancel 清扫兜底：cover/lyrics 落位后 DB 行尚未写路径的窗口也能扫到；
      * safeName 含 per-id hash，跨曲不撞前缀。
@@ -118,6 +152,9 @@ class DownloadLayout(
      * 清扫面扩至 `.resume` 件（iOS downloadTask resumeData 暂存）——
      * 取消回调异步落盘晚于行删除的场景按孤儿件超龄清，防无界泄漏；
      * 非终态行的 `.resume` 名同样由 [protectedNames] 保护。
+     * N8：`.epoch` 代际戳件同入清扫面（行删除连戳同清的漏网孤儿超龄清；
+     * 非终态行同名件受 [protectedNames] 保护——收割代际戳会把同代际
+     * `.resume` 误判死信）。
      */
     fun reapOrphanParts(
         nowMs: Long,
@@ -126,7 +163,9 @@ class DownloadLayout(
     ): Int =
         tmpDir.listFiles()
             ?.filter {
-                (it.getName().endsWith(PART_SUFFIX) || it.getName().endsWith(RESUME_SUFFIX)) &&
+                (it.getName().endsWith(PART_SUFFIX) ||
+                    it.getName().endsWith(RESUME_SUFFIX) ||
+                    it.getName().endsWith(EPOCH_SUFFIX)) &&
                     it.getName() !in protectedNames &&
                     nowMs - it.lastModified() > maxAgeMs
             }
@@ -184,6 +223,7 @@ class DownloadLayout(
         const val TMP_DIR_NAME = ".tmp"
         const val PART_SUFFIX = ".part"
         const val RESUME_SUFFIX = ".resume"
+        const val EPOCH_SUFFIX = ".epoch"
         const val DEFAULT_EXT = "mp3"
         const val MIN_FREE_MARGIN = 64L * 1024 * 1024         // §11.4 存储余量
         const val ORPHAN_MAX_AGE_MS = 24L * 60 * 60 * 1000    // §11.4 残件超龄阈值

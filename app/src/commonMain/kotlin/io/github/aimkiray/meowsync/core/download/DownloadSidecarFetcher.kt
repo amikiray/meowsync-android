@@ -20,6 +20,7 @@ internal class DownloadSidecarFetcher(
         track: Track?,
         ext: String,
         notes: MutableList<String>,
+        resumeGate: DownloadResumeGate? = null,
     ): String? {
         val artifact = try {
             planResolver.coverArtifact(track)
@@ -32,7 +33,8 @@ internal class DownloadSidecarFetcher(
         if (artifact !is RemoteArtifact.Url) return null
         val tmp = layout.coverPartFile(trackId)
         return try {
-            transport.download(artifact.url, tmp)
+            // N8：.cover.resume 与音频 .resume 同工件域——同门消费/落盘
+            transport.download(artifact.url, tmp, resumeGate, { _, _ -> }, { _, _ -> })
             placePart(tmp, layout.coverFile(trackId, ext))
                 ?: run { notes += "cover:rename"; null }
         } catch (e: CancellationException) {
@@ -49,6 +51,7 @@ internal class DownloadSidecarFetcher(
         track: Track?,
         ext: String,
         notes: MutableList<String>,
+        resumeGate: DownloadResumeGate? = null,
     ): String? {
         val artifact = try {
             planResolver.lyricsArtifact(trackId, track)
@@ -61,7 +64,9 @@ internal class DownloadSidecarFetcher(
         val tmp = layout.lyricsPartFile(trackId)
         return try {
             when (artifact) {
-                is RemoteArtifact.Url -> transport.download(artifact.url, tmp)
+                // N8：.lrc.resume 同门消费/落盘
+                is RemoteArtifact.Url ->
+                    transport.download(artifact.url, tmp, resumeGate, { _, _ -> }, { _, _ -> })
                 is RemoteArtifact.Text -> {
                     tmp.getParentFile()?.mkdirs()
                     platformWriteText(tmp, artifact.content)

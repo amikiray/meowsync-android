@@ -593,7 +593,7 @@ val iosDownloadModule: Module =
     }
 
 /**
- * U5+ 各屏 ViewModel 装配——镜像 android `viewModelModule` 全 11 条。
+ * U5+ 各屏 ViewModel 装配——镜像 android `viewModelModule` 全 12 条。
  * `org.koin.core.module.dsl.viewModel` 为 koin-core-viewmodel common DSL
  * （iOS artifact 已在 classpath——koin-compose-viewmodel api 传递）；
  * `SavedStateHandle` 由 ViewModel 创建期 extras 注入参数链（`get()` 即取——

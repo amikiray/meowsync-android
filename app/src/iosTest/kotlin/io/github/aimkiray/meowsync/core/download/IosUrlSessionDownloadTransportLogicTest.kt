@@ -2,10 +2,12 @@
 
 package io.github.aimkiray.meowsync.core.download
 
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.ByteVar
@@ -13,7 +15,11 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
 import platform.Foundation.NSData
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSPOSIXErrorDomain
@@ -99,34 +105,57 @@ class IosUrlSessionDownloadTransportLogicTest {
         assertFalse(shouldRetryRangeMismatch(rangeRetried = true))
     }
 
-    // ── S1b .resume 信封：round-trip + 死信门 ──
+    // ── S1b/N8 .resume 信封：round-trip + 死信门 ──
 
-    /** "S1b\u0001" 逐字节钉值——魔数漂移即红（私有常量不入测试断言依赖） */
-    private val envelopeMagic = byteArrayOf(0x53, 0x31, 0x62, 0x01)
+    /** "N8\u0002" v2 魔数逐字钉值——magic(3B) + claimStamp(8B) + 载荷 */
+    private val envelopeMagic = byteArrayOf(0x4E, 0x38, 0x02)
+
+    /** "S1b\u0001" v1 魔数逐字钉值——旧版件解码兼容面（无内嵌戳→claimStamp=0） */
+    private val envelopeMagicV1 = byteArrayOf(0x53, 0x31, 0x62, 0x01)
 
     @Test
     fun `envelope - wrap unwrap round-trip 逐字还原`() {
         val raw = byteArrayOf(1, 2, 3, 0, -1, 42)
-        assertContentEquals(raw, unwrapResumeDataEnvelope(wrapResumeDataEnvelope(raw)))
-        // 载荷仅 1 字节同样成立（size > magic.size 的边界）
-        assertContentEquals(byteArrayOf(9), unwrapResumeDataEnvelope(wrapResumeDataEnvelope(byteArrayOf(9))))
+        val env = unwrapResumeDataEnvelope(wrapResumeDataEnvelope(raw))
+        assertContentEquals(raw, env?.payload)
+        assertEquals(0L, env?.claimStamp)   // 缺省 claimStamp=0
+        // 载荷仅 1 字节同样成立
+        assertContentEquals(
+            byteArrayOf(9),
+            unwrapResumeDataEnvelope(wrapResumeDataEnvelope(byteArrayOf(9)))?.payload,
+        )
+        // N8 内嵌产出代际 claim 戳随包往返（大端 8B 定长位）
+        val stamped = unwrapResumeDataEnvelope(
+            wrapResumeDataEnvelope(raw, claimStamp = 1_700_000_000_000L),
+        )
+        assertEquals(1_700_000_000_000L, stamped?.claimStamp)
+        assertContentEquals(raw, stamped?.payload)
     }
 
     @Test
     fun `envelope - 魔数前缀逐字钉值且剥壳口径正确`() {
-        val wrapped = wrapResumeDataEnvelope(byteArrayOf(7, 8))
+        val wrapped = wrapResumeDataEnvelope(byteArrayOf(7, 8), claimStamp = 42L)
         assertContentEquals(envelopeMagic, wrapped.copyOf(envelopeMagic.size))
-        // magic + 载荷 → 剥壳回载荷（消费侧 NSData 桥前判定）
-        assertContentEquals(byteArrayOf(7, 8), unwrapResumeDataEnvelope(envelopeMagic + byteArrayOf(7, 8)))
+        // magic + 戳 + 载荷 → 剥壳回载荷、戳位还原
+        val env = unwrapResumeDataEnvelope(wrapped)
+        assertEquals(42L, env?.claimStamp)
+        assertContentEquals(byteArrayOf(7, 8), env?.payload)
+        // v1 旧版件（S1b magic + 裸载荷）仍解——无内嵌戳按 claimStamp=0
+        //（行代际门检下自然判死信整下）
+        val legacy = unwrapResumeDataEnvelope(envelopeMagicV1 + byteArrayOf(7, 8))
+        assertEquals(0L, legacy?.claimStamp)
+        assertContentEquals(byteArrayOf(7, 8), legacy?.payload)
     }
 
     @Test
     fun `envelope - 无信封与空壳件死信拒收`() {
         assertNull(unwrapResumeDataEnvelope(byteArrayOf(1, 2, 3)))          // 裸字节无信封
         assertNull(unwrapResumeDataEnvelope(ByteArray(0)))                  // 空件
-        assertNull(unwrapResumeDataEnvelope(envelopeMagic.copyOf()))        // 仅魔数无载荷（size<=magic.size）
+        assertNull(unwrapResumeDataEnvelope(envelopeMagic.copyOf()))        // 仅 v2 魔数（缺戳缺载荷）
+        assertNull(unwrapResumeDataEnvelope(envelopeMagic + ByteArray(8)))  // v2 魔数+戳、零载荷
+        assertNull(unwrapResumeDataEnvelope(envelopeMagicV1.copyOf()))      // 仅 v1 魔数无载荷
         val nearMiss = envelopeMagic.copyOf().also { it[0] = 0x00 }         // 魔数近形≠信封
-        assertNull(unwrapResumeDataEnvelope(nearMiss + byteArrayOf(7)))
+        assertNull(unwrapResumeDataEnvelope(nearMiss + ByteArray(8) + byteArrayOf(7)))
     }
 
     @Test
@@ -135,9 +164,81 @@ class IosUrlSessionDownloadTransportLogicTest {
         // persist 径：NSData → ByteArray → wrap；consume 径：unwrap → NSData → ByteArray
         val nsRaw = raw.toNSData()
         assertContentEquals(raw, nsRaw.toByteArray())
-        val revived = unwrapResumeDataEnvelope(wrapResumeDataEnvelope(nsRaw.toByteArray()))
+        val revived = unwrapResumeDataEnvelope(wrapResumeDataEnvelope(nsRaw.toByteArray()))?.payload
         assertContentEquals(raw, revived)
         assertContentEquals(raw, checkNotNull(revived).toNSData().toByteArray())
+    }
+
+    // ── N8 .resume 血缘门：行代际戳界标两向钉测（真件落盘） ──
+
+    /** NSTemporaryDirectory 一次性目录——FileSystem.SYSTEM 真件落盘 */
+    private fun tempResumePath(name: String): Path {
+        val dir = "${NSTemporaryDirectory()}resume-gate-${Random.nextInt(Int.MAX_VALUE)}".toPath()
+        FileSystem.SYSTEM.createDirectories(dir)
+        return dir / name
+    }
+
+    /** 信封包裹写盘，返回落盘 mtime（epoch ms） */
+    private fun writeResumeFile(path: Path, rawPayload: ByteArray, claimStamp: Long): Long {
+        FileSystem.SYSTEM.write(path) { write(wrapResumeDataEnvelope(rawPayload, claimStamp)) }
+        return checkNotNull(FileSystem.SYSTEM.metadataOrNull(path)?.lastModifiedAtMillis)
+    }
+
+    @Test
+    fun `resume门 - 陈旧 resume（mtime 早于行代际戳）死信清除走整下`() {
+        val path = tempResumePath("stale.resume")
+        val raw = "zombie-blob".encodeToByteArray()
+        // 内嵌戳给足（>界标）——门①（fs mtime）独立生效：mtime<界标即死
+        val mtime = writeResumeFile(path, raw, claimStamp = Long.MAX_VALUE)
+        // 删后重建方向：新代际戳恒晚于旧代际残件落盘 → barrier=mtime+1
+        assertNull(consumeResumeData(path, consumeBarrier = mtime + 1))
+        assertFalse(FileSystem.SYSTEM.exists(path))   // 死信清除
+    }
+
+    @Test
+    fun `resume门 - 陈旧 resume（内嵌戳早于行代际戳）死信清除走整下`() {
+        val path = tempResumePath("stale-stamp.resume")
+        val raw = "zombie-blob".encodeToByteArray()
+        // 门②独立钉测：落盘 mtime（≈now）恒 ≥ 界标，唯内嵌代际戳旧
+        //（mtime 竞窗漏放向——迟到回调在行重立戳后才落盘的残件同型）
+        writeResumeFile(path, raw, claimStamp = 500L)
+        assertNull(consumeResumeData(path, consumeBarrier = 1_000L))
+        assertFalse(FileSystem.SYSTEM.exists(path))
+    }
+
+    @Test
+    fun `resume门 - 合法 resume（mtime 等于行代际戳边界）消费放行`() {
+        val path = tempResumePath("ok-boundary.resume")
+        val raw = "legit-blob".encodeToByteArray()
+        // ≥ 边界钉测：界标=落盘 mtime（同戳=同代际即时窗产物——放行）
+        val mtime = writeResumeFile(path, raw, claimStamp = Long.MAX_VALUE)
+        val data = consumeResumeData(path, consumeBarrier = mtime)
+        assertNotNull(data)
+        assertContentEquals(raw, data.toByteArray())
+        assertFalse(FileSystem.SYSTEM.exists(path))   // 消费即删不变
+    }
+
+    @Test
+    fun `resume门 - 合法 resume（mtime与内嵌戳均晚于行代际戳）消费放行`() {
+        val path = tempResumePath("ok.resume")
+        val raw = "legit-blob-02".encodeToByteArray()
+        // 现实形态：产件 claim=界标、落盘在其后（mtime>界标）——双门同放
+        val mtime = writeResumeFile(path, raw, claimStamp = 1_000L)
+        assertTrue(mtime > 1_000L)
+        val data = consumeResumeData(path, consumeBarrier = 1_000L)
+        assertNotNull(data)
+        assertContentEquals(raw, data.toByteArray())
+        assertFalse(FileSystem.SYSTEM.exists(path))
+    }
+
+    @Test
+    fun `resume门 - 无门（barrier=0）按旧口消费回归`() {
+        val path = tempResumePath("nogate.resume")
+        val raw = "nogate-blob".encodeToByteArray()
+        writeResumeFile(path, raw, claimStamp = 0L)
+        val data = consumeResumeData(path)   // 缺省 barrier=0——门不介入
+        assertNotNull(data)
+        assertContentEquals(raw, data.toByteArray())
     }
 
     // ── NSError.isDiskFullError ──

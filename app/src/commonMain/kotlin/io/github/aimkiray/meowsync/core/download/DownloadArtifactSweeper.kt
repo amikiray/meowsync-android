@@ -37,6 +37,9 @@ internal class DownloadArtifactSweeper(
                 layout.resumePartFile(it.trackId).getName(),
                 layout.coverResumePartFile(it.trackId).getName(),
                 layout.lyricsResumePartFile(it.trackId).getName(),
+                // N8 `.epoch` 行代际戳同位保护——收割戳会把同代际合法
+                // `.resume` 误判死信（戳缺件则下代际按新戳重建）
+                layout.resumeEpochFile(it.trackId).getName(),
             )
         }.toSet()
         return layout.reapOrphanParts(clock(), protected)
@@ -57,5 +60,9 @@ internal class DownloadArtifactSweeper(
         layout.resumePartFile(trackId).delete()
         layout.coverResumePartFile(trackId).delete()
         layout.lyricsResumePartFile(trackId).delete()
+        // N8 `.epoch` 行代际戳连戳同清——行删则当前代际终结：删后重建的新
+        // 代际重立新戳，旧代际残件（迟到的 resumeData 回调落盘）按
+        // 「mtime/内嵌戳 < 新戳」判死信整下，不可复活进新行。
+        layout.resumeEpochFile(trackId).delete()
     }
 }
