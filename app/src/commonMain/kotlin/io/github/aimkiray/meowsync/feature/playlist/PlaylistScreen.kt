@@ -105,7 +105,9 @@ import org.koin.compose.viewmodel.koinViewModel
  * nc_ →「导入到我的歌单」+「在网易云打开」（两项均仅数字 nid 挂载）。
  * 管理项后垫底下载域段（管理段空时分隔线不挂，不浮首行）：
  * 「检查音源更新」（updatable>0 挂载，扫描在飞 disabled）+「删除已下载（N）」
- * （downloaded>0 挂载，pxError 同「删除歌单」档）。删除/移除均先经
+ * （downloaded>0 挂载，pxError 同「删除歌单」档）。管理段+下载域全空
+ * （uploads 伪单无下载行）时 ⋮ 入口钮整体不挂——防点开空弹层。
+ * 删除/移除均先经
  * `PixelDialog` 轻确认（srv_ 删除级联清服务器文件，lib_ 移除同步删 Web
  * 端歌单+镜像；确认钮 fire-once 防重组前连点重发）。
  */
@@ -151,6 +153,10 @@ fun PlaylistScreen(
         ?.routeId
         ?.let { PlaylistIdCodec.decode(it)?.raw }
         ?.takeIf { NETEASE_ID_RE.matches(it) }
+    // ⋮ 菜单管理段判空（纯函数下沉，PlaylistUxLogicTest 钉测）——与下载域
+    // hasAnyItem 合流定 ⋮ 入口钮挂载：uploads 伪单管理段全藏且无下载行时
+    // 点开即空弹层（P-1），空态直接不挂钮
+    val hasManagementItems = hasManagementMenuItems(scope, isUploads, ncNeteaseId)
     // rememberLazyListState = rememberSaveable 底座：保内容刷新/重组不丢滚动位置
     val listState = rememberLazyListState()
     // 顶栏标题归属（S-03）：header 块在视口内时顶栏退居静态 scope 标题
@@ -198,10 +204,12 @@ fun PlaylistScreen(
                 actions = {
                     // 外壳放宽（download-refresh §5.2）：去 !isUploads——下载域
                     // 两项对 uploads 伪单同样有效（file_ 行可删；update 项被
-                    // updatable==0 闸天然滤空），管理项原闸不动
-                    if (scope == PlaylistIdCodec.Scope.SRV ||
-                        scope == PlaylistIdCodec.Scope.LIB ||
-                        scope == PlaylistIdCodec.Scope.NC
+                    // updatable==0 闸天然滤空），管理项原闸不动；
+                    // 空态藏钮（P-1）：管理段全藏且下载域双零时展开即空弹层
+                    if ((scope == PlaylistIdCodec.Scope.SRV ||
+                            scope == PlaylistIdCodec.Scope.LIB ||
+                            scope == PlaylistIdCodec.Scope.NC) &&
+                        (hasManagementItems || downloadMenu.hasAnyItem)
                     ) {
                         var menuOpen by remember { mutableStateOf(false) }
                         Box {
@@ -319,16 +327,7 @@ fun PlaylistScreen(
                                 // update 项天然被 updatable==0 闸藏）──
                                 // 分隔线仅管理段非空时挂——uploads（管理段全藏）/
                                 // 无数字 nid 的 nc_ 单裸挂会让线浮在菜单首行
-                                val hasManagementItems = when (scope) {
-                                    PlaylistIdCodec.Scope.SRV -> !isUploads
-                                    PlaylistIdCodec.Scope.LIB -> true
-                                    PlaylistIdCodec.Scope.NC -> ncNeteaseId != null
-                                    else -> false
-                                }
-                                if (hasManagementItems &&
-                                    (downloadMenu.updatable > 0 ||
-                                        downloadMenu.downloaded > 0)
-                                ) {
+                                if (hasManagementItems && downloadMenu.hasAnyItem) {
                                     PixelDivider()
                                 }
                                 if (downloadMenu.updatable > 0) {

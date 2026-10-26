@@ -715,9 +715,13 @@ class PlaylistViewModel(
  * ⋮ 菜单下载域 gating 事实（download-refresh §5.1）：
  * - `updatable` = COMPLETED 且数值 id 的成员行数（「检查音源更新」挂载闸——
  *   file_/bv_/yt_/qq_ 自有源无绑定概念，天然滤除）；
- * - `downloaded` = 任意状态成员行数（「删除已下载（N）」挂载闸+计数文案）。
+ * - `downloaded` = 任意状态成员行数（「删除已下载（N）」挂载闸+计数文案）；
+ * - `hasAnyItem` = 下载域是否有任一可挂项（分隔线闸与 ⋮ 菜单空态判定复用，
+ *   派生值不入 equals——既有构造点双参签名不变）。
  */
-internal data class DownloadMenuFacts(val updatable: Int, val downloaded: Int)
+internal data class DownloadMenuFacts(val updatable: Int, val downloaded: Int) {
+    val hasAnyItem: Boolean get() = updatable > 0 || downloaded > 0
+}
 
 /** 成员行表 → [DownloadMenuFacts]（memberRows combine 的纯映射段） */
 internal fun downloadMenuFacts(rows: Map<String, DownloadEntity>): DownloadMenuFacts =
@@ -727,6 +731,24 @@ internal fun downloadMenuFacts(rows: Map<String, DownloadEntity>): DownloadMenuF
         },
         downloaded = rows.size,
     )
+
+/**
+ * ⋮ 菜单管理段是否至少挂一项（与 PlaylistScreen 逐项闸同口径下沉）：
+ * srv_ → uploads 伪单全藏（「重新拉取」被 refreshable 闸滤 + 「删除歌单」
+ * 服务端硬拒死入口），普通单「删除歌单」恒挂；lib_ →「从曲库移除」恒挂；
+ * nc_ → 导入/外链两项均依赖数字 nid。与 [DownloadMenuFacts.hasAnyItem]
+ * 合流判空——管理段+下载域全空时屏侧 ⋮ 入口钮不挂（点开即空弹层）。
+ */
+internal fun hasManagementMenuItems(
+    scope: Scope?,
+    isUploads: Boolean,
+    ncNeteaseId: String?,
+): Boolean = when (scope) {
+    Scope.SRV -> !isUploads
+    Scope.LIB -> true
+    Scope.NC -> ncNeteaseId != null
+    null -> false
+}
 
 /** 音源更新扫描终态 → notice 文案（download-refresh §5.1 四态映射） */
 internal fun scanSummaryText(s: DownloadRefreshScanner.ScanState.Done): String = when {
