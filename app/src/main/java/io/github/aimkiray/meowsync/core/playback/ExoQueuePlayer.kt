@@ -1,8 +1,10 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
 /**
@@ -17,20 +19,34 @@ class ExoQueuePlayer(
     @Volatile
     override var listener: QueuePlayerListener? = null
 
+    /** customCacheKey 轮换序号：单调递增 → 与槽内既有键恒异（含上次轮换产物），
+     *  防第二次刷新因键相等回落 canUpdate 快路 */
+    private var refreshSerial = 0
+
+    /** 刷新窗内事件闸（>0 生效）：refreshItem 物化序列自产事件（transition/位置跳变/
+     *  pwr 边沿）不属外部事实——窗内吞掉，防对 QueueManager 漏异下标 transition
+     * （REPEAT_ONE 掩蔽特例）与 pwr 双回写（F-03）；事件同线程同步域，
+     *  try/finally 保证异常路径亦复位 */
+    private var refreshDepth = 0
+
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            if (refreshDepth > 0) return
             listener?.onItemTransition(player.currentMediaItemIndex)
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (refreshDepth > 0) return
             listener?.onStateChanged()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (refreshDepth > 0) return
             listener?.onStateChanged()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (refreshDepth > 0) return
             listener?.onStateChanged()
         }
 
@@ -38,6 +54,7 @@ class ExoQueuePlayer(
         // → 上抛 QueueManager 回写 shouldBePlaying（意图漂移修复）；命令路径
         // play()/pause() 同样过本事件但回写同值，幂等
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (refreshDepth > 0) return
             listener?.onPlayWhenReadyChanged(playWhenReady)
             listener?.onStateChanged()
         }
@@ -47,6 +64,7 @@ class ExoQueuePlayer(
         // QM 命令路径（setLoopMode/attach/refreshPlayback 重断言）写出的
         // 同值变更经镜像同值守卫幂等吸收——零成本无环
         override fun onRepeatModeChanged(repeatMode: Int) {
+            if (refreshDepth > 0) return
             listener?.onRepeatModeChanged(repeatMode)
         }
 
@@ -55,6 +73,7 @@ class ExoQueuePlayer(
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            if (refreshDepth > 0) return
             listener?.onStateChanged()
         }
     }
@@ -113,24 +132,53 @@ class ExoQueuePlayer(
 
     /**
      * 换源重物化（§5.2）：同 `meowsync://resolve/<id>` MediaItem 入替当前槽——
-     * 物化产物换的是底层 MediaSource 而非 MediaItem：新 MediaSource 重建即重走
+     * 物化产物换的是底层 MediaSource 而非 MediaItem：source 重建即重走
      * `ResolvingDataSource.open`→`resolver.resolve`（正缓存已被调用方逐出，
-     * 重打吃新绑定）。replace 对 current 项位置归默认位——`seekTo` 归位 +
-     * `playWhenReady` 先掐灭后还原（晋位间隙不发声、意图序列尾复原）。
-     * 非 current 项 no-op（F-01 免疫面）：槽内无已物化终链可清——MediaItem
-     * 只携带 `meowsync://resolve/<id>` 懒解析占位 URI，每次 activate/open
-     * 都重走 `ResolvingDataSource.open` 自解析，天然吃新绑（与 iOS 槽缓存
-     * 滞留 `AVPlayerItem` 的模型不同——那边须显式清物化账）。
+     * 重打吃新绑定）。
+     *
+     * media3 1.8.0 实测（F-01 根因）：`replaceMediaItem` 先逐槽跑
+     * `MediaSource.canUpdateMediaItem`——ProgressiveMediaSource 仅比 uri/
+     * imageDurationMs/customCacheKey 三项，同 instance 恒真 → 落「原位字段写」
+     * 快路（updateMediaItem 只赋 mediaItem 字段，MediaSource/MediaPeriod 不重建、
+     * resolve 不重打——旧实现空转正缘于此）。故每刷轮换 customCacheKey（三比对项
+     * 唯一可控字段）判 false，落慢路原子重建：内部先 add(endIndex) 再
+     * remove(start,end) 单次 updatePlaybackInfo 出结果——对外零队列位移、
+     * 其余槽物化不动，新 MediaSourceHolder/uid/MediaPeriod 换出旧流。
+     * customCacheKey 仅落 `DataSpec.key`——本仓数据源链（Resolving→Default→
+     * OkHttp）无 CacheDataSource，key 为死字段零副作用；URI 原样仍以
+     * meowsync://resolve/<id> 入 resolver。引入缓存层时需联动评估（见风险节）。
+     *
+     * 位置/意图还原：掩蔽位即队列位——OFF/ALL 经 resolveSubsequentPeriod 落回
+     * 刚插入的替身（REPEAT_ONE 同窗自环无解特例掩蔽至窗首、seekTo 归位顺带拉回
+     * current）；物化前现位直送 seekTo 归位；playWhenReady 先掐灭后还原防重建
+     * 间隙发声（同值早退零事件，仅边沿发——pwr 双回写与全部自产事件已由
+     * refreshDepth 闸窗内吞净，QueueManager 仅见 tail 重断言后的稳态；
+     * 「不得对异下标发 transition」在 REPEAT_ONE 掩蔽特例下亦恒立）。
+     * 非 current 项 no-op（F-01 免疫面）：占位 meowsync:// URI 下次切到该位才
+     * 落数据流、新 resolve 天然入队（切位当步 cache evict 已逐出缓存项）——
+     * 任何物化操作皆多打一次 resolve 纯浪费，故仅 current 槽处理。
      */
+    @OptIn(UnstableApi::class)  // setCustomCacheKey 属 media3 unstable 面
     override fun refreshItem(index: Int) {
         if (index != player.currentMediaItemIndex || index !in 0 until player.mediaItemCount) return
-        val mediaItem = player.getMediaItemAt(index)
+        // customCacheKey 轮换——「同 URI 不同 item」：三比对项中唯一可控字段；
+        // 单调序号对槽内既有键恒异 → canUpdateMediaItem 判 false → 慢路原子重建
+        val mediaItem = player.getMediaItemAt(index).buildUpon()
+            .setCustomCacheKey("meowsync-refresh-${++refreshSerial}")
+            .build()
         val pos = player.currentPosition.coerceAtLeast(0L)
         val pwr = player.playWhenReady
-        player.playWhenReady = false
-        player.replaceMediaItem(index, mediaItem)
-        player.seekTo(index, pos)
-        player.playWhenReady = pwr
+        refreshDepth++
+        try {
+            player.playWhenReady = false
+            player.replaceMediaItem(index, mediaItem)
+            // REPEAT_ONE 特例：掩蔽曾瞬落窗首（内部线程或对窗首项白打一次
+            // resolve，有界单次）——seekTo 归位顺带拉回 current
+            player.seekTo(index, pos)
+            player.playWhenReady = pwr
+        } finally {
+            refreshDepth--
+        }
     }
 
     override fun seekCurrentToEnd() {
