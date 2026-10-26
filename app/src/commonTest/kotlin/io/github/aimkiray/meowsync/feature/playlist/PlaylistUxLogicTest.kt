@@ -6,14 +6,17 @@ import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * UX 修复落地的纯逻辑：下载反馈状态感知（`downloadStateNotice`——已迁
  * feature/downloads/DownloadNotices.kt 共享，本文件回归其判定契约）、
  * srv_ 删除确认正文（[srvDeleteDialogText]）、nc_ 外链（[neteasePlaylistUrl]）、
- * download-refresh ⋮ 菜单下载域 gating（[downloadMenuFacts]）与扫描终态
- * notice（[scanSummaryText]）。
+ * download-refresh ⋮ 菜单下载域 gating（[downloadMenuFacts]）、菜单空态
+ * 判定（[hasManagementMenuItems] + [DownloadMenuFacts.hasAnyItem]）与扫描
+ * 终态 notice（[scanSummaryText]）。
  */
 class PlaylistUxLogicTest {
 
@@ -163,6 +166,57 @@ class PlaylistUxLogicTest {
     @Test
     fun `downloadMenuFacts - 空表双零`() {
         assertEquals(DownloadMenuFacts(0, 0), downloadMenuFacts(emptyMap()))
+    }
+
+    // ── ⋮ 菜单空态判定（P-1）：hasManagementMenuItems + DownloadMenuFacts.hasAnyItem ──
+
+    @Test
+    fun `hasManagementMenuItems - srv uploads 伪单全藏`() {
+        assertFalse(
+            hasManagementMenuItems(
+                PlaylistIdCodec.Scope.SRV,
+                isUploads = true,
+                ncNeteaseId = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `hasManagementMenuItems - srv 普通单恒有「删除歌单」`() {
+        assertTrue(
+            hasManagementMenuItems(PlaylistIdCodec.Scope.SRV, false, null),
+        )
+    }
+
+    @Test
+    fun `hasManagementMenuItems - lib 恒有「从曲库移除」`() {
+        assertTrue(
+            hasManagementMenuItems(PlaylistIdCodec.Scope.LIB, false, null),
+        )
+    }
+
+    @Test
+    fun `hasManagementMenuItems - nc 依赖数字 nid`() {
+        assertTrue(
+            hasManagementMenuItems(PlaylistIdCodec.Scope.NC, false, "33894312"),
+        )
+        assertFalse(
+            hasManagementMenuItems(PlaylistIdCodec.Scope.NC, false, null),
+        )
+    }
+
+    @Test
+    fun `hasManagementMenuItems - null scope 空`() {
+        assertFalse(hasManagementMenuItems(null, false, null))
+    }
+
+    @Test
+    fun `DownloadMenuFacts hasAnyItem - 双零为空（uploads 无下载行 → ⋮ 钮藏）`() {
+        assertFalse(DownloadMenuFacts(0, 0).hasAnyItem)
+        // uploads 有下载行：file_ id 不计 updatable，仅 downloaded>0——
+        // 菜单挂「删除已下载」，钮仍在
+        assertTrue(DownloadMenuFacts(0, 2).hasAnyItem)
+        assertTrue(DownloadMenuFacts(1, 3).hasAnyItem)
     }
 
     // ── scanSummaryText：扫描终态 → snackbar 四态文案 ──
