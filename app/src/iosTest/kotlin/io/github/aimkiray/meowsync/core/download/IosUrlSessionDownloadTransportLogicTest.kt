@@ -2,6 +2,9 @@
 
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.network.CookieStore
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.network.SessionCookies
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -24,6 +27,8 @@ import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSPOSIXErrorDomain
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLSession
+import platform.Foundation.NSURLSessionConfiguration
 import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.NSURLErrorCannotCreateFile
 import platform.Foundation.NSURLErrorCannotMoveFile
@@ -374,6 +379,95 @@ class IosUrlSessionDownloadTransportLogicTest {
         // 边界：名即 ".part" → 剥空后加缀（removeSuffix 精确尾段语义）
         assertEquals(".staged.part", stagedSiblingFileName(".part"))
         assertEquals(".resume", resumeSiblingFileName(".part"))
+    }
+
+    // ── S1b 分轨路由 transfersFor（session 判等值语义——异实例/异包装不误杀）──
+    //
+    // 烟测事故钉面：delegate 回调回灌的 `session` 与 transport 持有的
+    // `sessionBg` 字段可为不同 ObjC 实例/不同 Kotlin 包装——`===` 判等
+    // 把净荷轨回调误路由 transfersFg → 查表 miss 被孤儿收割（建后
+    // ~60-100ms 即 cancelTaskWithIdentifier）。`configuration.identifier`
+    // 值语义判等钉死：同 identifier 的**异实例**会话必须同表路由。
+
+    private fun newTransport(bgId: String?): IosUrlSessionDownloadTransport =
+        IosUrlSessionDownloadTransport(
+            serverUrlProvider = object : ServerUrlProvider {
+                override fun currentHttpUrlString(): String? = null
+            },
+            sessionCookies = SessionCookies(
+                store = object : CookieStore {
+                    override fun load(): String? = null
+                    override fun save(serialized: String?) {}
+                },
+                nowMs = { 0L },
+            ),
+            downloadToken = { null },
+            userAgent = "test-agent",
+            backgroundSessionIdentifier = bgId,
+        )
+
+    private fun newBgSession(id: String): NSURLSession =
+        NSURLSession.sessionWithConfiguration(
+            NSURLSessionConfiguration.backgroundSessionConfigurationWithIdentifier(id),
+        )
+
+    private fun newFgSession(): NSURLSession =
+        NSURLSession.sessionWithConfiguration(
+            NSURLSessionConfiguration.defaultSessionConfiguration(),
+        )
+
+    @Test
+    fun `分轨路由 - 同 identifier 异实例会话归同一净荷轨表`() {
+        // 事故复现核心：bgA/bgB 是两个不同 ObjC 会话对象（包装引用必异），
+        // identifier 值相同——旧 `===` 判等下二者均 ≠ sessionBg 会误落
+        // 凭据轨表（本断言即失配复现）；值语义下须同归净荷轨表
+        val transport = newTransport("test.bg.route.a")
+        val bgA = newBgSession("test.bg.route.a")
+        val bgB = newBgSession("test.bg.route.a")
+        val fg = newFgSession()
+        try {
+            assertFalse(bgA === bgB)                                // 前置：确非同一引用
+            val bgTable = transport.transfersFor(bgA)
+            assertTrue(transport.transfersFor(bgB) === bgTable)     // 异实例同 id → 同表
+            assertTrue(transport.transfersFor(fg) !== bgTable)      // 前台会话 → 凭据轨异表
+        } finally {
+            bgA.invalidateAndCancel()
+            bgB.invalidateAndCancel()
+            fg.invalidateAndCancel()
+        }
+    }
+
+    @Test
+    fun `分轨路由 - 自有 sessionBg 与异实例同 id 会话同表且与 sessionFg 异表`() {
+        // transport init 所建真 sessionBg（delegate 回调侧交付对象的等价
+        // 形态）——与同 id 异实例会话同表、与自有凭据轨会话异表
+        val transport = newTransport("test.bg.route.b")
+        val bgClone = newBgSession("test.bg.route.b")
+        try {
+            val bgTable = transport.transfersFor(checkNotNull(transport.sessionBg))
+            assertTrue(transport.transfersFor(bgClone) === bgTable)
+            assertTrue(transport.transfersFor(transport.sessionFg) !== bgTable)
+        } finally {
+            bgClone.invalidateAndCancel()
+        }
+    }
+
+    @Test
+    fun `分轨路由 - 异 identifier 与无净荷轨部署不命中净荷表`() {
+        // 异 identifier 后台会话=外来会话——凭据轨表兜底（其 task 查表
+        // miss → 孤儿收割语义不变）；无净荷轨（identifier=null）部署下
+        // bg 配置会话判等防 null==null 误命中——恒凭据轨表
+        val transport = newTransport("test.bg.route.c")
+        val foreign = newBgSession("test.bg.route.other")
+        val fg = newFgSession()
+        try {
+            assertTrue(transport.transfersFor(foreign) === transport.transfersFor(fg))
+            val noBg = newTransport(null)
+            assertTrue(noBg.transfersFor(foreign) === noBg.transfersFor(fg))
+        } finally {
+            foreign.invalidateAndCancel()
+            fg.invalidateAndCancel()
+        }
     }
 
     // ── NSData ⇄ ByteArray 桥（与 transport persist/consume 同手法）──
