@@ -84,6 +84,7 @@ internal class IosDownloadTransfer(
     var completeSeen = false        // didCompleteWithError 已至
     var completeError: Throwable? = null
     var finishClaimed = false       // maybeFinish 单认领标记
+    var contResumed = false         // T-CONT：cont 单次 resume 门闩（resumeOnce 认领）
     val staged: Path = stagedPathFor(partFile)   // download task：didFinish 暂存点
     val resumeFile: Path = resumePathFor(partFile)   // N1 resumeData 暂存点
     var usedResumeData = false      // 本 task 由 downloadTaskWithResumeData 起跑
@@ -345,12 +346,61 @@ internal class IosDownloadTransfer(
         }
     }
 
+    /**
+     * T-CONT cont 单次 resume 收口（flake 修——iosTest 实证 `fail()` 处
+     * `alreadyResumedError` 逸出 ObjC 边界致 signal 6 abort）：
+     * `CancellableContinuation` 的 resume **非幂等**——`resumeImpl` 在
+     * 终态（`CompletedContinuation`/`CompletedExceptionally`，或
+     * `CancelledContinuation` 的首发吸收额已耗）上第二发即抛
+     * `IllegalStateException`，经 delegate 回调/`invokeOnCancellation`
+     * 链逸出 ObjC 边界即 abort。
+     * `finishClaimed` 只保「`finish()` 每 transfer 跑一次」——不保 cont
+     * 本身：cont 可在本 transfer 收口域外先行终态化，真实覆盖面二类
+     * ——取消竞帧（协程取消把 cont 直转 `CancelledContinuation`，首发
+     * 生于取消的收口被 `makeResumed` 吸收、再发即炸）与域外终态（占位/
+     * 域外 resume 先行落地）。故 resume 边自身收口：
+     * - 门闩 [contResumed] + `cont.isCompleted` 快照在 stateLock 内判定
+     *  （与 `finishClaimed` 同域）——认领方出锁 resume，与
+     *   `maybeFinish`→`finish` 的持锁/执行切分同式（resume 不持锁，
+     *   MODE_CANCELLABLE 的 dispatchResume 恒走派发不内联）；不变式钉
+     *  ——假定 cont dispatcher 恒需派发（isDispatchNeeded=true，现
+     *   workerDispatcher=Default）——若未来挂 Unconfined/Main.immediate，
+     *   resume 会内联执行等待方后续体于 try 内，须重评 ISE 窄捕面；
+     * - 判→调间残窗（`cont.cancel()` 走 Job 边不取 stateLock、域外
+     *   resume 随时可插）仍可能把 cont 在出锁后终态化——窄捕
+     *   `IllegalStateException`（`resumeImpl`/`resumeWithException` 唯一
+     *   ISE 来源即 alreadyResumedError）按「晚到孤儿/重复完成」静默吞
+     *   记 debug，不逸出 ObjC 边界。
+     */
+    private inline fun resumeOnce(logTag: String, resume: () -> Unit) {
+        val claimed = locked {
+            if (contResumed || cont.isCompleted) {
+                false
+            } else {
+                contResumed = true
+                true
+            }
+        }
+        if (!claimed) {
+            iosNsLog("DLTransport: $logTag 晚到收口事件——cont 已终态，静默吞")
+            return
+        }
+        try {
+            resume()
+        } catch (e: IllegalStateException) {
+            iosNsLog(
+                "DLTransport: $logTag cont 判后竞帧终态化——" +
+                    "重复收口事件吞（${e.message}）",
+            )
+        }
+    }
+
     fun complete(result: DownloadResult) {
-        cont.resume(result)
+        resumeOnce("完成") { cont.resume(result) }
     }
 
     fun fail(e: Throwable) {
-        cont.resumeWithException(e)
+        resumeOnce("失败") { cont.resumeWithException(e) }
     }
 }
 
