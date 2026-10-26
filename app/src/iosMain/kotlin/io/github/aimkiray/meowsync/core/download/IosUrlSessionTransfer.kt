@@ -355,6 +355,32 @@ internal class IosDownloadTransfer(
 }
 
 /**
+ * T-GEN task 本体对拍（同轨跨代撞键判据——delegate 事件入口共用件）：
+ * 登记时的 task 与回调交付的 task 须为**同一底层 ObjC 对象**——`==`/
+ * `isEqual:`（NSObject 指针语义；K/N 包装引用 `===` 非身份稳定面，
+ * 与主类 `transfersFor` 的 session 判等事故记档同口径）。
+ *
+ * 代际判别即本体判别：`taskIdentifier` 仅在会话**单代**内唯一——
+ * 杀进程重建 sessionBg（同 identifier 重绑 daemon）后，daemon 把旧代
+ * task 的积存 delegate 事件回放到新会话（旧 task 以新材料化 ObjC
+ * 实例承载、id 沿用旧值），而引擎 DB 行恢复重跑 `download()` 新建的
+ * task 会再占同号（daemon 编号跨代不保证不回卷）——同表同轨同型
+ * 同号撞键时，旧代 `didFinishToFile`/`didCompleteWithError` 等事件会
+ * 误路由到同号新 transfer（错源字节并入新 `.part`/旧代完成误摘新
+ * 登记把新任务收尾）。跨代 task 必为异 ObjC 实例、同代同键恒同实例，
+ * 本体判等即代际判据。
+ * **不采 URL/originalRequest 对拍**：引擎行恢复重下正是同 URL 同号
+ * 异代形态（resumeData 续传的 originalRequest 亦内嵌旧 URL）——URL
+ * 无代际判别力，且多一跳错判会把合法新代任务 orphan 误杀。
+ * runCatching 护界：delegate 回调内 Throwable 逸出 ObjC 边界=crash，
+ * 判等异常按不符收口（孤儿兜底不炸进程——transfersFor 同式）。
+ * 调用点在 stateLock 内取 `IosDownloadTransfer.task` 传入（可变字段
+ * 锁内读不变式——该字段登记期写一次后不再变）。
+ */
+internal fun sameTaskIdentity(registered: NSURLSessionTask?, event: NSURLSessionTask): Boolean =
+    runCatching { registered != null && registered == event }.getOrDefault(false)
+
+/**
  * 响应对拍（复刻 `OkHttpDownloader.executeOnce` 头校验段——
  * 416/非 2xx 前置短路、206+resume 的 Content-Range 校验、prefix/total/
  * content 头提取）。返回 null=接受；非 null=归因错误。须在 `stateLock` 内调

@@ -77,7 +77,12 @@ internal fun stripRedirectSessionCredentials(
     val sourceUrl = willPerformHTTPRedirection.URL
         ?: task.originalRequest?.URL
         // T-ROUTE：本门只在 dataTask 上触发——命中 downloadTask transfer
-        // 为跨轨撞键，其 requestUrl 不可作同源判据（按跨域兜底处理）
+        // 为跨轨撞键，其 requestUrl 不可作同源判据（按跨域兜底处理）。
+        // T-GEN 边界：查表止步轨型判据、不做 sameTaskIdentity 本体对拍
+        // ——本门仅 sessionFg（前台会话）真触发（bg 恒自动跟跳不回调），
+        // fg task 随进程同亡、daemon 不代管不回放其事件，无跨代撞键面；
+        // 同代内 taskIdentifier 唯一，键命中即本体相符。与六条数据回调的
+        // lookupTransferForTask/claimTransferForCompletion 口径差异记档
         ?: stateLock.locked { transfersFor(session)[task.taskIdentifier] }
             ?.takeUnless { it.isDownloadTask }
             ?.let { NSURL.URLWithString(it.requestUrl) }
