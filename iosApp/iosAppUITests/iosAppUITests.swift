@@ -2985,3 +2985,512 @@ final class iosAppS8Tests: XCTestCase {
         dump(app, tag: "s8homePixelRestored")
     }
 }
+
+// [download-refresh ios-smoke] 2026-10-26 iOS E2E 烟测追加（不改既有用例）：
+// 歌单「检查音源更新」（过期绑定→横幅→终态 notice→行重下→再扫报最新）
+// +「删除已下载」（批量 + 曲级）+ uploads 伪单 ⋮ 死入口回归。
+// serverURL/账号为隔离测试服实值（模拟器与宿主共享网络栈→127.0.0.1）；
+// 过期绑定经宿主机 sqlite3 直插（POST /unlock/manual 带验流，假 BV 过不了）。
+final class iosAppDRSmokeTests: XCTestCase {
+
+    private let serverURL = "127.0.0.1:32101"   // 隔离测试服（非占位——烟测实值）
+    private let user = "smoke"
+    // 数字打头：密码框在 iOS a11y 落 textView（非 secureField）——字母打头
+    // 会被模拟器键盘首字母自动大写吃掉（实测 "smoke-pass-2026"→登录失败）
+    private let pass = "2026smokepass"
+    // 宿主侧触发器：UI 测试 bundle 跑在模拟器内（iOS 进程）——无 Process/
+    // 宿主文件路径可达性。模拟器共享宿主网络栈，经 127.0.0.1 HTTP 触发
+    // 宿主 python 辅助服写测试库 song_unlock_manual（mark-stale-server.py）
+    private let markURL = "http://127.0.0.1:32109/mark-stale"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("DRTREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.switches, "switch")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    /// 「仅 Wi-Fi 下载」关断：默认开，iOS 模拟器默认网络被判计量→QUEUED 卡
+    /// 0 B 不动。实测 Role.Switch 过桥 app.switches 但 label/value 均空
+    /// （不可读态）——改用行为判定：12s 观察窗内行字节恒 0 B + 「进行中」
+    /// 仍在 = wifiOnly 卡死 → 点开关元件（48dp 命中区）。
+    /// 判定失败兜底不点——避免把已关态反开。
+    @MainActor
+    private func ensureWifiOnlyOff(_ app: XCUIApplication) {
+        guard waitFrag(app, "进行中", timeout: 5) else {
+            NSLog("DRTREE wifiCheck: no in-flight rows, skip")
+            return
+        }
+        sleep(12)   // LAN 下 32MB 数秒级——12s 后仍 0 B 即卡死铁证
+        let zeroRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS ', 0 B'")).firstMatch
+        let zeroStatic = app.staticTexts.matching(
+            NSPredicate(format: "label == '0 B'")).firstMatch
+        if zeroRow.exists || zeroStatic.exists {
+            NSLog("DRTREE wifiOnly stuck-detect (0 B after 12s) → toggle switch")
+            let sw = app.switches.firstMatch
+            if sw.exists { sw.tap() } else { btn(app, "仅 Wi-Fi 下载").tap() }
+            sleep(2)
+        } else {
+            NSLog("DRTREE wifiCheck: bytes moving, wifiOnly already off")
+        }
+    }
+
+    /// 顶栏/行内「更多」钮区分：顶栏取全部「更多」中 minY 最小者
+    @MainActor
+    private func topMore(_ app: XCUIApplication) -> XCUIElement? {
+        var best: XCUIElement? = nil
+        for i in 0..<min(app.buttons.count, 60) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.label.hasPrefix("更多") || !b.isHittable { continue }
+            if best == nil || b.frame.minY < best!.frame.minY { best = b }
+        }
+        return best
+    }
+
+    /// 行内 ⋮：先定位含 name 的行（frame 较宽的合并行），再取其 frame 内的「更多」
+    @MainActor
+    private func rowMore(_ app: XCUIApplication, _ name: String) -> XCUIElement? {
+        let rows = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        var row: XCUIElement? = nil
+        for i in 0..<min(rows.count, 8) {
+            let e = rows.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && !e.label.hasPrefix("更多") {
+                if row == nil || e.frame.minY < row!.frame.minY { row = e }
+            }
+        }
+        guard let r = row else { NSLog("DRTREE row %@ missing", name); return nil }
+        for i in 0..<min(app.buttons.count, 60) {
+            let b = app.buttons.element(boundBy: i)
+            if b.exists && b.label.hasPrefix("更多") && b.isHittable
+                && b.frame.intersects(r.frame) && b.frame.maxX > r.frame.midX {
+                return b
+            }
+        }
+        NSLog("DRTREE row-more %@ missing (row frame %@)", name,
+              NSCoder.string(for: r.frame))
+        return nil
+    }
+
+    /// 轮询屏上任一元素 label 含 frag（snackbar/menu/横幅通用），命中即返 true
+    @MainActor
+    @discardableResult
+    private func waitFrag(_ app: XCUIApplication, _ frag: String,
+                          timeout: TimeInterval) -> Bool {
+        let p = NSPredicate(format: "label CONTAINS %@", frag)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.descendants(matching: .any).matching(p).firstMatch.exists {
+                return true
+            }
+            usleep(400_000)
+        }
+        NSLog("DRTREE waitFrag timeout: %@", frag)
+        return false
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        // 系统级弹窗（通知权限等）先清
+        for _ in 0..<3 {
+            let alert = app.alerts.firstMatch
+            if !alert.exists { break }
+            for label in ["允许", "Allow", "好", "OK", "以后"] {
+                let b = alert.buttons[label]
+                if b.exists { b.tap(); usleep(400_000); break }
+            }
+        }
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            // 取证：键后回读字段实值（textView label 暴露当前文本——
+            // 密码若被键盘改写过此处可见改写结果）
+            NSLog("DRTREE login-fields u=[%@] p=[%@]",
+                  app.textViews.element(boundBy: 0).label,
+                  app.textViews.element(boundBy: 1).label)
+            shot("dr-login-filled")
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+            // 重试一档：仍停登录屏（密码被键盘改写/焦点未落）→ 全选重打再试
+            if btn(app, "登录").exists {
+                NSLog("DRTREE login retry: u=[%@] p=[%@]",
+                      app.textViews.element(boundBy: 0).label,
+                      app.textViews.element(boundBy: 1).label)
+                let pwd2 = inputAt(app, 1)
+                pwd2.tap()
+                usleep(400_000)
+                pwd2.press(forDuration: 1.2)   // 长按出编辑菜单
+                usleep(600_000)
+                let selectAll = app.menuItems["全选"].exists
+                    ? app.menuItems["全选"]
+                    : app.menuItems["Select All"]
+                if selectAll.exists { selectAll.tap(); usleep(400_000) }
+                app.typeText(pass)             // 选中态 typeText 覆盖残留
+                usleep(300_000)
+                shot("dr-login-retry-filled")
+                dismissKeyboard(app)
+                btn(app, "登录").tap()
+                sleep(6)
+            }
+        }
+    }
+
+    /// archives tab → 点歌单行 → 详情（顶栏「更多」在场即视为已入详情）
+    @MainActor
+    @discardableResult
+    private func openPlaylist(_ app: XCUIApplication, _ name: String) -> Bool {
+        let tab = btn(app, "已下载")
+        if tab.exists { tab.tap(); sleep(2) }
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        if !row.waitForExistence(timeout: 8) {
+            NSLog("DRTREE archives row %@ missing", name)
+            return false
+        }
+        row.tap()
+        sleep(3)
+        // 详情到达判据：header 操作行（播放/乱序/下载）仅详情屏有——
+        // archives 列表行 ⋮ 也是「更多」，topMore 不能当判据
+        return waitFrag(app, "乱序", timeout: 6) || topMore(app) != nil
+    }
+
+    /// 触发宿主写过期绑定（同步阻塞 GET，localhost 毫秒级）；返回是否成功
+    @MainActor
+    @discardableResult
+    private func markStale() -> Bool {
+        guard let u = URL(string: markURL) else { return false }
+        do {
+            let txt = try String(contentsOf: u, encoding: .utf8)
+            NSLog("DRTREE markStale resp=%@", txt)
+            return txt.contains("rc=0")
+        } catch {
+            NSLog("DRTREE markStale failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// 宿主直种 COMPLETED 下载行+工件（绕开 iOS 净荷轨孤儿误杀 bug——
+    /// 自然下载到 COMPLETED 的本批前置条件，行/工件与 worker 产物同形）
+    @MainActor
+    @discardableResult
+    private func seedDownloads(_ ids: String) -> Bool {
+        guard let u = URL(string:
+            "http://127.0.0.1:32109/seed-downloads?ids=\(ids)") else { return false }
+        do {
+            let txt = try String(contentsOf: u, encoding: .utf8)
+            NSLog("DRTREE seed resp=%@", txt)
+            return txt.contains("rc=0")
+        } catch {
+            NSLog("DRTREE seed failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// 宿主清 app 容器 downloads 域（行+工件）——launch 前调；跨 run 残留
+    /// （xcodebuild 就地重装保留数据容器）会让入队走 ALREADY_* 分支漂移文案
+    @MainActor
+    @discardableResult
+    private func resetDownloads() -> Bool {
+        guard let u = URL(string: "http://127.0.0.1:32109/reset-downloads")
+        else { return false }
+        do {
+            let txt = try String(contentsOf: u, encoding: .utf8)
+            NSLog("DRTREE reset resp=%@", txt)
+            return txt.contains("rc=0")
+        } catch {
+            NSLog("DRTREE reset failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// 冷启复位：Room observeAll 只跟本进程 DAO 写走 InvalidationTracker——
+    /// 宿主外部写库不进流；terminate+launch 冷读整表（顺带收净荷轨僵尸
+    /// worker 占槽）。重启落 home，ensureLoggedIn 幂等过场。
+    @MainActor
+    private func relaunch(_ app: XCUIApplication) {
+        app.terminate()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("dr-relaunch")
+    }
+
+    /// home →「本机下载」→ 下载管理
+    @MainActor
+    private func openDownloads(_ app: XCUIApplication) {
+        let dl = btn(app, "本机下载")
+        if dl.exists { dl.tap(); sleep(2) } else { NSLog("DRTREE 本机下载 missing") }
+    }
+
+    /// 下载管理屏「已完成」徽标计数（每行一枚 cd 徽标）
+    @MainActor
+    private func completedCount(_ app: XCUIApplication) -> Int {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '已完成'")).count
+    }
+
+    // ═══ DR-01：全链一法到底（阶段内顺序即规格序）═══
+    @MainActor
+    func testDR01SmokeChain() throws {
+        // 数据容器跨 run 保留（就地重装不清）——先清 downloads 域防
+        // 上轮行残留把入队挤进 ALREADY_* 分支
+        XCTAssertTrue(resetDownloads(), "宿主 downloads 域重置失败")
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        shot("dr-01-boot")
+
+        // ── 1. onboarding → login → home → archives 歌单可见 ──
+        ensureLoggedIn(app)
+        sleep(2)
+        shot("dr-02-home")
+        dump(app, tag: "drHome")
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "烟测歌单详情未打开")
+        shot("dr-03-playlist-4tracks")
+        dump(app, tag: "drPlaylist")
+        // 4 行成员曲取证
+        for t in ["海阔天空", "岁月神偷", "夜空中最亮的星", "起风了"] {
+            XCTAssertTrue(waitFrag(app, t, timeout: 3), "成员曲 \(t) 不可见")
+        }
+
+        // ── 2. 行 ⋮→「下载到本机」×2 → 下载管理 COMPLETED ──
+        for (i, t) in ["海阔天空", "岁月神偷"].enumerated() {
+            guard let more = rowMore(app, t) else {
+                XCTFail("行 ⋮ \(t) missing"); return
+            }
+            more.tap()
+            sleep(1)
+            if i == 0 { shot("dr-04-trackmenu") }
+            let dl = btn(app, "下载到本机")
+            XCTAssertTrue(dl.waitForExistence(timeout: 4), "「下载到本机」行缺失")
+            dl.tap()
+            XCTAssertTrue(waitFrag(app, "已加入下载队列", timeout: 6),
+                          "enqueue notice missing")
+            shot("dr-05-enqueued-\(i)")
+            sleep(1)
+        }
+        btn(app, "返回").tap()
+        sleep(2)
+        openDownloads(app)
+        shot("dr-06-downloads-running")
+        // [P0-bug 实证窗] 自然下载路径：iOS sessionBg 净荷轨任务在首个
+        // delegate 回调被孤儿收割器误杀（transfersFor 的 `session ===
+        // sessionBg` ObjC 包装引用判等失配→转表 miss→cancelOrphan），
+        // 行恒 0 B/进行中、daemon 侧收 200 后被 cancelTaskWithIdentifier。
+        // 15s 窗取证卡死实态——LAN 32MB 本应秒完。
+        sleep(15)
+        shot("dr-07-downloads-stuck-0B")
+        dump(app, tag: "drDownloadsStuck")
+        // 直种 COMPLETED 行续走 refresh/delete 链（宿主 helper 写 app
+        // 容器 meowsync.db + Documents/downloads 工件——绕开 bug 路径）。
+        // Room observeAll 只跟进程内 DAO 写，外部播种不进流 → 冷启整表
+        // 重读（僵尸 worker 随旧进程死，重启后行/文件/凭据与真实完成态同形）
+        XCTAssertTrue(seedDownloads("347230,28285910"), "COMPLETED 行播种失败")
+        relaunch(app)
+        openDownloads(app)
+        let dlOk = waitFrag(app, "已下载 2 首", timeout: 30)
+            || waitFrag(app, "已完成", timeout: 5)
+        shot("dr-07b-downloads-completed")
+        XCTAssertTrue(dlOk, "播种重启后下载管理未达 2×COMPLETED")
+        btn(app, "返回").tap()
+        sleep(1)
+
+        // ── 3. 造过期绑定 → ⋮「检查音源更新」→ 横幅/notice/重下 → 再扫最新 ──
+        // 绑定戳=now+2min（>downloadedAt 判旧；仍在 scanner +5min 未来歪窗
+        // 内可判）。二扫报「均为最新」靠行态而非戳差：347230 重排后非
+        // COMPLETED 不入选、28285910 无绑定——候选零过期即最新。
+        XCTAssertTrue(markStale(), "宿主绑定写入失败")
+        sleep(1)
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "回详情失败")
+        guard let m1 = topMore(app) else { XCTFail("顶栏 ⋮ missing"); return }
+        m1.tap()
+        sleep(1)
+        shot("dr-08-playlist-menu")
+        let scanItem = btn(app, "检查音源更新")
+        XCTAssertTrue(scanItem.waitForExistence(timeout: 4), "菜单项「检查音源更新」缺失")
+        scanItem.tap()
+        // 横幅（2 曲 × ≥2.5s 节奏，窗 ~6s）与终态 notice 各取一证
+        let bannerSeen = waitFrag(app, "正在检查音源更新", timeout: 8)
+        shot("dr-09-scan-banner")
+        NSLog("DRTREE scan banner seen=%d", bannerSeen ? 1 : 0)
+        XCTAssertTrue(waitFrag(app, "发现 1 首音源更新，已重新加入下载", timeout: 30),
+                      "requeue 终态 notice missing")
+        shot("dr-10-scan-requeued-notice")
+        // 行重排证据：下载管理可见 347230 回到「进行中」（QUEUED→RUNNING；
+        // 其实取 fetch 仍撞净荷轨 bug 停 0B——重排行为本身即本步验点）
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        let requeued = waitFrag(app, "进行中", timeout: 20)
+        shot("dr-11-redownload-requeued")
+        XCTAssertTrue(requeued, "重排行未回到进行中")
+        dump(app, tag: "drRequeued")
+        btn(app, "返回").tap()
+        sleep(1)
+        // 再扫报「均为最新」：347230 已非 COMPLETED（重排行）不入选，
+        // 28285910 无绑定 → 全可判候选无过期
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "再入详情失败")
+        guard let m2 = topMore(app) else { XCTFail("顶栏 ⋮ missing(2)"); return }
+        m2.tap()
+        sleep(1)
+        let scan2 = btn(app, "检查音源更新")
+        XCTAssertTrue(scan2.waitForExistence(timeout: 4), "二扫菜单项缺失")
+        scan2.tap()
+        XCTAssertTrue(waitFrag(app, "已下载歌曲音源均为最新", timeout: 30),
+                      "「均为最新」notice missing")
+        shot("dr-12-scan2-latest")
+
+        // ── 4. ⋮「删除已下载（2）」→ 确认 → 行清空 ──
+        guard let m3 = topMore(app) else { XCTFail("顶栏 ⋮ missing(3)"); return }
+        m3.tap()
+        sleep(1)
+        let delAll = btn(app, "删除已下载（")
+        XCTAssertTrue(delAll.waitForExistence(timeout: 4), "「删除已下载（N）」缺失")
+        shot("dr-13-menu-deleteall")
+        delAll.tap()
+        XCTAssertTrue(waitFrag(app, "将删除本歌单 2 首已下载歌曲", timeout: 5),
+                      "批量确认框 missing")
+        shot("dr-14-confirm-deleteall")
+        btn(app, "删除").tap()
+        // 滞留 worker join 上限 3s/行（净荷轨 bug 遗留协程），两串行 ~6s
+        XCTAssertTrue(waitFrag(app, "已删除 2 首本地下载", timeout: 15),
+                      "批量删除 notice missing")
+        shot("dr-15-deleted-notice")
+        // 下载管理应空
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        let emptySeen = waitFrag(app, "暂无下载任务", timeout: 8)
+        shot("dr-16-downloads-empty")
+        XCTAssertTrue(emptySeen, "下载管理未清空")
+        btn(app, "返回").tap()
+        sleep(1)
+
+        // ── 5. 曲级：播种「起风了」COMPLETED → 行 ⋮「删除已下载」→
+        //    确认框曲名 → 行消失（自然重下仍撞净荷轨 bug，走播种同口径；
+        //    外部播种同 dr-07b 口径——重启进流）
+        XCTAssertTrue(seedDownloads("1330348068"), "起风了播种失败")
+        relaunch(app)
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "再入详情失败(2)")
+        var rowDeleted = false
+        for _ in 0..<10 {
+            sleep(2)
+            guard let mQf2 = rowMore(app, "起风了") else { break }
+            mQf2.tap()
+            sleep(1)
+            let dd = btn(app, "删除已下载")
+            if dd.exists {
+                shot("dr-17-track-delmenu")
+                dd.tap()
+                if waitFrag(app, "将删除「起风了」的下载任务与已下载文件", timeout: 5) {
+                    shot("dr-18-confirm-track-del")
+                    btn(app, "删除").tap()
+                    sleep(2)
+                    rowDeleted = true
+                }
+                break
+            }
+            // sheet 未出删除行——播种行未上屏，收 sheet 再等
+            dismissKeyboard(app)
+        }
+        XCTAssertTrue(rowDeleted, "曲级删除未走通")
+        shot("dr-19-after-track-del")
+        // 行消失判据：下载管理回空
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        let empty2 = waitFrag(app, "暂无下载任务", timeout: 8)
+        shot("dr-20-downloads-empty2")
+        XCTAssertTrue(empty2, "曲级删除后下载管理非空")
+        btn(app, "返回").tap()
+        sleep(1)
+
+        // ── 6. uploads 伪单：详情 ⋮ 不露「删除歌单」死入口 ──
+        XCTAssertTrue(openPlaylist(app, "本地上传"), "uploads 详情未打开")
+        shot("dr-21-uploads-detail")
+        if let mUp = topMore(app) {
+            mUp.tap()
+            sleep(1)
+            shot("dr-22-uploads-menu")
+            dump(app, tag: "drUploadsMenu")
+            let deadEntry = btn(app, "删除歌单")
+            XCTAssertFalse(deadEntry.exists, "uploads ⋮ 露出「删除歌单」死入口")
+            // 收菜单（点屏外）
+            dismissKeyboard(app)
+        } else {
+            NSLog("DRTREE uploads 顶栏 ⋮ missing——菜单整体不挂")
+            shot("dr-22-uploads-no-menu")
+        }
+
+        shot("dr-23-final")
+        dump(app, tag: "drFinal")
+    }
+}
