@@ -3237,6 +3237,24 @@ final class iosAppDRSmokeTests: XCTestCase {
         }
     }
 
+    /// 宿主把绑定戳拨回过去（mark-stale-server.py /mark-fresh）——本轮起
+    /// 重下会真完成：扫描对「COMPLETED 行 + boundAt>downloadedAt」恒重排，
+    /// +2min 戳不拨旧则二扫必再报更新而非「均为最新」（戳差非行态判据）
+    @MainActor
+    @discardableResult
+    private func markFresh() -> Bool {
+        guard let u = URL(string: "http://127.0.0.1:32109/mark-fresh")
+        else { return false }
+        do {
+            let txt = try String(contentsOf: u, encoding: .utf8)
+            NSLog("DRTREE markFresh resp=%@", txt)
+            return txt.contains("rc=0")
+        } catch {
+            NSLog("DRTREE markFresh failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
     /// 宿主直种 COMPLETED 下载行+工件（绕开 iOS 净荷轨孤儿误杀 bug——
     /// 自然下载到 COMPLETED 的本批前置条件，行/工件与 worker 产物同形）
     @MainActor
@@ -3341,18 +3359,27 @@ final class iosAppDRSmokeTests: XCTestCase {
         sleep(2)
         openDownloads(app)
         shot("dr-06-downloads-running")
-        // [P0-bug 实证窗] 自然下载路径：iOS sessionBg 净荷轨任务在首个
-        // delegate 回调被孤儿收割器误杀（transfersFor 的 `session ===
-        // sessionBg` ObjC 包装引用判等失配→转表 miss→cancelOrphan），
-        // 行恒 0 B/进行中、daemon 侧收 200 后被 cancelTaskWithIdentifier。
-        // 15s 窗取证卡死实态——LAN 32MB 本应秒完。
+        // [净荷轨回归窗 — 7208d83 修复钉] 自然下载路径：上版 bug 为
+        // sessionBg downloadTask 首个 delegate 回调被孤儿收割器误杀
+        //（`session === sessionBg` ObjC 包装引用判等失配→转表 miss→
+        // cancelOrphan），行恒 0 B/进行中。判等改值语义后字节应实走——
+        // 15s 窗内仍有「0 B + 进行中」行即回归（wifiOnly 卡死态行标签
+        // 为「排队中」非「进行中」，不误伤）。
         sleep(15)
         shot("dr-07-downloads-stuck-0B")
         dump(app, tag: "drDownloadsStuck")
+        let zeroBytes = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS ', 0 B' OR label == '0 B'"))
+            .firstMatch
+        let inFlight = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '进行中'")).firstMatch
+        XCTAssertFalse(zeroBytes.exists && inFlight.exists,
+                       "净荷轨回归：15s 窗下载行恒 0 B/进行中——孤儿收割误杀疑似复活")
         // 直种 COMPLETED 行续走 refresh/delete 链（宿主 helper 写 app
-        // 容器 meowsync.db + Documents/downloads 工件——绕开 bug 路径）。
+        // 容器 meowsync.db + Documents/downloads 工件——上轮绕 bug 路径，
+        // 本轮保留为行态收口：终止在飞 worker + 行/工件定形同构）。
         // Room observeAll 只跟进程内 DAO 写，外部播种不进流 → 冷启整表
-        // 重读（僵尸 worker 随旧进程死，重启后行/文件/凭据与真实完成态同形）
+        // 重读（在飞 worker 随旧进程死，重启后行/文件/凭据与真实完成态同形）
         XCTAssertTrue(seedDownloads("347230,28285910"), "COMPLETED 行播种失败")
         relaunch(app)
         openDownloads(app)
@@ -3385,18 +3412,27 @@ final class iosAppDRSmokeTests: XCTestCase {
                       "requeue 终态 notice missing")
         shot("dr-10-scan-requeued-notice")
         // 行重排证据：下载管理可见 347230 回到「进行中」（QUEUED→RUNNING；
-        // 其实取 fetch 仍撞净荷轨 bug 停 0B——重排行为本身即本步验点）
+        // 净荷轨修复后重下常 <1s 秒完——「进行中」窗可短于开屏耗时，
+        // 落地判据放宽：进行中/排队/行仍在下载管理在场任一即收。
+        // 终态 notice 本身已钉 requeue=1（redownload 返 ENQUEUED 才报））
         btn(app, "返回").tap()
         sleep(1)
         openDownloads(app)
-        let requeued = waitFrag(app, "进行中", timeout: 20)
+        let requeued = waitFrag(app, "进行中", timeout: 8)
+            || waitFrag(app, "排队", timeout: 4)
+            || waitFrag(app, "海阔天空", timeout: 8)
         shot("dr-11-redownload-requeued")
-        XCTAssertTrue(requeued, "重排行未回到进行中")
+        XCTAssertTrue(requeued, "重排后行未回下载管理（进行中/已完成皆未见）")
         dump(app, tag: "drRequeued")
         btn(app, "返回").tap()
         sleep(1)
-        // 再扫报「均为最新」：347230 已非 COMPLETED（重排行）不入选，
-        // 28285910 无绑定 → 全可判候选无过期
+        // 戳拨回过去再二扫：本轮起重下真完成，347230 若赶在扫前回
+        // COMPLETED，+2min 绑定戳会让 boundAt>downloadedAt 恒成立→
+        // 再重排而非「均为最新」。拨旧后两种行态下断言均确定
+        //（RUNNING 非候选；COMPLETED+boundAt=2000 非过期）。
+        XCTAssertTrue(markFresh(), "宿主绑定拨旧失败")
+        // 再扫报「均为最新」：347230 已非 COMPLETED（重排行）或戳已拨旧
+        // 不判过期、28285910 无绑定 → 全可判候选无过期
         XCTAssertTrue(openPlaylist(app, "烟测歌单"), "再入详情失败")
         guard let m2 = topMore(app) else { XCTFail("顶栏 ⋮ missing(2)"); return }
         m2.tap()
@@ -3492,5 +3528,134 @@ final class iosAppDRSmokeTests: XCTestCase {
 
         shot("dr-23-final")
         dump(app, tag: "drFinal")
+    }
+
+    // ═══ DR-02：本轮修复链新增面（iOS 下载传输层大改回归钉）═══
+    // a) 净荷轨真下载到「已完成」（非播种）——7208d83 sessionBg 判等
+    //    改值语义 + 6c0fa0e 跨代 task 本体对拍 回归；
+    // b) 行 tap 点播未下载曲 → MiniPlayer 出场——playAt→unlock→
+    //    1c5f605 预热回写世代闸路径实弹；
+    // c) mark-stale 换源重排 → 重下再到「已完成」——99ba9ca .epoch
+    //    代际血缘闸不误杀合法重排；4bc4405/8414713 resume 幂等钉
+    //    走宿主日志面（alreadyResumedError 须零命中）。
+    @MainActor
+    func testDR02TransportRecheck() throws {
+        XCTAssertTrue(resetDownloads(), "宿主 downloads 域重置失败")
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        shot("dr2-01-boot")
+        ensureLoggedIn(app)
+        sleep(2)
+
+        // ── a) 自然下载到「已完成」──
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "烟测歌单详情未打开")
+        guard let more = rowMore(app, "海阔天空") else {
+            XCTFail("行 ⋮ 海阔天空 missing"); return
+        }
+        more.tap()
+        sleep(1)
+        let dl = btn(app, "下载到本机")
+        XCTAssertTrue(dl.waitForExistence(timeout: 4), "「下载到本机」行缺失")
+        dl.tap()
+        XCTAssertTrue(waitFrag(app, "已加入下载队列", timeout: 6),
+                      "enqueue notice missing")
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        shot("dr2-02-download-running")
+        // LAN audio-proxy 回环实测 ~30MB/s——32.5MB 秒级；90s 上限兜底慢网。
+        // 完成判据用头部汇总徽标「已下载 1 首」——COMPLETED 行只渲染
+        // 「X.X MB / X.X MB」等字节，无「已完成」文案元素（dr-07b 同口径）
+        var completed = false
+        for _ in 0..<18 {
+            sleep(5)
+            if waitFrag(app, "已下载 1 首", timeout: 1) { completed = true; break }
+        }
+        shot("dr2-03-download-completed")
+        dump(app, tag: "dr2Completed")
+        XCTAssertTrue(completed,
+                      "净荷轨自然下载 90s 未到「已下载 1 首」（sessionBg 判等回归）")
+        btn(app, "返回").tap()
+        sleep(1)
+
+        // ── b) 行 tap 点播未下载曲 → MiniPlayer（预热回写闸路径实弹）──
+        // 点「起风了」：与持久化队列残留曲错开——MiniPlayer 曲名行若换到
+        // 起风了 = 本次 tap 真走了 playAt→unlock→流起播（非恢复态）。
+        // 行 tap 限 minY<700：MiniPlayer 曲名行同带「曲名, 艺人」label
+        // 且 isHittable，y≈776 命中会展开全屏 player 而非点播
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "回详情失败")
+        var tapped = false
+        let starQ = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '起风了'"))
+        for i in 0..<min(starQ.count, 10) {
+            let e = starQ.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && e.frame.minY < 700 && !e.label.hasPrefix("更多") {
+                e.tap()
+                tapped = true
+                break
+            }
+        }
+        XCTAssertTrue(tapped, "起风了行不可点")
+        // unlock→流→起播铁证=「起风了」落进播放位（持久队列残留曲自带
+        // 运输键——单看「下一首」会把恢复态当本次点播假通过）：
+        //   · MiniPlayer 曲名行（minY>700 底部）换到起风了；
+        //   · 或误展开了全屏 player（关闭钮在场）且标题区见起风了
+        var playing = false
+        for _ in 0..<10 {
+            sleep(2)
+            let starEls = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS '起风了'"))
+                .allElementsBoundByIndex
+            let miniRow = starEls.contains { $0.exists && $0.frame.minY > 700 }
+            let playerTitle = btn(app, "关闭").exists
+                && starEls.contains {
+                    $0.exists && $0.frame.minY > 200 && $0.frame.minY < 700 }
+            if miniRow || playerTitle { playing = true; break }
+        }
+        shot("dr2-04-playback-miniplayer")
+        dump(app, tag: "dr2Playback")
+        XCTAssertTrue(playing, "点播后起风了未上播放位（预热回写链疑似断）")
+        // 若行 tap 误落 MiniPlayer 曲名行展开成全屏 player——收回详情
+        let collapse = btn(app, "关闭")
+        if collapse.exists {
+            collapse.tap()
+            sleep(1)
+            _ = waitFrag(app, "乱序", timeout: 5)
+        }
+
+        // ── c) mark-stale 换源 → 扫描重排 → 重下再到「已完成」──
+        //（播放中并发重下——顺带压「播放+下载」共栖面）
+        XCTAssertTrue(markStale(), "宿主绑定写入失败")
+        sleep(1)
+        guard let m = topMore(app) else { XCTFail("顶栏 ⋮ missing"); return }
+        m.tap()
+        sleep(1)
+        let scan = btn(app, "检查音源更新")
+        XCTAssertTrue(scan.waitForExistence(timeout: 4), "扫描菜单项缺失")
+        scan.tap()
+        XCTAssertTrue(
+            waitFrag(app, "发现 1 首音源更新，已重新加入下载", timeout: 30),
+            "requeue 终态 notice missing")
+        shot("dr2-05-requeued-notice")
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        // 终态 notice 已钉 redownload()=ENQUEUED（行必经历 删+重排）；
+        // 「进行中」过渡窗常 <1s（暖缓存秒下）轮询捕不到——不设闸。
+        // 重下完成判据=汇总徽标回「已下载 1 首」；行代际戳新旧由宿主
+        // 侧 app DB downloadedAt 复核（报告面证据）。
+        shot("dr2-06-redownload-running")
+        var redone = false
+        for _ in 0..<18 {
+            sleep(5)
+            if waitFrag(app, "已下载 1 首", timeout: 1) { redone = true; break }
+        }
+        shot("dr2-07-redownload-completed")
+        dump(app, tag: "dr2Redone")
+        XCTAssertTrue(redone,
+                      "换源重下 90s 未回「已下载 1 首」（.epoch 闸/本体对拍回归）")
+        shot("dr2-08-final")
     }
 }
