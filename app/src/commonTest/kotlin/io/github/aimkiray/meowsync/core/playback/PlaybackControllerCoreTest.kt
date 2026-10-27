@@ -102,7 +102,7 @@ class PlaybackControllerCoreTest {
     // ── 合流/透传/心跳 ──
 
     @Test
-    fun `playback 双源合流 - 事件镜像透传 + poll 位置缓冲覆写`() = runTest {
+    fun `playback 双源合流 - 事件镜像透传、poll 位置缓冲覆写`() = runTest {
         val qm = newManager()
         val ctl = newController(qm)
         runCurrent()                                        // stateIn(Eagerly) 起收
@@ -228,7 +228,7 @@ class PlaybackControllerCoreTest {
     }
 
     @Test
-    fun `setSpeed - 生效当前播放器 + DataStore 持久化 不走拉起`() = runTest {
+    fun `setSpeed - 生效当前播放器、DataStore 持久化 不走拉起`() = runTest {
         val qm = newManager()
         val player = FakeQueuePlayer()
         qm.attachPlayer(player)

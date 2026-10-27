@@ -30,7 +30,8 @@ import kotlinx.serialization.json.jsonObject
  * androidUnitTest `StreamPrefetcherTest` 同口径链路用例）：
  * `prefetchTargets` 纯函数边界 + collect→resolve→warm 链路（真
  * `QueueManager`/`StreamUrlResolver` + common fake api/locator/provider，
- * `warmFirstByte` 注入计数/挂起 fake 断言 GET 面）。
+ * `warmFirstByte` 注入计数/挂起 fake 断言 GET 面——注入 lambda 三参形
+ * `(trackId, url, expectedEpoch)`，第三参为 resolve 前世代快照透传）。
  *
  * 覆盖：幂等 start、next+prev 目标/当前曲排除、并发上限（≤2 双目标并发）、
  * 同曲在途去重、世代切换取消、三键 distinct 门（loopMode 变化触发）、
@@ -143,10 +144,10 @@ class PrefetcherCoreTest {
     // ── collect → resolve → warm 链路 ──
 
     @Test
-    fun `start 后预热 next+prev - 当前曲不预热`() = runTest {
+    fun `start 后预热 next、prev - 当前曲不预热`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)
         runCurrent()
@@ -159,7 +160,7 @@ class PrefetcherCoreTest {
     fun `start 幂等 - 重复调用不产生重复预热`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         pf.start()
         pf.start()
@@ -176,7 +177,7 @@ class PrefetcherCoreTest {
         val gate = CompletableDeferred<Unit>()
         var active = 0
         var maxActive = 0
-        pf.warmFirstByte = { _, url ->
+        pf.warmFirstByte = { _, url, _ ->
             active++
             maxActive = maxOf(maxActive, active)
             warmed += url
@@ -202,7 +203,7 @@ class PrefetcherCoreTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
         val gate = CompletableDeferred<Unit>()
-        pf.warmFirstByte = { _, url -> warmed += url; gate.await() }
+        pf.warmFirstByte = { _, url, _ -> warmed += url; gate.await() }
         pf.start()
         // 同 trackId 两次入队（不同 queueId），中位时 next/prev 撞同曲
         qm.playQueue(
@@ -222,7 +223,7 @@ class PrefetcherCoreTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
         val gate = CompletableDeferred<Unit>()
-        pf.warmFirstByte = { _, url -> warmed += url; gate.await() }
+        pf.warmFirstByte = { _, url, _ -> warmed += url; gate.await() }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)   // 目标 3,1
         runCurrent()
@@ -276,7 +277,7 @@ class PrefetcherCoreTest {
             ),
             backgroundScope,
         )
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)   // 目标 3,1
         runCurrent()
@@ -299,7 +300,7 @@ class PrefetcherCoreTest {
     fun `inflight 移除后可再预热同曲 - 新批重打 GET`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 0, source = src)   // 目标只有 next="2"
         runCurrent()
@@ -315,7 +316,7 @@ class PrefetcherCoreTest {
     fun `三键 distinct 门 - loopMode 切 ALL 队尾回卷补热队首`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 2, source = src)   // NONE：目标只有 prev="2"
         runCurrent()
@@ -334,12 +335,30 @@ class PrefetcherCoreTest {
     fun `resolve 失败静默吞掉 - 离线不崩不 GET`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         connectivity.online = false
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)
         runCurrent()        // NO_NETWORK_LOCAL_ONLY 全部吞掉——不抛不 GET
         assertTrue(warmed.isEmpty())
         assertTrue(songUrlIds.isEmpty())
+    }
+
+    @Test
+    fun `预热世代透传 - warmFirstByte 收到 resolve 前世代快照`() = runTest {
+        val qm = newManager()
+        val pf = newPrefetcher(qm)
+        val captured = mutableMapOf<String, Long>()
+        pf.warmFirstByte = { tid, url, epoch -> captured[tid] = epoch; warmed += url }
+        resolver.invalidate("3")                                 // bump "3" 世代 → 1
+        pf.start()
+        qm.playQueue(tracks(3), startIndex = 1, source = src)   // 目标 next="3" prev="1"
+        runCurrent()
+        // 快照取在 resolver.resolve 紧邻前——"3" 拿到 invalidate 后的新世代
+        //（=1，非缺省 0）；"1" 未 invalidate 过→缺省 0。透传链：快照→第三参
+        assertEquals(1L, captured["3"])
+        assertEquals(resolver.resolveEpochSnapshot("3"), captured["3"])
+        assertEquals(0L, captured["1"])
+        assertEquals(listOf("https://cdn.x/3.mp3", "https://cdn.x/1.mp3"), warmed)
     }
 }

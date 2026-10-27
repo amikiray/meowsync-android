@@ -8,9 +8,12 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -19,8 +22,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -191,7 +196,7 @@ class StreamPrefetcherTest {
     fun `start 后预热 next+prev - 当前曲不预热`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)
         runCurrent()
@@ -204,7 +209,7 @@ class StreamPrefetcherTest {
     fun `start 幂等 - 重复调用不产生重复预热`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         pf.start()
         pf.start()
@@ -219,7 +224,7 @@ class StreamPrefetcherTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
         val gate = CompletableDeferred<Unit>()
-        pf.warmFirstByte = { _, url -> warmed += url; gate.await() }
+        pf.warmFirstByte = { _, url, _ -> warmed += url; gate.await() }
         pf.start()
         // 同 trackId 两次入队（不同 queueId），中位时 next/prev 撞同曲
         qm.playQueue(
@@ -239,7 +244,7 @@ class StreamPrefetcherTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
         val gate = CompletableDeferred<Unit>()
-        pf.warmFirstByte = { _, url -> warmed += url; gate.await() }
+        pf.warmFirstByte = { _, url, _ -> warmed += url; gate.await() }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)   // 目标 3,1
         runCurrent()
@@ -259,7 +264,7 @@ class StreamPrefetcherTest {
     fun `file_ 本地工件目标跳过 GET`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         downloads.audioFiles["400"] = File("/tmp/a.mp3")
         pf.start()
         qm.playQueue(
@@ -277,7 +282,7 @@ class StreamPrefetcherTest {
     fun `inflight 移除后可再预热同曲 - 新批重打 GET`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 0, source = src)   // 目标只有 next="2"
         runCurrent()
@@ -293,7 +298,7 @@ class StreamPrefetcherTest {
     fun `loopMode 切 ALL - 队尾回卷补热队首`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         pf.start()
         qm.playQueue(tracks(3), startIndex = 2, source = src)   // NONE：目标只有 prev="2"
         runCurrent()
@@ -312,7 +317,7 @@ class StreamPrefetcherTest {
     fun `resolve 失败静默吞掉 - 离线不崩不 GET`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        pf.warmFirstByte = { _, url -> warmed += url }
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
         connectivity.online = false
         pf.start()
         qm.playQueue(tracks(3), startIndex = 1, source = src)
@@ -334,7 +339,11 @@ class StreamPrefetcherTest {
             )
             val pf = newPrefetcher(newManager())
             // 不 start——直调默认 lambda 走真实 OkHttp GET（Range 头 + 禁跳转）
-            pf.warmFirstByte("42", server.url("/youtube/stream?v=x").toString())
+            pf.warmFirstByte(
+                "42",
+                server.url("/youtube/stream?v=x").toString(),
+                resolver.resolveEpochSnapshot("42"),
+            )
 
             val recorded = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals("bytes=0-0", recorded.getHeader("Range"))
@@ -361,7 +370,7 @@ class StreamPrefetcherTest {
                     .addHeader("Location", "https://cdn.abs/final.mp3"),
             )
             val pf = newPrefetcher(newManager())
-            pf.warmFirstByte("42", server.url("/s").toString())
+            pf.warmFirstByte("42", server.url("/s").toString(), resolver.resolveEpochSnapshot("42"))
 
             // absoluteUrl 对 http(s) 绝对链原样放行
             assertEquals("https://cdn.abs/final.mp3", resolver.resolve("42").uri)
@@ -378,7 +387,7 @@ class StreamPrefetcherTest {
             server.start()
             server.enqueue(MockResponse().setResponseCode(302))
             val pf = newPrefetcher(newManager())
-            pf.warmFirstByte("42", server.url("/s").toString())
+            pf.warmFirstByte("42", server.url("/s").toString(), resolver.resolveEpochSnapshot("42"))
 
             assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
             assertEquals(listOf("42"), songUrlIds)
@@ -394,7 +403,7 @@ class StreamPrefetcherTest {
             server.start()
             server.enqueue(MockResponse().setResponseCode(200).setBody("x"))
             val pf = newPrefetcher(newManager())
-            pf.warmFirstByte("42", server.url("/s").toString())
+            pf.warmFirstByte("42", server.url("/s").toString(), resolver.resolveEpochSnapshot("42"))
 
             // 直返无终链可捕获——resolve 仍走 song_url
             assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
@@ -415,13 +424,50 @@ class StreamPrefetcherTest {
                     .setBody(okio.Buffer().write(ByteArray(5 * 1024 * 1024))),
             )
             val pf = newPrefetcher(newManager())
-            pf.warmFirstByte("42", server.url("/s").toString())
+            pf.warmFirstByte("42", server.url("/s").toString(), resolver.resolveEpochSnapshot("42"))
 
             assertEquals(1, server.requestCount)
             // 无终链可捕获——resolve 仍走 song_url
             assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
             assertEquals(listOf("42"), songUrlIds)
         } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `302 终链捕获 - GET 在途 invalidate 世代闸拒写旧终链`() = runTest {
+        val server = MockWebServer()
+        val hitLatch = CountDownLatch(1)
+        val releaseLatch = CountDownLatch(1)
+        try {
+            server.start()
+            // Dispatcher 收到请求后挂住——GET 在途期间由测试线程 invalidate，
+            // 再放行 302 终链：旧快照回写须被 F-02 世代闸拒
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    hitLatch.countDown()
+                    releaseLatch.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(302)
+                        .addHeader("Location", "/audio-proxy/t/stale")
+                }
+            }
+            val pf = newPrefetcher(newManager())
+            // 不 start——直调默认 lambda 走真实 OkHttp GET（真线程在途窗口）
+            val epoch = resolver.resolveEpochSnapshot("42")
+            val job = async(Dispatchers.IO) {
+                pf.warmFirstByte("42", server.url("/youtube/stream?v=x").toString(), epoch)
+            }
+            assertTrue(hitLatch.await(5, TimeUnit.SECONDS))   // GET 已进服务端在途
+            resolver.invalidate("42")                          // 绑定变更 bump 世代
+            releaseLatch.countDown()                           // 放行 302 终链
+            job.await()
+
+            // 世代闸拒写——resolve 不命中迟到的旧终链，照常走 song_url
+            assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+            assertEquals(listOf("42"), songUrlIds)
+        } finally {
+            releaseLatch.countDown()                           // 断言失败也放行防悬挂
             server.shutdown()
         }
     }

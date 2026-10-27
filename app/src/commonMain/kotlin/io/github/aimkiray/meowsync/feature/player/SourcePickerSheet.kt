@@ -289,7 +289,9 @@ private fun ColumnScope.SourcePickerReadyBody(
         ) {
             items(
                 state.candidates,
-                key = { "${it.source}:${it.mediaId}" },
+                // Pair 键——`:` 拼接对「source 含冒号」的非单射残口一并封死；
+                // 唯一性前提由 sortUnlockCandidates 前置 distinctBy 保证
+                key = { it.source to it.mediaId },
             ) { candidate ->
                 UnlockCandidateRow(
                     candidate = candidate,
@@ -534,14 +536,18 @@ private fun UnlockSourceTag(source: String?) {
  * 候选展示序：|c.durationSec − track.dt/1000| 升序——durationSec/trackDurationMs
  * 缺席殿后；平手保源组序（sortBy 稳定，服务端 youtube→bilibili 块序即输入序）。
  * 时长贴近排序是客户端展示职责（服务端不收 duration 参）。
+ * 同源同 mediaId 重复行先现者留折叠（去重在排序前，保服务端源组序）——
+ * 写口 POST 只带 {source,mediaId}，重复行是服务端冗余；同时是 LazyColumn
+ * `items` key=`source to mediaId` 的唯一性前提（撞键量测期 ISE）。
  */
 internal fun sortUnlockCandidates(
     candidates: List<UnlockCandidate>,
     trackDurationMs: Long,
 ): List<UnlockCandidate> {
-    if (trackDurationMs <= 0L) return candidates
+    val deduped = candidates.distinctBy { it.source to it.mediaId }
+    if (trackDurationMs <= 0L) return deduped
     val baseSec = trackDurationMs / 1000.0
-    return candidates.sortedBy { c ->
+    return deduped.sortedBy { c ->
         c.durationSec?.takeIf { it > 0 }?.let { abs(it - baseSec) } ?: Double.MAX_VALUE
     }
 }

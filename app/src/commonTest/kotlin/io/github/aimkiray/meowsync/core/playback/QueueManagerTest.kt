@@ -77,7 +77,7 @@ class QueueManagerTest {
     }
 
     @Test
-    fun `addNext - 落 currentIndex+1 并计入 NextUp`() = runTest {
+    fun `addNext - 落 currentIndex＋1 并计入 NextUp`() = runTest {
         qm = newManager()
         qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
         qm.addNext(track("x1"))
@@ -338,7 +338,7 @@ class QueueManagerTest {
     }
 
     @Test
-    fun `replaceUpcoming - 保留 previous+current 清空后续并追加`() = runTest {
+    fun `replaceUpcoming - 保留 previous、current 清空后续并追加`() = runTest {
         qm = newManager()
         qm.playQueue(tracks("n", 5), startIndex = 1, source = src)
         qm.addNext(track("x1"))
@@ -932,7 +932,7 @@ class QueueManagerTest {
     // ── P1/P2 回归：缓冲期意图口径 + 未挂接期拉起闭环 + 外部意图回写 ──
 
     @Test
-    fun `togglePlayPause - 缓冲期 pWR=true isPlaying=false 点按即暂停`() = runTest {
+    fun `togglePlayPause - 缓冲期 pWR＝true isPlaying＝false 点按即暂停`() = runTest {
         qm = newManager()
         qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
         // 缓冲期窗口：意图在播但实物未响（原死窗——isPlaying 口径把暂停误翻 play）
@@ -1274,7 +1274,7 @@ class QueueManagerTest {
     }
 
     @Test
-    fun `refreshCurrentStream - 正播同曲 refreshItem 保位+意图间隙改写后重断言`() = runTest {
+    fun `refreshCurrentStream - 正播同曲 refreshItem 保位、意图间隙改写后重断言`() = runTest {
         qm = newManager()
         qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
         player.positionMs = 42_000

@@ -488,7 +488,7 @@ private suspend fun notifyManualChange(trackId: String) {
 ### 4.5 关窗与曲切换
 
 - `dismiss()`：`loadJob?.cancel()` + `Closed` + `track0 = null`——无条件硬复位（语义层）；**UI 层对 sheet 的 `onDismiss` 挂 `!busy` 闸**（busy 期关窗通道全熄——绑定提交在飞关了也没有结果落点，web `requestClose` 同律）。
-- **换曲不清态**：picker 绑定 `track0` 快照（web `song0`——绑/解绑是曲级写不是播级写）；队列 current 换了也不收面板（applied 的 `trackId` 与 QM 侧 `current?.track?.id` 闸天然保证「只对正播同曲重物化」）。这是对 `LyricsViewModel`「换曲清面板」的刻意偏差——词选面板是正播曲专属，媒体源面板是任意曲可开（QueueScreen 行菜单即可对非正播曲开面板，写库本身合法）。
+- **换曲不清态**：picker 绑定 `track0` 快照（web `song0`——绑/解绑是曲级写不是播级写）；队列 current 换了也不收面板（applied 的 `trackId` 与 QM 侧「items 内 `track.id==trackId` 下标逐个 `refreshItem`」闸——正播支保位保态重物化、非正播同曲滞留副本仅清物化账）。这是对 `LyricsViewModel`「换曲清面板」的刻意偏差——词选面板是正播曲专属，媒体源面板是任意曲可开（QueueScreen 行菜单即可对非正播曲开面板，写库本身合法）。
 
 ### 4.6 离线/未配置服务器的显式行为
 
@@ -546,13 +546,25 @@ fun refreshItem(index: Int)
  */
 suspend fun refreshCurrentStream(trackId: String) = mutex.withLock {
     val s = store.state
-    val idx = s.currentIndex
-    if (idx < 0 || s.current?.track?.id != trackId) return@withLock
-    val p = player ?: return@withLock      // 未挂接——attach 回放自会走新链
+    val indices = s.items.mapIndexedNotNull { i, item ->
+        if (item.track.id == trackId) i else null
+    }
+    if (indices.isEmpty()) return@withLock
+    val p = player ?: return@withLock      // 未挂接——无物化产物可清，attach 回放自会走新链
+    val onCurrent = s.currentIndex in indices
     val wantPlay = shouldBePlaying
-    lastPositionMs = p.positionMs          // 与 seekTo 记账惯例同——重物化前把实时位入簿
-    p.refreshItem(idx)
-    shouldBePlaying = wantPlay             // pWR 边沿/ENDED 检出在间隙可能已改写——重断言意图
+    if (onCurrent) {
+        lastPositionMs = p.positionMs      // 与 seekTo 记账惯例同——重物化前把实时位入簿
+    }
+    indices.forEach { i ->
+        // F-04：平台层异常（非 looper 调用/released player/IllegalSeek）
+        // 逐条吞——单槽异常不阻其余槽清账，意图重断言/refreshPlayback/
+        // schedulePersist 尾步也不再被跳过
+        runCatching { p.refreshItem(i) }
+    }
+    if (onCurrent) {
+        shouldBePlaying = wantPlay         // pWR 边沿/ENDED 检出在间隙可能已改写——重断言意图
+    }
     refreshPlayback()
     schedulePersist()
 }
@@ -609,7 +621,7 @@ suspend fun refreshStreamFor(trackId: String) = onPlayerThread {
 
 - **PlayerScreen**（mandatory，watch 页等价物）：`val sourceVm: SourcePickerViewModel = koinViewModel()`；`TrackMenuSheet(..., onSwitchSource = { sourceVm.openPicker(track) })`；`val pickerState by sourceVm.pickerState.collectAsStateWithLifecycle()`；`if (pickerState !is Closed) SourcePickerSheet(...)` 挂同屏 Scaffold；`sourceVm.notice` 收进既有 snackbar 管线。
 - **MiniPlayer**（长按菜单已对正播曲开 TrackMenuSheet）：同法接 `onSwitchSource` + 挂 sheet；notice 走 MiniPlayer 既有 Toast 管线。
-- **QueueScreen**（行菜单可对任意队列曲开）：同法接；`openPicker` 对非正播曲合法（写库≠重物化——§5.3 闸天然保证只对正播同曲换源）。
+- **QueueScreen**（行菜单可对任意队列曲开）：同法接；`openPicker` 对非正播曲合法（写库≠重物化——§5.3 闸天然保证只对队内同曲项重物化/清账）。
 - **TrackRow / 库列表**：`onSwitchSource` 参数存在但 v1 **故意不接**——理由是播放上下文（PlayerScreen/MiniPlayer/QueueScreen）内三个入口已覆盖「正播曲 + 队列曲」全场景；库行是 bulk 列表（搜索/歌单/历史），开面板后无正播语境提示且与批量操作场景混线，等真实诉求再接线（callback 槽位已备）。`TrackMenuSheet` 的 `onSwitchSource` 默认 null 保证现有 call site 零行为变化。
 
 ---
@@ -634,7 +646,7 @@ suspend fun refreshStreamFor(trackId: String) = onPlayerThread {
 | repo 归一 | candidates：`code!=200`/传输异常 → null；成功 → pool{keyword,candidates,errors} 逐字段；errors 原样透出；CE 外抛（handler 抛 `CancellationException` 直透）。manualUnlockBinding：HTTP 404→null、体 code 404→null、hit 缺 source/mediaId→null、故障→null、命中→hit。pick：200→Bound+emit；ApiException(404)→MediaDead；429→RateLimited；502→Failed；CE 外抛。unbind：200→Cleared+emit；429→RateLimited | 同上 |
 | 超时矩阵 | `t("/unlock/candidates")==45_000`、`t("/unlock/manual")==35_000`、base-path 前缀两变体、`rt(...)` 对两路径均 `null`（互斥钉）、互斥断言表加入两新行；`needsToken`：POST/DELETE `/unlock/manual` → true、GET `/unlock/candidates`/`/unlock/manual` → false | `app/src/test/.../TimeoutInterceptorTest.kt`（改——socket 档与 requestTimeout 档互斥表同步扩） |
 | 解析器失效 | `invalidate`：同 trackId 多 br/host 键全逐出、他 trackId 键不受影响、`resolve` 缓中条失效后重打 fake handler（计数+1）、`notePrefetchedStream` 写入条同逐出 | `app/src/test/.../StreamUrlResolverCacheTest.kt`（改） |
-| QM 刷新 | `refreshCurrentStream`：current.id 不符 → no player op；player==null → no-op；正播同曲 → `FakeQueuePlayer.ops` 序列含 `refreshItem(idx)` 且 `shouldBePlaying` 保持（fake flip pWR 模拟间隙改写后重断言）；`lastPositionMs`/persist 调度 | `commonTest/core/playback/QueueManagerTest.kt`（改）+ `PlaybackFakes.kt`（FakeQueuePlayer.refreshItem） |
+| QM 刷新 | `refreshCurrentStream`：trackId 不在 items → no player op；player==null → no-op；同曲命中（含非 current 副本）→ `refreshItem(i)` 逐个落 ops 且 `shouldBePlaying` 保持（fake flip pWR 模拟间隙改写后重断言）；`lastPositionMs`/persist 调度 | `commonTest/core/playback/QueueManagerTest.kt`（改）+ `PlaybackFakes.kt`（FakeQueuePlayer.refreshItem） |
 | iOS player | `refreshItem`：非 current index → no-op；物化槽 → 走 activate(forceRefresh) 路径（resolve 重打、位置/pWR 复原、世代作废旧 resolve）；正播态保 playWhenReady | `iosTest/core/playback/IosQueuePlayerTest.kt`（改——iosSimulatorArm64Test 跑） |
 | VM | `openPicker` 非数值 id → 恒 Closed；Closed→Loading→Ready 并发两腿（手动 binding + candidates 时序交错断言 `coroutineScope` 并发发出——fake handler 记录调用序）；`submitKeyword` 幂等闸/手动口径/恢复默认；`pick` busy 闸+分诊四支（Bound→Closed+invalidate+`refreshItem` 落 fake ops、404→pickError、429→notice、502→notice）；`bindDirect` 解析失败/成功两路；`unbind` 同支；`dismiss` 在 busy 时仍复位（UI 闸另测不到 VM 层——VM 语义是无条件 reset）；竞关丢弃在途（open 后立刻 dismiss → 不落地） | `app/src/test/.../feature/player/SourcePickerViewModelTest.kt`（新——Robolectric 装配法逐字对齐 `LyricsViewModelPickerTest`：controller 挂已取消 scope、`runVmTest` 杀 viewModelScope、fake api handler） |
 | Sheet 纯函数 | `sortUnlockCandidates` 升序/缺席殿后/平手保序；`unlockDurationDiffLabel` 三态+缺席；`unlockSourceBadge`/`unlockSourceName` 映射 | `app/src/test/.../feature/player/SourcePickerSheetTest.kt`（新） |

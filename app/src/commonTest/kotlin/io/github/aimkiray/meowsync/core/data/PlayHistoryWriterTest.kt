@@ -181,7 +181,7 @@ class PlayHistoryWriterTest {
     }
 
     @Test
-    fun `current==null 沿清闸：换服清库后同曲同源重播仍重记`() = runTest {
+    fun `current 为 null 沿清闸：换服清库后同曲同源重播仍重记`() = runTest {
         qm.playQueue(listOf(track("1")), 0, plSource("lib_100"))
         scope.testScheduler.advanceUntilIdle()
         assertNotNull(store.kvs[HistoryDocCodec.DOC_PLAY_HISTORY])

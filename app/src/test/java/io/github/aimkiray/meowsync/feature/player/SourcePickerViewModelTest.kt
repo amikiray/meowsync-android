@@ -520,7 +520,11 @@ class SourcePickerViewModelTest {
         playTrack(track("100"))
         openReady()
         // 先喂正缓存——invalidate 的可见证据（key=trackId|br|host 全键逐出）
-        resolver.notePrefetchedStream("100", "http://test.local/audio-proxy/t/old")
+        resolver.notePrefetchedStream(
+            "100",
+            "http://test.local/audio-proxy/t/old",
+            resolver.resolveEpochSnapshot("100"),
+        )
         assertNotNull(resolver.cacheEntryAgeMs("100"))
         api.bindManualUnlockHandler = { body ->
             assertEquals("100", body.id)
@@ -585,7 +589,11 @@ class SourcePickerViewModelTest {
     fun `pick 404 keeps sheet with inline media-dead error and no refresh`() = runVmTest {
         playTrack(track("100"))
         openReady()
-        resolver.notePrefetchedStream("100", "http://test.local/audio-proxy/t/old")
+        resolver.notePrefetchedStream(
+            "100",
+            "http://test.local/audio-proxy/t/old",
+            resolver.resolveEpochSnapshot("100"),
+        )
         api.bindManualUnlockHandler = { throw ApiException(404, "gone", 404) }
         val opsBefore = player.ops.size
 

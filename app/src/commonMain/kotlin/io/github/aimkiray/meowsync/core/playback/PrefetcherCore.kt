@@ -26,7 +26,9 @@ import kotlinx.coroutines.supervisorScope
  * 平台壳只供传输段：覆写 [defaultWarmFirstByte]（android=okhttp 派生禁跳转
  * 实例+15s callTimeout；iOS=ktor `followRedirects=false` client+15s
  * requestTimeout），首字节 GET 禁跳转亲手捕获 3xx `Location` 经 `absoluteUrl`
- * 归一回写 `resolver.notePrefetchedStream` 正缓存。
+ * 归一回写 `resolver.notePrefetchedStream` 正缓存——回写携 `expectedEpoch`
+ * 世代闸基线（`prefetchOne` 在 `resolver.resolve` 紧邻前快照本曲世代经
+ * 形参链透传；GET 在途期 `invalidate` 后迟到的旧绑定终链由 resolver 弃写）。
  *
  * 红线（§3.3）：只读 `queueManager.queueState`，绝不碰 `QueuePlayer`/
  * `QueueManager.mutex`；预热并发 ≤2 协程、零副作用。
@@ -71,17 +73,21 @@ open class PrefetcherCore(
      * 首字节 GET 段——internal 可变供单测注入计数/挂起 fake（默认实参=平台壳
      * 覆写的 [defaultWarmFirstByte] 传输实现）。抽成可替换 lambda：单测不必为
      * 断言调用面起 MockWebServer/真 client（默认实现另有平台测试直调覆盖）。
-     * 形参 `(trackId, url)`：trackId 供默认实现的 302 终链捕获定位回写缓存键。
+     * 形参 `(trackId, url, expectedEpoch)`：trackId 供默认实现的 302 终链捕获
+     * 定位回写缓存键；expectedEpoch=`prefetchOne` 在 `resolver.resolve` 紧邻前
+     * 快照的本曲世代（`resolveEpochSnapshot`），透传 `notePrefetchedStream`
+     * 作 F-02 第二写点闸基线。
      */
-    internal var warmFirstByte: suspend (String, String) -> Unit =
-        { trackId, url -> defaultWarmFirstByte(trackId, url) }
+    internal var warmFirstByte: suspend (String, String, Long) -> Unit =
+        { trackId, url, expectedEpoch -> defaultWarmFirstByte(trackId, url, expectedEpoch) }
 
     /**
      * 平台壳覆写点——真实首字节 GET（`Range: bytes=0-0` + 禁跳转 + 15s 上限 +
      * 3xx `Location` 终链捕获回写 + 非 3xx body 截断消费）。common 默认 no-op：
      * 直造 `PrefetcherCore` 而未接线传输的宿主静默退化（仅调度空转）。
+     * `expectedEpoch` 透传 `resolver.notePrefetchedStream` 作世代闸基线。
      */
-    protected open suspend fun defaultWarmFirstByte(trackId: String, url: String) {
+    protected open suspend fun defaultWarmFirstByte(trackId: String, url: String, expectedEpoch: Long) {
     }
 
     /** 幂等启动：开始 collect 队列态；重复调用判重直接返回 */
@@ -123,6 +129,10 @@ open class PrefetcherCore(
         if (inflight.putIfAbsent(trackId, Unit) != null) return   // 同曲在途——去重
         try {
             if (gen != generation.load()) return     // 批已作废——不发起解析
+            // F-02 世代快照——随 warm 形参链透传 notePrefetchedStream 闸基线：
+            // 快照→resolve 内锁间的纳秒缝只会误拒「invalidate 恰落缝内的新链」
+            //（丢一次预热写=下一次 open 多一跳 302，保守方向、有界）
+            val expectedEpoch = resolver.resolveEpochSnapshot(trackId)
             val resolved = runCatching { resolver.resolve(trackId) }
                 .onFailure { if (it is CancellationException) throw it }   // 协作取消不吞
                 .getOrNull() ?: return                // Unplayable/离线等——预热静默放弃
@@ -130,7 +140,7 @@ open class PrefetcherCore(
             // file:/content:/其他 scheme 跳过 GET——本地工件无需预热
             val scheme = resolved.uri.substringBefore(':', "")
             if (scheme != "http" && scheme != "https") return
-            runCatching { warmFirstByte(trackId, resolved.uri) }
+            runCatching { warmFirstByte(trackId, resolved.uri, expectedEpoch) }
                 .onFailure { if (it is CancellationException) throw it }
         } finally {
             inflight.remove(trackId)
