@@ -82,6 +82,8 @@ val playbackModule =
                 api = get(),
                 bindings = get<UnlockRepository>(),
                 serverUrlProvider = get(),
+                // br-gate：audioQuality 顶层快照源（databaseModule 单例）
+                settings = get(),
                 clock = System::currentTimeMillis,
                 logger = get(),
             )

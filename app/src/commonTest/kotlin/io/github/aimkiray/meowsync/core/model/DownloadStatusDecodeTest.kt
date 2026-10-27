@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * 实体值/null、旧服务端整字段缺省同归 null；未知域照旧跳过。
  * `audioArtifactAt` 为 `Double` 收双形：新服务端整数/截断修复前服务端浮点
  * `mtimeMs` 皆不炸。
+ * br-gate 批次再钉 `audioBitrate`（audio_br INTEGER → `Long?`）。
  */
 class DownloadStatusDecodeTest {
 
@@ -63,6 +64,28 @@ class DownloadStatusDecodeTest {
     }
 
     @Test
+    fun `audioBitrate 整数字面量解码 缺省与显式null同归null`() {
+        // br-gate 批次增量（spec-br-gate）：服务端 audio_br INTEGER——
+        // Long? 单形收（契约无浮点线型）；存量行/旧服务端 null/域缺
+        val d = decode(
+            """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,""" +
+                """"audioEtag":"W/\"2048-1700000000123\"","audioBitrate":320000}}""",
+        ).data!!
+        assertEquals(320000L, d.audioBitrate)
+
+        assertNull(
+            decode(
+                """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,"audioBitrate":null}}""",
+            ).data!!.audioBitrate,
+        )
+        assertNull(
+            decode(
+                """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9}}""",
+            ).data!!.audioBitrate,
+        )
+    }
+
+    @Test
     fun `三字段显式null - 无绑定与stat读败同归null`() {
         val d = decode(
             """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,""" +
@@ -99,6 +122,7 @@ class DownloadStatusDecodeTest {
                         audioArtifactAt = 1.0,
                         audioEtag = "W/\"1-1\"",
                         boundUpdatedAt = 2L,
+                        audioBitrate = 192000L,
                     ),
                 ),
             ),
@@ -106,5 +130,6 @@ class DownloadStatusDecodeTest {
         assertEquals(1.0, s["audioArtifactAt"]!!.jsonPrimitive.double)
         assertEquals("W/\"1-1\"", s["audioEtag"]!!.jsonPrimitive.content)
         assertEquals(2.0, s["boundUpdatedAt"]!!.jsonPrimitive.double)
+        assertEquals(192000.0, s["audioBitrate"]!!.jsonPrimitive.double)
     }
 }
