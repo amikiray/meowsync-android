@@ -10,6 +10,8 @@ import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -270,13 +272,29 @@ actual class PlaybackController(
         repeat(PENDING_TIMEOUT_SLICES) {
             val controller = withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
                 suspendCancellableCoroutine<MediaController?> { cont ->
+                    // T-CONT：per-cont 单次 resume 门闩（iOS resumeOnce 镜像，
+                    // 详见本类 resumeOnce KDoc）。每片各注一枚 listener（guava
+                    // 恰一发/cont 独立）——超时废片的残积 listener 完成帧同帧
+                    // 齐发，命中已取消 cont 走 resumeOnce 终态吞
+                    //（ListenableFuture 接口无 removeListener，回收不了）
+                    val resumed = AtomicBoolean()
                     future.addListener(
                         {
                             runCatching { future.get() }
-                                .onSuccess { cont.resume(it) }
+                                .onSuccess {
+                                    resumeOnce(cont, resumed, "完成") { cont.resume(it) }
+                                }
                                 .onFailure {
-                                    if (future.isCancelled) cont.resume(null)
-                                    else cont.resumeWithException(it)
+                                    if (future.isCancelled) {
+                                        resumeOnce(cont, resumed, "取消") { cont.resume(null) }
+                                    } else {
+                                        // get() 失败抛 ExecutionException 包装壳——解包传
+                                        // 根因：续体拿真实失败（awaitControllerSafely 日志/
+                                        // notify 语义随根因更准确），不拿 ExecutionException
+                                        resumeOnce(cont, resumed, "失败") {
+                                            cont.resumeWithException(it.cause ?: it)
+                                        }
+                                    }
                                 }
                         },
                         DIRECT_EXECUTOR,
@@ -293,6 +311,59 @@ actual class PlaybackController(
             if (controllerFuture === future) controllerFuture = null
         }
         return null
+    }
+
+    /**
+     * T-CONT cont 单次 resume 收口（iOS `IosDownloadTransfer.resumeOnce` 的
+     * JVM 镜像——同一 alreadyResumedError 面）：`cont.resume` 非幂等，
+     * `resumeImpl` 在终态上第二发抛 `IllegalStateException`（正常完成后再发，
+     * 或 `CancelledContinuation` 的 `makeResumed` 首发吸收额已耗）。但今日
+     * 调用点上第二发不可达——本收口是把隐式吸收显式化+防呆，非修实伤：
+     * - guava 终态原子化保每枚注册 listener 恰一发；每片各注一枚且 cont
+     *   独立——同一 cont 至多一次 resume 尝试，产不出第二发（`future
+     *   .cancel(false)` 末片作废与 `set`/`setException` 竞帧次序不定，但
+     *   发数守恒不变）；
+     * - 切片超时（`withTimeoutOrNull` cancel）/外层 Job 取消把 cont 直转
+     *   `CancelledContinuation` 后，迟到完成帧由 `makeResumed` 首发额度
+     *   静默吸收——同样产不出 ISE；
+     * - 逸出面亦非 crash：listener 经 DIRECT_EXECUTOR 内联于完成线程，但
+     *   guava `executeListener` 捕获 RuntimeException 记 SEVERE 不穿透
+     *   完成线程——media3 `buildAsync` 主 looper 完成/`SettableFuture.set`
+     *   场景皆无 crash 路径，pre-fix 真成本仅是错误级日志噪声。
+     * 收口同 iOS 件式：门闩 [resumed]（CAS 认领）+ `cont.isCompleted` 快照
+     * 判定，认领方窄捕 `IllegalStateException`——判→调残窗仍在（cancel 走
+     * Job 边不取门闩，判定与调用间可竞帧终态化），ISE 唯一来源即
+     * alreadyResumedError，按「晚到/重复收口帧」静默吞记 debug 降噪（防
+     * 未来第二 resume 源落 guava SEVERE）；try 只裹 resume 本体。派发钉
+     *（已按生产校正）：Main.immediate 调用方（viewModelScope 命令协程）
+     * 在主线程完成帧上 resume 会内联执行等待方后续体（isDispatchNeeded=
+     * false）——安全：续体异常被 `resumeWith` 捕获走协程链不回流本 try；
+     * 若未来 cont 挂裸 Unconfined+非续体机制产 ISE 仍须重评本窄捕面。
+     * 不取 `tryResume`/`completeResume` 幂等 API——其在 1.10.x 接口上为
+     * `InternalCoroutinesApi`（编译即 error）。`internal`：androidUnitTest
+     * 直调钉「双发幂等/首发落地」回归。
+     */
+    internal fun resumeOnce(
+        cont: CancellableContinuation<*>,
+        resumed: AtomicBoolean,
+        logTag: String,
+        resume: () -> Unit,
+    ) {
+        if (resumed.get() || cont.isCompleted) {
+            Log.d(TAG, "awaitController $logTag：晚到收口帧——cont 已终态，静默吞")
+            return
+        }
+        if (!resumed.compareAndSet(false, true)) {
+            Log.d(TAG, "awaitController $logTag：并发收口帧落败——门闩已认领，静默吞")
+            return
+        }
+        try {
+            resume()
+        } catch (e: IllegalStateException) {
+            // 判后竞帧终态化（cancel 不取门闩）——alreadyResumedError 唯一
+            // ISE 来源，重复收口帧吞，不逸出完成线程
+            Log.d(TAG, "awaitController $logTag：cont 竞帧终态化吞（${e.message}）")
+        }
     }
 
     private suspend fun awaitControllerSafely(): MediaController? =
