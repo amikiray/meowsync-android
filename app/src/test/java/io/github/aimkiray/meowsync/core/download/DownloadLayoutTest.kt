@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -252,6 +253,69 @@ class DownloadLayoutTest {
             setLastModified(now - 1000)
         }
         val removed = layout.reapOrphanParts(now, setOf("b.resume"))
+        assertEquals(1, removed)
+        assertFalse(orphan.exists())
+        assertTrue(live.exists())
+        assertTrue(fresh.exists())
+    }
+
+    // ── N8 `.epoch` 行代际戳生命周期 ──────────────────────────
+
+    @Test
+    fun `markResumeEpochIfAbsent 缺件立戳 同代际复调不推进`() {
+        layout.ensureDirs()
+        // 缺件首写立戳——返回本 claim 戳并落盘
+        assertEquals(100L, layout.markResumeEpochIfAbsent("e1", 100L))
+        assertTrue(layout.resumeEpochFile("e1").exists())
+        // 同代际续跑 claim 不推进（absent 语义）：复调返回旧戳、盘面戳值不变
+        assertEquals(100L, layout.markResumeEpochIfAbsent("e1", 200L))
+        assertEquals(100L, layout.resumeEpochStamp("e1"))
+    }
+
+    @Test
+    fun `resumeEpochStamp 读回戳值（缺件坏件归 0）`() {
+        layout.ensureDirs()
+        // 缺件 → 0（无戳按无门处理由调用点定）
+        assertEquals(0L, layout.resumeEpochStamp("none"))
+        layout.markResumeEpochIfAbsent("e2", 12345L)
+        assertEquals(12345L, layout.resumeEpochStamp("e2"))
+        // 坏件（非数字内容）→ 0——下次 mark 按缺件重立
+        layout.resumeEpochFile("e2").writeText("not-a-number")
+        assertEquals(0L, layout.resumeEpochStamp("e2"))
+        assertEquals(777L, layout.markResumeEpochIfAbsent("e2", 777L))
+    }
+
+    @Test
+    fun `deleteFor 删行连 epoch 戳同清（part resume 一并删）`() {
+        layout.ensureDirs()
+        val sweeper = DownloadArtifactSweeper(FakeDownloadDao(), layout) { 0L }
+        layout.markResumeEpochIfAbsent("d1", 100L)
+        layout.partFile("d1").writeBytes(byteArrayOf(1))
+        layout.resumePartFile("d1").writeBytes(byteArrayOf(1))
+        sweeper.deleteFor("d1", null)
+        assertFalse(layout.resumeEpochFile("d1").exists())
+        assertFalse(layout.partFile("d1").exists())
+        assertFalse(layout.resumePartFile("d1").exists())
+    }
+
+    @Test
+    fun `reapOrphanParts 清扫超龄 epoch 件（适龄保留 protected 豁免）`() {
+        layout.ensureDirs()
+        val now = 1_000_000_000_000L
+        val stale = now - DownloadLayout.ORPHAN_MAX_AGE_MS - 1
+        val orphan = File(layout.tmpDir, "a.epoch").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val live = File(layout.tmpDir, "b.epoch").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val fresh = File(layout.tmpDir, "c.epoch").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(now - 1000)
+        }
+        val removed = layout.reapOrphanParts(now, setOf("b.epoch"))
         assertEquals(1, removed)
         assertFalse(orphan.exists())
         assertTrue(live.exists())

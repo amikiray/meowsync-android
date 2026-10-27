@@ -84,6 +84,12 @@ class DownloadLayout(
      * 重建的新代际重立新戳，使「陈旧 `.resume`（落盘/内嵌戳早于此戳）
      * = 死信」判据成立。合法 `.resume` 恒产自同代际某 claim 之后
      *（mtime/内嵌戳 > 代际戳）自然放行。
+     *
+     * Android 侧注记：本界标件专为 iOS `.resume` 代际闸服务——
+     * `OkHttpDownloadTransport` 未覆写三参 `download`（`DownloadTransport`
+     * 默认桥丢弃 `resumeGate` 门参），`.epoch` 在 Android 属对称写入
+     * 开销；生命周期由 `sweeper.deleteFor` 连戳同清 + [reapOrphanParts]
+     * 超龄收割闭合，为可接受开销（非泄漏）。
      */
     fun resumeEpochFile(trackId: String): PlatformFile =
         PlatformFile(tmpDir, "${safeName(trackId)}.epoch")

@@ -185,7 +185,7 @@ fun PlaylistScreen(
         detail?.title ?: "歌单"
     }
     // 「在网易云打开」外链出口：LocalUriHandler（CMP common 面——Android
-    // 内部走 ACTION_VIEW，iOS 走 SFSafariViewController 系），无接收应用时
+    // 内部走 ACTION_VIEW，iOS 走平台 openURL 外部浏览器），无接收应用时
     // openUri 平台侧回落或抛错 → runCatching 屏内 snackbar
     val uriHandler = LocalUriHandler.current
     var confirmDelete by remember { mutableStateOf(false) }

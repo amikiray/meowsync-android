@@ -179,7 +179,7 @@ class StreamUrlResolver(
      * @param expectedEpoch F-02 第二写点闸基线——`resolveEpochSnapshot` 在
      *   `resolver.resolve` 紧邻前快照的本曲世代，经 `warmFirstByte`/
      *   `defaultWarmFirstByte` 形参链透传；GET 在途期 `invalidate` 已 bump
-     *   本曲世代时本次 302 终链弃写（与 `resolve` 回写 :161 同判据）。
+     *   本曲世代时本次 302 终链弃写（与 `resolve` 回写世代闸同判据）。
      */
     internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String, expectedEpoch: Long) {
         if (!absoluteUrl.startsWith("http://") && !absoluteUrl.startsWith("https://")) return
@@ -190,7 +190,7 @@ class StreamUrlResolver(
         )
         cacheMutex.withLock {
             // F-02 第二写点同闸：预热 GET 在途期间 invalidate 已 bump 本曲世代——
-            // 旧绑定语境 302 终链弃写（与 resolve 回写 :161 同判据同侧保守）
+            // 旧绑定语境 302 终链弃写（与 resolve 回写世代闸同判据同侧保守）
             if ((resolveEpoch[trackId] ?: 0L) == expectedEpoch) {
                 putCacheLocked(key, CacheEntry(nowMs(), ResolvedStream(absoluteUrl)))
             }
@@ -214,7 +214,7 @@ class StreamUrlResolver(
     }
 
     /** F-02 世代快照探视——预热链在 resolver.resolve 前快照本曲世代，随终链
-     *  回传 notePrefetchedStream 作闸基线；与 resolve :147 同锁同判据。 */
+     *  回传 notePrefetchedStream 作闸基线；与 resolve 起点世代快照同锁同判据。 */
     internal suspend fun resolveEpochSnapshot(trackId: String): Long =
         cacheMutex.withLock { resolveEpoch[trackId] ?: 0L }
 
