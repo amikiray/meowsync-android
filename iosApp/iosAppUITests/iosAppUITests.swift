@@ -3659,3 +3659,366 @@ final class iosAppDRSmokeTests: XCTestCase {
         shot("dr2-08-final")
     }
 }
+
+// [local-file-shortcut ios-smoke] 2026-10-27 iOS E2E 烟测追加（不改既有用例）：
+// feat 850f417「服务端已下载件短路」——服务端 download_tasks completed 工件
+// 在场时，试听腿 resolve() 直产 /file 终链（不烧 song_url）、下载腿
+// plan 产 /file + art:<etag> .src 血缘；绑 manual（boundAt>工件 mtime）
+// 后 floor 对账判陈旧→绕开旧件走原链。UI 侧只钉「起播/下载完成/播放位」，
+// 传输级证据（/file 206、无 song_url、HEAD 对账、绕开后无 GET /file）
+// 在宿主侧服务端 access log（NODE_OPTIONS -r access-preload）+ DLTransport
+// 统一日志。隔离服 127.0.0.1:32102；helper 32112（参数化 mark-stale）。
+final class iosAppLFSSmokeTests: XCTestCase {
+
+    private let serverURL = "127.0.0.1:32102"   // 本轮隔离服（烟测实值）
+    private let user = "smoke"
+    // 数字打头：密码框在 iOS a11y 落 textView——字母打头会被模拟器键盘
+    // 首字母自动大写吃掉（前轮实测）
+    private let pass = "<REDACTED_PASSWORD>"
+    private let helperBase = "http://127.0.0.1:32112"
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("DRTREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.switches, "switch")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    @MainActor
+    private func rowMore(_ app: XCUIApplication, _ name: String) -> XCUIElement? {
+        let rows = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        var row: XCUIElement? = nil
+        for i in 0..<min(rows.count, 8) {
+            let e = rows.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && !e.label.hasPrefix("更多") {
+                if row == nil || e.frame.minY < row!.frame.minY { row = e }
+            }
+        }
+        guard let r = row else { NSLog("DRTREE row %@ missing", name); return nil }
+        for i in 0..<min(app.buttons.count, 60) {
+            let b = app.buttons.element(boundBy: i)
+            if b.exists && b.label.hasPrefix("更多") && b.isHittable
+                && b.frame.intersects(r.frame) && b.frame.maxX > r.frame.midX {
+                return b
+            }
+        }
+        NSLog("DRTREE row-more %@ missing (row frame %@)", name,
+              NSCoder.string(for: r.frame))
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitFrag(_ app: XCUIApplication, _ frag: String,
+                          timeout: TimeInterval) -> Bool {
+        let p = NSPredicate(format: "label CONTAINS %@", frag)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.descendants(matching: .any).matching(p).firstMatch.exists {
+                return true
+            }
+            usleep(400_000)
+        }
+        NSLog("DRTREE waitFrag timeout: %@", frag)
+        return false
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        for _ in 0..<3 {
+            let alert = app.alerts.firstMatch
+            if !alert.exists { break }
+            for label in ["允许", "Allow", "好", "OK", "以后"] {
+                let b = alert.buttons[label]
+                if b.exists { b.tap(); usleep(400_000); break }
+            }
+        }
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            NSLog("DRTREE login-fields u=[%@] p=[%@]",
+                  app.textViews.element(boundBy: 0).label,
+                  app.textViews.element(boundBy: 1).label)
+            shot("lfs-login-filled")
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+            if btn(app, "登录").exists {
+                NSLog("DRTREE login retry: u=[%@] p=[%@]",
+                      app.textViews.element(boundBy: 0).label,
+                      app.textViews.element(boundBy: 1).label)
+                let pwd2 = inputAt(app, 1)
+                pwd2.tap()
+                usleep(400_000)
+                pwd2.press(forDuration: 1.2)
+                usleep(600_000)
+                let selectAll = app.menuItems["全选"].exists
+                    ? app.menuItems["全选"]
+                    : app.menuItems["Select All"]
+                if selectAll.exists { selectAll.tap(); usleep(400_000) }
+                app.typeText(pass)
+                usleep(300_000)
+                shot("lfs-login-retry-filled")
+                dismissKeyboard(app)
+                btn(app, "登录").tap()
+                sleep(6)
+            }
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    private func openPlaylist(_ app: XCUIApplication, _ name: String) -> Bool {
+        let tab = btn(app, "已下载")
+        if tab.exists { tab.tap(); sleep(2) }
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        if !row.waitForExistence(timeout: 8) {
+            NSLog("DRTREE archives row %@ missing", name)
+            return false
+        }
+        row.tap()
+        sleep(3)
+        return waitFrag(app, "乱序", timeout: 6)
+    }
+
+    /// 宿主 helper 同步阻塞 GET（localhost 毫秒级），命中标记串即真
+    @MainActor
+    @discardableResult
+    private func helper(_ path: String, _ marker: String) -> Bool {
+        guard let u = URL(string: "\(helperBase)\(path)") else { return false }
+        do {
+            let txt = try String(contentsOf: u, encoding: .utf8)
+            NSLog("DRTREE helper %@ resp=%@", path, txt)
+            return txt.contains(marker)
+        } catch {
+            NSLog("DRTREE helper %@ failed: %@", path, error.localizedDescription)
+            return false
+        }
+    }
+
+    /// 冷启复位：prober verdict/floor 为进程内 DI 单例——mark-stale 后
+    /// terminate+launch 清缓存逼重探测（否则 NOT_BOUND 缓存 300s 内续短路）
+    @MainActor
+    private func relaunch(_ app: XCUIApplication) {
+        app.terminate()
+        app.launch()
+        sleep(7)
+        ensureLoggedIn(app)
+        shot("lfs-relaunch")
+    }
+
+    /// home →「本机下载」→ 下载管理。行菜单 sheet 收合动画会吞掉紧随的
+    /// 「返回」tap（run1 实证滞留详情屏 90s 轮空）——重试环：找不见
+    /// 「本机下载」就按返回再试。
+    @MainActor
+    private func openDownloads(_ app: XCUIApplication) {
+        for _ in 0..<4 {
+            let dl = btn(app, "本机下载")
+            if dl.exists { dl.tap(); sleep(2); return }
+            let back = btn(app, "返回")
+            if back.exists { back.tap(); sleep(2) } else { sleep(1) }
+        }
+        NSLog("DRTREE 本机下载 missing after retries")
+    }
+
+    /// 行 tap 点播：限 minY<700——MiniPlayer 曲名行同带「曲名, 艺人」label
+    /// 且 isHittable，y≈776 命中会展开全屏 player 而非 playAt（DR 轮实测）
+    @MainActor
+    @discardableResult
+    private func tapTrackRow(_ app: XCUIApplication, _ name: String) -> Bool {
+        let q = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        for i in 0..<min(q.count, 10) {
+            let e = q.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && e.frame.minY < 700 && !e.label.hasPrefix("更多") {
+                e.tap()
+                return true
+            }
+        }
+        NSLog("DRTREE track row %@ not tappable", name)
+        return false
+    }
+
+    /// 播放位铁证=被点曲名落进 MiniPlayer（minY>700）或全屏 player 标题区
+    @MainActor
+    private func waitPlaying(_ app: XCUIApplication, _ name: String,
+                             timeoutSec: Int) -> Bool {
+        for _ in 0..<timeoutSec {
+            sleep(1)
+            let els = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@", name))
+                .allElementsBoundByIndex
+            let miniRow = els.contains { $0.exists && $0.frame.minY > 700 }
+            let playerTitle = btn(app, "关闭").exists
+                && els.contains {
+                    $0.exists && $0.frame.minY > 200 && $0.frame.minY < 700 }
+            if miniRow || playerTitle { return true }
+        }
+        return false
+    }
+
+    // ═══ LFS-01：服务端已下载件短路全链（阶段内顺序即规格序）═══
+    // 前置（宿主侧，本轮已备）：隔离服 32102 + 种子歌单 4 曲 +
+    // POST /downloads/songs/{347230,28285910} 真触发到 completed（
+    // status→audioReady/audioPlaylistId=1、/file HEAD+Range 206 已验）。
+    @MainActor
+    func testLFS01Shortcut() throws {
+        // 数据容器跨 run 保留——清 app downloads 域防上轮残行挤 ALREADY_*
+        _ = helper("/reset-downloads", "rc=0")
+        let app = XCUIApplication()
+        app.launch()
+        sleep(7)
+        shot("lfs-01-boot")
+
+        // ── 1. onboarding → login → home → archives 歌单可见 ──
+        ensureLoggedIn(app)
+        sleep(2)
+        shot("lfs-02-home")
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "烟测歌单详情未打开")
+        shot("lfs-03-playlist")
+        for t in ["海阔天空", "岁月神偷", "夜空中最亮的星", "起风了"] {
+            XCTAssertTrue(waitFrag(app, t, timeout: 3), "成员曲 \(t) 不可见")
+        }
+
+        // ── 2. 试听腿短路：点播音源已下载曲 → 起播 ──
+        //   期望传输面（宿主 access log）：GET status →(manual 探测)→
+        //   GET /file 206（AVPlayer Range 流）+ 预热 Range 0-0；
+        //   全程 **无** /song_url?id=347230——短路的判据铁证在宿主侧。
+        XCTAssertTrue(tapTrackRow(app, "海阔天空"), "海阔天空行不可点")
+        XCTAssertTrue(waitPlaying(app, "海阔天空", timeoutSec: 40),
+                      "点播后海阔天空未上播放位（短路或起播链断）")
+        shot("lfs-04-playing-hkgt")
+        sleep(6)   // 让 Range 流实走几段（AVPlayer 分段拉取）
+        shot("lfs-05-streaming")
+        // 误展全屏 player 则收回详情
+        let collapse = btn(app, "关闭")
+        if collapse.exists {
+            collapse.tap()
+            sleep(1)
+            _ = waitFrag(app, "乱序", timeout: 5)
+        }
+
+        // ── 3. 下载腿短路：行 ⋮→下载到本机 → COMPLETED ──
+        //   期望传输面：status → HEAD /file（srcTag 取证 ETag）→
+        //   GET /file（凭据轨 sessionFg dataTask——同源受护路径）→
+        //   .src 血缘标记落 .tmp；全程无 song_url?id=347230。
+        guard let more = rowMore(app, "海阔天空") else {
+            XCTFail("行 ⋮ 海阔天空 missing"); return
+        }
+        more.tap()
+        sleep(1)
+        let dl = btn(app, "下载到本机")
+        XCTAssertTrue(dl.waitForExistence(timeout: 4), "「下载到本机」行缺失")
+        dl.tap()
+        XCTAssertTrue(waitFrag(app, "已加入下载队列", timeout: 6),
+                      "enqueue notice missing")
+        btn(app, "返回").tap()
+        sleep(1)
+        openDownloads(app)
+        shot("lfs-06-download-enqueued")
+        // /file 走 LAN 回环秒下；完成判据=头部汇总徽标「已下载 1 首」
+        var completed = false
+        for _ in 0..<18 {
+            sleep(5)
+            if waitFrag(app, "已下载 1 首", timeout: 1) { completed = true; break }
+        }
+        shot("lfs-07-download-completed")
+        dump(app, tag: "lfsDlDone")
+        XCTAssertTrue(completed, "服务端工件短路下载 90s 未到「已下载 1 首」")
+        btn(app, "返回").tap()
+        sleep(1)
+
+        // ── 4. 换源绕开：mark-stale(28285910) → 冷启（清 prober 进程内
+        //   verdict/floor 缓存）→ 点播岁月神偷 ──
+        //   期望传输面：status → /unlock/manual Bound(+2min 戳) →
+        //   HEAD /file（floor 对账：artifactMs<floor→Absent）→
+        //   /song_url?id=28285910（manual 步假 BV 失败→自动链兜底成）→
+        //   audio-proxy 流起播；**无** GET /file?id=28285910。
+        XCTAssertTrue(helper("/mark-stale?id=28285910", "rc=0"),
+                      "宿主绑定写入失败")
+        relaunch(app)
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "回详情失败")
+        XCTAssertTrue(tapTrackRow(app, "岁月神偷"), "岁月神偷行不可点")
+        let bypassPlayed = waitPlaying(app, "岁月神偷", timeoutSec: 45)
+        NSLog("DRTREE bypass playback landed=%d", bypassPlayed ? 1 : 0)
+        shot("lfs-08-bypass-play")
+        dump(app, tag: "lfsBypass")
+        // 播放位为软判（自动解锁链环境依赖）；「不走 /file 旧件」硬判
+        // 在宿主 access log：HEAD 对账+无 GET /file 即收
+        XCTAssertTrue(bypassPlayed,
+                      "换源后岁月神偷未上播放位（绕开后原链疑似未起播——"
+                      + "查 access log 的 song_url/unlock 链实态）")
+
+        shot("lfs-09-final")
+        dump(app, tag: "lfsFinal")
+    }
+}
