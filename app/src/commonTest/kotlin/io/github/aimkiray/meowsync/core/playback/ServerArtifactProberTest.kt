@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
@@ -32,8 +33,11 @@ import kotlinx.coroutines.test.runTest
  */
 class ServerArtifactProberTest {
 
-    private fun readyStatus(plId: Long = 7L) =
-        SongDownloadStatusResponse(200, SongDownloadStatus(audioReady = true, audioPlaylistId = plId))
+    private fun readyStatus(plId: Long = 7L, audioBitrate: Long? = null) =
+        SongDownloadStatusResponse(
+            200,
+            SongDownloadStatus(audioReady = true, audioPlaylistId = plId, audioBitrate = audioBitrate),
+        )
 
     private fun boundHit(updatedAt: String?) =
         ManualProbe.Bound(UnlockManualHit(source = "netease", mediaId = "1", updatedAt = updatedAt))
@@ -41,6 +45,7 @@ class ServerArtifactProberTest {
     private class Harness(
         val api: FakeMeowSyncApi,
         val provider: FakeServerUrlProvider,
+        val settings: SettingsRepository,
         var probeCalls: Int,
         var probeHandler: suspend (String) -> ManualProbe,
         var now: Long,
@@ -49,17 +54,27 @@ class ServerArtifactProberTest {
             api = api,
             bindings = ManualBindingProbe { id -> probeCalls++; probeHandler(id) },
             serverUrlProvider = provider,
+            settings = settings,
             clock = { now },
         )
     }
 
+    // settings 居首——probeHandler 保末位让 `newHarness { ... }` trailing lambda 不破
     private fun newHarness(
+        settings: SettingsRepository = testSettingsRepository(),
         probeHandler: suspend (String) -> ManualProbe = { ManualProbe.NotBound },
     ): Harness {
         val api = FakeMeowSyncApi()
         // 现实基准钟：sqlite updatedAt（秒精度 UTC 文本）须落于 now±FUTURE_SKEW_MS
         // 内才计 floor——零钟会让一切现实戳被判「未来戳」拒收
-        return Harness(api, FakeServerUrlProvider("http://srv.local/"), 0, probeHandler, 1_600_000_000_000L)
+        return Harness(
+            api,
+            FakeServerUrlProvider("http://srv.local/"),
+            settings,
+            0,
+            probeHandler,
+            1_600_000_000_000L,
+        )
     }
 
     // ── 判定集 ──
@@ -392,12 +407,13 @@ class ServerArtifactProberTest {
     // etag 在场=新服务端铁证：manual+HEAD 全省；boundUpdatedAt null=权威未绑定；
     // floor=max(墓碑, boundUpdatedAt)；分腿/新鲜度闸语义不变。
 
-    /** status-enrich 回包构造——三字段全在场的新服务端面 */
+    /** status-enrich 回包构造——三字段全在场的新服务端面（br-gate 批次再增 audioBitrate） */
     private fun enrichedStatus(
         plId: Long = 7L,
         etag: String? = "W/\"2048-1700000000000\"",
         boundUpdatedAt: Long? = null,
         artifactAt: Double? = 1700000000000.0,
+        audioBitrate: Long? = null,
     ) = SongDownloadStatusResponse(
         200,
         SongDownloadStatus(
@@ -406,6 +422,7 @@ class ServerArtifactProberTest {
             audioArtifactAt = artifactAt,
             audioEtag = etag,
             boundUpdatedAt = boundUpdatedAt,
+            audioBitrate = audioBitrate,
         ),
     )
 
@@ -585,6 +602,175 @@ class ServerArtifactProberTest {
         assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
             p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
         )
+    }
+
+    // ── br-gate 质量闸（spec-br-gate §app 侧）──
+    // Ready 出口塌缩+legacy 两径同罩：audioBitrate 在场且 < 闸基线 → Absent；
+    // ==null（存量行/旧服务端）放行。闸基线 = settings.audioQuality 探测径
+    // 起点顶层快照（netease 直用请求档、qq 经 qqEffectiveBitRate 映射有效
+    // 履约档——其余 id 置 0 闸恒放行）。
+    // verdict/floor 两表是 br 无关的绑定证据面——键不含 br 段，切档后次探
+    // 即生效（缓存判决不携码率语义，status 每发重取）。
+
+    @Test
+    fun `br-gate 塌缩径 - 低质工件两腿同Absent`() = runTest {
+        // 默认空偏好 = QUALITY_HIGH(320000)；status 报 STANDARD(192000) 工件 → 弃
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 5L, audioBitrate = SettingsRepository.QUALITY_STANDARD.toLong())
+        }
+        listOf(
+            ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT,
+        ).forEach { mode ->
+            assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(p.probe("123", mode), "$mode 应弃")
+        }
+        assertEquals(0, h.probeCalls)
+    }
+
+    @Test
+    fun `br-gate 塌缩径 - 等档与超档工件照供`() = runTest {
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 5L, audioBitrate = SettingsRepository.QUALITY_HIGH.toLong())
+        }
+        val strict = p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT)
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(strict)
+        assertEquals("W/\"2048-1700000000000\"", strict.etag)      // 等档不判低
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioBitrate = 999_999L) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(      // 超档照供
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
+    fun `br-gate legacy径 - 低质工件两腿同罩Absent`() = runTest {
+        // enrich 域全缺 → legacy manual+HEAD 径；TRIAL NotBound 放行 Ready 亦被闸降
+        val h = newHarness()
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            readyStatus(5L, audioBitrate = SettingsRepository.QUALITY_STANDARD.toLong())
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        h.api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1600000000000\"" }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+        assertEquals(1, h.probeCalls)              // 绑定判决 TTL 内复用
+    }
+
+    @Test
+    fun `br-gate - audioBitrate=null 存量档放行 两腿同Ready`() = runTest {
+        // 存量行/旧服务端无码率证据 → 不降级（spec：避免老档集体失效）
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 9L, audioBitrate = null) }
+        listOf(
+            ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT,
+        ).forEach { mode ->
+            assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(p.probe("123", mode), "$mode 应供")
+        }
+    }
+
+    @Test
+    fun `br-gate - 切档后重探生效 verdict缓存不携br键段`() = runTest {
+        // STANDARD 档下等码率工件供 → 切 HIGH 后次探即弃；legacy 径绑定判决
+        // 缓存（NotBound TTL 内复用，probeCalls 不增）不影响闸——verdict 表是
+        // br 无关绑定证据，键无需 br 段（spec 评估结论：不改键）
+        val settings = testSettingsRepository()
+        settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        val h = newHarness(settings = settings)
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            readyStatus(5L, audioBitrate = SettingsRepository.QUALITY_STANDARD.toLong())
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertEquals(1, h.probeCalls)
+        settings.setAudioQuality(SettingsRepository.QUALITY_HIGH)
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(   // 等码率工件对高档已低质
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertEquals(1, h.probeCalls)              // 判决缓存复用——br 不入键
+        settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(    // 降档回切照供
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
+    fun `br-gate - 非netease-qq域 br=0 闸恒放行`() = runTest {
+        // bv_/yt_ 无码率档语义：极低下报也不弃（否则 HIGH 档下外源工件全灭，
+        // 工件短路对该域形同虚设）
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 3L, audioBitrate = 1L) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("bv_BV1ab_p2", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("yt_abcdefghij", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+    }
+
+    @Test
+    fun `br-gate qq域 - STANDARD闸基线=履约顶档M500(128k) 等档供低质弃`() = runTest {
+        // 服务端 qqLadderFor(192000)=['M500','C400']——STANDARD 期 qq 履约
+        // 上限 M500=128000；请求档 192000 直用作基线会把一切 qq 工件
+        // （≤128000）100% 误弃（本钉防回归）——闸基线须取有效履约档
+        val settings = testSettingsRepository()
+        settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
+        val h = newHarness(settings = settings) { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioBitrate = 128_000L) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("qq_001abc", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )                                                  // M500 等档照供
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioBitrate = 96_000L) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("qq_001abc", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )                                                  // C400 低质弃
+        assertEquals(0, h.probeCalls)
+    }
+
+    @Test
+    fun `br-gate qq域 - HIGH闸基线=M800(320k) M500履约仍低质弃`() = runTest {
+        // HIGH → BEST_LADDER 顶定码率档 M800=320000；M500(128k) 履约对高档
+        // 基线仍低质 → 弃回落原链（同 netease 高档闸口径）；空偏好=HIGH
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioBitrate = 128_000L) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("qq_001abc", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("qq_001abc", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+        assertEquals(0, h.probeCalls)
+    }
+
+    @Test
+    fun `qqEffectiveBitRate - 请求档映射有效履约档`() {
+        assertEquals(320_000, qqEffectiveBitRate(320_000))   // HIGH→M800（BEST_LADDER 顶定码率档）
+        assertEquals(128_000, qqEffectiveBitRate(192_000))   // STANDARD→M500（短梯履约顶档）
+        assertEquals(128_000, qqEffectiveBitRate(0))         // 非档值同归短梯口径
+        assertEquals(320_000, qqEffectiveBitRate(999_999))   // 超档请求仍归 M800 基线
+    }
+
+    @Test
+    fun `isArtifactBelowQuality - null放行 低弃 等供 0档恒放行`() {
+        assertTrue(!isArtifactBelowQuality(null, 320000))
+        assertTrue(isArtifactBelowQuality(192000, 320000))
+        assertTrue(isArtifactBelowQuality(191999, 192000))
+        assertTrue(!isArtifactBelowQuality(192000, 192000))   // 等档不判低
+        assertTrue(!isArtifactBelowQuality(320000, 192000))
+        assertTrue(!isArtifactBelowQuality(1, 0))             // 非音质域 br=0 恒放行
     }
 
     // ── ETag 解析与 fresh 判定（纯函数面）──

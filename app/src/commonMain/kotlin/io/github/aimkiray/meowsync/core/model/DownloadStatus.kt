@@ -18,6 +18,10 @@ import kotlinx.serialization.Serializable
  * （全缺省 null，`ServerArtifactProber` 按版本倾斜回落 manual+HEAD 旧径）；
  * `explicitNulls=false` 下「字段缺」与「null 值」同归 null，塌缩径判据只认
  * `audioEtag` 在场（audioReady 命中下 etag 在场即新服务端铁证）。
+ * br-gate 批次（同日 spec-br-gate）再增 `audioBitrate`——服务端
+ * `download_tasks.audio_br`（INTEGER，完成时 `result.br` 实测码率；存量行
+ * NULL=未知）。`ServerArtifactProber` Ready 出口质量闸消费：低于请求档判
+ * Absent、null 放行。
  */
 @Serializable
 data class SongDownloadStatusResponse(
@@ -40,4 +44,11 @@ data class SongDownloadStatus(
     val audioEtag: String? = null,
     /** `song_unlock_manual` 该曲 updated_at 转 epoch ms（无绑定 → null） */
     val boundUpdatedAt: Long? = null,
+    /**
+     * br-gate 批次增量（spec-br-gate §服务端契约）：命中行 `audio_br`——
+     * 下载完成时 `downloadAudio` 实测码率 bps（服务端 INTEGER 整数字面量；
+     * 存量行/旧服务端 → null）。`Long` 单形足够——契约无浮点线型
+     * （对照 `audioArtifactAt` 须 `Double` 收双形的版本倾斜教训）。
+     */
+    val audioBitrate: Long? = null,
 )

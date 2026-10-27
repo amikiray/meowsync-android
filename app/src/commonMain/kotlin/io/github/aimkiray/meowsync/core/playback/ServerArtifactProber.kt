@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadLogger
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.download.FUTURE_SKEW_MS
@@ -16,6 +17,7 @@ import io.github.aimkiray.meowsync.core.util.QQ_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.YT_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.sqliteUtcMs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -53,6 +55,16 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    世代者，携回证据（缓存判决/probe 回带/status 回带戳）皆属前语境，
  *    Ready 一律降 Absent（代价仅次探重取，封死「单饮窗」；
  *    strict/lenient 分腿不变，Absent 照传）。
+ * 6. **质量闸**（br-gate 批次，Ready 出口塌缩+legacy 两径同罩）：status
+ *    携回 `audioBitrate`（工件实测码率）在场且低于探测径起点快照的
+ *    请求档 → 降 Absent（低质工件不走短路，回落原链）；`audioBitrate`
+ *    为 null（存量行/旧服务端域缺）放行——无证据不降级。闸基线取
+ *    `settings.audioQuality` 顶层快照一次（S3-1 同口径：netease 直用
+ *    请求档，qq 经 [qqEffectiveBitRate] 映射服务端有效履约档——
+ *    短梯履约上限 M500=128000，STANDARD 期直用 192000 请求档会把
+ *    qq 工件 100% 误弃；其余 id 置 0 闸恒放行）；快照随发次取——
+ *    切档后次探即生效，
+ *    verdict/floor 两表皆是 br 无关的绑定证据面，键不含 br 段。
  *
  * 全部网络步包 [PROBE_BUDGET_MS] 总预算（status 5s/manual 35s/HEAD 30s 的
  * RequestPolicies 档对播放路径等不起）；CE 全程传播不吞——取消语义优先于
@@ -65,6 +77,7 @@ class ServerArtifactProber(
     private val api: MeowSyncApi,
     private val bindings: ManualBindingProbe,
     private val serverUrlProvider: ServerUrlProvider,
+    private val settings: SettingsRepository,
     private val clock: () -> Long,
     private val logger: DownloadLogger = DownloadLogger.NOOP,
 ) {
@@ -164,6 +177,10 @@ class ServerArtifactProber(
         // 锁内时机——status 取数亦属「在途」，invalidate/forget 落在 status
         // 挂起期的窗口同罩（比 bindings.probe 前快照更宽，保守向多一次重探）
         val seqAtStart = cacheLock.withLock { verdictSeq }
+        // br-gate 请求档顶层快照（S3-1 同口径——探测径起点取一次贯穿本发，
+        // 探测中切档不混入本发；切档效力归次探——verdict/floor 缓存皆为
+        // br 无关的绑定证据，无逐出必要）
+        val requestedBr = requestedBitRate(trackId)
         val status = try {
             api.songDownloadStatus(trackId)
         } catch (e: CancellationException) {
@@ -185,6 +202,14 @@ class ServerArtifactProber(
         val verdict = data.audioEtag?.takeIf { it.isNotBlank() }
             ?.let { collapsedVerdict(key, playlistId, it, data, mode, seqAtStart) }
             ?: legacyVerdict(trackId, key, playlistId, mode)
+
+        // 质量闸（br-gate）：Ready 出口两径同罩——status 携回的工件实测
+        // 码率低于本发请求档快照 → 降 Absent（低质工件不走短路，调用方
+        // 回落原链）；audioBitrate==null（存量行/旧服务端域缺）放行——
+        // 无证据不降级，避免老档集体失效（spec-br-gate §app 侧）
+        if (isArtifactBelowQuality(data.audioBitrate, requestedBr)) {
+            return ArtifactVerdict.Absent
+        }
 
         // 返回点世代复核：本发探测在途期世代已推进 → 携回证据属前语境，
         // Ready 降 Absent 封死「单饮窗」（probeBindingAndCache 内另有同
@@ -366,6 +391,22 @@ class ServerArtifactProber(
             ?.let { platformHttpUrlBuilder(it)?.host }
             ?: NO_HOST
 
+    /**
+     * br-gate 闸基线快照——`StreamUrlResolver.qualityBitRate`/
+     * `ApiDownloadPlanResolver.audioUrl` 同口径：`audioQuality` 仅 netease/qq
+     * 域档位语义（song_url br 参数/qq prefer=best），其余 provider 置 0——
+     * bv_/yt_ 工件无码率档位概念，闸恒放行（否则 HIGH 档下低码率外源工件
+     * 全灭，工件短路对该域形同虚设）。netease 直用请求档；qq 经
+     * [qqEffectiveBitRate] 映射服务端有效履约档——请求档直用会把
+     * STANDARD 期 qq 工件（短梯履约上限 M500=128000 < 192000）全灭。
+     */
+    private suspend fun requestedBitRate(trackId: String): Int =
+        when {
+            NETEASE_ID_RE.matches(trackId) -> settings.audioQuality.first()
+            QQ_TRACK_ID_RE.matches(trackId) -> qqEffectiveBitRate(settings.audioQuality.first())
+            else -> 0
+        }
+
     private suspend fun headEtag(trackId: String, playlistId: Long): String? =
         try {
             api.headSongArtifact(trackId, playlistId.toString(), KIND_AUDIO)
@@ -420,3 +461,30 @@ internal fun parseArtifactEtagMs(etag: String?): Long? {
 
 /** floor 判定：工件 mtime 晚于绑定 floor 才为「绑定后所产」可供（同刻按陈旧拒——戳精度不对称宁可保守） */
 internal fun isArtifactFresh(artifactMs: Long, floorMs: Long): Boolean = artifactMs > floorMs
+
+// qq 闸基线档值——服务端梯档语义来源 meowsync
+// file-downloader.js `qqLadderFor`/`QQ_TIER_BR` + lib/qq.js `BEST_LADDER`：
+// 任务 br<320000 → ['M500','C400'] 短梯（履约上限 M500=128000）；
+// br>=320000 → BEST_LADDER（顶定码率档 M800=320000——RS01/F000 无损
+// VBR 无固定码率，其工件 audioBitrate 缺/超档照供不拦）
+private const val QQ_M800_BITRATE = 320_000
+private const val QQ_M500_BITRATE = 128_000
+
+/**
+ * qq 域闸基线 = 服务端有效履约档而非请求档（`qqLadderFor` 分梯点
+ * 320000 同口径）：STANDARD(192000) 期履约上限 M500=128000——拿
+ * 请求档作基线会把一切 qq 工件（≤128000）误判低质全灭；HIGH 期
+ * BEST_LADDER 顶定码率档 M800=320000，M500/C400 履约对高档仍低质
+ * 照弃（同 netease 高档闸口径）。
+ */
+internal fun qqEffectiveBitRate(requestedBr: Int): Int =
+    if (requestedBr >= QQ_M800_BITRATE) QQ_M800_BITRATE else QQ_M500_BITRATE
+
+/**
+ * br-gate 质量判式（spec-br-gate §app 侧）：工件实测码率证据在场且低于
+ * 请求档 → 弃（Ready 降 Absent）；`audioBitrate`==null（存量行/旧服务端
+ * 域缺）放行——无证据不降级。`requestedBr`==0（非 netease/qq 域）时
+ * 恒放行——码率皆正数，`x < 0` 不成立。
+ */
+internal fun isArtifactBelowQuality(audioBitrate: Long?, requestedBr: Int): Boolean =
+    audioBitrate != null && audioBitrate < requestedBr.toLong()

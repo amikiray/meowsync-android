@@ -357,6 +357,9 @@ class FakeServerUrlProvider(var url: String? = null) : ServerUrlProvider {
  * 工件探测闸测试装配——真实 [ServerArtifactProber] 配窄 fake：
  * `songDownloadStatus`/`headSongArtifact` 走 api handler 编程面；绑定判决
  * 默认 `NotBound`（换 Bound/Failed 钉分腿场景）；时钟注入供 TTL/未来戳钉测。
+ * [settings] 为 br-gate `audioQuality` 快照源——默认内存空偏好
+ * （`DEFAULT_AUDIO_QUALITY` 高档）；切档钉测传入自备实例后
+ * `setAudioQuality` 改写。
  */
 fun testArtifactProber(
     api: MeowSyncApi,
@@ -364,7 +367,9 @@ fun testArtifactProber(
     bindings: ManualBindingProbe = ManualBindingProbe { ManualProbe.NotBound },
     clock: () -> Long = { 0L },
     logger: DownloadLogger = DownloadLogger.NOOP,
-): ServerArtifactProber = ServerArtifactProber(api, bindings, urlProvider, clock, logger)
+    settings: SettingsRepository = testSettingsRepository(),
+): ServerArtifactProber =
+    ServerArtifactProber(api, bindings, urlProvider, settings, clock, logger)
 
 /** `ConnectivityObserver` fake——`isOnlineNow` 为唯一被测面 */
 class FakeConnectivityObserver(var online: Boolean = true) : ConnectivityObserver {
