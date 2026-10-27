@@ -13,7 +13,6 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -399,10 +398,14 @@ class PlaybackControllerTest {
      * 经 [resultGate] 回读。gate `await()` 一律 `withTimeout(5_000)` 包——
      * 「吞首发」回归时干净失败，不挂死至 CI 总超时。
      */
-    private class SuspendedContProbe<T> {
+    private inner class SuspendedContProbe<T> {
         val contGate = CompletableDeferred<CancellableContinuation<T>>()
         val resultGate = CompletableDeferred<Result<T>>()
-        val job = CoroutineScope(Job() + Dispatchers.Default).launch {
+
+        // 挂类级 scope（inner）——成为 scope 的 SupervisorJob 子协程，
+        // finally{scope.cancel()}/tearDown 即收口；断言失败提前退出不再
+        // 泄漏孤儿 Job。Dispatchers.Default 显式覆盖保持真线程挂起语义
+        val job = scope.launch(Dispatchers.Default) {
             resultGate.complete(
                 runCatching {
                     suspendCancellableCoroutine<T> { contGate.complete(it) }
@@ -514,6 +517,47 @@ class PlaybackControllerTest {
             f.setOffThread(ctrl)
             runCurrent()                                       // 泵 dispatchResume
             assertTrue(job.await().isSuccess)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `awaitController - 失败帧 ExecutionException 壳解包 续体得根因`() = runTest(scheduler) {
+        try {
+            val f = pendingFactory()
+            val job = async {
+                runCatching {
+                    controller.playQueue(listOf(track("a1")), 0, src, PlaybackOrder.LINEAR)
+                }
+            }
+            runCurrent()                              // 推进到切片挂起（listener 已注册）
+            f.setException(IOException("net-dead"))   // SettableFuture 失败壳——get() 抛 EE(cause)
+            runCurrent()                              // 泵 dispatchResume
+            val e = job.await().exceptionOrNull()
+            assertTrue(e is IOException)              // 钉：非 ExecutionException——壳已解包
+            assertEquals("net-dead", e?.message)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resumeOnce - 收口内重复 resume 产 ISE 被窄捕吞 首发结果保真`() = runBlocking {
+        try {
+            // 窄捕支直钉：认领方 lambda 体内对真 cont 连发两发——首发落地后
+            // 第二发 cont.resume 经 resumeImpl 确定性抛 alreadyResumedError
+            // ISE，命中 resumeOnce 的窄捕吞（不穿透 runBlocking 炸测）
+            val probe = SuspendedContProbe<MediaController?>()
+            val cont = withTimeout(5_000) { probe.contGate.await() }
+            val landed = shellController()
+            val resumed = AtomicBoolean()
+            controller.resumeOnce(cont, resumed, "完成") {
+                cont.resume(landed)
+                cont.resume(shellController())        // 终态上第二发→ISE→窄捕吞
+            }
+            assertTrue(withTimeout(5_000) { probe.resultGate.await() }.getOrThrow() === landed)
+            assertTrue(resumed.get())                 // 门闩已认领——后续帧走首闸吞
         } finally {
             scope.cancel()
         }

@@ -140,7 +140,7 @@ class ThemePackStoreTest {
     }
 
     @Test
-    fun `PACK_LIMIT - 第 maxPacks+1 个包拒收`() = runTest {
+    fun `PACK_LIMIT - 第 maxPacks＋1 个包拒收`() = runTest {
         val s = store(maxPacks = 1)
         assertOk(s.import(writePack(TestZipBuilder.qqPack(fixtureConfig), "a.zip"), "a.zip"))
         // 换色值换字节 → hash packId 必异（同字节=同包 id，幂等覆盖是特性非 bug）

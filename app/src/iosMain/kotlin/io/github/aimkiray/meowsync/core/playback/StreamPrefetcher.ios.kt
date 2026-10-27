@@ -56,11 +56,14 @@ class StreamPrefetcher(
      * `byteStream()` 限读修法）。3xx `Location` 经
      * `serverUrlStore.absoluteUrl` 归一（`/` 开头拼 base 含前缀、绝对链
      * 原样放行、其他形态判 null 弃用）后调 `resolver.notePrefetchedStream`
-     * 写回 §3.1 正缓存——与 android 同口径。非 3xx 响应 body 经
+     * 写回 §3.1 正缓存——与 android 同口径。回写携 `expectedEpoch`
+     *（`prefetchOne` 在 `resolver.resolve` 前快照的本曲世代）作 F-02
+     * 第二写点闸基线——GET 在途期 `invalidate` 后迟到的旧绑定终链由
+     * resolver 弃写。非 3xx 响应 body 经
      * [drainBodyCapped] 截断消费；4xx/5xx/无 Location 3xx 由传输插件抛
      * ApiException（prefetchOne 的 runCatching 静默吞掉）。
      */
-    override suspend fun defaultWarmFirstByte(trackId: String, url: String) {
+    override suspend fun defaultWarmFirstByte(trackId: String, url: String, expectedEpoch: Long) {
         client.prepareGet(url) {
             header(HttpHeaders.Range, "bytes=0-0")
             timeout { requestTimeoutMillis = WARM_CALL_TIMEOUT_MS }
@@ -68,7 +71,7 @@ class StreamPrefetcher(
             if (response.status.value in 300..399) {
                 response.headers[HttpHeaders.Location]
                     ?.let { serverUrlStore.absoluteUrl(it) }
-                    ?.let { resolver.notePrefetchedStream(trackId, it) }
+                    ?.let { resolver.notePrefetchedStream(trackId, it, expectedEpoch) }
             } else {
                 drainBodyCapped(response.bodyAsChannel(), response.contentLength())
             }

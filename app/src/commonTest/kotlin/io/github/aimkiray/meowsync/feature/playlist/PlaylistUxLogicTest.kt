@@ -71,7 +71,7 @@ class PlaylistUxLogicTest {
     }
 
     @Test
-    fun `mixed states - null 走入队路径（completed+queued 混合不报计数）`() {
+    fun `mixed states - null 走入队路径（completed、queued 混合不报计数）`() {
         val states = mapOf(
             "t1" to DownloadState.COMPLETED,
             "t2" to DownloadState.QUEUED,

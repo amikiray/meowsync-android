@@ -207,7 +207,11 @@ class StreamUrlResolverCacheTest {
 
     @Test
     fun `notePrefetchedStream 写缓存 - resolve 命中终链零上游`() = runTest {
-        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/xyz")
+        resolver.notePrefetchedStream(
+            "42",
+            "http://test.local/base/audio-proxy/t/xyz",
+            resolver.resolveEpochSnapshot("42"),
+        )
         assertEquals(
             "http://test.local/base/audio-proxy/t/xyz",
             resolver.resolve("42").uri,
@@ -217,9 +221,9 @@ class StreamUrlResolverCacheTest {
 
     @Test
     fun `notePrefetchedStream 非 http 形态拒绝 - file content 相对路径不入`() = runTest {
-        resolver.notePrefetchedStream("42", "file:///data/x.mp3")
-        resolver.notePrefetchedStream("42", "content://media/y")
-        resolver.notePrefetchedStream("42", "relative/path")
+        resolver.notePrefetchedStream("42", "file:///data/x.mp3", resolver.resolveEpochSnapshot("42"))
+        resolver.notePrefetchedStream("42", "content://media/y", resolver.resolveEpochSnapshot("42"))
+        resolver.notePrefetchedStream("42", "relative/path", resolver.resolveEpochSnapshot("42"))
         // 全部被拒——resolve 照常走 song_url
         assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
         assertEquals(1, songUrlCalls().size)
@@ -228,7 +232,11 @@ class StreamUrlResolverCacheTest {
     @Test
     fun `notePrefetchedStream 键与 resolve 同口径 - 切档后旧终链不串档`() = runTest {
         // 320000 档捕获的终链写入 "42|320000|host"
-        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/xyz")
+        resolver.notePrefetchedStream(
+            "42",
+            "http://test.local/base/audio-proxy/t/xyz",
+            resolver.resolveEpochSnapshot("42"),
+        )
         settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
         // 切到 192000 档 → 键变 miss → 按新档走上游；不命中旧档终链
         assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
@@ -239,9 +247,38 @@ class StreamUrlResolverCacheTest {
     fun `notePrefetchedStream 覆盖既有缓存 - resolve 返回终链`() = runTest {
         // 先走正常解析入缓存，预热捕获的终链覆盖之（同键写后读应见新值）
         assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
-        resolver.notePrefetchedStream("42", "https://cdn.prefetch/final.mp3")
+        resolver.notePrefetchedStream(
+            "42",
+            "https://cdn.prefetch/final.mp3",
+            resolver.resolveEpochSnapshot("42"),
+        )
         assertEquals("https://cdn.prefetch/final.mp3", resolver.resolve("42").uri)
         assertEquals(1, songUrlCalls().size)
+    }
+
+    @Test
+    fun `notePrefetchedStream 世代闸 - invalidate 后旧快照回写被拒 不落旧链`() = runTest {
+        // F-02 第二写点同闸：快照在 invalidate 前取——GET 在途期绑定变更，
+        // 迟到的旧绑定 302 终链不得落正缓存（照 :341 钉法直驱时序）
+        val epoch = resolver.resolveEpochSnapshot("42")
+        resolver.invalidate("42")
+        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/old", epoch)
+        // 若旧终链落缓存这里会零上游命中它；闸拒写 → resolve 照常走上游
+        assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
+        assertEquals(1, songUrlCalls().size)
+    }
+
+    @Test
+    fun `notePrefetchedStream 世代闸 - invalidate 后新快照回写照常落地`() = runTest {
+        // 闸非全拒——invalidate 后新绑定语境（新快照）产出的终链仍写
+        resolver.invalidate("42")
+        val epoch = resolver.resolveEpochSnapshot("42")
+        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/new", epoch)
+        assertEquals(
+            "http://test.local/base/audio-proxy/t/new",
+            resolver.resolve("42").uri,
+        )
+        assertEquals(0, songUrlCalls().size)
     }
 
     // ── P6 forceRefresh / cacheEntryAgeMs（iOS 终链自愈口）──
@@ -320,7 +357,11 @@ class StreamUrlResolverCacheTest {
     @Test
     fun `invalidate - notePrefetchedStream 写入条同逐出`() = runTest {
         // 预热 302 终链回写条与 resolve 同键域——换源后不得再喂旧链
-        resolver.notePrefetchedStream("42", "http://test.local/base/audio-proxy/t/xyz")
+        resolver.notePrefetchedStream(
+            "42",
+            "http://test.local/base/audio-proxy/t/xyz",
+            resolver.resolveEpochSnapshot("42"),
+        )
         resolver.invalidate("42")
         assertEquals("https://cdn.x/42.mp3", resolver.resolve("42").uri)
         assertEquals(1, songUrlCalls().size)

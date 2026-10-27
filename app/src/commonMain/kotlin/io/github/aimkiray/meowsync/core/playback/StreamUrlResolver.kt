@@ -41,7 +41,9 @@ import kotlinx.coroutines.sync.withLock
  *   大头在每次 open 重打解析端点）；仅成功结果入缓存——失败/到期照样重打，
  *   签名 URL 过期自愈语义不变（§8.5）。`resolveStream(track)` 是纯 URL 路径不挂缓存。
  * - §3.2 补：`notePrefetchedStream`——预热器 302 终链捕获回写口，与 `resolve()`
- *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）。
+ *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）；第二写点同套 F-02
+ *   世代闸（`expectedEpoch` 比对——GET 在途期 `invalidate` 后迟到的旧绑定
+ *   终链弃写，与 `resolve` 回写同判据同侧保守）。
  */
 class StreamUrlResolver(
     private val music: MusicRepository,
@@ -174,8 +176,12 @@ class StreamUrlResolver(
      * 不依赖服务端 §2 缓存是否部署。
      * `absoluteUrl` 非 http(s) 开头直接 return（含 file:// 防御——本路径只应接
      * 归一后的 vault URL，双检无副作用）。
+     * @param expectedEpoch F-02 第二写点闸基线——`resolveEpochSnapshot` 在
+     *   `resolver.resolve` 紧邻前快照的本曲世代，经 `warmFirstByte`/
+     *   `defaultWarmFirstByte` 形参链透传；GET 在途期 `invalidate` 已 bump
+     *   本曲世代时本次 302 终链弃写（与 `resolve` 回写 :161 同判据）。
      */
-    internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String) {
+    internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String, expectedEpoch: Long) {
         if (!absoluteUrl.startsWith("http://") && !absoluteUrl.startsWith("https://")) return
         val key = cacheKey(
             trackId,
@@ -183,7 +189,11 @@ class StreamUrlResolver(
             baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it)?.host },
         )
         cacheMutex.withLock {
-            putCacheLocked(key, CacheEntry(nowMs(), ResolvedStream(absoluteUrl)))
+            // F-02 第二写点同闸：预热 GET 在途期间 invalidate 已 bump 本曲世代——
+            // 旧绑定语境 302 终链弃写（与 resolve 回写 :161 同判据同侧保守）
+            if ((resolveEpoch[trackId] ?: 0L) == expectedEpoch) {
+                putCacheLocked(key, CacheEntry(nowMs(), ResolvedStream(absoluteUrl)))
+            }
         }
     }
 
@@ -202,6 +212,11 @@ class StreamUrlResolver(
             resolveCache[key]?.let { nowMs() - it.atMs }
         }
     }
+
+    /** F-02 世代快照探视——预热链在 resolver.resolve 前快照本曲世代，随终链
+     *  回传 notePrefetchedStream 作闸基线；与 resolve :147 同锁同判据。 */
+    internal suspend fun resolveEpochSnapshot(trackId: String): Long =
+        cacheMutex.withLock { resolveEpoch[trackId] ?: 0L }
 
     /** 换源绑定变更逐出口：`trackId|br|host` 全键逐出 60s 正缓存——br（音质档）
      *  与 host（base）任意变体都不该再喂旧解析产物；负结果本就不入缓存无连锁。 */

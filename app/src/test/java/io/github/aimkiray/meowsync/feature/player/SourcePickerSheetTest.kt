@@ -105,4 +105,63 @@ class SourcePickerSheetTest {
         assertEquals("NIC", unlockSourceName("nicovideo"))
         assertEquals("SRC", unlockSourceName(null))
     }
+
+    // ── 去重（LazyColumn `items` key=source to mediaId 唯一性前提）──
+
+    @Test
+    fun `sort - 同源同 mediaId 重复行去重留先现`() {
+        // 先 dedup 后 sort——若先排序 300.0 更近会留下错行
+        val sorted = sortUnlockCandidates(
+            listOf(cand("youtube", "x", 100.0), cand("youtube", "x", 300.0)),
+            trackDurationMs = 240_000,
+        )
+        assertEquals(1, sorted.size)
+        assertEquals(100.0, sorted.single().durationSec)
+    }
+
+    @Test
+    fun `sort - 双缺省 null null 撞键行去重`() {
+        // source/mediaId 双缺省撞 (null,null)——旧 `:` 拼接键同撞 "null:null"
+        val sorted = sortUnlockCandidates(
+            listOf(UnlockCandidate(), UnlockCandidate(), cand("youtube", "y")),
+            trackDurationMs = 240_000,
+        )
+        assertEquals(2, sorted.size)
+        assertEquals(1, sorted.count { it.source == null && it.mediaId == null })
+    }
+
+    @Test
+    fun `sort - 去重后键唯一 不跨源不误删`() {
+        // (a,1)(a,1)(b,1)(a,2) → (a,1)(b,1)(a,2)：跨源同 mediaId 不撞键、
+        // 同源异 mediaId 不误删
+        val sorted = sortUnlockCandidates(
+            listOf(
+                cand("a", "1", 100.0),
+                cand("a", "1", 200.0),
+                cand("b", "1", 300.0),
+                cand("a", "2", 400.0),
+            ),
+            trackDurationMs = 240_000,
+        )
+        assertEquals(3, sorted.size)
+        val keys = sorted.map { it.source to it.mediaId }
+        assertEquals(keys.size, keys.distinct().size)                 // LazyColumn key 唯一性钉
+        val legacyKeys = sorted.map { "${it.source}:${it.mediaId}" }
+        assertEquals(legacyKeys.size, legacyKeys.distinct().size)     // 旧拼接键形态同唯一
+    }
+
+    @Test
+    fun `sort - 非正时长短路支同去重`() {
+        val sorted = sortUnlockCandidates(
+            listOf(
+                cand("youtube", "x", 100.0),
+                cand("youtube", "x", 300.0),
+                cand("bilibili", "y"),
+            ),
+            trackDurationMs = 0L,
+        )
+        // 短路支也走 deduped——重复行折叠与时长缺席无关
+        assertEquals(listOf("x", "y"), sorted.map { it.mediaId })
+        assertEquals(100.0, sorted[0].durationSec)
+    }
 }

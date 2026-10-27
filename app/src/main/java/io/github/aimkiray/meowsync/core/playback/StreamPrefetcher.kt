@@ -38,6 +38,9 @@ class StreamPrefetcher(
      * 命中的是 `/audio-proxy/t/<token>` 终链（vault token 2h 滑动/24h 封顶 ≫
      * 60s 缓存 TTL），整段服务端重解一跳被跳过；即使服务端未升级 §2 缓存，
      * 预热收益也完整落袋。非 http(s) 终链由 `notePrefetchedStream` 内部挡掉。
+     * 回写携 `expectedEpoch`（`prefetchOne` 在 `resolver.resolve` 前快照的本曲
+     * 世代）作 F-02 第二写点闸基线——GET 在途期 `invalidate` 后迟到的旧绑定
+     * 终链由 resolver 弃写。
      *
      * body 处置（S3-4 记档修订）：`Range: bytes=0-0` 预期 206（≈1 字节 body）
      * ——读尽即弃让 h1 连接回池复用。但服务端不理 Range 回 **200 全量**时，
@@ -49,7 +52,7 @@ class StreamPrefetcher(
      * `newBuilder()` 派生禁跳转+超时实例，不改动共享 client（§6.1 超时矩阵不
      * 覆盖预热路径）。
      */
-    override suspend fun defaultWarmFirstByte(trackId: String, url: String): Unit =
+    override suspend fun defaultWarmFirstByte(trackId: String, url: String, expectedEpoch: Long): Unit =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url(url)
@@ -65,7 +68,7 @@ class StreamPrefetcher(
                     if (response.code in 300..399) {
                         response.header("Location")
                             ?.let { serverUrlStore.absoluteUrl(it) }
-                            ?.let { resolver.notePrefetchedStream(trackId, it) }
+                            ?.let { resolver.notePrefetchedStream(trackId, it, expectedEpoch) }
                     } else {
                         response.body?.let(::drainBodyCapped)
                     }

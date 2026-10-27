@@ -157,7 +157,7 @@ class PlayingTrackCoverHydratorTest {
     // ── E2E ──
 
     @Test
-    fun `slim 在播曲经 song_detail 愈合 - 队列项+registry 同步且 player 不重排`() = runTest {
+    fun `slim 在播曲经 song_detail 愈合 - 队列项、registry 同步且 player 不重排`() = runTest {
         startHydrator()
         api.neteaseHandler = { name, params ->
             if (name == "song_detail") {
@@ -306,7 +306,7 @@ class PlayingTrackCoverHydratorTest {
     }
 
     @Test
-    fun `updateTrack - 同 id 条目就地补缺合并+registry 同步，不在队 no-op`() = runTest {
+    fun `updateTrack - 同 id 条目就地补缺合并、registry 同步，不在队 no-op`() = runTest {
         qm.playQueue(listOf(track("1"), track("1"), track("2")), startIndex = 0, source = src)
         val rev = qm.queueState.value.revision
         qm.updateTrack(track("1", picUrl = "http://p.jpg"))
