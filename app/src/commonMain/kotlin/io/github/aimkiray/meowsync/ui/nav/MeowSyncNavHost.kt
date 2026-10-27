@@ -57,7 +57,11 @@ fun MeowSyncNavHost(
         // snap+clip=false 修复留下非空 SizeTransform → AnimatedContent 对每个
         // 转场子树挂 SizeAnimationModifier/合成层，进/出场子树在单帧合成一个
         // 过期垂直变换（整页 32–94px 一帧错位，布局层无对应位移，录屏实证）。
-        // sizeTransform=null 时该 modifier 整链不挂、无额外合成层、无裁剪——
+        // sizeTransform=null 时正常转场分支该 modifier 不挂、无额外合成层、
+        // 无裁剪——例外：2.9.4 的跳过分支（initialState∉visibleEntries，如
+        // popUpTo(0) 清栈/预测性返回完成沿）走 `togetherWith` 仍挂默认
+        // spring+clip transform（上游 bug b/550924680，navigation ≥2.10.1
+        // 已修，升级即闭合；当前全部 destination 等尺寸故该路无视觉影响）；
         // 当前全部 destination 等尺寸 fillMaxSize，尺寸动画本为 no-op；
         // sheet 下滑出界语义同时保留（无 clip 即越界照常绘制，同 clip=false）。
         // 容器骤缩残影的主修复在 AppScaffold 的 LocalSheetChromeSuppressed
