@@ -51,6 +51,9 @@ val downloadModule =
                 clock = System::currentTimeMillis,
                 wakeLock = get(),
                 logger = get(),
+                // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
+                // playbackModule 注册的同一单例）
+                artifactProber = get(),
             )
         } bind LocalFileLocator::class
 
@@ -88,7 +91,9 @@ val downloadModule =
         // P1：上提 commonMain 单源（qq/lyric 改经 `MeowSyncApi.neteaseApi`
         // 代理通道，裸 OkHttp 直调退役；下载侧以 exemptUiRequestTimeout 豁免
         // §6.4b 20s UI 直等档，复原基线无总时限口径）——ctor 不再要 OkHttpClient
-        single { ApiDownloadPlanResolver(get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
+        // 末位 prober：local-file-shortcut 服务端工件探测闸（playbackModule
+        // 注册的同一单例——DOWNLOAD_STRICT 腿）
+        single { ApiDownloadPlanResolver(get(), get(), get(), get(), get(), get()) } bind DownloadPlanResolver::class
         single { ContextDownloadServiceController(androidContext()) } bind DownloadServiceController::class
         single { ConnectivityManagerChangeSignal(androidContext()) } bind NetworkChangeSignal::class
         single { PowerManagerDownloadWakeLock(androidContext()) } bind DownloadWakeLock::class

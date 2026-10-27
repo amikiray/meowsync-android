@@ -40,6 +40,9 @@ internal class DownloadArtifactSweeper(
                 // N8 `.epoch` 行代际戳同位保护——收割戳会把同代际合法
                 // `.resume` 误判死信（戳缺件则下代际按新戳重建）
                 layout.resumeEpochFile(it.trackId).getName(),
+                // `.src` 血缘标签同位保护——收割标签会把续传中的 .part
+                // 血缘记录弄丢，异桶工件续传即混档
+                layout.srcFile(it.trackId).getName(),
             )
         }.toSet()
         return layout.reapOrphanParts(clock(), protected)
@@ -64,5 +67,7 @@ internal class DownloadArtifactSweeper(
         // 代际重立新戳，旧代际残件（迟到的 resumeData 回调落盘）按
         // 「mtime/内嵌戳 < 新戳」判死信整下，不可复活进新行。
         layout.resumeEpochFile(trackId).delete()
+        // `.src` 血缘标签连清——行删则血缘记录随 .part 同灭（重入队重新立桶）
+        layout.srcFile(trackId).delete()
     }
 }

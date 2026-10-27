@@ -106,6 +106,7 @@ class PlaybackControllerTest {
                     connectivity = FakeConnectivityObserver(),
                     registry = TrackRegistry(),
                     baseUrlStore = FakeServerUrlStore(),
+                    prober = testArtifactProber(FakeMeowSyncApi(), FakeServerUrlStore()),
                 ),
                 OkHttpClient(),
                 FakeServerUrlStore(),

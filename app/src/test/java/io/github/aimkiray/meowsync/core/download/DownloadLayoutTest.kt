@@ -322,6 +322,43 @@ class DownloadLayoutTest {
         assertTrue(fresh.exists())
     }
 
+    // ── U4 `.src` 血缘标签件生命周期（对照 .epoch 用例）──────────────
+
+    @Test
+    fun `deleteFor 删行连 src 血缘标签同清（part 一并删）`() {
+        layout.ensureDirs()
+        val sweeper = DownloadArtifactSweeper(FakeDownloadDao(), layout) { 0L }
+        layout.srcFile("s1").writeBytes("art:AAA".toByteArray())
+        layout.partFile("s1").writeBytes(byteArrayOf(1))
+        sweeper.deleteFor("s1", null)
+        assertFalse(layout.srcFile("s1").exists())
+        assertFalse(layout.partFile("s1").exists())
+    }
+
+    @Test
+    fun `reapOrphanParts 清扫超龄 src 件（适龄保留 protected 豁免）`() {
+        layout.ensureDirs()
+        val now = 1_000_000_000_000L
+        val stale = now - DownloadLayout.ORPHAN_MAX_AGE_MS - 1
+        val orphan = File(layout.tmpDir, "a.src").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val live = File(layout.tmpDir, "b.src").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(stale)
+        }
+        val fresh = File(layout.tmpDir, "c.src").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(now - 1000)
+        }
+        val removed = layout.reapOrphanParts(now, setOf("b.src"))
+        assertEquals(1, removed)
+        assertFalse(orphan.exists())
+        assertTrue(live.exists())
+        assertTrue(fresh.exists())
+    }
+
     @Test
     fun `artifactFiles 按 safeName 前缀扫到已落位三件`() {
         layout.ensureDirs()

@@ -9,6 +9,7 @@ import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.download.DownloadLogger
 import io.github.aimkiray.meowsync.core.download.PlatformFile
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateResponse
@@ -29,6 +30,7 @@ import io.github.aimkiray.meowsync.core.model.RetryMatchBody
 import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistsResponse
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongMetaBody
 import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
@@ -40,6 +42,8 @@ import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionManager
+import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
+import io.github.aimkiray.meowsync.core.unlock.ManualProbe
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -349,6 +353,19 @@ class FakeServerUrlProvider(var url: String? = null) : ServerUrlProvider {
     override fun currentHttpUrlString(): String? = url
 }
 
+/**
+ * 工件探测闸测试装配——真实 [ServerArtifactProber] 配窄 fake：
+ * `songDownloadStatus`/`headSongArtifact` 走 api handler 编程面；绑定判决
+ * 默认 `NotBound`（换 Bound/Failed 钉分腿场景）；时钟注入供 TTL/未来戳钉测。
+ */
+fun testArtifactProber(
+    api: MeowSyncApi,
+    urlProvider: ServerUrlProvider,
+    bindings: ManualBindingProbe = ManualBindingProbe { ManualProbe.NotBound },
+    clock: () -> Long = { 0L },
+    logger: DownloadLogger = DownloadLogger.NOOP,
+): ServerArtifactProber = ServerArtifactProber(api, bindings, urlProvider, clock, logger)
+
 /** `ConnectivityObserver` fake——`isOnlineNow` 为唯一被测面 */
 class FakeConnectivityObserver(var online: Boolean = true) : ConnectivityObserver {
     override val isOnline: Flow<Boolean> get() = MutableStateFlow(online)
@@ -430,6 +447,13 @@ class FakeMeowSyncApi : MeowSyncApi {
         { error("unexpected bindManualUnlock call") }
     var unbindManualUnlockHandler: suspend (String) -> OkResponse =
         { error("unexpected unbindManualUnlock call") }
+    // 服务端工件探测两口（local-file-shortcut）：status 默认 error——探测闸吞非 CE
+    // 归「无工件」落原链，未编程测例走默认安全态；head 默认 null 同口径（无 ETag
+    // 元数据 → Absent）。suspend 类型留挂起模拟面（CE 传播钉测）
+    var songDownloadStatusHandler: suspend (String) -> SongDownloadStatusResponse =
+        { error("unexpected songDownloadStatus call") }
+    var headSongArtifactHandler: suspend (String, String, String) -> String? =
+        { _, _, _ -> null }
 
     /** `neteaseApi(exemptUiRequestTimeout)` 置位记账——与 [calls] 逐次对位，钉下载侧豁免透传 */
     val neteaseExemptFlags = mutableListOf<Boolean>()
@@ -461,6 +485,16 @@ class FakeMeowSyncApi : MeowSyncApi {
     ): String {
         calls += "fileSongArtifact($id)"
         return fileArtifactHandler(id, playlistId, kind)
+    }
+
+    override suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse {
+        calls += "songDownloadStatus($id)"
+        return songDownloadStatusHandler(id)
+    }
+
+    override suspend fun headSongArtifact(id: String, playlistId: String, kind: String): String? {
+        calls += "headSongArtifact($id,$playlistId,$kind)"
+        return headSongArtifactHandler(id, playlistId, kind)
     }
 
     override suspend fun matchState(trackId: String): MatchStateResponse {

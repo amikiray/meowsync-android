@@ -67,6 +67,7 @@ class StreamUrlResolverCacheTest {
             connectivity = connectivity,
             registry = registry,
             baseUrlStore = urlStore,
+            prober = testArtifactProber(api, urlStore),
         ).also { it.nowMs = { fakeNow.get() } }
         api.neteaseHandler = { _, params ->
             songUrlBody(songItem(params["id"] ?: "0", url = "https://cdn.x/${params["id"]}.mp3"))
@@ -171,6 +172,7 @@ class StreamUrlResolverCacheTest {
             connectivity = connectivity,
             registry = registry,
             baseUrlStore = flipStore,
+            prober = testArtifactProber(api, flipStore),
         ).also { it.nowMs = { fakeNow.get() } }
 
         // 发起时 br=320000 须贯穿请求与写入键；旧实现二次读档会拿 192000 发请求

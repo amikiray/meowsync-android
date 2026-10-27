@@ -44,6 +44,11 @@ import kotlinx.coroutines.sync.withLock
  *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）；第二写点同套 F-02
  *   世代闸（`expectedEpoch` 比对——GET 在途期 `invalidate` 后迟到的旧绑定
  *   终链弃写，与 `resolve` 回写同判据同侧保守）。
+ * - local-file-shortcut：本地完成件/正缓存闸之后、provider 链之前插入
+ *   [ServerArtifactProber] 工件探测（`TRIAL_LENIENT` 腿）——服务端已下载
+ *   工件直产 `/downloads/songs/{id}/file` 终链短路；该终链**绝不进** 60s 正
+ *   缓存（工件可换可删，陈旧工件不得经缓存喂回），`notePrefetchedStream`
+ *   同判据弃写。绑定变更经 `invalidate` 联动逐出探测判决。
  */
 class StreamUrlResolver(
     private val music: MusicRepository,
@@ -52,6 +57,7 @@ class StreamUrlResolver(
     private val connectivity: ConnectivityObserver,
     private val registry: TrackRegistry,
     private val baseUrlStore: ServerUrlProvider,
+    private val prober: ServerArtifactProber,
 ) {
 
     // ── §3.1 补 正缓存 ──
@@ -148,6 +154,19 @@ class StreamUrlResolver(
             }
             resolveEpoch[trackId] ?: 0L
         }
+        // 服务端已下载工件短路（local-file-shortcut）：本地完成件/联网/正缓存闸
+        // 之后、provider 链之前。Ready → 直产 /file 终链返回——不触达下方缓存
+        // 写块（工件可换可删，终链绝不进 60s 正缓存）；forceRefresh 经 miss 路径
+        // 天然重探测。base 缺省不探测——resolveStream 照原径抛 SERVER_NOT_CONFIGURED。
+        if (base != null) {
+            val verdict = prober.probe(
+                trackId,
+                ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            )
+            if (verdict is ServerArtifactProber.ArtifactVerdict.Ready) {
+                return ResolvedStream(artifactFileUrl(base, trackId, verdict.audioPlaylistId))
+            }
+        }
         val track = registry.get(trackId)
         val resolved = resolveStream(
             trackId,
@@ -155,8 +174,9 @@ class StreamUrlResolver(
             base ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId),
             br,
         )
-        // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）
-        if (!resolved.uri.startsWith("file:")) {
+        // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）；
+        // 工件终链判形弃写（与 notePrefetchedStream 同判据——/file 产物不落正缓存）
+        if (!resolved.uri.startsWith("file:") && !isProbedArtifactUrl(trackId, resolved.uri)) {
             cacheMutex.withLock {
                 // F-02 世代闸：解析在途期间 invalidate 已 bump 本曲世代——
                 // 旧绑定语境产出的陈旧链弃写（调用方仍拿返回值，只是不落缓存）
@@ -183,6 +203,9 @@ class StreamUrlResolver(
      */
     internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String, expectedEpoch: Long) {
         if (!absoluteUrl.startsWith("http://") && !absoluteUrl.startsWith("https://")) return
+        // 服务端工件终链判形弃写——/file 产物不落 60s 正缓存（同 resolve 写块判据；
+        // file_ 上传曲终链 id 判集外不在此集，维持原缓存口径）
+        if (isProbedArtifactUrl(trackId, absoluteUrl)) return
         val key = cacheKey(
             trackId,
             qualityBitRate(trackId),
@@ -232,6 +255,9 @@ class StreamUrlResolver(
                 resolveEpoch.remove(resolveEpoch.keys.first())
             }
         }
+        // 工件探测闸联动逐出——绑定语境变更后首探必重取权威 updatedAt
+        //（prober 侧 floor 墓碑语义保留，见 ServerArtifactProber.invalidate）
+        prober.invalidate(trackId)
     }
 
     /** 纯 URL 路径（不含本地/联网判定）——当前无生产调用方（下载链走
@@ -373,6 +399,26 @@ class StreamUrlResolver(
 
     /** `prefer=best` 映射高音质档（§14 音质项 → §4.6 qq/stream 参数） */
     private fun preferBest(br: Int): Boolean = br == SettingsRepository.QUALITY_HIGH
+
+    /**
+     * 服务端已下载工件终链构建（local-file-shortcut）——复刻 file_ 段 builder
+     * 形，`playlistId` 取 status 响应的 `audioPlaylistId`（跨歌单寻址键）。
+     */
+    private fun artifactFileUrl(base: HttpUrlBuilder, trackId: String, audioPlaylistId: Long): String =
+        base.addPathSegments("downloads/songs")
+            .addPathSegment(trackId)
+            .addPathSegment("file")
+            .addQueryParameter("playlistId", audioPlaylistId.toString())
+            .addQueryParameter("kind", "audio")
+            .build()
+
+    /**
+     * 服务端工件终链判形——`/downloads/songs/{id}/file` 且 id 属探测判定集。
+     * file_ 上传曲终链（`playlistId=local_uploads`）id 判集外不在此集，正缓存
+     * 维持原口径；provider 链产的 CDN 链不含服务端路径天然不误中。
+     */
+    private fun isProbedArtifactUrl(trackId: String, url: String): Boolean =
+        isArtifactProbableId(trackId) && url.contains("/downloads/songs/$trackId/file")
 
     /**
      * 音质档读取——仅 netease（song_url br 参数）/qq（prefer=best）相关，其余 id 置 0。

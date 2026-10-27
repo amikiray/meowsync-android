@@ -8,7 +8,13 @@ import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.QqMeta
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
+import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
+import io.github.aimkiray.meowsync.core.playback.testArtifactProber
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
 import java.io.IOException
@@ -348,14 +354,17 @@ private class FakeTransport : DownloadTransport {
 
 private class FakePlanResolver : DownloadPlanResolver {
     var audioUrlHandler: suspend (String, Track?) -> String = { id, _ -> "http://fake/$id" }
+    // local-file-shortcut：非 "net" 桶/工件计划注入点（设位时优先于 audioUrlHandler）
+    var audioPlanHandler: (suspend (String, Track?) -> AudioPlan)? = null
     var cover: RemoteArtifact? = null
     var lyrics: RemoteArtifact? = null
     // N10：resolver 解析抛异常注入——副工件失败口径=记备注不置 FAILED
     var coverError: Throwable? = null
     var lyricsError: Throwable? = null
 
-    override suspend fun audioUrl(trackId: String, track: Track?): String =
-        audioUrlHandler(trackId, track)
+    override suspend fun audioUrl(trackId: String, track: Track?): AudioPlan =
+        audioPlanHandler?.invoke(trackId, track)
+            ?: AudioPlan(audioUrlHandler(trackId, track), AudioPlan.TAG_NET)
 
     override suspend fun coverArtifact(track: Track?): RemoteArtifact? {
         coverError?.let { throw it }
@@ -448,7 +457,7 @@ class DownloadStateMachineTest {
 
     private var nowMs = 1_000_000L
 
-    private fun newManager() {
+    private fun newManager(artifactProber: ServerArtifactProber? = null) {
         manager = TrackDownloadManager(
             dao = dao,
             transport = transport,
@@ -461,6 +470,7 @@ class DownloadStateMachineTest {
             scope = scope,
             workerDispatcher = dispatcher,
             clock = { nowMs },
+            artifactProber = artifactProber,
         )
     }
 
@@ -1810,6 +1820,197 @@ class DownloadStateMachineTest {
             realStoreScope.cancel()
             pumpExecutor.shutdownNow()
         }
+    }
+
+    // ── local-file-shortcut：.src 血缘 + 工件 404 重 plan ────────────
+
+    /** 传输 handler 截获 `partFile` 进场长度——`.src` 血缘门后前缀存活观测口 */
+    private fun capturePrefix(seen: LongArray) {
+        transport.handler = { _, part, onStart, onProgress ->
+            seen[0] = part.length()
+            onStart(FakeTransport.FAKE_BYTES)
+            part.writeBytes(ByteArray(FakeTransport.FAKE_BYTES.toInt()) { 1 })
+            onProgress(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES)
+            DownloadResult(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES, "audio/mpeg", null, "http://fake")
+        }
+    }
+
+    private fun seedPart(id: String, srcTag: String?, bytes: ByteArray = byteArrayOf(1, 2, 3)) {
+        layout.tmpDir.mkdirs()
+        layout.partFile(id).writeBytes(bytes)
+        if (srcTag != null) platformWriteText(layout.srcFile(id), srcTag)
+    }
+
+    @Test
+    fun `src 同桶 - part 前缀存活续传不清档`() = runTest(scheduler) {
+        seedPart("ln", "art:AAA")
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
+        val seen = longArrayOf(-1)
+        capturePrefix(seen)
+        manager.enqueue(track("ln"), null)
+        scope.advanceUntilIdle()
+        assertEquals(3L, seen[0])                        // 同桶续传——前缀原样进场
+        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
+        assertEquals("art:AAA", platformReadText(layout.srcFile("ln")))
+    }
+
+    @Test
+    fun `src 异桶 - part 清档重下且写本次桶凭据`() = runTest(scheduler) {
+        seedPart("ln", "art:AAA")
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:BBB") }
+        val seen = longArrayOf(-1)
+        capturePrefix(seen)
+        manager.enqueue(track("ln"), null)
+        scope.advanceUntilIdle()
+        assertEquals(0L, seen[0])                        // 异桶清档——跨工件不拼档
+        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
+        assertEquals("art:BBB", platformReadText(layout.srcFile("ln")))
+    }
+
+    @Test
+    fun `src 缺件按 net 计 - net 计划续传 art 计划清档`() = runTest(scheduler) {
+        // 升级前落下的 .part 无 .src——net 计划维持旧续传语义（不回归）
+        seedPart("ln", null)
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", AudioPlan.TAG_NET) }
+        val seen = longArrayOf(-1)
+        capturePrefix(seen)
+        manager.enqueue(track("ln"), null)
+        scope.advanceUntilIdle()
+        assertEquals(3L, seen[0])
+        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
+        // 同残件再跑 art: 计划——记录 "net" 与本次桶不符 → 清档
+        seedPart("ln2", null)
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
+        val seen2 = longArrayOf(-1)
+        capturePrefix(seen2)
+        manager.enqueue(track("ln2"), null)
+        scope.advanceUntilIdle()
+        assertEquals(0L, seen2[0])
+    }
+
+    @Test
+    fun `src 读败 - 存在但不可读按恒不匹配清档（不可读≠缺席）`() = runTest(scheduler) {
+        // `.src` 成目录 → exists 成立而 readText 必败：读败不回落 "net" 缺件
+        // 口径——恒不匹配清档（含 net 计划；方向保守：宁重下不赌他桶前缀混档）
+        layout.tmpDir.mkdirs()
+        layout.partFile("lnr").writeBytes(byteArrayOf(1, 2, 3))
+        layout.resumePartFile("lnr").writeBytes(byteArrayOf(9))
+        layout.srcFile("lnr").mkdirs()                 // 目录占位——读/写双败注入
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", AudioPlan.TAG_NET) }
+        val seen = longArrayOf(-1)
+        capturePrefix(seen)
+        manager.enqueue(track("lnr"), null)
+        scope.advanceUntilIdle()
+        assertEquals(0L, seen[0])                      // 读败→清 .part——旧前缀未进场
+        assertFalse(layout.resumePartFile("lnr").exists())   // .resume 同桶域连带清
+        // net 计划写败仍宽容静默——下载照完（与工件计划 FAILED 径对照）
+        assertEquals(DownloadState.COMPLETED, row("lnr")!!.state)
+    }
+
+    @Test
+    fun `src 写败 - 工件计划清 part 抛 IOException 归 FAILED`() = runTest(scheduler) {
+        // `.src` 成目录使凭据写必败：工件桶血缘立不住时留 .part 即混档窗——
+        // 清档 + FAILED（传输不发起）；net 计划写败宽容径对照见上例
+        seedPart("lnw", null)                          // 无凭据残件
+        layout.srcFile("lnw").mkdirs()                 // 目录占位——写必败
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
+        manager.enqueue(track("lnw"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.FAILED, row("lnw")!!.state)
+        assertTrue(row("lnw")!!.error!!.startsWith("IO:"))
+        assertEquals(0, transport.calls.get())         // 血缘门内抛——传输未发起
+        assertFalse(layout.partFile("lnw").exists())
+        assertFalse(layout.resumePartFile("lnw").exists())
+    }
+
+    @Test
+    fun `工件计划 404 - 恰一次重 plan 且 net 续跑收口`() = runTest(scheduler) {
+        val plans = mutableListOf<String>()
+        resolver.audioPlanHandler = { id, _ ->
+            plans += id
+            if (plans.size == 1) {
+                AudioPlan("http://fake/art/$id", "art:AAA")
+            } else {
+                AudioPlan("http://fake/net/$id", AudioPlan.TAG_NET)
+            }
+        }
+        transport.handler = { url, part, onStart, onProgress ->
+            if (url.contains("/art/")) throw DownloadHttpException(404, "gone")
+            onStart(FakeTransport.FAKE_BYTES)
+            part.writeBytes(ByteArray(FakeTransport.FAKE_BYTES.toInt()) { 1 })
+            onProgress(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES)
+            DownloadResult(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES, "audio/mpeg", null, url)
+        }
+        manager.enqueue(track("art1"), null)
+        scope.advanceUntilIdle()
+        assertEquals(2, plans.size)                       // 恰一次重 plan
+        assertEquals(2, transport.calls.get())
+        assertEquals(DownloadState.COMPLETED, row("art1")!!.state)
+        assertEquals(AudioPlan.TAG_NET, platformReadText(layout.srcFile("art1")))
+    }
+
+    @Test
+    fun `工件计划 404 - prober-forget 逐判决后重探重取`() = runTest(scheduler) {
+        // 预热 prober verdict（bindings 一次）；runner /file 404 → forget 逐出 →
+        // 下载后直探重取绑定（计数 1→2，证明 forget 落点而非新探 TTL 巧合）
+        val api = FakeMeowSyncApi()
+        var probeCalls = 0
+        val prober = testArtifactProber(
+            api,
+            FakeServerUrlProvider("http://srv.local/"),
+            io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe {
+                probeCalls++
+                io.github.aimkiray.meowsync.core.unlock.ManualProbe.NotBound
+            },
+        )
+        api.songDownloadStatusHandler = {
+            SongDownloadStatusResponse(200, SongDownloadStatus(audioReady = true, audioPlaylistId = 3))
+        }
+        prober.probe("654321", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        assertEquals(1, probeCalls)
+        newManager(prober)
+        resolver.audioPlanHandler = { id, _ ->
+            if (transport.calls.get() == 0) AudioPlan("http://fake/art/$id", "art:AAA")
+            else AudioPlan("http://fake/net/$id", AudioPlan.TAG_NET)
+        }
+        transport.handler = { url, part, onStart, onProgress ->
+            if (url.contains("/art/")) throw DownloadHttpException(404, "gone")
+            onStart(FakeTransport.FAKE_BYTES)
+            part.writeBytes(ByteArray(FakeTransport.FAKE_BYTES.toInt()) { 1 })
+            onProgress(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES)
+            DownloadResult(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES, "audio/mpeg", null, url)
+        }
+        manager.enqueue(track("654321"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("654321")!!.state)
+        // forget 已逐出 verdict——再探必重打 bindings（无 forget 则 TTL 内复用=1）
+        prober.probe("654321", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        assertEquals(2, probeCalls)
+    }
+
+    @Test
+    fun `net 计划 404 - 不重 plan 直接归原失败面`() = runTest(scheduler) {
+        var planCalls = 0
+        resolver.audioPlanHandler = { id, _ ->
+            planCalls++
+            AudioPlan("http://fake/net/$id", AudioPlan.TAG_NET)
+        }
+        transport.handler = { _, _, _, _ -> throw DownloadHttpException(404, "gone") }
+        manager.enqueue(track("n404"), null)
+        scope.advanceUntilIdle()
+        assertEquals(1, planCalls)                        // 非工件桶不触发自愈
+        assertEquals(1, transport.calls.get())
+        assertEquals(DownloadState.FAILED, row("n404")!!.state)
+    }
+
+    @Test
+    fun `工件计划 404 重 plan 再败 - 恰一次重传后归原失败面`() = runTest(scheduler) {
+        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/art/$id", "art:AAA") }
+        transport.handler = { _, _, _, _ -> throw DownloadHttpException(404, "gone") }
+        manager.enqueue(track("art2"), null)
+        scope.advanceUntilIdle()
+        assertEquals(2, transport.calls.get())            // 恰一次重传——无无限循环
+        assertEquals(DownloadState.FAILED, row("art2")!!.state)
     }
 
     /** 真线程轮询——CountDownLatch 等不到的中间态条件用（有界不挂死） */

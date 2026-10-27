@@ -6,6 +6,7 @@ import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.CancellationException
@@ -113,6 +114,12 @@ class TrackDownloadManager internal constructor(
      * QueueSnapshot 持久化整 Track 同口径）。
      */
     private val json: Json = JsonUtil.json,
+    /**
+     * local-file-shortcut 工件探测闸——runner 的 `/file` 404 自愈重 plan
+     * 前调 `forget` 逐判决余温；默认 null 保测试装配旧口径（缺席时跳过
+     * forget 仍重 plan）。
+     */
+    private val artifactProber: ServerArtifactProber? = null,
 ) : LocalFileLocator {
 
     /**
@@ -149,7 +156,7 @@ class TrackDownloadManager internal constructor(
     /** worker 任务执行编排（trackRefs 共持同一 map 实例——凭据单源） */
     private val taskRunner = DownloadTaskRunner(
         dao, transport, planResolver, layout, connectivity,
-        trackRefs, progress, clock, logger,
+        trackRefs, progress, clock, logger, artifactProber,
     )
 
     private val wake = Channel<Unit>(Channel.CONFLATED)

@@ -4,11 +4,15 @@ import androidx.datastore.preferences.core.preferencesOf
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.BilibiliMeta
 import io.github.aimkiray.meowsync.core.model.QqMeta
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongUrlItem
 import io.github.aimkiray.meowsync.core.model.SongUrlResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.YoutubeMeta
 import io.github.aimkiray.meowsync.core.network.MusicRepository
+import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
+import io.github.aimkiray.meowsync.core.unlock.ManualProbe
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
 import kotlinx.coroutines.test.runTest
@@ -35,8 +39,14 @@ class StreamUrlResolverTest {
     private lateinit var connectivity: FakeConnectivityObserver
     private lateinit var registry: TrackRegistry
     private lateinit var urlStore: FakeServerUrlStore
+    private lateinit var prober: ServerArtifactProber
     private var quality = SettingsRepository.QUALITY_HIGH
     private var qqLoggedIn = false
+    // local-file-shortcut：绑定判决编程面（默认 NotBound）+ 调用计数；
+    // fakeNow 现实基准——sqlite updatedAt 须落 now±5min 内才计 floor
+    private var manualProbe: suspend (String) -> ManualProbe = { ManualProbe.NotBound }
+    private var manualProbeCalls = 0
+    private var fakeNow = 1_600_000_000_000L
 
     private val resolver: StreamUrlResolver
         get() = StreamUrlResolver(
@@ -51,6 +61,7 @@ class StreamUrlResolverTest {
             connectivity = connectivity,
             registry = registry,
             baseUrlStore = urlStore,
+            prober = prober,
         )
 
     private fun songUrlBody(vararg items: SongUrlItem): JsonObject =
@@ -88,8 +99,21 @@ class StreamUrlResolverTest {
         urlStore = FakeServerUrlStore(base)
         quality = SettingsRepository.QUALITY_HIGH
         qqLoggedIn = false
+        manualProbe = { ManualProbe.NotBound }
+        manualProbeCalls = 0
+        prober = testArtifactProber(
+            api,
+            urlStore,
+            ManualBindingProbe { id -> manualProbeCalls++; manualProbe(id) },
+            clock = { fakeNow },
+        )
         api.neteaseHandler = { name, _ -> error("unexpected $name call") }
     }
+
+    private fun artifactReady(plId: Long) = SongDownloadStatusResponse(
+        200,
+        SongDownloadStatus(audioReady = true, audioPlaylistId = plId),
+    )
 
     // ── 本地优先 / 离线 ──
 
@@ -379,5 +403,108 @@ class StreamUrlResolverTest {
             "http://test.local/base/bilibili/stream?bvid=BVd&p=1&kind=audio",
             r.uri,
         )
+    }
+
+    // ── 服务端已下载工件短路（local-file-shortcut §6 试听腿清单）──
+
+    @Test
+    fun `工件 Ready - 产 file 终链且不落 60s 正缓存`() = runTest {
+        val r = resolver   // getter 每次新建实例——缓存断言须同一 resolver
+        api.songDownloadStatusHandler = { artifactReady(9L) }
+        assertEquals(
+            "http://test.local/base/downloads/songs/33894312/file?playlistId=9&kind=audio",
+            r.resolve("33894312").uri,
+        )
+        // 工件终链不进正缓存——下次 resolve 重探测（status 计数+1，song_url 零调用）
+        r.resolve("33894312")
+        assertEquals(2, api.calls.count { it.startsWith("songDownloadStatus") })
+        assertTrue(songUrlCalls().isEmpty())
+    }
+
+    @Test
+    fun `探测 Absent - 原链产物照常入正缓存免再探`() = runTest {
+        val r = resolver
+        api.songDownloadStatusHandler = { error("no artifact") }
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/a.mp3")) }
+        assertEquals("https://cdn.x/a.mp3", r.resolve("33894312").uri)
+        assertEquals("https://cdn.x/a.mp3", r.resolve("33894312").uri)
+        // 负探测无缓存但原链成功产物进正缓存——二探直接命中不烧 status
+        assertEquals(1, api.calls.count { it.startsWith("songDownloadStatus") })
+        assertEquals(1, songUrlCalls().size)
+    }
+
+    @Test
+    fun `本地完成件优先于工件 - 不消耗探测`() = runTest {
+        downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
+        api.songDownloadStatusHandler = { error("本地件在不应探测") }
+        assertTrue(resolver.resolve("33894312").uri.startsWith("file:"))
+    }
+
+    @Test
+    fun `forceRefresh 逐正缓存重探测 - Absent 转 Ready 即供件`() = runTest {
+        val r = resolver
+        // 首发无工件 → 原链产物入正缓存；服务端随后下载完成 → forceRefresh 重探命中
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, data = null) }
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/a.mp3")) }
+        assertEquals("https://cdn.x/a.mp3", r.resolve("33894312").uri)
+        api.songDownloadStatusHandler = { artifactReady(9L) }
+        assertEquals(
+            "http://test.local/base/downloads/songs/33894312/file?playlistId=9&kind=audio",
+            r.resolve("33894312", forceRefresh = true).uri,
+        )
+    }
+
+    @Test
+    fun `invalidate 联动逐探测判决 - 换源后重取绑定`() = runTest {
+        val r = resolver
+        api.songDownloadStatusHandler = { artifactReady(9L) }
+        r.resolve("33894312")
+        r.resolve("33894312")
+        assertEquals(1, manualProbeCalls)                 // verdict TTL 内复用
+        r.invalidate("33894312")                         // pick/unbind 挂钩路径
+        r.resolve("33894312")
+        assertEquals(2, manualProbeCalls)                 // 判决已逐——首探重取权威 updatedAt
+    }
+
+    @Test
+    fun `探测 CE 传播不被回落吞`() = runTest {
+        api.songDownloadStatusHandler = {
+            throw kotlinx.coroutines.CancellationException("test-cancel")
+        }
+        val e = runCatching { resolver.resolve("33894312") }.exceptionOrNull()
+        assertTrue(e is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test
+    fun `工件命中 Bound+floor - 换源前旧工件判陈旧回落原链`() = runTest {
+        // 绑定时代工件（mtime<updatedAt floor）——两腿同径 HEAD 对账判陈旧 → 原链
+        manualProbe = {
+            ManualProbe.Bound(
+                io.github.aimkiray.meowsync.core.model.UnlockManualHit(
+                    source = "netease", mediaId = "1", updatedAt = "2020-01-01 00:00:00",
+                ),
+            )
+        }
+        api.songDownloadStatusHandler = { artifactReady(9L) }
+        api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1000\"" }  // < floor
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/n.mp3")) }
+        assertEquals("https://cdn.x/n.mp3", resolver.resolve("33894312").uri)
+    }
+
+    @Test
+    fun `notePrefetchedStream file 工件终链弃写 - 不落正缓存`() = runTest {
+        val r = resolver
+        // `/file` 工件终链（探测判定集 id）——可换可删不落 60s 正缓存，
+        // 与 resolve 写块 isProbedArtifactUrl 判据同口径（负例钉）
+        r.notePrefetchedStream(
+            "33894312",
+            "http://test.local/base/downloads/songs/33894312/file?playlistId=9&kind=audio",
+            r.resolveEpochSnapshot("33894312"),
+        )
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, data = null) }
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/a.mp3")) }
+        // 若终链落缓存这里会零上游命中 /file——弃写则照走探测+原链
+        assertEquals("https://cdn.x/a.mp3", r.resolve("33894312").uri)
+        assertEquals(1, songUrlCalls().size)
     }
 }

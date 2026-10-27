@@ -123,6 +123,7 @@ class IosQueuePlayerTest {
             baseUrlStore = object : ServerUrlProvider {
                 override fun currentHttpUrlString(): String = "http://localhost/"
             },
+            prober = testArtifactProber(api, FakeServerUrlProvider("http://localhost/")),
         )
         val cookies = SessionCookies(
             store = object : CookieStore {
