@@ -70,7 +70,8 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.paintDecorNinePatch
+import io.github.aimkiray.meowsync.ui.pixel.navBgContentInsetPx
+import io.github.aimkiray.meowsync.ui.pixel.paintDecorFitHeightTile
 import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
@@ -318,9 +319,6 @@ fun AppScaffold(
                                 }
                                 ?.let { path to it }
                         }
-                    // v7：nav_bg npTc 元数据——纯数据读取，不入订阅链（无解码成本；
-                    // 缺席/null → paintDecorNinePatch 内部走 v6 fillBounds 回落）
-                    val navBgSpec = LocalPixelDecor.current.navBgNinePatch
                     // 外层列恒透明（v6 #2）：原 bg when 链（空壳/nav_bg/pxSurface）
                     // 与 navpad 条件块全删——底图/底色归内层各带自持
                     Column(Modifier.fillMaxWidth()) {
@@ -333,17 +331,27 @@ fun AppScaffold(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    // v7：nav_bg 九点带整列重画——冠顶=MiniPlayer 槽顶、粉底灌底至
+                                    // navbg-tile：nav_bg 平铺带整列重画——内容框高等比缩放至
+                                    // 列高、沿 X 逐 tile 平铺（v7 九点拉伸口径退役，渲染口径
+                                    // 不分流）；冠顶=MiniPlayer 槽顶、粉底灌底至
                                     // 手势垫，胶囊浮于带内（QQ 原生合带语义）。绘制门=
                                     // appliedDeltaChrome.first：nav_bg 可见 ⟺ TabBar 已挂载；
                                     // 非 home/Expanded/未解码成功/sheet 帧恒透明零 nav_bg
                                     //（v6 语义不回归）
                                     .then(
                                         if (navBg != null && appliedDeltaChrome.first) {
-                                            Modifier.paintDecorNinePatch(
+                                            Modifier.paintDecorFitHeightTile(
                                                 navBg.second,
-                                                spec = navBgSpec,
-                                                ninePatch = navBg.first.endsWith(".9.png"),
+                                                // fix-round1 F-1：引导环内缩量按 npTc 在场性
+                                                // 折叠——spec 在场 ⟺ aapt 成品（位图已无环）
+                                                // → 0；spec 缺席的 raw .9.png 原件（环仍在
+                                                // 四缘）→ 1px；非 .9.png → 0。npTc 在场性
+                                                // 即「环已剥」元数据，非渲染分流
+                                                contentInsetPx = navBgContentInsetPx(
+                                                    isNinePatch = navBg.first.endsWith(".9.png"),
+                                                    specPresent = LocalPixelDecor.current
+                                                        .navBgNinePatch != null,
+                                                ),
                                             )
                                         } else {
                                             Modifier
@@ -374,7 +382,7 @@ fun AppScaffold(
                                         ),
                                 ) {
                                     // 带容器底色兜底收窄（v7）：仅 navBg 缺席时 pxSurface；
-                                    // 在场时透明透出列底九点带（父级 drawBehind 先绘、
+                                    // 在场时透明透出列底平铺带（父级 drawBehind 先绘、
                                     // 天然垫底）。navigationBarsPadding 原位保留——垫区
                                     // 在列内、被列图覆盖，非挂载期整容器不存在 → 子页零 nav_bg
                                     Column(

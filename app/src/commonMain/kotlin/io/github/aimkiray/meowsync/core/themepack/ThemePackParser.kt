@@ -887,8 +887,11 @@ object ThemePackParser {
     /**
      * 白名单终表（decor-v2 §3）——单件槽行：源 stem 候选链（首个命中即取，
      * 未取件记 skippedAssets）+ `.9.png` 准入标记（评审 L1 收口：仅渲染侧
-     * 走 `paintDecorBackground` 裁边的槽可收 `.9.png`——nav_bg/mini_player_bg；
-     * 直出 AsyncImage/paint 槽收 .9 会带 1px 引导环上屏）。
+     * 走引导环内缩裁边的槽可收 `.9.png`——nav_bg（navbg-tile 起
+     * `paintDecorFitHeightTile` 平铺；fix-round1：内缩量按 npTc 在场性
+     * 折叠——raw 原件 1px、aapt 成品 0）/mini_player_bg
+     *（`paintDecorBackground`）；直出 AsyncImage/paint 槽
+     * 收 .9 会带 1px 引导环上屏）。
      */
     private class SingleSlotRow(val chain: List<String>, val allowNinePatch: Boolean)
 
