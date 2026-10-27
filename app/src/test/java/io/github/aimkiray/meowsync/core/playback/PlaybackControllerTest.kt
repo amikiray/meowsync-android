@@ -7,11 +7,19 @@ import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.SettableFuture
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
@@ -19,6 +27,9 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -368,6 +379,141 @@ class PlaybackControllerTest {
             assertTrue(released.contains(ctrlC))
             advanceTimeBy(PlaybackController.RECONNECT_MAX_MS + 1)
             assertEquals(4, builds)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // ── T-CONT：cont 单次 resume 收口（iOS resumeOnce 的 JVM 镜像面）──
+    //
+    // `cont.resume` 非幂等——`resumeImpl` 在终态上第二发抛
+    // alreadyResumedError ISE（生产 listener 经 guava executeListener 捕获
+    // 仅记 SEVERE 非 crash——收口=隐式吸收显式化+降噪+防未来第二 resume 源，
+    // 详见 PlaybackController.resumeOnce KDoc）。收口用门闩+`isCompleted`+
+    // 窄捕 ISE（iOS resumeOnce 同件式），下四枚结构钉测直调 `resumeOnce`
+    // seam + 一枚端到端穿真实 listener 路径。
+
+    /**
+     * 悬停 cont 探针（iOS `SuspendedContProbe` 同手法）：真
+     * `CancellableContinuation` 挂起在后台协程，挂起侧终态（结果值/异常）
+     * 经 [resultGate] 回读。gate `await()` 一律 `withTimeout(5_000)` 包——
+     * 「吞首发」回归时干净失败，不挂死至 CI 总超时。
+     */
+    private class SuspendedContProbe<T> {
+        val contGate = CompletableDeferred<CancellableContinuation<T>>()
+        val resultGate = CompletableDeferred<Result<T>>()
+        val job = CoroutineScope(Job() + Dispatchers.Default).launch {
+            resultGate.complete(
+                runCatching {
+                    suspendCancellableCoroutine<T> { contGate.complete(it) }
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `resumeOnce - 取消竞帧后重复收口帧尽数幂等吞`() = runBlocking {
+        try {
+            // 生产形态①：切片超时/Job 取消把 cont 直转
+            // CancelledContinuation——其后迟到完成/失败/取消帧尽数吞
+            //（pre-fix 裸 resume 首帧靠 makeResumed 哑弹、再发即炸）
+            val probe = SuspendedContProbe<MediaController?>()
+            val cont = withTimeout(5_000) { probe.contGate.await() }
+            cont.cancel()                                     // → CancelledContinuation
+            val resumed = AtomicBoolean()
+            controller.resumeOnce(cont, resumed, "失败") { cont.resumeWithException(IOException("post-cancel")) }
+            controller.resumeOnce(cont, resumed, "完成") { cont.resume(shellController()) }
+            controller.resumeOnce(cont, resumed, "取消") { cont.resume(null) }
+            assertTrue(
+                withTimeout(5_000) { probe.resultGate.await() }
+                    .exceptionOrNull() is kotlinx.coroutines.CancellationException,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resumeOnce - 域外预终态 cont 收口帧尽数吞`() = runBlocking {
+        try {
+            // 生产形态②：cont 已被域外边 resume（正常完成终态），收口帧随后
+            // 打到——pre-fix 首发即炸 alreadyResumedError
+            val probe = SuspendedContProbe<MediaController?>()
+            val cont = withTimeout(5_000) { probe.contGate.await() }
+            val pre = shellController()
+            cont.resume(pre)                                  // 域外先行落地
+            val resumed = AtomicBoolean()
+            controller.resumeOnce(cont, resumed, "失败") { cont.resumeWithException(IOException("late")) }
+            controller.resumeOnce(cont, resumed, "完成") { cont.resume(shellController()) }
+            assertTrue(withTimeout(5_000) { probe.resultGate.await() }.getOrThrow() === pre)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resumeOnce - 首发正常落地且重复帧尽数吞`() = runBlocking {
+        try {
+            // 收口不误伤首发语义：首发放行后挂起侧即得结果；其后重复完成/
+            // 晚到失败全吞——pre-fix 两发皆炸
+            val probe = SuspendedContProbe<MediaController?>()
+            val cont = withTimeout(5_000) { probe.contGate.await() }
+            val landed = shellController()
+            val resumed = AtomicBoolean()
+            controller.resumeOnce(cont, resumed, "完成") { cont.resume(landed) }
+            controller.resumeOnce(cont, resumed, "完成") { cont.resume(shellController()) }   // 重复完成——吞
+            controller.resumeOnce(cont, resumed, "失败") { cont.resumeWithException(IOException("late")) }
+            assertTrue(withTimeout(5_000) { probe.resultGate.await() }.getOrThrow() === landed)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resumeOnce - 并发收口竞帧恰一发落地`() = runBlocking {
+        try {
+            // 结构钉测：128 发对轰——CAS 认领保恰一发落地、余者静默吞
+            //（pre-fix 竞发第二发即 alreadyResumedError）
+            val probe = SuspendedContProbe<MediaController?>()
+            val cont = withTimeout(5_000) { probe.contGate.await() }
+            val resumed = AtomicBoolean()
+            val j1 = launch(Dispatchers.Default) {
+                repeat(64) {
+                    controller.resumeOnce(cont, resumed, "失败") { cont.resumeWithException(IOException("r1-$it")) }
+                }
+            }
+            val j2 = launch(Dispatchers.Default) {
+                repeat(64) {
+                    controller.resumeOnce(cont, resumed, "完成") { cont.resume(shellController()) }
+                }
+            }
+            j1.join()
+            j2.join()
+            val outcome = withTimeout(5_000) { probe.resultGate.await() }
+            assertTrue(outcome.isSuccess || outcome.exceptionOrNull() is IOException)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `awaitController - 切片超时后迟到完成帧吞 在途片正常落地`() = runTest(scheduler) {
+        try {
+            // 端到端钉：首片超时把 cont1 转 CancelledContinuation 后迟到
+            // set 帧——cont1 残积 listener 走 resumeOnce 终态吞（不炸完成
+            // 线程），二片 cont2 正常落地，playQueue 成功返回
+            val f = pendingFactory()
+            val ctrl = shellController()
+            val job = async {
+                runCatching {
+                    controller.playQueue(listOf(track("a1")), 0, src, PlaybackOrder.LINEAR)
+                }
+            }
+            advanceTimeBy(PlaybackController.CONTROLLER_TIMEOUT_MS + 1)
+            // worker 线程 set——两枚 listener（cont1 已取消/cont2 在途）内联齐发
+            f.setOffThread(ctrl)
+            runCurrent()                                       // 泵 dispatchResume
+            assertTrue(job.await().isSuccess)
         } finally {
             scope.cancel()
         }
