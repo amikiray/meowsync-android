@@ -1,11 +1,9 @@
 package io.github.aimkiray.meowsync.ui.nav
 
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,20 +51,19 @@ fun MeowSyncNavHost(
         modifier = modifier,
         // 顶缘对齐显式钉位：库默认本就是 TopStart（2.9.4 源码核实），此参数行为
         // 上为 no-op，仅防未来库默认变更、不依赖隐式行为——上弹根因实为容器
-        // 尺寸动画默认行为（补间+裁剪），修复见下方 sizeTransform。
+        // 尺寸动画默认行为（补间+裁剪），修复见下方 sizeTransform 注记。
         contentAlignment = Alignment.TopStart,
-        // 容器尺寸 snap + 不裁剪：容器高瞬时落定为终值（slideOutVertically 的 it
-        // 恒定、滑距确定），且离场弹层保持全身下滑、越界部分照常绘制——
-        // sheet 语义正确地盖在重现的 MiniPlayer/TabBar 上滑出。
-        // 该 lambda 作用于全部转场，但仅两侧实测尺寸不等时才生效——当前所有
-        // destination 等尺寸，对其他路由为 no-op；未来新增 wrap-content/对话框式
-        // destination 可用 destination 级 sizeTransform 覆盖。
-        // 注：容器骤缩残影的主修复在 AppScaffold 的 LocalSheetChromeSuppressed
-        // （sheet 在场期间 chrome 延迟回归 → 容器不再收缩）；本 snap+clip=false
-        // 改作 belt-and-suspenders，兜住其余容器尺寸骤变源。
-        sizeTransform = {
-            SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })
-        },
+        // 不传 sizeTransform（2026-10-28 playlist-jump 实证修复）：历史
+        // snap+clip=false 修复留下非空 SizeTransform → AnimatedContent 对每个
+        // 转场子树挂 SizeAnimationModifier/合成层，进/出场子树在单帧合成一个
+        // 过期垂直变换（整页 32–94px 一帧错位，布局层无对应位移，录屏实证）。
+        // sizeTransform=null 时该 modifier 整链不挂、无额外合成层、无裁剪——
+        // 当前全部 destination 等尺寸 fillMaxSize，尺寸动画本为 no-op；
+        // sheet 下滑出界语义同时保留（无 clip 即越界照常绘制，同 clip=false）。
+        // 容器骤缩残影的主修复在 AppScaffold 的 LocalSheetChromeSuppressed
+        // （sheet 在场期间 chrome 延迟回归 → 容器不再收缩）。未来新增
+        // wrap-content/对话框式 destination 若需尺寸动画，用 destination 级
+        // sizeTransform 覆盖（2.9.4 字节码：仅 targetState 侧命中）。
         // v5 C-13 滑入覆盖式：新页自右 1/4 屏幅滑入 + 160ms 淡入盖旧页、旧页
         // 160ms 淡出——透明容器下不再有双页文字原地叠印（v4 纯淡变在壁纸层上
         // 仍见叠影）；player/queue/lyrics 目的地级 slide+fade 覆盖不动
