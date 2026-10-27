@@ -40,8 +40,8 @@ class ConnectivityPortAdapter(
 }
 
 class StubPlanResolver : DownloadPlanResolver {
-    override suspend fun audioUrl(trackId: String, track: Track?): String =
-        "http://stub/$trackId"
+    override suspend fun audioUrl(trackId: String, track: Track?): AudioPlan =
+        AudioPlan("http://stub/$trackId", AudioPlan.TAG_NET)
 
     override suspend fun coverArtifact(track: Track?): RemoteArtifact? = null
 

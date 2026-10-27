@@ -5,17 +5,22 @@ import io.github.aimkiray.meowsync.core.model.BilibiliMeta
 import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
 import io.github.aimkiray.meowsync.core.model.FileMeta
 import io.github.aimkiray.meowsync.core.model.QqMeta
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.YoutubeMeta
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
+import io.github.aimkiray.meowsync.core.playback.testArtifactProber
 import io.github.aimkiray.meowsync.core.playback.testSettingsRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -49,12 +54,14 @@ class ApiDownloadPlanResolverTest {
     private fun newHarness(base: String = "http://srv.local/"): Harness {
         val api = FakeMeowSyncApi()
         val settings = testSettingsRepository()
+        val provider = FakeServerUrlProvider(base)
         val resolver = ApiDownloadPlanResolver(
             api = api,
             music = MusicRepository(api, JsonUtil.json),
-            serverUrlProvider = FakeServerUrlProvider(base),
+            serverUrlProvider = provider,
             settings = settings,
             json = JsonUtil.json,
+            prober = testArtifactProber(api, provider),
         )
         return Harness(api, settings, resolver)
     }
@@ -69,8 +76,74 @@ class ApiDownloadPlanResolverTest {
         val h = newHarness()
         assertEquals(
             "http://srv.local/downloads/songs/file_ab12/file?playlistId=local_uploads&kind=audio",
-            h.resolver.audioUrl("file_ab12", null),
+            h.resolver.audioUrl("file_ab12", null).url,
         )
+    }
+
+    // ── 服务端工件短路（local-file-shortcut §6 下载腿清单）──
+
+    @Test
+    fun `audioUrl - 工件探测 Ready 产 file 链与 art-etag 桶`() = runTest {
+        val h = newHarness()
+        h.api.songDownloadStatusHandler = {
+            SongDownloadStatusResponse(200, SongDownloadStatus(audioReady = true, audioPlaylistId = 9))
+        }
+        h.api.headSongArtifactHandler = { id, pl, kind ->
+            assertEquals("33894312", id); assertEquals("9", pl); assertEquals("audio", kind)
+            "W/\"2048-1700000000000\""
+        }
+        val plan = h.resolver.audioUrl("33894312", null)
+        assertEquals(
+            "http://srv.local/downloads/songs/33894312/file?playlistId=9&kind=audio",
+            plan.url,
+        )
+        // strict 腿 srcTag=etag 原文入桶——runner .part 血缘对账键
+        assertEquals("art:W/\"2048-1700000000000\"", plan.srcTag)
+        assertTrue(plan.isArtifactPlan)
+    }
+
+    @Test
+    fun `audioUrl - strict HEAD 缺席回落原链 net 桶`() = runTest {
+        val h = newHarness()
+        h.api.songDownloadStatusHandler = {
+            SongDownloadStatusResponse(200, SongDownloadStatus(audioReady = true, audioPlaylistId = 9))
+        }
+        h.api.headSongArtifactHandler = { _, _, _ -> null }   // strict 腿 etag 必需 → Absent
+        h.api.neteaseHandler = { _, _ ->
+            json("""{"code":200,"data":[{"id":"33894312","url":"/proxy/x.mp3","br":320000}]}""")
+        }
+        val plan = h.resolver.audioUrl("33894312", null)
+        assertEquals("http://srv.local/proxy/x.mp3", plan.url)
+        assertEquals(AudioPlan.TAG_NET, plan.srcTag)
+        assertFalse(plan.isArtifactPlan)
+    }
+
+    @Test
+    fun `audioUrl - status 无工件不影响原链`() = runTest {
+        val h = newHarness()
+        h.api.songDownloadStatusHandler = { error("status 面挂——探测不升级终败") }
+        assertEquals(
+            "http://srv.local/downloads/songs/file_ab12/file?playlistId=local_uploads&kind=audio",
+            h.resolver.audioUrl("file_ab12", null).url,
+        )
+        h.api.neteaseHandler = { _, _ ->
+            json("""{"code":200,"data":[{"id":"33894312","url":"/proxy/x.mp3"}]}""")
+        }
+        assertEquals("http://srv.local/proxy/x.mp3", h.resolver.audioUrl("33894312", null).url)
+    }
+
+    @Test
+    fun `audioUrl - file_ srcTag 桶 HEAD 出 etag 与缺席退化`() = runTest {
+        val h = newHarness()
+        h.api.headSongArtifactHandler = { id, pl, kind ->
+            assertEquals("file_ab12", id); assertEquals("local_uploads", pl); assertEquals("audio", kind)
+            "W/\"42-1000\""
+        }
+        val plan = h.resolver.audioUrl("file_ab12", null)
+        assertEquals("up:W/\"42-1000\"", plan.srcTag)
+        assertTrue(plan.isArtifactPlan)                     // up: 桶同享 404 重 plan 门
+        h.api.headSongArtifactHandler = { _, _, _ -> null }   // HEAD 缺席 → up:none 常量桶
+        assertEquals("up:none", h.resolver.audioUrl("file_ab12", null).srcTag)
     }
 
     @Test
@@ -79,13 +152,13 @@ class ApiDownloadPlanResolverTest {
         // id 内嵌 bvid+page
         assertEquals(
             "http://srv.local/bilibili/stream?bvid=BV1ab&p=2&kind=audio",
-            h.resolver.audioUrl("bv_BV1ab_p2", null),
+            h.resolver.audioUrl("bv_BV1ab_p2", null).url,
         )
         // track 凭据覆盖 id 内嵌值（进程恢复后凭据内存化口径）
         val track = Track(id = "bv_X_p9", bilibili = BilibiliMeta(bvid = "BVreal", page = 3))
         assertEquals(
             "http://srv.local/bilibili/stream?bvid=BVreal&p=3&kind=audio",
-            h.resolver.audioUrl("bv_X_p9", track),
+            h.resolver.audioUrl("bv_X_p9", track).url,
         )
     }
 
@@ -94,12 +167,12 @@ class ApiDownloadPlanResolverTest {
         val h = newHarness()
         assertEquals(
             "http://srv.local/youtube/stream?v=abcdefghij&kind=audio",
-            h.resolver.audioUrl("yt_abcdefghij", null),
+            h.resolver.audioUrl("yt_abcdefghij", null).url,
         )
         val track = Track(id = "yt_abcdefghij", youtube = YoutubeMeta(videoId = "vidReal"))
         assertEquals(
             "http://srv.local/youtube/stream?v=vidReal&kind=audio",
-            h.resolver.audioUrl("yt_abcdefghij", track),
+            h.resolver.audioUrl("yt_abcdefghij", track).url,
         )
     }
 
@@ -109,18 +182,18 @@ class ApiDownloadPlanResolverTest {
         // 默认 QUALITY_HIGH → prefer=best；无 track 时无 mmid
         assertEquals(
             "http://srv.local/qq/stream?mid=001abc&prefer=best",
-            h.resolver.audioUrl("qq_001abc", null),
+            h.resolver.audioUrl("qq_001abc", null).url,
         )
         val track = Track(id = "qq_001abc", qq = QqMeta(mid = "midX", mediaMid = "mmidY"))
         assertEquals(
             "http://srv.local/qq/stream?mid=midX&mmid=mmidY&prefer=best",
-            h.resolver.audioUrl("qq_001abc", track),
+            h.resolver.audioUrl("qq_001abc", track).url,
         )
         // 降档 QUALITY_STANDARD → 不带 prefer
         h.settings.setAudioQuality(SettingsRepository.QUALITY_STANDARD)
         assertEquals(
             "http://srv.local/qq/stream?mid=001abc",
-            h.resolver.audioUrl("qq_001abc", null),
+            h.resolver.audioUrl("qq_001abc", null).url,
         )
     }
 
@@ -137,7 +210,7 @@ class ApiDownloadPlanResolverTest {
         }
         assertEquals(
             "http://srv.local/proxy/ne.mp3",   // 网易腿产物同走 absolutize
-            h.resolver.audioUrl("qq_001abc", track),
+            h.resolver.audioUrl("qq_001abc", track).url,
         )
     }
 
@@ -149,7 +222,7 @@ class ApiDownloadPlanResolverTest {
         h.api.neteaseHandler = { _, _ -> error("已登录不应打 song_url") }
         assertEquals(
             "http://srv.local/qq/stream?mid=midX&mmid=mm&prefer=best",
-            h.resolver.audioUrl("qq_001abc", track),
+            h.resolver.audioUrl("qq_001abc", track).url,
         )
     }
 
@@ -159,12 +232,12 @@ class ApiDownloadPlanResolverTest {
         h.api.neteaseHandler = { _, _ -> error("无 neteaseId 不应打 song_url") }
         assertEquals(
             "http://srv.local/qq/stream?mid=001abc&prefer=best",
-            h.resolver.audioUrl("qq_001abc", null),
+            h.resolver.audioUrl("qq_001abc", null).url,
         )
         val track = Track(id = "qq_001abc", qq = QqMeta(mid = "midX"))
         assertEquals(
             "http://srv.local/qq/stream?mid=midX&prefer=best",
-            h.resolver.audioUrl("qq_001abc", track),
+            h.resolver.audioUrl("qq_001abc", track).url,
         )
     }
 
@@ -181,7 +254,7 @@ class ApiDownloadPlanResolverTest {
         }
         assertEquals(
             "http://srv.local/qq/stream?mid=midX&prefer=best",
-            h.resolver.audioUrl("qq_001abc", track),
+            h.resolver.audioUrl("qq_001abc", track).url,
         )
         assertEquals(1, songUrlCalls)   // 环回闸生效——song_url 只打一次
     }
@@ -196,7 +269,7 @@ class ApiDownloadPlanResolverTest {
         }
         assertEquals(
             "http://srv.local/proxy/x.mp3",
-            h.resolver.audioUrl("12345", null),
+            h.resolver.audioUrl("12345", null).url,
         )
     }
 
@@ -218,6 +291,7 @@ class ApiDownloadPlanResolverTest {
             serverUrlProvider = FakeServerUrlProvider(null),   // base 缺失 → base() 抛
             settings = testSettingsRepository(),
             json = JsonUtil.json,
+            prober = testArtifactProber(api, FakeServerUrlProvider(null)),
         )
         val e = assertFailsWith<DownloadUnplayableException> {
             resolver.audioUrl("file_ab12", null)
@@ -236,7 +310,7 @@ class ApiDownloadPlanResolverTest {
         val track = Track(id = "12345", bilibili = BilibiliMeta(bvid = "BVfb", page = 2))
         assertEquals(
             "http://srv.local/bilibili/stream?bvid=BVfb&p=2&kind=audio",
-            h.resolver.audioUrl("12345", track),
+            h.resolver.audioUrl("12345", track).url,
         )
     }
 
@@ -252,7 +326,7 @@ class ApiDownloadPlanResolverTest {
                 json("""{"code":200,"data":[{"id":"12345","url":"/ok.mp3"}]}""")
             }
         }
-        assertEquals("http://srv.local/ok.mp3", h.resolver.audioUrl("12345", null))
+        assertEquals("http://srv.local/ok.mp3", h.resolver.audioUrl("12345", null).url)
         assertEquals(listOf("320000", "192000"), brs)   // 降档一次到 QUALITY_STANDARD
     }
 
@@ -327,7 +401,7 @@ class ApiDownloadPlanResolverTest {
         val track = Track(id = "12345", qq = QqMeta(mid = "midX"))
         assertEquals(
             "http://srv.local/qq/stream?mid=midX",          // 无 prefer=best
-            h.resolver.audioUrl("12345", track),
+            h.resolver.audioUrl("12345", track).url,
         )
     }
 
@@ -344,6 +418,7 @@ class ApiDownloadPlanResolverTest {
             serverUrlProvider = provider,
             settings = testSettingsRepository(),
             json = JsonUtil.json,
+            prober = testArtifactProber(api, provider),
         )
         api.neteaseHandler = { _, _ ->
             provider.url = "http://new.local/"
@@ -352,7 +427,7 @@ class ApiDownloadPlanResolverTest {
         val track = Track(id = "12345", bilibili = BilibiliMeta(bvid = "BVfb", page = 2))
         assertEquals(
             "http://old.local/bilibili/stream?bvid=BVfb&p=2&kind=audio",
-            resolver.audioUrl("12345", track),
+            resolver.audioUrl("12345", track).url,
         )
     }
 
@@ -392,6 +467,7 @@ class ApiDownloadPlanResolverTest {
             serverUrlProvider = FakeServerUrlProvider(null),   // base 缺失 → base() 抛
             settings = testSettingsRepository(),
             json = JsonUtil.json,
+            prober = testArtifactProber(api, FakeServerUrlProvider(null)),
         )
         // 基线裸 OkHttp 径 `base()` 首句同语义——mid 解析在前、base 校验在后
         val e = assertFailsWith<DownloadUnplayableException> {

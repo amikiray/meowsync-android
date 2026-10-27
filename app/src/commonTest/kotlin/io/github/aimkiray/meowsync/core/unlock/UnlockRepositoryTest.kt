@@ -20,6 +20,7 @@ import io.github.aimkiray.meowsync.core.model.RetryMatchBody
 import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistsResponse
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongMetaBody
 import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
@@ -616,6 +617,10 @@ private class UnlockFakeApi : MeowSyncApi {
     override suspend fun deletePlaylist(id: Long): OkResponse = error("unused")
     override suspend fun removeLocalMirror(localId: String): OkResponse = error("unused")
     override suspend fun fileSongArtifact(id: String, playlistId: String, kind: String): String =
+        error("unused")
+    override suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse =
+        error("unused")
+    override suspend fun headSongArtifact(id: String, playlistId: String, kind: String): String? =
         error("unused")
     override suspend fun matchState(trackId: String): MatchStateResponse = error("unused")
     override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse = error("unused")

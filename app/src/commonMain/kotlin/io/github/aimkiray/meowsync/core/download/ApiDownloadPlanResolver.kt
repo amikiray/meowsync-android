@@ -12,12 +12,14 @@ import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.absoluteUrl
 import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
+import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.QQ_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.YT_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.proxiedCoverUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -62,13 +64,14 @@ class ApiDownloadPlanResolver(
     private val serverUrlProvider: ServerUrlProvider,
     private val settings: SettingsRepository,
     private val json: Json,
+    private val prober: ServerArtifactProber,
 ) : DownloadPlanResolver {
 
     private fun base(): HttpUrlBuilder =
         serverUrlProvider.currentHttpUrlString()?.let(::platformHttpUrlBuilder)
             ?: throw DownloadUnplayableException("NO_SERVER_URL", "")
 
-    override suspend fun audioUrl(trackId: String, track: Track?): String {
+    override suspend fun audioUrl(trackId: String, track: Track?): AudioPlan {
         // S3-1 单快照（F-03/R1，对齐 StreamUrlResolver.resolve 顶层口径）：
         // br 与 base 顶层各取一次贯穿全链签名——解析中途切档/切服不产混搭
         // 组合（如 prefer=best 搭 br=192000、回退端点指向新 base 而
@@ -84,41 +87,91 @@ class ApiDownloadPlanResolver(
         }
         val base = serverUrlProvider.currentHttpUrlString()?.let(::platformHttpUrlBuilder)
             ?: throw DownloadUnplayableException("NO_SERVER_URL", trackId)
+
+        // 服务端已下载工件短路（local-file-shortcut，DOWNLOAD_STRICT 腿——
+        // srcTag 血缘取证不全不供工件）：Ready 恒携 ETag → /file 终链 +
+        // art:<etag> 桶；Absent → 原链逐位不变（探测失败不升级终败）
+        val verdict = prober.probe(trackId, ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT)
+        if (verdict is ServerArtifactProber.ArtifactVerdict.Ready && verdict.etag != null) {
+            return AudioPlan(
+                url = base.addPathSegments("downloads/songs")
+                    .addPathSegment(trackId)
+                    .addPathSegment("file")
+                    .addQueryParameter("playlistId", verdict.audioPlaylistId.toString())
+                    .addQueryParameter("kind", "audio")
+                    .build(),
+                srcTag = "${AudioPlan.TAG_ART_PREFIX}${verdict.etag}",
+            )
+        }
+
         return when {
-            FILE_TRACK_ID_RE.matches(trackId) -> base
-                .addPathSegments("downloads/songs")
-                .addPathSegment(trackId)
-                .addPathSegment("file")
-                .addQueryParameter("playlistId", "local_uploads")
-                .addQueryParameter("kind", "audio")
-                .build()
+            FILE_TRACK_ID_RE.matches(trackId) -> AudioPlan(
+                url = base
+                    .addPathSegments("downloads/songs")
+                    .addPathSegment(trackId)
+                    .addPathSegment("file")
+                    .addQueryParameter("playlistId", "local_uploads")
+                    .addQueryParameter("kind", "audio")
+                    .build(),
+                // U4b：file_ 上传曲血缘桶——重上传同 id 换文件的 .part 混档
+                // 缺口收口；HEAD 缺席退化 "up:none" 常量桶（不产异桶误清）
+                srcTag = fileUploadSrcTag(trackId),
+            )
 
             BV_TRACK_ID_RE.matches(trackId) -> {
                 val m = BV_TRACK_ID_RE.find(trackId)!!
                 val bvid = track?.bilibili?.bvid ?: m.groupValues[1]
                 val p = track?.bilibili?.page ?: m.groupValues[2].toIntOrNull() ?: 1
-                base.addPathSegments("bilibili/stream")
-                    .addQueryParameter("bvid", bvid)
-                    .addQueryParameter("p", p.toString())
-                    .addQueryParameter("kind", "audio")
-                    .build()
+                AudioPlan(
+                    url = base.addPathSegments("bilibili/stream")
+                        .addQueryParameter("bvid", bvid)
+                        .addQueryParameter("p", p.toString())
+                        .addQueryParameter("kind", "audio")
+                        .build(),
+                    srcTag = AudioPlan.TAG_NET,
+                )
             }
 
             YT_TRACK_ID_RE.matches(trackId) -> {
                 val vid = track?.youtube?.videoId
                     ?: YT_TRACK_ID_RE.find(trackId)!!.groupValues[1]
-                base.addPathSegments("youtube/stream")
-                    .addQueryParameter("v", vid)
-                    .addQueryParameter("kind", "audio")
-                    .build()
+                AudioPlan(
+                    url = base.addPathSegments("youtube/stream")
+                        .addQueryParameter("v", vid)
+                        .addQueryParameter("kind", "audio")
+                        .build(),
+                    srcTag = AudioPlan.TAG_NET,
+                )
             }
 
-            QQ_TRACK_ID_RE.matches(trackId) -> qqStreamUrl(trackId, track, base, br)
+            QQ_TRACK_ID_RE.matches(trackId) ->
+                AudioPlan(qqStreamUrl(trackId, track, base, br), AudioPlan.TAG_NET)
 
-            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br)
+            NETEASE_ID_RE.matches(trackId) ->
+                AudioPlan(resolveNetease(trackId, track, base, br), AudioPlan.TAG_NET)
 
             else -> throw DownloadUnplayableException("UNSUPPORTED_ID", trackId)
         }
+    }
+
+    /**
+     * file_ 上传曲血缘桶（U4b）——`up:<etag>`：HEAD local_uploads 工件取
+     * ETag 原文；缺席/传输败 → `"up:none"` 常量桶。如实口径：`up:none`
+     * 只保证「连败幂等」——前后同败同桶不误清 `.part`（退回升级前
+     * 「同桶续传」语义）；代价是连败窗内真换文件不可辨——重上传缺口
+     * 在该窗内仍残留，不声称收口。HEAD 恢复取到真 ETag 后与
+     * `up:none`/旧 `up:<etag>` 恒异桶 → 清档重下（保守向：含未换文件
+     * 的偶发误清，代价仅重下，不拼错工件）。
+     */
+    private suspend fun fileUploadSrcTag(trackId: String): String {
+        val etag = try {
+            api.headSongArtifact(trackId, "local_uploads", ServerArtifactProber.KIND_AUDIO)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        }
+        return "${AudioPlan.TAG_UP_PREFIX}${etag ?: "none"}"
     }
 
     /**

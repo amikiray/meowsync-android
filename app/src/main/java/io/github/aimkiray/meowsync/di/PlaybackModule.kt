@@ -18,6 +18,7 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.playback.PlaybackErrorHandler
 import io.github.aimkiray.meowsync.core.playback.PlayingTrackCoverHydrator
 import io.github.aimkiray.meowsync.core.playback.QueueManager
+import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamResolvingDataSourceFactory
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
@@ -69,6 +70,21 @@ val playbackModule =
             )
         }
         single { TrackRegistry() }
+        /**
+         * local-file-shortcut 工件探测闸——播放/下载两腿共用单例（下载腿经
+         * `ApiDownloadPlanResolver`/`TrackDownloadManager` 消费同实例）：
+         * 绑定判决窄口由 `UnlockRepository`（同模块注册）实现；verdict/floor
+         * 缓存按 host 键段隔离，epoch 墙钟与 `DownloadRefreshScanner` 同口径。
+         */
+        single {
+            ServerArtifactProber(
+                api = get(),
+                bindings = get<UnlockRepository>(),
+                serverUrlProvider = get(),
+                clock = System::currentTimeMillis,
+                logger = get(),
+            )
+        }
         single {
             StreamUrlResolver(
                 music = get(),
@@ -77,6 +93,7 @@ val playbackModule =
                 connectivity = get(),
                 registry = get(),
                 baseUrlStore = get(),
+                prober = get(),
             )
         }
         /**

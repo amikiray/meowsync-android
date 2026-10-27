@@ -19,6 +19,7 @@ import io.github.aimkiray.meowsync.core.model.RetryMatchBody
 import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistsResponse
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongMetaBody
 import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
@@ -32,15 +33,19 @@ import io.ktor.client.call.body
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.head
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.URLBuilder
 import io.ktor.http.appendPathSegments
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -190,6 +195,30 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         parameter("playlistId", playlistId)
         parameter("kind", kind)
     }.bodyAsText()
+
+    // ── 服务端已下载工件探测（local-file-shortcut 新增面）──
+    // id 取值即判定集（数字/qq_/bv_/yt_——字母数字下划线），字面拼接与原 @Path
+    // encoded 输出等价（同 fileSongArtifact 口径）；playlistId 为服务端歌单行
+    // PK 数字串，query parameter 注入自带转义。
+    override suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse =
+        client.get(placeholder("/downloads/songs/$id/status")).body()
+
+    // HEAD 元数据口：2xx → ETag 原文；传输插件对非 2xx 抛 ApiException 归一 null
+    // （404 = 工件缺席/已清，调用方回落原链）；CE 属协程取消语义不在归一之列。
+    override suspend fun headSongArtifact(
+        id: String,
+        playlistId: String,
+        kind: String,
+    ): String? = try {
+        client.head(placeholder("/downloads/songs/$id/file")) {
+            parameter("playlistId", playlistId)
+            parameter("kind", kind)
+        }.takeIf { it.status.isSuccess() }?.headers?.get(HttpHeaders.ETag)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        null
+    }
 
     // ── UGC 曲词源绑定 ──
     override suspend fun matchState(trackId: String): MatchStateResponse =

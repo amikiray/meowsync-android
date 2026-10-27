@@ -22,6 +22,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
+import io.github.aimkiray.meowsync.core.playback.testArtifactProber
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
 import com.google.common.util.concurrent.Futures
@@ -133,6 +134,7 @@ class HistoryViewModelTest {
                     connectivity = connectivity,
                     registry = registry,
                     baseUrlStore = FakeServerUrlStore(base),
+                    prober = testArtifactProber(api, FakeServerUrlStore(base)),
                 ),
                 OkHttpClient(),
                 FakeServerUrlStore(base),

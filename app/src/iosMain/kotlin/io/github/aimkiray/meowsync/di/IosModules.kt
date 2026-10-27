@@ -67,6 +67,7 @@ import io.github.aimkiray.meowsync.core.playback.IosQueuePlayer
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.playback.PlayingTrackCoverHydrator
 import io.github.aimkiray.meowsync.core.playback.QueueManager
+import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
@@ -332,6 +333,22 @@ val iosPlaybackModule: Module =
             )
         }
 
+        /**
+         * local-file-shortcut 工件探测闸——播放/下载两腿共用单例（下载腿经
+         * `ApiDownloadPlanResolver`/`TrackDownloadManager` 消费同实例；
+         * android playbackModule 同条目）：绑定判决窄口由 `UnlockRepository`
+         *（同模块注册）实现；verdict/floor 缓存按 host 键段隔离。
+         */
+        single {
+            ServerArtifactProber(
+                api = get(),
+                bindings = get<UnlockRepository>(),
+                serverUrlProvider = get(),
+                clock = ::epochMillisNow,
+                logger = get(),
+            )
+        }
+
         single {
             StreamUrlResolver(
                 music = get(),
@@ -340,6 +357,7 @@ val iosPlaybackModule: Module =
                 connectivity = get(),
                 registry = get(),
                 baseUrlStore = get(),
+                prober = get(),
             )
         }
 
@@ -476,6 +494,9 @@ val iosDownloadModule: Module =
                 clock = ::epochMillisNow,
                 wakeLock = get(),
                 logger = get(),
+                // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
+                // iosPlaybackModule 注册的同一单例）
+                artifactProber = get(),
             )
         } bind LocalFileLocator::class
 
@@ -518,6 +539,8 @@ val iosDownloadModule: Module =
                 serverUrlProvider = get(),
                 settings = get(),
                 json = get(),
+                // local-file-shortcut：iosPlaybackModule 注册的同一探测闸单例
+                prober = get(),
             )
         }
         single<DownloadServiceController> { IosDownloadServiceController() }

@@ -74,6 +74,7 @@ class PrefetcherCoreTest {
             connectivity = connectivity,
             registry = registry,
             baseUrlStore = FakeServerUrlProvider("http://test.local/base/"),
+            prober = testArtifactProber(api, FakeServerUrlProvider("http://test.local/base/")),
         )
         api.neteaseHandler = { _, params ->
             val id = params["id"] ?: "0"
@@ -274,6 +275,7 @@ class PrefetcherCoreTest {
                 connectivity = connectivity,
                 registry = registry,
                 baseUrlStore = FakeServerUrlProvider("http://test.local/base/"),
+                prober = testArtifactProber(gatedApi, FakeServerUrlProvider("http://test.local/base/")),
             ),
             backgroundScope,
         )

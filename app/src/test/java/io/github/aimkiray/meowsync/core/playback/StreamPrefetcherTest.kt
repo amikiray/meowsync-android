@@ -74,6 +74,7 @@ class StreamPrefetcherTest {
             connectivity = connectivity,
             registry = registry,
             baseUrlStore = FakeServerUrlStore(base),
+            prober = testArtifactProber(api, FakeServerUrlStore(base)),
         )
         api.neteaseHandler = { _, params ->
             val id = params["id"] ?: "0"

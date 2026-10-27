@@ -94,6 +94,17 @@ class DownloadLayout(
     fun resumeEpochFile(trackId: String): PlatformFile =
         PlatformFile(tmpDir, "${safeName(trackId)}.epoch")
 
+    /**
+     * `.tmp/<safe>.src`——local-file-shortcut `.part` 血缘标签件：worker 计划
+     * 落定后写本次 `AudioPlan.srcTag`（`net`/`art:<etag>`/`up:<etag>` 桶），
+     * 下次续跑对照——`.part` 已存在且记录与本次桶不符即清档重下（`.src`
+     * 缺件按 `"net"` 计——升级后旧 `.part` 续传语义不回归）。
+     * 生命周期同 `.part` 族：`sweeper.deleteFor` 连清 + [reapOrphanParts]
+     * 超龄收割 + 非终态行同名保护。
+     */
+    fun srcFile(trackId: String): PlatformFile =
+        PlatformFile(tmpDir, "${safeName(trackId)}.src")
+
     /** `.epoch` 代际戳读口——缺席/坏件 → 0（无戳按无门处理由调用点定）。 */
     fun resumeEpochStamp(trackId: String): Long =
         resumeEpochFile(trackId)
@@ -161,6 +172,7 @@ class DownloadLayout(
      * N8：`.epoch` 代际戳件同入清扫面（行删除连戳同清的漏网孤儿超龄清；
      * 非终态行同名件受 [protectedNames] 保护——收割代际戳会把同代际
      * `.resume` 误判死信）。
+     * local-file-shortcut：`.src` 血缘标签件同入清扫面/同位保护。
      */
     fun reapOrphanParts(
         nowMs: Long,
@@ -171,7 +183,8 @@ class DownloadLayout(
             ?.filter {
                 (it.getName().endsWith(PART_SUFFIX) ||
                     it.getName().endsWith(RESUME_SUFFIX) ||
-                    it.getName().endsWith(EPOCH_SUFFIX)) &&
+                    it.getName().endsWith(EPOCH_SUFFIX) ||
+                    it.getName().endsWith(SRC_SUFFIX)) &&
                     it.getName() !in protectedNames &&
                     nowMs - it.lastModified() > maxAgeMs
             }
@@ -230,6 +243,7 @@ class DownloadLayout(
         const val PART_SUFFIX = ".part"
         const val RESUME_SUFFIX = ".resume"
         const val EPOCH_SUFFIX = ".epoch"
+        const val SRC_SUFFIX = ".src"
         const val DEFAULT_EXT = "mp3"
         const val MIN_FREE_MARGIN = 64L * 1024 * 1024         // §11.4 存储余量
         const val ORPHAN_MAX_AGE_MS = 24L * 60 * 60 * 1000    // §11.4 残件超龄阈值

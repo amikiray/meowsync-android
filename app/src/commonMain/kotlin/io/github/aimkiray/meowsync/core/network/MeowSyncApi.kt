@@ -19,6 +19,7 @@ import io.github.aimkiray.meowsync.core.model.RetryMatchBody
 import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistResponse
 import io.github.aimkiray.meowsync.core.model.ServerPlaylistsResponse
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongMetaBody
 import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
@@ -109,6 +110,23 @@ interface MeowSyncApi {
         playlistId: String,
         kind: String,
     ): String
+
+    // ── 服务端已下载工件探测（local-file-shortcut 新增面）──
+
+    /**
+     * `GET /downloads/songs/{id}/status`——该 id 服务端已下载工件就绪面。
+     * playlistId 不捎：判定集跨歌单寻址，工件歌单行由响应 `audioPlaylistId`
+     * 给出（`/file` 寻址键）。
+     */
+    suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse
+
+    /**
+     * `HEAD /downloads/songs/{id}/file?playlistId=&kind=` 的工件元数据面——
+     * 2xx 返回 ETag 原文（弱 tag `W/"<size>-<mtimeMs>"`，mtimeMs 可浮点）；
+     * 404/传输失败/无 ETag → null（调用方一律回落原链）。服务端响应
+     * `Cache-Control: no-cache` 每次重 stat，返回值即当次工件血统证据。
+     */
+    suspend fun headSongArtifact(id: String, playlistId: String, kind: String): String?
 
     // ── UGC 曲词源绑定（web usePlayer hydrateMatchBinding/rematchUnbound 契约）──
     // 读口幂等；写口最坏 ~55s（RequestPolicies 超时矩阵覆写 60s），Android 无否决簿不捎 excludeIds
