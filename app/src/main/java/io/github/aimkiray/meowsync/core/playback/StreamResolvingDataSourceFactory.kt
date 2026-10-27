@@ -6,7 +6,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -19,17 +21,26 @@ import kotlinx.coroutines.withTimeout
  * `http(s)` → `OkHttpDataSource`）。每次 open/重试/续播都重新解析——签名 URL 过期自愈。
  *
  * `DataSource.open` 在 ExoPlayer loader 线程，`runBlocking` 安全；加 30s 上限防死（§18）。
+ *
+ * status-enrich §4：upstream 与 ResolvingDataSource 之间夹
+ * [ArtifactHealingDataSource]——`/file` 工件终链 open 撞 404 时经
+ * [ArtifactLinkHealer] 重解一次（对齐 iOS P6 `isTerminalLinkSuspect`→
+ * forceRefresh 自愈口；防环预算账在 [ArtifactLinkHealer] 内）。
  */
 class StreamResolvingDataSourceFactory(
     private val upstream: DefaultDataSource.Factory,
     private val resolver: StreamUrlResolver,
+    private val prober: ServerArtifactProber,
 ) : DataSource.Factory {
+
+    /** /file 404 自愈器——工厂级单例（DataSource 重建不重置防环预算账） */
+    private val healer = ArtifactLinkHealer(prober, resolver)
 
     // ResolvingDataSource/DataSpec 改写面整体为 unstable
     @OptIn(UnstableApi::class)
     override fun createDataSource(): DataSource =
         ResolvingDataSource(
-            upstream.createDataSource(),
+            ArtifactHealingDataSource(upstream.createDataSource(), healer::healSpec),
             object : ResolvingDataSource.Resolver {
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec = runBlocking {
                     try {
@@ -61,4 +72,106 @@ class StreamResolvingDataSourceFactory(
         )
 
     companion object { const val RESOLVE_TIMEOUT_MS = 30_000L }
+}
+
+/**
+ * `/file` 工件 404 自愈中间层（status-enrich §4）——夹在 ResolvingDataSource
+ * 与 DefaultDataSource 之间，看到的是已解析终链 spec：upstream open 抛
+ * `InvalidResponseCodeException` 时交 [heal] 钩裁决；携回新 spec 重放
+ * open 一次（重放再败原样上抛——不自愈二次，预算收口在 healer 侧）。
+ * 其余方法全透明委托。
+ */
+@UnstableApi
+internal class ArtifactHealingDataSource(
+    private val upstream: DataSource,
+    private val heal: (DataSpec, HttpDataSource.InvalidResponseCodeException) -> DataSpec?,
+) : DataSource {
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long =
+        try {
+            upstream.open(dataSpec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            val healed = heal(dataSpec, e) ?: throw e
+            upstream.open(healed)    // 重放仅一次——再 404 原样上抛落 SKIP_NEXT 面
+        }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        upstream.read(buffer, offset, length)
+
+    override fun getUri(): Uri? = upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() = upstream.close()
+}
+
+/**
+ * `/file` 工件 404 自愈裁决（status-enrich §4，对齐 iOS P6
+ * `isTerminalLinkSuspect`→forceRefresh）：播放链 open 撞 404 且失败链命中
+ * 探测工件 URL 判形（[artifactTrackIdFromUrl]——与正缓存写块
+ * `isProbedArtifactUrl` 同源）→ `prober.forget` 逐探测判决 +
+ * `resolver.resolve(forceRefresh=true)` 逐正缓存重解一次，携新终链 spec
+ * 交 [ArtifactHealingDataSource] 重放。
+ *
+ * **防环**：`trackId|host` 一次性预算（healedKeys）——重放仍 404/重解失败
+ * 即弃（null → 原 404 上抛，落 PlaybackErrorHandler SKIP_NEXT 既有面）；
+ * 表有界摘头。挂在 DataSource.open（loader 线程）——`runBlocking`+30s
+ * 上限与 resolveDataSpec 同口径。
+ */
+@UnstableApi
+internal class ArtifactLinkHealer(
+    private val prober: ServerArtifactProber,
+    private val resolver: StreamUrlResolver,
+    // 超时上限可注入——单测缩到毫秒级钉「挂起超时」径（生产取 30s 默认）
+    private val healTimeoutMs: Long = StreamResolvingDataSourceFactory.RESOLVE_TIMEOUT_MS,
+) {
+
+    /** `trackId|host` 一次性自愈预算——LinkedHashSet 写序即摘头序 */
+    private val healedKeys = LinkedHashSet<String>()
+    private val healedLock = Any()
+
+    /**
+     * 404 工件链自愈重解：命中判形且预算在 → 新终链 spec（withUri 保
+     * position/headers/key——续播位不丢）；否则 null（原异常上抛）。
+     * CE 传播不吞；其余失败归 null（原 404 归因面更准）。
+     */
+    fun healSpec(
+        dataSpec: DataSpec,
+        error: HttpDataSource.InvalidResponseCodeException,
+    ): DataSpec? {
+        if (error.responseCode != 404) return null
+        val trackId = artifactTrackIdFromUrl(dataSpec.uri.toString()) ?: return null
+        // host:port 键段——同 host 异端口是不同服务实例，预算不该串账（port=-1=缺省）
+        val healKey = "$trackId|${dataSpec.uri.host ?: "none"}:${dataSpec.uri.port}"
+        synchronized(healedLock) {
+            if (!healedKeys.add(healKey)) return null          // 每 trackId 至多一次——防环
+            while (healedKeys.size > HEAL_BUDGET_MAX) healedKeys.remove(healedKeys.first())
+        }
+        return runBlocking {
+            try {
+                withTimeout(healTimeoutMs) {
+                    // forget 逐探测判决（status 重取权威面）+ forceRefresh 逐
+                    // 正缓存——刚死的工件链不得经任何缓存层原样喂回
+                    prober.forget(trackId)
+                    dataSpec.withUri(
+                        Uri.parse(resolver.resolve(trackId, forceRefresh = true).uri),
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                // withTimeout 超时非真取消（TimeoutCE ⊂ CE——必须先于 CE 臂捕）：
+                // 归 null 让原 404 上抛归因，裸 CE 上抛会吞掉 404 落点面
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null        // 重解失败（重预算/断网/unplayable）——原 404 照常上抛
+            }
+        }
+    }
+
+    private companion object { const val HEAL_BUDGET_MAX = 128 }
 }

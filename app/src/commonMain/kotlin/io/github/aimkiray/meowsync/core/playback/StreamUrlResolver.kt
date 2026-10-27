@@ -418,7 +418,8 @@ class StreamUrlResolver(
      * 维持原口径；provider 链产的 CDN 链不含服务端路径天然不误中。
      */
     private fun isProbedArtifactUrl(trackId: String, url: String): Boolean =
-        isArtifactProbableId(trackId) && url.contains("/downloads/songs/$trackId/file")
+        // 判形单源在 artifactTrackIdFromUrl（androidMain /file 404 自愈径同用）
+        artifactTrackIdFromUrl(url) == trackId
 
     /**
      * 音质档读取——仅 netease（song_url br 参数）/qq（prefer=best）相关，其余 id 置 0。

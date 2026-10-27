@@ -333,9 +333,11 @@ class ServerArtifactProberTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `invalidate 在途窗 - 在途 probe 携回的前判决弃写不落缓存（次探重发）`() = runTest {
-        // verdictSeq 世代闸：bindings.probe 挂起期 invalidate 推进世代——
-        // 放行后携回的前判决按快照比对弃写；无闸则落缓存、次探 TTL 内复用=1
+    fun `invalidate 在途窗 - 携回前判决降 Absent 且弃写不落缓存（次探重发）`() = runTest {
+        // verdictSeq 世代闸双段（status-enrich §2 在途宽放窗收口）：
+        // bindings.probe 挂起期 invalidate 推进世代——①携回前判决按快照
+        // 比对弃写（无写闸则落缓存、次探 TTL 内复用=1）；②返回点复核把
+        // 当次 Ready 降 Absent（前语境证据不得供件，代价仅次探重发）
         val gate = CompletableDeferred<Unit>()
         val h = newHarness { gate.await(); ManualProbe.NotBound }
         val p = h.prober()
@@ -346,10 +348,13 @@ class ServerArtifactProberTest {
         runCurrent()                                   // 推进至 bindings.probe 挂起点
         p.invalidate("123")                            // 换源窗——世代推进
         gate.complete(Unit)                            // 放行在途探测
-        // 当次判决照常返回调用方（TRIAL NotBound→Ready 免 HEAD）——弃写的只是缓存回填
-        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(inFlight.await())
+        // 前判决不再返回调用方——降 Absent（旧实现此处返 TRIAL Ready=单饮窗）
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(inFlight.await())
         assertEquals(1, h.probeCalls)
-        p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        // 次探拿新世代权威判决——bindings 重发且 NotBound→TRIAL Ready 照供
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
         assertEquals(2, h.probeCalls)                  // 前判决未落缓存——次探重发 bindings
     }
 
@@ -379,6 +384,205 @@ class ServerArtifactProberTest {
         )
         h.api.headSongArtifactHandler = { _, _, _ -> error("HEAD 败") }
         assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(   // bound 径 HEAD 败 → 拒
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    // ── status-enrich 单发塌缩径（sole-spec §2）──
+    // etag 在场=新服务端铁证：manual+HEAD 全省；boundUpdatedAt null=权威未绑定；
+    // floor=max(墓碑, boundUpdatedAt)；分腿/新鲜度闸语义不变。
+
+    /** status-enrich 回包构造——三字段全在场的新服务端面 */
+    private fun enrichedStatus(
+        plId: Long = 7L,
+        etag: String? = "W/\"2048-1700000000000\"",
+        boundUpdatedAt: Long? = null,
+        artifactAt: Double? = 1700000000000.0,
+    ) = SongDownloadStatusResponse(
+        200,
+        SongDownloadStatus(
+            audioReady = true,
+            audioPlaylistId = plId,
+            audioArtifactAt = artifactAt,
+            audioEtag = etag,
+            boundUpdatedAt = boundUpdatedAt,
+        ),
+    )
+
+    @Test
+    fun `塌缩径 - etag在场单发判决 免manual免HEAD 两腿同Ready携etag`() = runTest {
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        // 绑定戳 2020-01-01 < 工件戳 1700000000000 → bound 且新鲜
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 42L, boundUpdatedAt = 1577836800000L)
+        }
+        h.api.headSongArtifactHandler = { _, _, _ -> error("塌缩径不应打 HEAD") }
+        listOf(
+            ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT,
+        ).forEach { mode ->
+            val v = p.probe("123", mode)
+            assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(v)
+            assertEquals(42L, v.audioPlaylistId)
+            assertEquals("W/\"2048-1700000000000\"", v.etag)   // status etag 直用
+        }
+        assertEquals(0, h.probeCalls)
+        assertTrue(h.api.calls.none { it.startsWith("headSongArtifact") })
+        assertEquals(2, h.api.calls.count { it.startsWith("songDownloadStatus") })
+    }
+
+    @Test
+    fun `塌缩径 - boundUpdatedAt=null 权威未绑定 TRIAL直供 STRICT携etag`() = runTest {
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 9L, boundUpdatedAt = null) }
+        h.api.headSongArtifactHandler = { _, _, _ -> error("塌缩径不应打 HEAD") }
+        val trial = p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        assertEquals(9L, (trial as ServerArtifactProber.ArtifactVerdict.Ready).audioPlaylistId)
+        assertNull(trial.etag)                               // 试听腿同旧径免证据形态
+        val strict = p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT)
+        assertEquals(
+            "W/\"2048-1700000000000\"",
+            (strict as ServerArtifactProber.ArtifactVerdict.Ready).etag,
+        )                                                  // 严格腿 etag 已在场免 HEAD
+        assertEquals(0, h.probeCalls)
+        assertTrue(h.api.calls.none { it.startsWith("headSongArtifact") })
+    }
+
+    @Test
+    fun `塌缩径 - 工件戳不晚于绑定戳判陈旧 两腿同Absent`() = runTest {
+        val h = newHarness()
+        val p = h.prober()
+        // boundUpdatedAt=2020-01-01 合法绑定戳 > 工件戳 1000 → 陈旧
+        //（戳须落 now±skew 内才立 floor——须用过去戳；artifactMs 取 etag
+        // 解析故让 etag 携旧戳，artifactAt 仅备援）
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(
+                plId = 5L,
+                etag = "W/\"2048-1000\"",
+                boundUpdatedAt = 1577836800000L,
+                artifactAt = 1000.0,
+            )
+        }
+        h.api.headSongArtifactHandler = { _, _, _ -> error("塌缩径不应打 HEAD") }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+        assertEquals(0, h.probeCalls)
+    }
+
+    @Test
+    fun `塌缩径 - 墓碑floor保留 status报未绑定仍按绑定时代陈旧拒`() = runTest {
+        // 先旧径 Bound 立墓碑 floor（1577836800000），再切塌缩径报未绑定+
+        // 绑定时代旧工件（mtime 1000 < floor）→ 仍按陈旧拒（墓碑语义跨径成立）
+        var enriched = false
+        val h = newHarness { boundHit("2020-01-01 00:00:00") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            if (enriched) {
+                enrichedStatus(plId = 5L, etag = "W/\"2048-1000\"", boundUpdatedAt = null, artifactAt = 1000.0)
+            } else {
+                readyStatus(5L)
+            }
+        }
+        h.api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1000\"" }   // 旧径 HEAD 亦陈旧
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertEquals(1, h.probeCalls)                  // 旧径 Bound 落 floor
+        enriched = true
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(   // 墓碑 floor 罩住塌缩径
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertEquals(1, h.probeCalls)                  // 塌缩径不重打 manual
+    }
+
+    @Test
+    fun `塌缩径 - boundUpdatedAt未来戳不立floor bound身份仍在按floor0放行`() = runTest {
+        // 服务端钟疯快戳（超 now+5min）→ 不立 floor；boundUpdatedAt 在场
+        // 仍算 bound → floor=0 时凡可解析工件戳即新鲜（对齐旧径
+        // kind==BOUND 而 floor 不立的分支语义）
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 1L, boundUpdatedAt = h.now + ServerArtifactProber.FAILED_SOFT_TTL_MS * 10)
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
+    fun `塌缩径 - etag坏形以audioArtifactAt备援 两源皆缺归Absent`() = runTest {
+        val h = newHarness()
+        val p = h.prober()
+        // etag 坏形但 artifactAt 在场且晚于绑定戳 → 备援判新鲜照供
+        //（浮点戳 1700000000000.9 顺带钉消费点 ?.toLong() 截断归一）
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(
+                plId = 3L,
+                etag = "not-an-etag",
+                boundUpdatedAt = 1577836800000L,
+                artifactAt = 1700000000000.9,
+            )
+        }
+        val v = p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT)
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(v)
+        assertEquals("not-an-etag", v.etag)            // srcTag 桶键=原文（不透明键即足）
+        // 两源皆缺（etag 坏形 + artifactAt 缺席）→ Absent
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 3L, etag = "not-an-etag", boundUpdatedAt = 1577836800000L, artifactAt = null)
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("456", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+    }
+
+    @Test
+    fun `字段缺回落 - etag缺场走manual加HEAD旧径`() = runTest {
+        // 版本倾斜：三字段全缺=旧服务端——判流逐字同 enrich 前
+        //（existing 矩阵的 readyStatus 三字段全缺本就在钉回落径，此钉显式计数面）
+        val h = newHarness { boundHit("2020-01-01 00:00:00") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { readyStatus(5L) }   // 无 enrich 字段
+        h.api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1600000000000\"" }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        assertEquals(1, h.probeCalls)                          // manual 打了
+        assertTrue(h.api.calls.any { it.startsWith("headSongArtifact") })  // HEAD 打了
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `塌缩径 - 在途invalidate降Absent 且floor弃写`() = runTest {
+        // status 挂起期 invalidate 推进世代——携回的 enrich 证据属前语境：
+        // 判决降 Absent；boundUpdatedAt 不落 floor 表（次探墓碑不存在→NotBound 放行钉）
+        val gate = CompletableDeferred<Unit>()
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            gate.await()
+            enrichedStatus(plId = 2L, boundUpdatedAt = 1577836800000L, artifactAt = 1000.0)
+        }
+        val inFlight = async {
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        }
+        runCurrent()
+        p.invalidate("123")                                    // 世代推进（在途窗）
+        gate.complete(Unit)
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(inFlight.await())
+        // floor 弃写钉：次探同包（工件戳<前次绑定戳）——若前次 floor 落账会判
+        // 陈旧 Absent；未落则 boundUpdatedAt 重取仍判陈旧——改用 boundUpdatedAt=null
+        // 区分：floor 若残留 1577836800000 则 1000 仍陈旧；无残留则未绑定直供
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 2L, boundUpdatedAt = null, artifactAt = 1000.0)
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
             p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
         )
     }

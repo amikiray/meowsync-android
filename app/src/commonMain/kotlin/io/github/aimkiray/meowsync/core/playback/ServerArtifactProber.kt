@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.download.DownloadLogger
+import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.download.FUTURE_SKEW_MS
 import io.github.aimkiray.meowsync.core.download.PlatformLock
 import io.github.aimkiray.meowsync.core.download.withLock
@@ -21,11 +22,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 服务端已下载工件探测闸（local-file-shortcut §2.2）——播放/下载两腿共用
  * 的单一判定源，DI 单例。
  *
- * 判流（§4 探测判定详表）：
+ * 判流（§4 探测判定详表 + status-enrich §2 塌缩）：
  * 1. [isArtifactProbableId] 判集外 → [ArtifactVerdict.Absent]
  *    （`file_`/`mix_`/异形 id 永不探测——`file_` 走 local_uploads 自有链）；
  * 2. `GET /downloads/songs/{id}/status`：code!=200 / `audioReady`!=true /
  *    `audioPlaylistId`==null → Absent；
+ * 2b. **单发塌缩径**（status-enrich 新服务端）：`audioEtag` 在场即新服务端
+ *    铁证（旧服务端不回带该域）——status 已携工件戳与绑定戳，`boundUpdatedAt`
+ *    的 null 是权威「未绑定」而非字段缺（字段缺则 etag 同缺落旧径）；
+ *    floor=max(墓碑, 合法非未来 boundUpdatedAt)、etag 直用免 HEAD——
+ *    manual 探测与 HEAD 对账两发全省（manual 30/min 桶零烧）；
+ * 2c. etag 缺场（旧服务端/stat 读败边界）→ 回落 3/4 旧径原样；
  * 3. 手动绑定 floor 对账（防「换源后吃旧工件」回归——工件落盘于绑定时代，
  *    其 mtime 早于绑定 `updatedAt` 即陈旧）：
  *    - verdict 缓存命中（host 键段 + TTL 内）直用；否则 `bindings.probe`
@@ -41,6 +48,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  *      败 → Absent；
  *    - bound → 两腿同径 HEAD：`artifactMs > floor` 才 Ready（404/传输失败/
  *      ETag 缺失或坏形同归 Absent）。
+ * 5. **在途宽放窗收口**（status-enrich §2）：探测径起点锁内快照
+ *    [verdictSeq]，判决返回点复核——本发在途期 invalidate/forget 推进
+ *    世代者，携回证据（缓存判决/probe 回带/status 回带戳）皆属前语境，
+ *    Ready 一律降 Absent（代价仅次探重取，封死「单饮窗」；
+ *    strict/lenient 分腿不变，Absent 照传）。
  *
  * 全部网络步包 [PROBE_BUDGET_MS] 总预算（status 5s/manual 35s/HEAD 30s 的
  * RequestPolicies 档对播放路径等不起）；CE 全程传播不吞——取消语义优先于
@@ -96,8 +108,10 @@ class ServerArtifactProber(
      * verdict 回写世代戳（在途窗闸）：[evictVerdicts] 锁内自增；
      * [probeBindingAndCache] 发 probe 前锁内快照、回写复核——世代已变即
      * 弃写（invalidate/forget 发起前的在途 `bindings.probe` 携回的前判决
-     * 不回填缓存，verdict 与 floor 写同罩一闸）。全局单调非 per-key：
-     * 跨曲逐出误伤在途写仅多一次重探，保守向无害。
+     * 不回填缓存，verdict 与 floor 写同罩一闸）。status-enrich §2 再加
+     * 返回点闸：[probeInner] 起点快照世代、判决返回复核——世代已推进
+     * 则 Ready 降 Absent（携回证据属前语境，封死单饮窗）。全局单调非
+     * per-key：跨曲逐出误伤在途写/在途判仅多一次重探，保守向无害。
      */
     private var verdictSeq = 0L
 
@@ -146,6 +160,10 @@ class ServerArtifactProber(
     // ── 判流主体（单挂起点，withTimeoutOrNull 预算外壳之下）──
 
     private suspend fun probeInner(trackId: String, mode: ArtifactProbeMode): ArtifactVerdict {
+        // 探测径起点世代快照（在途宽放窗收口）：快照点取整条探测径的最早
+        // 锁内时机——status 取数亦属「在途」，invalidate/forget 落在 status
+        // 挂起期的窗口同罩（比 bindings.probe 前快照更宽，保守向多一次重探）
+        val seqAtStart = cacheLock.withLock { verdictSeq }
         val status = try {
             api.songDownloadStatus(trackId)
         } catch (e: CancellationException) {
@@ -158,8 +176,90 @@ class ServerArtifactProber(
             return ArtifactVerdict.Absent
         }
         val playlistId = data.audioPlaylistId
-
         val key = "$trackId|${currentHost()}"
+
+        // 单发塌缩径（status-enrich §2）：`audioEtag` 在场 = 新服务端铁证
+        //（旧服务端不回带该域；audioReady 命中下 etag 缺场 = 旧服务端或 stat
+        // 读败边界，回落 manual+HEAD 旧径——版本倾斜容忍）。`boundUpdatedAt`
+        // 的 null 在塌缩径上是权威「未绑定」而非字段缺。
+        val verdict = data.audioEtag?.takeIf { it.isNotBlank() }
+            ?.let { collapsedVerdict(key, playlistId, it, data, mode, seqAtStart) }
+            ?: legacyVerdict(trackId, key, playlistId, mode)
+
+        // 返回点世代复核：本发探测在途期世代已推进 → 携回证据属前语境，
+        // Ready 降 Absent 封死「单饮窗」（probeBindingAndCache 内另有同
+        // 快照点的写闸——判决弃写；本闸管的是「判决返回」本身）
+        if (verdict is ArtifactVerdict.Ready &&
+            cacheLock.withLock { verdictSeq } != seqAtStart
+        ) {
+            return ArtifactVerdict.Absent
+        }
+        return verdict
+    }
+
+    /**
+     * status-enrich 单发塌缩径（§2）——status 携回的 [etag]/绑定戳直用，
+     * manual 探测与 HEAD 对账全省：
+     * - floor = max(墓碑, 合法非未来 boundUpdatedAt)——与
+     *   [probeBindingAndCache] Bound 支同口径写 floor 表（世代闸内「读+写」
+     *   原子段：在途期世代已推进 → 弃写且当次降 Absent）；戳非法/非正
+     *   仅不立 floor，`bound` 身份仍由「boundUpdatedAt 在场」担
+     *   （对齐旧径 kind==BOUND 而 floor 不立的分支语义）；
+     * - bound 判式同旧径 `floor>0 || Bound`；分腿不变：
+     *   !bound → 试听腿直供（同旧径免证据）/下载腿携 status etag（免 HEAD，
+     *   srcTag 证据已在场）；bound → 工件戳 > floor 才供（etag 解析败以
+     *   audioArtifactAt 备援——同工件同 mtime 同源证据；两源皆缺/败 → Absent）。
+     */
+    private fun collapsedVerdict(
+        key: String,
+        playlistId: Long,
+        etag: String,
+        data: SongDownloadStatus,
+        mode: ArtifactProbeMode,
+        seqAtStart: Long,
+    ): ArtifactVerdict {
+        val now = clock()
+        val floor = cacheLock.withLock {
+            if (verdictSeq != seqAtStart) return ArtifactVerdict.Absent
+            val stamp = data.boundUpdatedAt?.takeIf { it > 0 && it <= now + FUTURE_SKEW_MS }
+            val cur = floors[key] ?: 0L
+            if (stamp != null && stamp > cur) {
+                floors[key] = stamp
+                evictOverflowLocked(floors)
+            }
+            maxOf(cur, stamp ?: 0L)
+        }
+        val bound = floor > 0 || data.boundUpdatedAt != null
+        if (!bound) {
+            return if (mode == ArtifactProbeMode.TRIAL_LENIENT) {
+                ArtifactVerdict.Ready(playlistId)
+            } else {
+                // 严格腿 srcTag 证据——status etag 直用（与 /file ETag 同源，免 HEAD）
+                ArtifactVerdict.Ready(playlistId, etag)
+            }
+        }
+        // bound 径：工件戳晚于绑定 floor 才供——同旧径 HEAD 对账语义，
+        // etag 工件戳与 /file ETag 同式同源；坏形时 audioArtifactAt 备援
+        //（DTO Double 收浮点线型——旧服务端直发 mtimeMs，?.toLong() 截断归一）
+        val artifactMs = parseArtifactEtagMs(etag) ?: data.audioArtifactAt?.toLong()
+            ?: return ArtifactVerdict.Absent
+        return if (isArtifactFresh(artifactMs, floor)) {
+            ArtifactVerdict.Ready(playlistId, etag)
+        } else {
+            ArtifactVerdict.Absent                             // 绑定时代旧工件——陈旧
+        }
+    }
+
+    /**
+     * 版本倾斜回落径（status 未回带 `audioEtag` → 旧服务端）：manual 探测
+     * + HEAD 对账 3 发判流逐字原样（verdict 缓存/floor 墓碑/分腿全保留）。
+     */
+    private suspend fun legacyVerdict(
+        trackId: String,
+        key: String,
+        playlistId: Long,
+        mode: ArtifactProbeMode,
+    ): ArtifactVerdict {
         val kind = cachedVerdict(key) ?: probeBindingAndCache(trackId, key)
         val floor = floorOf(key)
         val bound = floor > 0 || kind == CachedKind.BOUND
@@ -249,7 +349,8 @@ class ServerArtifactProber(
                 }
             }
         }
-        return kind                                            // 当次判决照常返回调用方
+        return kind                                            // 当次判决照返——世代漂移由
+        // probeInner 返回点复核统一降 Absent（本层只管写闸）
     }
 
     /** 写序摘头逐出（表界内近似 LRU 精度足够） */
@@ -285,6 +386,19 @@ class ServerArtifactProber(
 internal fun isArtifactProbableId(trackId: String): Boolean =
     NETEASE_ID_RE.matches(trackId) || QQ_TRACK_ID_RE.matches(trackId) ||
         BV_TRACK_ID_RE.matches(trackId) || YT_TRACK_ID_RE.matches(trackId)
+
+private val ARTIFACT_FILE_URL_RE = Regex("/downloads/songs/([^/?#]+)/file")
+
+/**
+ * 服务端工件终链 URL → trackId（`/downloads/songs/{id}/file` 段形 + id 属
+ * 探测判定集——`StreamUrlResolver.isProbedArtifactUrl` 的同源判形：
+ * 其 `url.contains("/downloads/songs/$trackId/file")` 与本提取后等价）。
+ * 用途：androidMain `/file` 404 自愈径判形（status-enrich §4）、
+ * 正缓存写块判形；非工件链/集外 id → null。
+ */
+internal fun artifactTrackIdFromUrl(url: String): String? =
+    ARTIFACT_FILE_URL_RE.find(url)?.groupValues?.get(1)
+        ?.takeIf(::isArtifactProbableId)
 
 /**
  * 弱 ETag `W/"<size>-<mtimeMs>"` 解析（mtimeMs 可浮点——保留浮点解析后取整）：
