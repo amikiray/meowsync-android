@@ -4022,3 +4022,324 @@ final class iosAppLFSSmokeTests: XCTestCase {
         dump(app, tag: "lfsFinal")
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// NAV 烟测（2026-10-27 playlist-jump iOS 验证级）：
+// 验证 commit aa3df13「删全局 sizeTransform 挂层」在 CMP iOS 渲染路径无回归。
+// 关注面：a) 转场整页垂直错位帧（Android 病灶）；b) player sheet 下滑出界
+// 被裁/残影；c) 黑帧/闪屏。宿主侧 simctl recordVideo + ffmpeg 抽帧扫。
+// 隔离服 127.0.0.1:32103；种子「烟测歌单」4 曲（同 DR/LFS 轮形态）。
+// ═══════════════════════════════════════════════════════════════════
+final class iosAppNavSmokeTests: XCTestCase {
+
+    private let serverURL = "127.0.0.1:32103"   // 本轮隔离服（烟测实值）
+    private let user = "smoke"
+    private let pass = "<REDACTED_PASSWORD>"          // 数字打头防键盘首字母大写
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("NAVTREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.switches, "switch")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitFrag(_ app: XCUIApplication, _ frag: String,
+                          timeout: TimeInterval) -> Bool {
+        let p = NSPredicate(format: "label CONTAINS %@", frag)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.descendants(matching: .any).matching(p).firstMatch.exists {
+                return true
+            }
+            usleep(400_000)
+        }
+        NSLog("NAVTREE waitFrag timeout: %@", frag)
+        return false
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        for _ in 0..<3 {
+            let alert = app.alerts.firstMatch
+            if !alert.exists { break }
+            for label in ["允许", "Allow", "好", "OK", "以后"] {
+                let b = alert.buttons[label]
+                if b.exists { b.tap(); usleep(400_000); break }
+            }
+        }
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            NSLog("NAVTREE login-fields u=[%@] p=[%@]",
+                  app.textViews.element(boundBy: 0).label,
+                  app.textViews.element(boundBy: 1).label)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+            if btn(app, "登录").exists {
+                NSLog("NAVTREE login retry: u=[%@] p=[%@]",
+                      app.textViews.element(boundBy: 0).label,
+                      app.textViews.element(boundBy: 1).label)
+                let pwd2 = inputAt(app, 1)
+                pwd2.tap()
+                usleep(400_000)
+                pwd2.press(forDuration: 1.2)
+                usleep(600_000)
+                let selectAll = app.menuItems["全选"].exists
+                    ? app.menuItems["全选"]
+                    : app.menuItems["Select All"]
+                if selectAll.exists { selectAll.tap(); usleep(400_000) }
+                app.typeText(pass)
+                usleep(300_000)
+                dismissKeyboard(app)
+                btn(app, "登录").tap()
+                sleep(6)
+            }
+        }
+    }
+
+    /// archives tab → 点歌单行 → 详情（「乱序」header 操作为详情屏判据）
+    @MainActor
+    @discardableResult
+    private func openPlaylist(_ app: XCUIApplication, _ name: String) -> Bool {
+        let tab = btn(app, "已下载")
+        if tab.exists { tab.tap(); sleep(2) }
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        if !row.waitForExistence(timeout: 8) {
+            NSLog("NAVTREE archives row %@ missing", name)
+            return false
+        }
+        row.tap()
+        return waitFrag(app, "乱序", timeout: 6)
+    }
+
+    /// 行 tap 点播：限 minY<700——MiniPlayer 曲名行同带「曲名, 艺人」label
+    /// 且 isHittable，y≈776 命中会展开全屏 player 而非 playAt
+    @MainActor
+    @discardableResult
+    private func tapTrackRow(_ app: XCUIApplication, _ name: String) -> Bool {
+        let q = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        for i in 0..<min(q.count, 10) {
+            let e = q.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && e.frame.minY < 700 && !e.label.hasPrefix("更多") {
+                e.tap()
+                return true
+            }
+        }
+        NSLog("NAVTREE track row %@ not tappable", name)
+        return false
+    }
+
+    /// MiniPlayer 是否在场（运输键任一命中）；返回曲名行供展开。
+    /// 详情屏无 TabBar 垫底，MiniPlayer 贴底 minY≈792（上轮窗 640-780 会漏）
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.isHittable { continue }
+            let f = b.frame
+            if f.minY > 640 && f.minY < 850 && b.label.contains(", ")
+                && !b.label.hasPrefix("下一首") && !b.label.hasPrefix("暂停")
+                && !b.label.hasPrefix("播放") {
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// 进入全屏 player（MiniPlayer 曲名行点击展开——sheet 自底滑入）
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.93)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    /// 快甩下滑解散 player sheet（dismissOffset 过阈值/速度→popOrHome
+    /// → popExit slideOutVertically 下滑出界）；未收则「关闭」钮兜底
+    ///（同 pop 路径）。返回是否已出 player。
+    @MainActor
+    @discardableResult
+    private func dismissPlayerSwipe(_ app: XCUIApplication) -> Bool {
+        app.swipeDown(velocity: 2500)
+        sleep(2)
+        if !btn(app, "播放队列").exists { return true }
+        // 兜底：chevron-down「关闭」——同样走 popBackStack popExit
+        if btn(app, "关闭").exists {
+            btn(app, "关闭").tap()
+            sleep(2)
+        }
+        return !btn(app, "播放队列").exists
+    }
+
+    // ── NAV-01：home→歌单详情→返回 ×5（全局 slide+fade 转场面）──
+    @MainActor
+    func testNAV01PlaylistLoop() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        ensureLoggedIn(app)
+        for round in 1...5 {
+            XCTAssertTrue(openPlaylist(app, "烟测歌单"),
+                          "round \(round) 歌单详情未达")
+            shot("nav01-r\(round)-detail")
+            usleep(900_000)
+            btn(app, "返回").tap()
+            usleep(900_000)
+        }
+        dump(app, tag: "nav01End")
+        shot("nav01-end")
+    }
+
+    // ── NAV-02：歌单→点播→MiniPlayer→player sheet 滑入/下滑解散 ×3 ──
+    @MainActor
+    func testNAV02PlayerSheet() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        ensureLoggedIn(app)
+        XCTAssertTrue(openPlaylist(app, "烟测歌单"), "歌单详情未达")
+        XCTAssertTrue(tapTrackRow(app, "海阔天空"), "海阔天空行不可点")
+        // 起播等待放宽（unlock 链环境依赖）——MiniPlayer 上屏即可
+        var playing = false
+        for _ in 0..<40 {
+            sleep(1)
+            if miniplayerRow(app) != nil { playing = true; break }
+        }
+        XCTAssertTrue(playing, "MiniPlayer 未上屏（点播未落播放位）")
+        shot("nav02-miniplayer")
+        for round in 1...3 {
+            XCTAssertTrue(openPlayer(app), "round \(round) player 未开")
+            shot("nav02-r\(round)-player")
+            usleep(700_000)
+            XCTAssertTrue(dismissPlayerSwipe(app),
+                          "round \(round) player 未解散")
+        }
+        dump(app, tag: "nav02End")
+        shot("nav02-end")
+    }
+
+    // ── NAV-03：search/history/downloads 各进/返 ×2 ──
+    @MainActor
+    func testNAV03SubScreens() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        ensureLoggedIn(app)
+        for round in 1...2 {
+            // 搜索（顶栏 ghost 钮 → search 屏；返回 = 搜索条 leading ghost）
+            btn(app, "搜索").tap()
+            XCTAssertTrue(waitFrag(app, "搜索歌曲或歌单", timeout: 6)
+                          || waitFrag(app, "输入关键词搜索", timeout: 2),
+                          "round \(round) search 屏未达")
+            shot("nav03-r\(round)-search")
+            // 搜索条 leading 钮两态：expanded=「收起」（先收建议层/清焦点，
+            // 回落 collapsed 再按才是「返回」）——run1 实测 focus 落搜索框
+            // 时首按为收起非返回
+            if btn(app, "返回").exists { btn(app, "返回").tap() }
+            else if btn(app, "收起").exists {
+                btn(app, "收起").tap()
+                let bk = btn(app, "返回")
+                XCTAssertTrue(bk.waitForExistence(timeout: 4),
+                              "round \(round) search 收层后返回键未现")
+                bk.tap()
+            }
+            usleep(900_000)
+            // 播放历史（quick action 卡）——「播放历史」字串 home 上已有，
+            // 到达判据用「返回」键在场（home 顶栏无返回）而非 waitFrag 文本
+            btn(app, "播放历史").tap()
+            XCTAssertTrue(btn(app, "返回").waitForExistence(timeout: 6),
+                          "round \(round) history 屏未达")
+            shot("nav03-r\(round)-history")
+            btn(app, "返回").tap()
+            usleep(900_000)
+            // 本机下载（quick action 卡 → 下载管理）
+            btn(app, "本机下载").tap()
+            XCTAssertTrue(waitFrag(app, "下载管理", timeout: 6)
+                          && btn(app, "返回").waitForExistence(timeout: 2),
+                          "round \(round) downloads 屏未达")
+            shot("nav03-r\(round)-downloads")
+            btn(app, "返回").tap()
+            usleep(900_000)
+        }
+        dump(app, tag: "nav03End")
+        shot("nav03-end")
+    }
+}
