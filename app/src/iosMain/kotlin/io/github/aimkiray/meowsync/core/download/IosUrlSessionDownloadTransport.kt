@@ -731,7 +731,11 @@ class IosUrlSessionDownloadTransport(
         }
         // S1 失败记账：非取消的传输层错误（无 HTTP 应答到手的 IO 失败面）
         // → noteFailure；取消（我方 abort/外部 cancelled）非失联证据豁免
-        //（`ServerContactInterceptor` 的 `!isCanceled` 同口径）
+        //（`ServerContactInterceptor` 的 `!isCanceled` 同口径）。
+        // code 单锚足够：didCompleteWithError 顶层 NSError 由 NSURLSession
+        // 直产、恒属 NSURLErrorDomain；`NetworkPlatform.ios` 双锚
+        //（domain+code）针对 ktor `DarwinHttpRequestException.origin`
+        // 包装链上域未筛的 NSError——两径语境不同，判据不冲突。
         if (error != null && error.code != NSURLErrorCancelled) {
             transportReachability.noteServerFailure(t.requestUrl)
         }
