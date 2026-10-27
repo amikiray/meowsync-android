@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import okio.Path.Companion.toPath
 
@@ -213,9 +214,17 @@ fun rememberBayerBrush(
 class PixelDecor(
     val mainBgPath: String? = null,
     val playerBgPath: String? = null,
-    /** 底栏整列带底图——npTc 九点分段铺满 MiniPlayer 槽+TabBar+手势垫（v7） */
+    /** 底栏整列带底图——等比缩放至整列高、沿 X 平铺满 MiniPlayer 槽+TabBar+手势垫（navbg-tile；v7 npTc 九点拉伸口径退役） */
     val navBgPath: String? = null,
-    /** nav_bg 九点分段元数据；null → paintDecorNinePatch 走 fillBounds 回落 */
+    /**
+     * nav_bg npTc 元数据物化槽（v7 管线留档）——底栏渲染口径恒为
+     * [paintDecorFitHeightTile] 平铺（spec 在场/缺席不分流渲染路径）。
+     * fix-round1（F-1）起在场性回接渲染消费：spec 在场 ⟺ aapt 成品、
+     * 位图已无引导环 → contentInset 0；spec 缺席的 `.9.png` = raw 原件、
+     * 环仍在四缘 → 1px（调用点经 [navBgContentInsetPx] 折叠）。divs/
+     * densityScale 仍纯物化不消费（裁决 e：meta 留盘），值随
+     * `decorNinePatch` 快照照常填充。
+     */
     val navBgNinePatch: NinePatchSpec? = null,
     /** MiniPlayer 槽底图（胶囊）；present 且加载成功时槽不画 pxSurface 底与 2dp 顶光 */
     val miniPlayerBgPath: String? = null,
@@ -302,7 +311,7 @@ fun Modifier.paintDecorBackground(
     ninePatch: Boolean = false,
     /** v5 C-6：true → 按宽缩放（`s = dstW/cw`，高随纵横比）；false → 原 Cover max 比 */
     fitWidth: Boolean = false,
-    /** v6 E-0：true → 独立轴向拉伸铺满 dst（内容框精确覆满、anchor 忽略）；v7 起生产调用点迁至 paintDecorNinePatch 回落支路 */
+    /** v6 E-0：true → 独立轴向拉伸铺满 dst（内容框精确覆满、anchor 忽略）；v7 起生产调用点迁至 paintDecorNinePatch 回落支路，navbg-tile 随 nav_bg 平铺化归零（参数保留同 fitWidth 退休口径） */
     fillBounds: Boolean = false,
 ): Modifier = this.clipToBounds().drawBehind {
     drawDecorCover(
@@ -369,107 +378,117 @@ private fun DrawScope.drawDecorCover(
 }
 
 /**
- * S2 九点固定段缩放：`density ÷ (densityScale × inSampleRatio)`。
- *
- * divs 已按 [inSampleRatio]（painter 内禀 ÷ spec 源尺寸）重标定到 painter
- * 像素坐标，固定段源长也是 painter px——原式只除 `densityScale` 漏掉了
- * in-sample 比，painter 被 coil 抽样缩小 `rx` 倍时固定段会再缩 `rx` 倍
- * （评审实测：固定段应 252px、实绘 126px）。
- *
- * 防御：`densityScale × inSampleRatio`（或 [density] 自身）非有限 / ≤0 →
- * 返回 null，调用方跳过分段绘制、回落 `drawDecorCover(fillBounds=true)`，
- * 不产生除零 / NaN 几何。
- *
- * 假定 `rx==ry`（coil 抽样解码恒等比，x/y 共用一个 [inSampleRatio]）；
- * `rx≠ry` 时 y 轴固定段会按 `ry/rx` 失真——当前调用方不可达该形态。
+ * navbg-tile 平铺几何产物：[scale] = `dstH / ch` 等比缩放比（宽随纵横比）、
+ * [step] = `cw × scale` 逐 tile **内容框**步进（fix-round1 F-2：由整图
+ * `iw·s` 收口为 `cw·s`——tile i 的 clipRect 窗即 `[i·step, i·step+step)`，
+ * 引导环列/sliver 不落在相邻 tile 接缝）、[count] = 精确覆盖 dstW 所需
+ * tile 数（封顶 [MAX_TILE_COUNT]，0 = 一笔不画）。
  */
-internal fun ninePatchFixedScale(
-    density: Float,
-    densityScale: Float,
-    inSampleRatio: Float,
-): Float? {
-    if (!density.isFinite() || density <= 0f) return null
-    val divisor = densityScale * inSampleRatio
-    if (!divisor.isFinite() || divisor <= 0f) return null
-    return density / divisor
+internal class FitHeightTile(
+    val scale: Float,
+    val step: Float,
+    val count: Int,
+)
+
+/** 单次 draw 平铺 tile 数硬上限——防御 pathological 窄内禀/超宽 dst 的逐格绘制爆炸（v7 S1 分段上限同族纪律） */
+private const val MAX_TILE_COUNT = 64
+
+/**
+ * navbg-tile [canonical] 平铺几何：内容框高 `ch = ih − contentInset×2` 撑满
+ * dstH → 等比 `scale = dstH / ch`；tile 原点 = `i × cw × scale`（i 自 0 起，
+ * **内容框步进**——fix-round1 F-2 收口：原整图步进 `iw·s` 令每个周期内两
+ * 内容带间夹 `2s` 的「tile i 右环列 + tile i+1 左环列」，raw .9.png 引导标
+ * 在内部接缝上屏；现每 tile 仅其内容框 `[i·step, i·step+step)` 落槽，绘制侧
+ * 以同宽 clipRect 把整图的引导环列/sliver 裁掉）；tile 数 =
+ * `ceil((dstW + contentInset×scale) / (cw×scale))` 精确覆盖 dstW 后封顶
+ * [MAX_TILE_COUNT]（contentInset=0 时 cw=iw，退化为整图步进、count 公式
+ * 与原式等价）。内禀非有限、内容框 `cw/ch ≤ 0`、dst 非有限或 `scale/step`
+ * 非正 → null（调用方回落 `painter.draw(size)`，与 drawDecorCover 兜底
+ * 同语义）。
+ */
+internal fun fitHeightTileLayout(
+    iw: Float,
+    ih: Float,
+    dstW: Float,
+    dstH: Float,
+    contentInset: Float,
+): FitHeightTile? {
+    val cw = iw - contentInset * 2f
+    val ch = ih - contentInset * 2f
+    if (!iw.isFinite() || !ih.isFinite() || cw <= 0f || ch <= 0f) return null
+    if (!dstW.isFinite() || !dstH.isFinite()) return null
+    val scale = dstH / ch
+    val step = cw * scale
+    if (!scale.isFinite() || scale <= 0f || !step.isFinite() || step <= 0f) return null
+    val count = ceil(((dstW + contentInset * scale) / step).toDouble())
+        .toInt()
+        .coerceIn(0, MAX_TILE_COUNT)
+    return FitHeightTile(scale, step, count)
 }
 
 /**
- * v7 nav_bg npTc 九点分段绘制（P-3 [canonical]）：`clipToBounds().drawBehind{}`
- * 零测量路径（与 [paintDecorBackground] 同族，`Modifier.paint` 禁令不破）。
- * [spec] 在场 → divs 分片逐格绘制：固定段按（重标定后）源段长 × fixedScale
- * （屏 density ÷ (spec.densityScale × rx)，见 [ninePatchFixedScale]）自然高
- * ——**固定段永不缩放**（冠不压缩条款 P-2-3，
- * 超界交 clipToBounds 裁渐层尾非蕾丝实纹）；拉伸段吸收余量。aapt 成品
- * 位图无引导环 → 分段路径**零 contentInset**（R-a）；1px 引导环内缩只属于
- * 回落支路（raw .9.png 才可能带环）。
- * 逐格实现（裁决 b）：每 cell 计算 `sx=dstW_i/srcW_i`、`sy=dstH_i/srcH_i`，
- * `clipRect(dstCell)` 内 `translate(left=dstStart−srcStart·sx, top=dstStart
- * −srcStart·sy)` 后 `with(painter){ draw(Size(iw·sx, ih·sy)) }`——格内被
- * clip 出的区域即所需分片。≤9 格、纯 DrawScope 原语；painter 类型不做任何
- * 探测/解包（`Painter.draw(size)` 委托链内禀处理 AsyncImagePainter/
- * BitmapPainter/CrossfadePainter 一切包装形态——转场 crossfade 中间帧
- * 也被正确切片）。
- * 回落（=v6 观感兜底）：spec==null / intrinsic 非有限或 ≤0 / 重标定比
- * 非有限或 ≤0 → `drawDecorCover(fillBounds=true)`；[ninePatch] 形参仅喂
- * 该回落支路的 raw .9.png 1px 引导环内缩信号。
+ * fix-round1 F-1 [canonical] nav_bg 引导环内缩量判别——`.9.png` 后缀命中
+ * × npTc 在场性折成源图 px：**npTc 在场 ⟺ aapt 成品，位图已无引导环**
+ *（npTc 的物理含义即「环已被 aapt 剥除、divs 为全位图坐标」，仓内自证 =
+ * `RealPackSmokeTest` 钉死真包 nav_bg npTc 在场 750×253 全内容）→ `0`；
+ * 后缀命中而 spec 缺席 = raw 原件（四缘 1px 引导环仍在位）→ `1f`；
+ * 非 `.9.png` → `0`。navbg-tile 初版「凡 `.9.png` 一律 inset=1」对 aapt
+ * 成品误裁冠/底各 ~1px 且缩放基底错取 `ih−2` 而非 `ih`——本函数即该回归
+ * 的收口点（[paintDecorFitHeightTile] 形参 `contentInsetPx` 只取本函数
+ * 折叠结果，布尔族不再承担「.9.png ⟺ 带环」假设）。
  */
-fun Modifier.paintDecorNinePatch(
+internal fun navBgContentInsetPx(isNinePatch: Boolean, specPresent: Boolean): Float =
+    if (isNinePatch && !specPresent) 1f else 0f
+
+/**
+ * navbg-tile（评审批 android-navbg-tile-1027，用户诉求「底部菜单栏的背景
+ * 改成平铺方式」「等比例放大到整个高度但是横向平铺」）：nav_bg 整列带
+ * **唯一口径**——内容框高等比缩放到 dstH（`s = dstH / ch`），沿 X 自 dst
+ * 左缘以 `cw × s` **内容框步进**逐 tile 绘制（fix-round1 F-2：每 tile 先
+ * `clipRect(i·step, 0, i·step+step, dstH)` 圈出本 tile 内容框窗，再
+ * `translate(i·step − insetOff, −insetOff)` 画整图 `Size(iw·s, ih·s)`——
+ * 内容框恰落窗内，整图的引导环列与右缘 sliver 交 clip 裁，相邻 tile
+ * 内容带首尾相接、内部接缝不上环；`contentInsetPx = 0` 时 `cw = iw`、
+ * clip 窗与整图同宽，退化为整图步进、语义不变）。末 tile 越界部分同交
+ * clip/外层 `clipToBounds` 裁；循环上限 ≤[MAX_TILE_COUNT] 经
+ * [fitHeightTileLayout] 封顶。v7 npTc 九点拉伸口径整体退役
+ *（`paintDecorNinePatch` 连同分段几何件一并删除——spec 在场/缺席不
+ * 分流渲染口径，钉死唯一口径；npTc 元数据物化管线保留，其**在场性**
+ * 经 [navBgContentInsetPx] 回接为剥环判别，见 [PixelDecor.navBgNinePatch]）。
+ * [contentInsetPx] = 引导环内缩量（源图 px，fix-round1 F-1 显式形参
+ * 钉死：布尔族语义重订为「剥环量」由调用方折叠，不再以 `.9.png` 后缀
+ * 直推）——`navBgContentInsetPx` 三分支：aapt 成品（npTc 在场）→ 0、
+ * raw `.9.png` 原件 → 1、非 `.9.png` → 0。内缩量随缩放平移：环列出
+ * 内容框窗被 clip 收口，与 [drawDecorCover] 引导环口径同族。
+ * `clipToBounds().drawBehind{}` 纯绘制、零测量贡献——`Modifier.paint` 禁令
+ * 不破（a61aab0 教训，见 [paintDecorBackground] KDoc）；painter 类型不做
+ * 探测/解包（`Painter.draw` 委托链内禀处理 AsyncImagePainter/BitmapPainter/
+ * CrossfadePainter 一切包装形态）。内禀非有限/内容框非正 →
+ * `painter.draw(size)` 兜底（与 drawDecorCover 同语义；退化路径整图
+ * 拉伸不剥环——内容框非正时剥环无定义，真件不可达，规格字面即此）。
+ */
+fun Modifier.paintDecorFitHeightTile(
     painter: Painter,
-    spec: NinePatchSpec?,
-    /** spec 缺席/不可用回落路径的 raw .9.png 引导环内缩信号（=1px contentInset） */
-    ninePatch: Boolean = false,
+    /** 引导环内缩量（源图 px）——调用方经 [navBgContentInsetPx] 按 npTc 在场性折叠 */
+    contentInsetPx: Float = 0f,
 ): Modifier = this.clipToBounds().drawBehind {
     val iw = painter.intrinsicSize.width
     val ih = painter.intrinsicSize.height
-    fun fallback() = drawDecorCover(
-        painter,
-        Alignment.BottomCenter,
-        contentInset = if (ninePatch) 1f else 0f,
-        fitWidth = false,
-        fillBounds = true,
-    )
-    if (spec == null || !iw.isFinite() || !ih.isFinite() || iw <= 0f || ih <= 0f) {
-        fallback()
+    val layout = fitHeightTileLayout(iw, ih, size.width, size.height, contentInsetPx)
+    if (layout == null) {
+        with(painter) { draw(size) }
         return@drawBehind
     }
-    // inSample 防御：coil 抽样解码致 intrinsic ≠ spec 源尺寸 → divs 按
-    // iw/spec.srcWidth、ih/spec.srcHeight 重标定到 painter 坐标（等比语义不变）
-    val rx = iw / spec.srcWidth
-    val ry = ih / spec.srcHeight
-    // S2：固定段 scale 必须同时折算 in-sample 比 rx——divs 与固定段源长都已
-    // 重标定到 painter 坐标；只除 spec.densityScale 会漏乘 rx，painter 内禀
-    // 尺寸 ≠ spec 源尺寸时固定段被额外缩小 rx 倍（评审实测 126px vs 252px）。
-    // densityScale×rx 非有限/≤0 → null → 跳过分段、回落 fillBounds。
-    val fixedScale = ninePatchFixedScale(density, spec.densityScale, rx)
-    if (!rx.isFinite() || !ry.isFinite() || rx <= 0f || ry <= 0f || fixedScale == null) {
-        fallback()
-        return@drawBehind
-    }
-    val xSegs = ninePatchAxisSegments(
-        spec.xDivs.map { (it * rx).roundToInt() },
-        iw.roundToInt(), size.width, fixedScale,
-    )
-    val ySegs = ninePatchAxisSegments(
-        spec.yDivs.map { (it * ry).roundToInt() },
-        ih.roundToInt(), size.height, fixedScale,
-    )
-    for (ys in ySegs) {
-        for (xs in xSegs) {
-            val srcW = xs.srcEnd - xs.srcStart
-            val srcH = ys.srcEnd - ys.srcStart
-            val dstW = xs.dstEnd - xs.dstStart
-            val dstH = ys.dstEnd - ys.dstStart
-            if (srcW <= 0 || srcH <= 0 || dstW <= 0f || dstH <= 0f) continue
-            val sx = dstW / srcW
-            val sy = dstH / srcH
-            clipRect(xs.dstStart, ys.dstStart, xs.dstEnd, ys.dstEnd) {
-                translate(
-                    left = xs.dstStart - xs.srcStart * sx,
-                    top = ys.dstStart - ys.srcStart * sy,
-                ) {
-                    with(painter) { draw(Size(iw * sx, ih * sy)) }
-                }
+    val scaled = Size(iw * layout.scale, ih * layout.scale)
+    val insetOff = contentInsetPx * layout.scale
+    for (i in 0 until layout.count) {
+        val dstX = i * layout.step
+        // fix-round1 F-2：per-tile 内容框窗 clip——整图引导环列（左环在
+        // dstX−insetOff 起 insetOff 宽、右环在窗右缘外）与右缘 sliver
+        // 全交 clip 裁，仅内容框 `Size(cw·s, dstH)` 落槽，内部接缝零环
+        clipRect(left = dstX, top = 0f, right = dstX + layout.step, bottom = size.height) {
+            translate(left = dstX - insetOff, top = -insetOff) {
+                with(painter) { draw(scaled) }
             }
         }
     }
