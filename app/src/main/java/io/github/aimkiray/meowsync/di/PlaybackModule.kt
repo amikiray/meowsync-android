@@ -45,8 +45,9 @@ val playbackModule =
             DefaultDataSource.Factory(androidContext(), get<OkHttpDataSource.Factory>())
         }
 
-        /** meowsync://resolve/<id> → 终链（每次 open 重新解析，§8.5 方案 C） */
-        factory<DataSource.Factory> { StreamResolvingDataSourceFactory(get(), get()) }
+        /** meowsync://resolve/<id> → 终链（每次 open 重新解析，§8.5 方案 C）；
+         *  第三参 prober——/file 工件 404 自愈径（status-enrich §4） */
+        factory<DataSource.Factory> { StreamResolvingDataSourceFactory(get(), get(), get()) }
 
         factory<MediaSource.Factory> {
             DefaultMediaSourceFactory(androidContext()).setDataSourceFactory(get())
