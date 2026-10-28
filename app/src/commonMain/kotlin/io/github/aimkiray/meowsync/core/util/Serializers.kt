@@ -105,7 +105,9 @@ object FlexibleEpochMillisSerializer : KSerializer<Long> {
                         ?: throw SerializationException("epoch ms must be a finite number, was $element")
                 } else {
                     val text = element.content.trim()
-                    text.toLongOrNull() ?: sqliteUtcMs(text) ?: isoUtcMs(text)
+                    text.toLongOrNull()
+                        ?: text.toDoubleOrNull()?.takeIf { it.isFinite() && it in SAFE_DOUBLE }?.roundToLong()
+                        ?: sqliteUtcMs(text) ?: isoUtcMs(text)
                         ?: throw SerializationException("epoch ms must be numeric or ISO-8601, was $element")
                 }
             }
@@ -134,6 +136,7 @@ object NullAsZeroLongSerializer : KSerializer<Long> {
         return when (element) {
             JsonNull -> 0L
             is JsonPrimitive -> element.longOrNull
+                ?: element.doubleOrNull?.takeIf { it.isFinite() }?.roundToLong()
                 ?: throw SerializationException("long must be integral, was $element")
             else -> throw SerializationException("long must be a JSON primitive, was $element")
         }
