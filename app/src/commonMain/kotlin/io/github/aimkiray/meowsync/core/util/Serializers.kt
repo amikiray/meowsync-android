@@ -15,7 +15,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToLong
 
 /**
  * §5.4 id 字段柔性序列化：传输上 id 可能是数字或字符串，一律按 String 解码；
@@ -81,10 +83,14 @@ object ArtistListSerializer : KSerializer<List<Artist>> {
  * epoch ms 柔性序列化：契约是数字毫秒，但服务端 `sync_items.updated_at`
  * 是 SQLite 动态类型列（声明 INTEGER，TEXT 可入）——脏行一旦落库，
  * pull 直通回包会把整页解析炸掉。数字/数字串原样；SQLite
- * `'YYYY-MM-DD HH:MM:SS'`（UTC）形经 `sqliteUtcMs` 归一到 ms；
- * 其余形态仍抛——LWW 判优值，静默塞 0 会伪造最旧时间戳。
+ * `'YYYY-MM-DD HH:MM:SS'`（UTC）与 ISO-8601 宽形（`T` 分隔/`.fff`/`Z|±HH:MM`）
+ * 形经 `sqliteUtcMs`/`isoUtcMs` 归一到 ms；有限小数按最近毫秒取整
+ *（SQLite REAL 列可混 `1.5`）；其余形态仍抛——LWW 判优值，静默塞 0
+ * 会伪造最旧时间戳。
  */
 object FlexibleEpochMillisSerializer : KSerializer<Long> {
+    private val SAFE_DOUBLE = -9.0e18..9.0e18   // roundToLong 溢出护栏（|Long|±9.22e18）
+
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("io.github.aimkiray.meowsync.FlexibleEpochMillis", PrimitiveKind.LONG)
 
@@ -95,14 +101,41 @@ object FlexibleEpochMillisSerializer : KSerializer<Long> {
             is JsonPrimitive -> {
                 if (!element.isString) {
                     element.longOrNull
-                        ?: throw SerializationException("epoch ms must be integral, was $element")
+                        ?: element.doubleOrNull?.takeIf { it.isFinite() && it in SAFE_DOUBLE }?.roundToLong()
+                        ?: throw SerializationException("epoch ms must be a finite number, was $element")
                 } else {
                     val text = element.content.trim()
-                    text.toLongOrNull() ?: sqliteUtcMs(text)
-                        ?: throw SerializationException("epoch ms must be numeric or 'YYYY-MM-DD HH:MM:SS', was $element")
+                    text.toLongOrNull() ?: sqliteUtcMs(text) ?: isoUtcMs(text)
+                        ?: throw SerializationException("epoch ms must be numeric or ISO-8601, was $element")
                 }
             }
             else -> throw SerializationException("epoch ms must be a JSON primitive, was $element")
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
+    }
+}
+
+/**
+ * Long 型字段的 null 宽容：服务端 SQLite 可空列（如 `sync_items.seq`
+ * 迁移补列前的存量行）直通回包会打出 `"seq":null`——`explicitNulls=false`
+ * 只兜「键缺席」，显式 null 仍进本 serializer。水位线语义下 null→0
+ *（0 永远赢不了任何 since 比较，语义=无水位），非空非数仍抛。
+ */
+object NullAsZeroLongSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("io.github.aimkiray.meowsync.NullAsZeroLong", PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: Decoder): Long {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement()
+            ?: return decoder.decodeLong()
+        return when (element) {
+            JsonNull -> 0L
+            is JsonPrimitive -> element.longOrNull
+                ?: throw SerializationException("long must be integral, was $element")
+            else -> throw SerializationException("long must be a JSON primitive, was $element")
         }
     }
 

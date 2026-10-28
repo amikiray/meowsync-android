@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.model
 
 import io.github.aimkiray.meowsync.core.util.FlexibleEpochMillisSerializer
+import io.github.aimkiray.meowsync.core.util.NullAsZeroLongSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -21,7 +22,8 @@ data class SyncItem(
     @Serializable(with = FlexibleEpochMillisSerializer::class)
     val updatedAt: Long = 0,
     val deleted: Boolean = false,
-    val seq: Long = 0,               // 交付水位线，与时钟无关；只进不出
+    @Serializable(with = NullAsZeroLongSerializer::class)
+    val seq: Long = 0,               // 交付水位线，与时钟无关；只进不出；服务端列可空，null→0
 )
 
 @Serializable

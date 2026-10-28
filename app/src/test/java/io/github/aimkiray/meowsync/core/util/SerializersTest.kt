@@ -117,6 +117,46 @@ class SerializersTest {
     }
 
     @Test
+    fun `sync updatedAt - ISO8601 与偏移形归一`() {
+        // Node toISOString()/带偏移形同为服务端可产形态——宽形覆盖
+        val z = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":"2026-10-27T16:27:13Z","seq":1}]}""",
+        )
+        assertEquals(1793118433000L, z.items[0].updatedAt)
+        val offset = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":"2026-10-28T00:27:13+08:00","seq":1}]}""",
+        )
+        assertEquals(1793118433000L, offset.items[0].updatedAt)   // +08:00 减 8h 归 UTC
+        val frac = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":"2026-10-27T16:27:13.999Z","seq":1}]}""",
+        )
+        assertEquals(1793118433999L, frac.items[0].updatedAt)
+    }
+
+    @Test
+    fun `sync updatedAt - 有限小数按最近毫秒取整`() {
+        // SQLite REAL 列可混 1.5（合法 push 经 isFinite 校验入库）——同事故类
+        val resp = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":1793118433.5,"seq":1}]}""",
+        )
+        assertEquals(1793118434L, resp.items[0].updatedAt)
+    }
+
+    @Test
+    fun `sync seq - 显式 null 归 0`() {
+        // sync_items.seq 可空列（迁移补列前的存量行）——服务端直通 null 曾会炸
+        val resp = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":1,"seq":null}]}""",
+        )
+        assertEquals(0L, resp.items[0].seq)
+    }
+
+    @Test
     fun `sync updatedAt - 不可解析形态仍抛`() {
         // LWW 判优值不可静默归零——伪造最旧时间戳会输掉每一次冲突
         assertThrows(SerializationException::class.java) {
@@ -129,6 +169,13 @@ class SerializersTest {
             json.decodeFromString(
                 SyncPullResponse.serializer(),
                 """{"code":200,"items":[{"key":"k","updatedAt":{"v":1},"seq":1}]}""",
+            )
+        }
+        assertThrows(SerializationException::class.java) {
+            // 超 Long 的浮点（9.9e18 > ±9e18 护栏）不静默截断——伪造时间戳不可接受
+            json.decodeFromString(
+                SyncPullResponse.serializer(),
+                """{"code":200,"items":[{"key":"k","updatedAt":9.9e18,"seq":1}]}""",
             )
         }
     }
