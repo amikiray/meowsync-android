@@ -8,7 +8,7 @@ import io.github.aimkiray.meowsync.core.download.PlatformLock
 import io.github.aimkiray.meowsync.core.download.withLock
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
-import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
+import io.github.aimkiray.meowsync.core.network.platformParseHttpUrl
 import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
 import io.github.aimkiray.meowsync.core.unlock.ManualProbe
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
@@ -70,8 +70,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * RequestPolicies 档对播放路径等不起）；CE 全程传播不吞——取消语义优先于
  * 任何回落。
  *
- * 缓存键带 host 段（`trackId|host`，对齐 `StreamUrlResolver` cacheKey 口径）：
- * 旧服绑定/工件判决不串新服；两表各 [CACHE_MAX] 有界（写序摘头近似 LRU）。
+ * 缓存键带 `host:port` 服务实例段（`trackId|host:port`，对齐 `ArtifactLinkHealer`
+ * healKey 口径——同 host 异端口是不同服务实例，判决/墓碑都不该串账）：
+ * 旧实例绑定/工件判决不串新实例；两表各 [CACHE_MAX] 有界（写序摘头近似 LRU）。
  */
 class ServerArtifactProber(
     private val api: MeowSyncApi,
@@ -111,7 +112,7 @@ class ServerArtifactProber(
 
     private data class VerdictEntry(val kind: CachedKind, val atMs: Long)
 
-    // 键 = "$trackId|$host"——host 标签在键上，读取天然只命中当前服条目；
+    // 键 = "$trackId|host:port"——服务实例标签在键上，读取天然只命中当前实例条目；
     // LinkedHashMap 写序即摘头序（evictOverflowLocked 逐出最老写——近似 LRU）
     private val cacheLock = PlatformLock()
     private val verdicts = LinkedHashMap<String, VerdictEntry>()
@@ -147,7 +148,7 @@ class ServerArtifactProber(
 
     /**
      * 绑定变更逐出钩（`StreamUrlResolver.invalidate` 转发；app 内 pick/unbind
-     * 后首探必重取权威 `updatedAt`）：逐出该曲全部 host 段的 verdict 条目，
+     * 后首探必重取权威 `updatedAt`）：逐出该曲全部实例段的 verdict 条目，
      * 并推进 [verdictSeq] 世代——本钩发起前的在途 `bindings.probe` 携回的
      * 前判决按快照比对弃写（封死「invalidate 在途窗回填旧判决」破口）。
      * floor 保留——墓碑语义（spec §2.2）：unbind 后「绑定时代工件」仍按陈旧
@@ -193,7 +194,7 @@ class ServerArtifactProber(
             return ArtifactVerdict.Absent
         }
         val playlistId = data.audioPlaylistId
-        val key = "$trackId|${currentHost()}"
+        val key = "$trackId|${currentHostPort()}"
 
         // 单发塌缩径（status-enrich §2）：`audioEtag` 在场 = 新服务端铁证
         //（旧服务端不回带该域；audioReady 命中下 etag 缺场 = 旧服务端或 stat
@@ -386,9 +387,18 @@ class ServerArtifactProber(
         }
     }
 
-    private fun currentHost(): String =
+    /**
+     * verdict/floor 两表键的服务实例段 `host:port`——`ParsedHttpUrl.port` 为
+     * 生效端口（显式端口或 scheme 默认端口），`http://h` 与 `http://h:80` 归
+     * 一键；与 `ArtifactLinkHealer` healKey（`trackId|host:port`，其注记「同
+     * host 异端口是不同服务实例」）及 `sameServerAs` 的 host:port 记账口径对齐。
+     * base 缺省/解析败 → [NO_HOST] 兜底（status 已成意味着 base 可解析，
+     * none 键仅「status 在途期 base 被清」微窗产生）。
+     */
+    private fun currentHostPort(): String =
         serverUrlProvider.currentHttpUrlString()
-            ?.let { platformHttpUrlBuilder(it)?.host }
+            ?.let { platformParseHttpUrl(it) }
+            ?.let { "${it.host}:${it.port}" }
             ?: NO_HOST
 
     /**

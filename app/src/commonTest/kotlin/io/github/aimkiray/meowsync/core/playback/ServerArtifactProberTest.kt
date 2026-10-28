@@ -327,6 +327,40 @@ class ServerArtifactProberTest {
     }
 
     @Test
+    fun `host标签 - 同host异端口不同实例 verdict不串`() = runTest {
+        // M-1 钉测：键段升级为 host:port（对齐 healer healKey 实例口径）——
+        // 同 host 异端口是不同服务实例，旧实例 verdict 不得 TTL 内复用
+        val h = newHarness()
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { readyStatus(1L) }
+        p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        assertEquals(1, h.probeCalls)
+        h.provider.url = "http://srv.local:8080/"      // 同 host 异端口——实例段变更
+        p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        assertEquals(2, h.probeCalls)                  // 旧实例判决不串：重取绑定
+    }
+
+    @Test
+    fun `host标签 - 同host异端口 floor墓碑不串实例`() = runTest {
+        // M-1 钉测 floor 表同键径：实例 A Bound 立墓碑 floor；切实例 B（同
+        // host 异端口）后 floor 不串——NotBound 判决下绑定时代旧工件不再按
+        // 陈旧拒（floor 是绑定证据，随实例粒度隔离）
+        var bound = true
+        val h = newHarness { if (bound) boundHit("2020-01-01 00:00:00") else ManualProbe.NotBound }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { readyStatus(5L) }
+        h.api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1000\"" }   // 绑定时代工件
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        h.provider.url = "http://srv.local:8080/"      // 切实例——同 host 异端口
+        bound = false
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
     fun `invalidate-forget 逐 verdict 保 floor`() = runTest {
         var bound = true
         val h = newHarness { if (bound) boundHit("2020-01-01 00:00:00") else ManualProbe.NotBound }

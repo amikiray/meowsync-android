@@ -34,6 +34,7 @@ class StreamResolvingDataSourceFactory(
 ) : DataSource.Factory {
 
     /** /file 404 自愈器——工厂级单例（DataSource 重建不重置防环预算账） */
+    @OptIn(UnstableApi::class)     // ArtifactLinkHealer 为 @UnstableApi 标注类
     private val healer = ArtifactLinkHealer(prober, resolver)
 
     // ResolvingDataSource/DataSpec 改写面整体为 unstable
@@ -77,9 +78,16 @@ class StreamResolvingDataSourceFactory(
 /**
  * `/file` 工件 404 自愈中间层（status-enrich §4）——夹在 ResolvingDataSource
  * 与 DefaultDataSource 之间，看到的是已解析终链 spec：upstream open 抛
- * `InvalidResponseCodeException` 时交 [heal] 钩裁决；携回新 spec 重放
- * open 一次（重放再败原样上抛——不自愈二次，预算收口在 healer 侧）。
- * 其余方法全透明委托。
+ * `InvalidResponseCodeException` 时交 [heal] 钩裁决；携回新 spec 先
+ * `upstream.close()` 复位再重放 open 一次（重放再败原样上抛——不自愈二次，
+ * 预算收口在 healer 侧）。其余方法全透明委托。
+ *
+ * 重放前 close 是 media3 `DefaultDataSource` 契约硬要求：其 `open()` 首行
+ * `checkState(dataSource == null)`，而 `dataSource` 字段在委托 `open()` 之前
+ * 已置 `baseDataSource`——上游 open 失败抛 404 后字段仍非空，不 close 直接
+ * 重放恒抛 `IllegalStateException`（S-1）。`DefaultDataSource.close()` 在字段
+ * 非空时委托 close 并 finally 置 null——失败 open 的半开态收口安全（404 径
+ * `OkHttpDataSource` 抛前已 `closeConnectionQuietly`，其 close 幂等置空不抛）。
  */
 @UnstableApi
 internal class ArtifactHealingDataSource(
@@ -96,6 +104,10 @@ internal class ArtifactHealingDataSource(
             upstream.open(dataSpec)
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             val healed = heal(dataSpec, e) ?: throw e
+            // media3 契约：失败 open 后 DefaultDataSource.dataSource 字段仍非空，
+            // 重放前必须 close() 复位（finally 置 null）——否则重放入口
+            // checkState(dataSource == null) 恒抛 IllegalStateException
+            upstream.close()
             upstream.open(healed)    // 重放仅一次——再 404 原样上抛落 SKIP_NEXT 面
         }
 

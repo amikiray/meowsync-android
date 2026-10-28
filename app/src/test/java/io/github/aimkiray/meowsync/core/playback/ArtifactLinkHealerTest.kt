@@ -7,7 +7,6 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.SongUrlItem
@@ -233,20 +232,39 @@ class ArtifactLinkHealerTest {
 
     // ── ArtifactHealingDataSource ──
 
-    /** 可编程 upstream：open 按调用序走 handler；记录收到的 spec */
+    /**
+     * 可编程 upstream：open 按调用序走 handler；记录收到的 spec 与 open/close
+     * 事件序。建模 media3 `DefaultDataSource` 的 open-once-per-close 契约
+     *（生产链唯一 upstream 型）——`open()` 首行 `checkState(dataSource==null)`：
+     * 未关闭态再 open 恒抛 IllegalStateException，且失败 open 后字段已置
+     * baseDataSource 非空、仅 `close()` finally 置 null 复位（S-1 测件失明
+     * 根因即本契约未建模）；handler 抛异常时占态不松，与 media3 同口径。
+     */
     private class FakeUpstream(
         var handler: (Int, DataSpec) -> Long,
     ) : DataSource {
         val openedSpecs = mutableListOf<DataSpec>()
+        val events = mutableListOf<String>()
+        val closeCalls get() = events.count { it == "close" }
+        private var isOpen = false
 
         override fun open(dataSpec: DataSpec): Long {
+            // media3 `checkState(dataSource == null)` 等价面——失败 open 亦占态
+            check(!isOpen) { "open() on already-open DataSource (media3 contract)" }
+            isOpen = true
+            events += "open"
             openedSpecs += dataSpec
             return handler(openedSpecs.size, dataSpec)
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = -1
         override fun getUri(): Uri? = openedSpecs.lastOrNull()?.uri
-        override fun close() {}
+
+        override fun close() {
+            events += "close"
+            isOpen = false                       // media3 close() finally 置 null 等价面
+        }
+
         override fun addTransferListener(transferListener: TransferListener) {}
     }
 
@@ -263,6 +281,10 @@ class ArtifactLinkHealerTest {
         assertEquals(777L, ds.open(specOf(artifactUrl)))
         assertEquals(1, healCalls)
         assertEquals(2, upstream.openedSpecs.size)
+        // S-1 回归钉：失败 open 后重放前必须先 close 复位（media3
+        // `checkState(dataSource == null)`）——事件序恰为 open→close→open
+        assertEquals(listOf("open", "close", "open"), upstream.events)
+        assertEquals(1, upstream.closeCalls)
         assertEquals(artifactUrl, upstream.openedSpecs[0].uri.toString())
         assertEquals("https://cdn.x/healed.mp3", upstream.openedSpecs[1].uri.toString())
         assertEquals(500L, upstream.openedSpecs[1].position)   // withUri 保位
@@ -276,6 +298,7 @@ class ArtifactLinkHealerTest {
         val e1 = runCatching { ds1.open(specOf(artifactUrl)) }.exceptionOrNull()
         assertTrue(e1 is HttpDataSource.InvalidResponseCodeException)
         assertEquals(1, up1.openedSpecs.size)                  // 未重放
+        assertEquals(0, up1.closeCalls)                        // heal 弃疗不收口不重放
 
         // heal 携新 spec 重放仍 404 → 上抛（无二次 heal——heal 钩只叫一次）
         val up2 = FakeUpstream { _, spec -> throw httpError(404, spec) }
@@ -288,6 +311,8 @@ class ArtifactLinkHealerTest {
         assertTrue(e2 is HttpDataSource.InvalidResponseCodeException)
         assertEquals(1, healCalls)
         assertEquals(2, up2.openedSpecs.size)
+        // 重放前的 close 收口恰夹在两发 open 之间；重放再败原样上抛语义不变
+        assertEquals(listOf("open", "close", "open"), up2.events)
     }
 
     @Test
@@ -299,5 +324,6 @@ class ArtifactLinkHealerTest {
         assertTrue(e is IOException && e !is HttpDataSource.InvalidResponseCodeException)
         assertEquals(0, healCalls)
         assertEquals(1, upstream.openedSpecs.size)
+        assertEquals(0, upstream.closeCalls)                   // 非 404 径不经 heal/收口
     }
 }
