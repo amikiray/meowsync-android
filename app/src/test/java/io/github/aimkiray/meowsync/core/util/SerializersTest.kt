@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.util
 
 import io.github.aimkiray.meowsync.core.model.Artist
+import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -83,5 +84,52 @@ class SerializersTest {
     fun `artist list - 空对象数组与缺省`() {
         assertEquals(emptyList<Artist>(), json.decodeFromString(Track.serializer(), """{"id":"1","ar":[]}""").ar)
         assertEquals(emptyList<Artist>(), json.decodeFromString(Track.serializer(), """{"id":"1"}""").ar)
+    }
+
+    @Test
+    fun `sync updatedAt - 数字毫秒原样`() {
+        val resp = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":1792572534969,"seq":1}]}""",
+        )
+        assertEquals(1792572534969L, resp.items[0].updatedAt)
+    }
+
+    @Test
+    fun `sync updatedAt - SQLite 文本时间归一为 UTC 毫秒`() {
+        // 现网脏行：sync_items.updated_at 动态类型列混入 datetime 文本，
+        // pull 直通回包曾把整页解析炸掉（in numeric literal at $.items[0].updatedAt）
+        val resp = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":"2026-10-27 16:27:13","deleted":false,"seq":4863}]}""",
+        )
+        assertEquals(1793118433000L, resp.items[0].updatedAt)
+        assertEquals(4863L, resp.items[0].seq)
+    }
+
+    @Test
+    fun `sync updatedAt - 数字字符串解码`() {
+        val resp = json.decodeFromString(
+            SyncPullResponse.serializer(),
+            """{"code":200,"items":[{"key":"k","updatedAt":"1792572534969","seq":1}]}""",
+        )
+        assertEquals(1792572534969L, resp.items[0].updatedAt)
+    }
+
+    @Test
+    fun `sync updatedAt - 不可解析形态仍抛`() {
+        // LWW 判优值不可静默归零——伪造最旧时间戳会输掉每一次冲突
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(
+                SyncPullResponse.serializer(),
+                """{"code":200,"items":[{"key":"k","updatedAt":"soon","seq":1}]}""",
+            )
+        }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(
+                SyncPullResponse.serializer(),
+                """{"code":200,"items":[{"key":"k","updatedAt":{"v":1},"seq":1}]}""",
+            )
+        }
     }
 }

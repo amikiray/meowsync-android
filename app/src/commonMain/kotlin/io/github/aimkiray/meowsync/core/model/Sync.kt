@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.model
 
+import io.github.aimkiray.meowsync.core.util.FlexibleEpochMillisSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -17,6 +18,7 @@ data class SyncPullResponse(
 data class SyncItem(
     val key: String,
     val value: JsonElement? = null,  // 墓碑行 deleted=true, value=null——不得跳过
+    @Serializable(with = FlexibleEpochMillisSerializer::class)
     val updatedAt: Long = 0,
     val deleted: Boolean = false,
     val seq: Long = 0,               // 交付水位线，与时钟无关；只进不出

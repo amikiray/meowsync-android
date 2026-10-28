@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 /**
  * §5.4 id 字段柔性序列化：传输上 id 可能是数字或字符串，一律按 String 解码；
@@ -73,5 +74,39 @@ object ArtistListSerializer : KSerializer<List<Artist>> {
 
     override fun serialize(encoder: Encoder, value: List<Artist>) {
         encoder.encodeSerializableValue(delegate, value)
+    }
+}
+
+/**
+ * epoch ms 柔性序列化：契约是数字毫秒，但服务端 `sync_items.updated_at`
+ * 是 SQLite 动态类型列（声明 INTEGER，TEXT 可入）——脏行一旦落库，
+ * pull 直通回包会把整页解析炸掉。数字/数字串原样；SQLite
+ * `'YYYY-MM-DD HH:MM:SS'`（UTC）形经 `sqliteUtcMs` 归一到 ms；
+ * 其余形态仍抛——LWW 判优值，静默塞 0 会伪造最旧时间戳。
+ */
+object FlexibleEpochMillisSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("io.github.aimkiray.meowsync.FlexibleEpochMillis", PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: Decoder): Long {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement()
+            ?: return decoder.decodeLong()
+        return when (element) {
+            is JsonPrimitive -> {
+                if (!element.isString) {
+                    element.longOrNull
+                        ?: throw SerializationException("epoch ms must be integral, was $element")
+                } else {
+                    val text = element.content.trim()
+                    text.toLongOrNull() ?: sqliteUtcMs(text)
+                        ?: throw SerializationException("epoch ms must be numeric or 'YYYY-MM-DD HH:MM:SS', was $element")
+                }
+            }
+            else -> throw SerializationException("epoch ms must be a JSON primitive, was $element")
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
     }
 }
