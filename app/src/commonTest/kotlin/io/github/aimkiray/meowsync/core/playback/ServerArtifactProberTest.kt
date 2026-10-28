@@ -754,7 +754,7 @@ class ServerArtifactProberTest {
     }
 
     @Test
-    fun `br-gate qq域 - STANDARD闸基线=履约顶档M500(128k) 等档供低质弃`() = runTest {
+    fun `br-gate qq域 - STANDARD闸基线=履约顶档M500_128k 等档供低质弃`() = runTest {
         // 服务端 qqLadderFor(192000)=['M500','C400']——STANDARD 期 qq 履约
         // 上限 M500=128000；请求档 192000 直用作基线会把一切 qq 工件
         // （≤128000）100% 误弃（本钉防回归）——闸基线须取有效履约档
@@ -774,7 +774,7 @@ class ServerArtifactProberTest {
     }
 
     @Test
-    fun `br-gate qq域 - HIGH闸基线=M800(320k) M500履约仍低质弃`() = runTest {
+    fun `br-gate qq域 - HIGH闸基线=M800_320k M500履约仍低质弃`() = runTest {
         // HIGH → BEST_LADDER 顶定码率档 M800=320000；M500(128k) 履约对高档
         // 基线仍低质 → 弃回落原链（同 netease 高档闸口径）；空偏好=HIGH
         val h = newHarness { error("塌缩径不应打 manual") }
