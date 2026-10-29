@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -57,8 +56,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoader
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoaderStyle
-import io.github.aimkiray.meowsync.ui.pixel.PixelText
-import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.PixelMenuItem
 
 /**
  * §13.4/§6.5 archives tab：固定区块头「已下载」+「导入」`PixelButton(Small)`
@@ -325,29 +323,24 @@ private fun RowMenu(
             border = BorderStroke(1.dp, PixelColors.pxBorder),
         ) {
             if (playlist.refreshableByUpstream()) {
-                DropdownMenuItem(
-                    text = { PixelText("从网易云重新拉取", style = PixelTypography.body) },
+                PixelMenuItem(
+                    text = "从网易云重新拉取",
                     onClick = { menuOpen = false; onRefresh() },
                     enabled = !busy,
                 )
             }
             // 0 首无可下载对象——隐藏而非禁用（对本行无意义，S-02）
             if (playlist.trackCount > 0) {
-                DropdownMenuItem(
-                    text = { PixelText("下载到本机", style = PixelTypography.body) },
+                PixelMenuItem(
+                    text = "下载到本机",
                     onClick = { menuOpen = false; onDownloadAll() },
                     enabled = !busy,
                 )
             }
             if (!isUploads) {
-                DropdownMenuItem(
-                    text = {
-                        PixelText(
-                            "删除歌单",
-                            style = PixelTypography.body,
-                            color = PixelColors.pxError,
-                        )
-                    },
+                PixelMenuItem(
+                    text = "删除歌单",
+                    color = PixelColors.pxError,
                     onClick = { menuOpen = false; onDelete() },
                     enabled = !busy,
                 )

@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -77,6 +76,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoader
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoaderStyle
+import io.github.aimkiray.meowsync.ui.pixel.PixelMenuItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
@@ -232,13 +232,8 @@ fun PlaylistScreen(
                                     PlaylistIdCodec.Scope.SRV -> {
                                         // 仅上游可重拉行（数字 nid）——镜像/上传项服务端必败 400
                                         if (refreshable) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    PixelText(
-                                                        "从网易云重新拉取",
-                                                        style = PixelTypography.body,
-                                                    )
-                                                },
+                                            PixelMenuItem(
+                                                text = "从网易云重新拉取",
                                                 onClick = {
                                                     menuOpen = false
                                                     viewModel.refreshServer()
@@ -249,14 +244,9 @@ fun PlaylistScreen(
                                         // 确认框走完 VM 静默早退=死入口（外壳去
                                         // !isUploads 只放下载域段，管理项仍逐个守闸）
                                         if (!isUploads) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    PixelText(
-                                                        "删除歌单",
-                                                        style = PixelTypography.body,
-                                                        color = PixelColors.pxError,
-                                                    )
-                                                },
+                                            PixelMenuItem(
+                                                text = "删除歌单",
+                                                color = PixelColors.pxError,
                                                 onClick = {
                                                     menuOpen = false
                                                     confirmDelete = true
@@ -265,14 +255,9 @@ fun PlaylistScreen(
                                         }
                                     }
                                     PlaylistIdCodec.Scope.LIB -> {
-                                        DropdownMenuItem(
-                                            text = {
-                                                PixelText(
-                                                    "从曲库移除",
-                                                    style = PixelTypography.body,
-                                                    color = PixelColors.pxError,
-                                                )
-                                            },
+                                        PixelMenuItem(
+                                            text = "从曲库移除",
+                                            color = PixelColors.pxError,
                                             onClick = {
                                                 menuOpen = false
                                                 confirmDelete = true
@@ -282,25 +267,15 @@ fun PlaylistScreen(
                                     PlaylistIdCodec.Scope.NC -> {
                                         // 导入/外链两项均依赖数字 nid（VM 侧同条件再守一层）
                                         if (ncNeteaseId != null) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    PixelText(
-                                                        "导入到我的歌单",
-                                                        style = PixelTypography.body,
-                                                    )
-                                                },
+                                            PixelMenuItem(
+                                                text = "导入到我的歌单",
                                                 onClick = {
                                                     menuOpen = false
                                                     viewModel.importToServer()
                                                 },
                                             )
-                                            DropdownMenuItem(
-                                                text = {
-                                                    PixelText(
-                                                        "在网易云打开",
-                                                        style = PixelTypography.body,
-                                                    )
-                                                },
+                                            PixelMenuItem(
+                                                text = "在网易云打开",
                                                 onClick = {
                                                     menuOpen = false
                                                     // 无浏览器/受限资料档案设备上 openUri
@@ -333,19 +308,13 @@ fun PlaylistScreen(
                                 if (downloadMenu.updatable > 0) {
                                     val scanning =
                                         scanState is DownloadRefreshScanner.ScanState.Running
-                                    DropdownMenuItem(
-                                        text = {
-                                            PixelText(
-                                                "检查音源更新",
-                                                style = PixelTypography.body,
-                                                // M3 对自定义 text 槽不自动置灰——
-                                                // disabled 态手动压 dim 保诚实可感性
-                                                color = if (scanning) {
-                                                    PixelColors.pxTextDim
-                                                } else {
-                                                    PixelColors.pxText
-                                                },
-                                            )
+                                    PixelMenuItem(
+                                        text = "检查音源更新",
+                                        // disabled 态手动压 dim 保诚实可感性
+                                        color = if (scanning) {
+                                            PixelColors.pxTextDim
+                                        } else {
+                                            PixelColors.pxText
                                         },
                                         enabled = !scanning,
                                         onClick = {
@@ -355,14 +324,9 @@ fun PlaylistScreen(
                                     )
                                 }
                                 if (downloadMenu.downloaded > 0) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            PixelText(
-                                                "删除已下载（${downloadMenu.downloaded}）",
-                                                style = PixelTypography.body,
-                                                color = PixelColors.pxError,
-                                            )
-                                        },
+                                    PixelMenuItem(
+                                        text = "删除已下载（${downloadMenu.downloaded}）",
+                                        color = PixelColors.pxError,
                                         onClick = {
                                             menuOpen = false
                                             confirmDeleteDownloads = true
