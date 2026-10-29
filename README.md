@@ -19,31 +19,64 @@
 
 ## 截图（iOS · iPhone 17 Pro）
 
-### 连接与首页
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-02-onboarding.png" alt="服务器连接 onboarding"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-10-home.png" alt="首页 我的歌单"></td>
+  </tr>
+  <tr>
+    <td align="center">服务器连接</td>
+    <td align="center">首页</td>
+  </tr>
+</table>
 
-| 服务器连接 | 首页 |
-|---|---|
-| ![onboarding](docs/screenshots/ios/readme-02-onboarding.png) | ![home](docs/screenshots/ios/readme-10-home.png) |
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-22-playlist-loaded.png" alt="歌单详情"></td>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-12-playlist-menu.png" alt="歌单 ⋮ 菜单"></td>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-13-miniplayer.png" alt="播放中 MiniPlayer"></td>
+  </tr>
+  <tr>
+    <td align="center">歌单详情</td>
+    <td align="center">歌单菜单</td>
+    <td align="center">播放中（MiniPlayer）</td>
+  </tr>
+</table>
 
-### 歌单与播放
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-14-player.png" alt="全屏播放器"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-15-lyrics.png" alt="滚动歌词"></td>
+  </tr>
+  <tr>
+    <td align="center">播放器</td>
+    <td align="center">同步歌词</td>
+  </tr>
+</table>
 
-| 歌单详情 | 歌单菜单 | 播放中（MiniPlayer） |
-|---|---|---|
-| ![playlist](docs/screenshots/ios/readme-22-playlist-loaded.png) | ![menu](docs/screenshots/ios/readme-12-playlist-menu.png) | ![miniplayer](docs/screenshots/ios/readme-13-miniplayer.png) |
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-16-search.png" alt="搜索页"></td>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-17-search-results.png" alt="搜索联想词"></td>
+    <td width="33%" align="center"><img src="docs/screenshots/ios/readme-18-history.png" alt="播放历史"></td>
+  </tr>
+  <tr>
+    <td align="center">搜索</td>
+    <td align="center">联想词</td>
+    <td align="center">播放历史</td>
+  </tr>
+</table>
 
-| 播放器 | 双语歌词 |
-|---|---|
-| ![player](docs/screenshots/ios/readme-14-player.png) | ![lyrics](docs/screenshots/ios/readme-15-lyrics.png) |
-
-### 搜索 · 历史 · 下载 · 设置
-
-| 搜索 | 联想词 | 播放历史 |
-|---|---|---|
-| ![search](docs/screenshots/ios/readme-16-search.png) | ![search results](docs/screenshots/ios/readme-17-search-results.png) | ![history](docs/screenshots/ios/readme-18-history.png) |
-
-| 下载管理 | 设置 |
-|---|---|
-| ![downloads](docs/screenshots/ios/readme-19-downloads.png) | ![settings](docs/screenshots/ios/readme-20-settings.png) |
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-19-downloads.png" alt="下载管理"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/readme-20-settings.png" alt="设置"></td>
+  </tr>
+  <tr>
+    <td align="center">下载管理</td>
+    <td align="center">设置</td>
+  </tr>
+</table>
 
 ## 构建
 
