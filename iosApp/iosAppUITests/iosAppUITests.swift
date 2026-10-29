@@ -4343,3 +4343,514 @@ final class iosAppNavSmokeTests: XCTestCase {
         shot("nav03-end")
     }
 }
+
+/// README 展示图巡扫：单测试顺序截各功能屏（launch/onboarding/login/home/
+/// 歌单详情/详情菜单/MiniPlayer/Player/歌词/搜索/历史/下载/设置/曲级菜单）。
+/// 全程防御——每步 waitForExistence/exists 判断，不达预期仅 NSLog("SHOTS ...")
+/// 记录后续走，绝不用断言中断；截到几张算几张，仅「home 未达」允许 XCTFail。
+final class iosAppReadmeShotsTests: XCTestCase {
+
+    private let serverURL = "127.0.0.1:32101"   // README 巡扫隔离服
+    private let user = "smoke"
+    private let pass = "2026smokepass"          // 数字打头防键盘首字母大写
+
+    @MainActor
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.lifetime = .keepAlways
+        a.name = name
+        add(a)
+    }
+
+    @MainActor
+    private func dump(_ app: XCUIApplication, tag: String) {
+        let win = app.windows.firstMatch.frame
+        func list(_ q: XCUIElementQuery, _ kind: String) {
+            for i in 0..<min(q.count, 40) {
+                let e = q.element(boundBy: i)
+                if !e.exists { break }
+                let f = e.frame
+                let hit = f.intersects(win) ? (e.isHittable ? 1 : 0) : 0
+                NSLog("NAVTREE %@ %@[%d] label=%@ id=%@ frame=%@ hittable=%d",
+                      tag, kind, i, e.label, e.identifier,
+                      NSCoder.string(for: f), hit)
+            }
+        }
+        list(app.buttons, "button")
+        list(app.textFields, "textField")
+        list(app.secureTextFields, "secureField")
+        list(app.textViews, "textView")
+        list(app.staticTexts, "static")
+        list(app.switches, "switch")
+        list(app.otherElements, "other")
+    }
+
+    @MainActor
+    private func btn(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let e = app.buttons.matching(p).firstMatch
+        if e.exists { return e }
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+
+    @MainActor
+    private func inputAt(_ app: XCUIApplication, _ index: Int) -> XCUIElement {
+        let tv = app.textViews.element(boundBy: index)
+        if tv.exists { return tv }
+        let tf = app.textFields.element(boundBy: index)
+        if tf.exists { return tf }
+        return app.secureTextFields.element(boundBy: index)
+    }
+
+    @MainActor
+    private func typeInto(_ app: XCUIApplication, _ el: XCUIElement, _ text: String) {
+        XCTAssertTrue(el.exists, "input element missing")
+        el.tap()
+        usleep(500_000)
+        app.typeText(text)
+        usleep(300_000)
+    }
+
+    @MainActor
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        usleep(500_000)
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitFrag(_ app: XCUIApplication, _ frag: String,
+                          timeout: TimeInterval) -> Bool {
+        let p = NSPredicate(format: "label CONTAINS %@", frag)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.descendants(matching: .any).matching(p).firstMatch.exists {
+                return true
+            }
+            usleep(400_000)
+        }
+        NSLog("NAVTREE waitFrag timeout: %@", frag)
+        return false
+    }
+
+    @MainActor
+    private func ensureLoggedIn(_ app: XCUIApplication) {
+        for _ in 0..<3 {
+            let alert = app.alerts.firstMatch
+            if !alert.exists { break }
+            for label in ["允许", "Allow", "好", "OK", "以后"] {
+                let b = alert.buttons[label]
+                if b.exists { b.tap(); usleep(400_000); break }
+            }
+        }
+        if btn(app, "连接并保存").exists {
+            typeInto(app, inputAt(app, 0), serverURL)
+            dismissKeyboard(app)
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            typeInto(app, inputAt(app, 0), user)
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            typeInto(app, pwd, pass)
+            NSLog("NAVTREE login-fields u=[%@] p=[%@]",
+                  app.textViews.element(boundBy: 0).label,
+                  app.textViews.element(boundBy: 1).label)
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+            if btn(app, "登录").exists {
+                NSLog("NAVTREE login retry: u=[%@] p=[%@]",
+                      app.textViews.element(boundBy: 0).label,
+                      app.textViews.element(boundBy: 1).label)
+                let pwd2 = inputAt(app, 1)
+                pwd2.tap()
+                usleep(400_000)
+                pwd2.press(forDuration: 1.2)
+                usleep(600_000)
+                let selectAll = app.menuItems["全选"].exists
+                    ? app.menuItems["全选"]
+                    : app.menuItems["Select All"]
+                if selectAll.exists { selectAll.tap(); usleep(400_000) }
+                app.typeText(pass)
+                usleep(300_000)
+                dismissKeyboard(app)
+                btn(app, "登录").tap()
+                sleep(6)
+            }
+        }
+    }
+
+    /// archives tab → 点歌单行 → 详情（「乱序」header 操作为详情屏判据）
+    @MainActor
+    @discardableResult
+    private func openPlaylist(_ app: XCUIApplication, _ name: String) -> Bool {
+        let tab = btn(app, "已下载")
+        if tab.exists { tab.tap(); sleep(2) }
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        if !row.waitForExistence(timeout: 8) {
+            NSLog("NAVTREE archives row %@ missing", name)
+            return false
+        }
+        row.tap()
+        return waitFrag(app, "乱序", timeout: 6)
+    }
+
+    /// 行 tap 点播：限 minY<700——MiniPlayer 曲名行同带「曲名, 艺人」label
+    /// 且 isHittable，y≈776 命中会展开全屏 player 而非 playAt
+    @MainActor
+    @discardableResult
+    private func tapTrackRow(_ app: XCUIApplication, _ name: String) -> Bool {
+        let q = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        for i in 0..<min(q.count, 10) {
+            let e = q.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && e.frame.minY < 700 && !e.label.hasPrefix("更多") {
+                e.tap()
+                return true
+            }
+        }
+        NSLog("NAVTREE track row %@ not tappable", name)
+        return false
+    }
+
+    /// MiniPlayer 是否在场（运输键任一命中）；返回曲名行供展开。
+    /// 详情屏无 TabBar 垫底，MiniPlayer 贴底 minY≈792（上轮窗 640-780 会漏）
+    @MainActor
+    private func miniplayerRow(_ app: XCUIApplication) -> XCUIElement? {
+        for i in 0..<min(app.buttons.count, 40) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.isHittable { continue }
+            let f = b.frame
+            if f.minY > 640 && f.minY < 850 && b.label.contains(", ")
+                && !b.label.hasPrefix("下一首") && !b.label.hasPrefix("暂停")
+                && !b.label.hasPrefix("播放") {
+                return b
+            }
+        }
+        return nil
+    }
+
+    /// 进入全屏 player（MiniPlayer 曲名行点击展开——sheet 自底滑入）
+    @MainActor
+    @discardableResult
+    private func openPlayer(_ app: XCUIApplication) -> Bool {
+        if btn(app, "播放队列").exists { return true }
+        if let row = miniplayerRow(app) {
+            row.tap()
+            sleep(2)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.93)).tap()
+            sleep(2)
+        }
+        return btn(app, "播放队列").exists || btn(app, "歌词").exists
+    }
+
+    /// 快甩下滑解散 player sheet（dismissOffset 过阈值/速度→popOrHome
+    /// → popExit slideOutVertically 下滑出界）；未收则「关闭」钮兜底
+    ///（同 pop 路径）。返回是否已出 player。
+    @MainActor
+    @discardableResult
+    private func dismissPlayerSwipe(_ app: XCUIApplication) -> Bool {
+        app.swipeDown(velocity: 2500)
+        sleep(2)
+        if !btn(app, "播放队列").exists { return true }
+        // 兜底：chevron-down「关闭」——同样走 popBackStack popExit
+        if btn(app, "关闭").exists {
+            btn(app, "关闭").tap()
+            sleep(2)
+        }
+        return !btn(app, "播放队列").exists
+    }
+
+    /// 顶栏/行内「更多」钮区分：顶栏取全部「更多」中 minY 最小者
+    @MainActor
+    private func topMore(_ app: XCUIApplication) -> XCUIElement? {
+        var best: XCUIElement? = nil
+        for i in 0..<min(app.buttons.count, 60) {
+            let b = app.buttons.element(boundBy: i)
+            if !b.exists || !b.label.hasPrefix("更多") || !b.isHittable { continue }
+            if best == nil || b.frame.minY < best!.frame.minY { best = b }
+        }
+        return best
+    }
+
+    /// 行内 ⋮：先定位含 name 的行（frame 较宽的合并行），再取其 frame 内的「更多」
+    @MainActor
+    private func rowMore(_ app: XCUIApplication, _ name: String) -> XCUIElement? {
+        let rows = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", name))
+        var row: XCUIElement? = nil
+        for i in 0..<min(rows.count, 8) {
+            let e = rows.element(boundBy: i)
+            if e.exists && e.isHittable && e.frame.width > 200
+                && !e.label.hasPrefix("更多") {
+                if row == nil || e.frame.minY < row!.frame.minY { row = e }
+            }
+        }
+        guard let r = row else { NSLog("DRTREE row %@ missing", name); return nil }
+        for i in 0..<min(app.buttons.count, 60) {
+            let b = app.buttons.element(boundBy: i)
+            if b.exists && b.label.hasPrefix("更多") && b.isHittable
+                && b.frame.intersects(r.frame) && b.frame.maxX > r.frame.midX {
+                return b
+            }
+        }
+        NSLog("DRTREE row-more %@ missing (row frame %@)", name,
+              NSCoder.string(for: r.frame))
+        return nil
+    }
+
+    // ── README-01：launch → onboarding/login 分步 → home → 详情/菜单 →
+    //    点播/MiniPlayer/Player/歌词 → 副屏四连 → 曲级 ⋮ 菜单 ──
+    @MainActor
+    func testReadmeSweep() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        shot("readme-01-launch")
+
+        // ── onboarding/login：ensureLoggedIn 同流程展开分步截图 ──
+        for _ in 0..<3 {
+            let alert = app.alerts.firstMatch
+            if !alert.exists { break }
+            for label in ["允许", "Allow", "好", "OK", "以后"] {
+                let b = alert.buttons[label]
+                if b.exists { b.tap(); usleep(400_000); break }
+            }
+        }
+        if btn(app, "连接并保存").exists {
+            let addr = inputAt(app, 0)
+            if addr.exists { typeInto(app, addr, serverURL) }
+            else { NSLog("SHOTS onboarding 地址框 missing") }
+            dismissKeyboard(app)
+            shot("readme-02-onboarding")
+            btn(app, "连接并保存").tap()
+            sleep(5)
+        } else {
+            NSLog("SHOTS onboarding 屏未现（服务器已存？）")
+        }
+        if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
+            || btn(app, "登录").exists {
+            let u = inputAt(app, 0)
+            if u.exists { typeInto(app, u, user) }
+            else { NSLog("SHOTS login 账号框 missing") }
+            let pwd = app.secureTextFields.firstMatch.exists
+                ? app.secureTextFields.firstMatch : inputAt(app, 1)
+            if pwd.exists { typeInto(app, pwd, pass) }
+            else { NSLog("SHOTS login 密码框 missing") }
+            NSLog("SHOTS login-fields u=[%@] p=[%@]",
+                  app.textViews.element(boundBy: 0).label,
+                  app.textViews.element(boundBy: 1).label)
+            shot("readme-03-login")
+            dismissKeyboard(app)
+            btn(app, "登录").tap()
+            sleep(6)
+            if btn(app, "登录").exists {
+                NSLog("SHOTS login retry: u=[%@] p=[%@]",
+                      app.textViews.element(boundBy: 0).label,
+                      app.textViews.element(boundBy: 1).label)
+                let pwd2 = inputAt(app, 1)
+                if pwd2.exists {
+                    pwd2.tap()
+                    usleep(400_000)
+                    pwd2.press(forDuration: 1.2)
+                    usleep(600_000)
+                    let selectAll = app.menuItems["全选"].exists
+                        ? app.menuItems["全选"]
+                        : app.menuItems["Select All"]
+                    if selectAll.exists { selectAll.tap(); usleep(400_000) }
+                    app.typeText(pass)
+                    usleep(300_000)
+                }
+                dismissKeyboard(app)
+                btn(app, "登录").tap()
+                sleep(6)
+            }
+        } else {
+            NSLog("SHOTS login 屏未现（会话仍在？）")
+        }
+        ensureLoggedIn(app)   // 兜底：分步路径未覆盖处收尾（已登录则空转）
+
+        // home 到达判据：quick action「搜索」或 archives tab「已下载」
+        let homeOK = btn(app, "搜索").waitForExistence(timeout: 15)
+            || btn(app, "已下载").exists
+            || waitFrag(app, "我的歌单", timeout: 3)
+        if !homeOK {
+            XCTFail("SHOTS home 未达")
+            shot("readme-99-end")
+            return
+        }
+        shot("readme-10-home")
+
+        // ── 歌单详情 + 顶栏 ⋮ 菜单 ──
+        if openPlaylist(app, "烟测歌单") {
+            shot("readme-11-playlist-detail")
+            var more = topMore(app)
+            if more == nil {
+                let m = app.buttons.matching(
+                    NSPredicate(format: "label BEGINSWITH '更多'")).firstMatch
+                if m.exists { more = m }
+            }
+            if let mo = more {
+                mo.tap()
+                usleep(700_000)
+                shot("readme-12-playlist-menu")
+                app.coordinate(withNormalizedOffset:
+                    CGVector(dx: 0.5, dy: 0.3)).tap()
+                usleep(500_000)
+            } else {
+                NSLog("SHOTS 详情顶栏 ⋮ missing")
+            }
+        } else {
+            NSLog("SHOTS openPlaylist 烟测歌单未达详情")
+        }
+
+        // ── 点播 → MiniPlayer → player → 歌词（歌词页不可得则跳过）──
+        if tapTrackRow(app, "海阔天空") {
+            var playing = false
+            for _ in 0..<40 {
+                sleep(1)
+                if miniplayerRow(app) != nil { playing = true; break }
+            }
+            if playing {
+                shot("readme-13-miniplayer")
+            } else {
+                NSLog("SHOTS MiniPlayer 未上屏（点播未落播放位）")
+            }
+            if openPlayer(app) {
+                sleep(2)
+                shot("readme-14-player")
+                let ly = btn(app, "歌词")
+                if ly.exists {
+                    ly.tap()
+                    sleep(3)
+                    shot("readme-15-lyrics")
+                    let lb = btn(app, "返回")
+                    if lb.exists { lb.tap(); sleep(1) }
+                } else {
+                    NSLog("SHOTS 歌词钮 missing——上滑探歌词页")
+                    app.swipeUp()
+                    sleep(2)
+                    if btn(app, "上一首").exists
+                        || waitFrag(app, "歌词", timeout: 2) {
+                        shot("readme-15-lyrics")
+                        let lb = btn(app, "返回")
+                        if lb.exists { lb.tap(); sleep(1) }
+                    } else {
+                        NSLog("SHOTS 歌词页不可得，跳过 readme-15")
+                    }
+                }
+                if !dismissPlayerSwipe(app) {
+                    NSLog("SHOTS player sheet 未解散")
+                }
+            } else {
+                NSLog("SHOTS player 未开")
+            }
+        } else {
+            NSLog("SHOTS 海阔天空行不可点")
+        }
+        // 回 home（详情屏「返回」；player 未收时也先试返回）
+        if btn(app, "返回").exists { btn(app, "返回").tap() }
+        usleep(900_000)
+
+        // ── 副屏：搜索（输入+结果）→ 历史 → 下载 → 设置 ──
+        let searchBtn = btn(app, "搜索")
+        if searchBtn.exists {
+            searchBtn.tap()
+            _ = waitFrag(app, "搜索歌曲或歌单", timeout: 6)
+                || waitFrag(app, "输入关键词搜索", timeout: 2)
+            shot("readme-16-search")
+            let sf = inputAt(app, 0)
+            if sf.exists {
+                typeInto(app, sf, "海阔天空")
+                sleep(3)
+                shot("readme-17-search-results")
+            } else {
+                NSLog("SHOTS search 输入框 missing")
+            }
+            // 搜索条 leading 钮两态（NAV03 写法）：expanded=「收起」先收
+            // 建议层/清焦点，回落 collapsed 再按才是「返回」
+            if btn(app, "返回").exists {
+                btn(app, "返回").tap()
+            } else if btn(app, "收起").exists {
+                btn(app, "收起").tap()
+                let bk = btn(app, "返回")
+                if bk.waitForExistence(timeout: 4) {
+                    bk.tap()
+                } else {
+                    NSLog("SHOTS search 收层后返回键未现")
+                }
+            } else {
+                NSLog("SHOTS search 屏无返回/收起钮")
+            }
+            usleep(900_000)
+        } else {
+            NSLog("SHOTS 搜索钮 missing")
+        }
+        // 播放历史（quick action 卡；到达判据用「返回」键在场）
+        let his = btn(app, "播放历史")
+        if his.exists {
+            his.tap()
+            _ = btn(app, "返回").waitForExistence(timeout: 6)
+            shot("readme-18-history")
+            if btn(app, "返回").exists { btn(app, "返回").tap() }
+            usleep(900_000)
+        } else {
+            NSLog("SHOTS 播放历史钮 missing")
+        }
+        // 本机下载（quick action 卡 → 下载管理）
+        let dl = btn(app, "本机下载")
+        if dl.exists {
+            dl.tap()
+            _ = waitFrag(app, "下载管理", timeout: 6)
+                || btn(app, "返回").waitForExistence(timeout: 2)
+            shot("readme-19-downloads")
+            if btn(app, "返回").exists { btn(app, "返回").tap() }
+            usleep(900_000)
+        } else {
+            NSLog("SHOTS 本机下载钮 missing")
+        }
+        // 设置
+        let set = btn(app, "设置")
+        if set.exists {
+            set.tap()
+            sleep(2)
+            shot("readme-20-settings")
+            if btn(app, "返回").exists { btn(app, "返回").tap() }
+            usleep(900_000)
+        } else {
+            NSLog("SHOTS 设置钮 missing")
+        }
+
+        // ── 回 archives 再入详情：曲级行 ⋮ → 音源/换源菜单 ──
+        if openPlaylist(app, "烟测歌单") {
+            if let rm = rowMore(app, "海阔天空") {
+                rm.tap()
+                sleep(1)
+                let src = app.descendants(matching: .any).matching(
+                    NSPredicate(format:
+                        "label CONTAINS '音源' OR label CONTAINS '换源'"))
+                    .firstMatch
+                if src.exists {
+                    shot("readme-21-source-menu")
+                } else {
+                    NSLog("SHOTS 曲级菜单无音源/换源项")
+                }
+                app.coordinate(withNormalizedOffset:
+                    CGVector(dx: 0.5, dy: 0.3)).tap()
+                usleep(500_000)
+            } else {
+                NSLog("SHOTS 海阔天空行 ⋮ missing")
+            }
+        } else {
+            NSLog("SHOTS 再入歌单详情失败")
+        }
+        dump(app, tag: "readmeEnd")
+        shot("readme-99-end")
+    }
+}
