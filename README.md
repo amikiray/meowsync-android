@@ -78,6 +78,32 @@
   </tr>
 </table>
 
+### 主题包（QQ 皮肤 .zip 导入）
+
+库洛米紫色主题（`QQ 皮肤 #10006048`）：配色、背景、底栏图标、播放器装饰全套换肤。
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/kuromi-10-home.png" alt="库洛米主题首页"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/kuromi-11-playlist.png" alt="库洛米主题歌单"></td>
+  </tr>
+  <tr>
+    <td align="center">首页（库洛米主题）</td>
+    <td align="center">歌单（库洛米主题）</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/kuromi-13-player.png" alt="库洛米主题播放器"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/ios/kuromi-01-themepack-sheet.png" alt="主题包管理面板"></td>
+  </tr>
+  <tr>
+    <td align="center">播放器（库洛米主题）</td>
+    <td align="center">主题包管理</td>
+  </tr>
+</table>
+
 ## 构建
 
 ```bash

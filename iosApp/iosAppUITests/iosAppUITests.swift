@@ -4873,4 +4873,194 @@ final class iosAppReadmeShotsTests: XCTestCase {
         dump(app, tag: "readmeEnd")
         shot("readme-99-end")
     }
+
+    // ── README-KUROMI：主题包 qq10006048（displayName「QQ 皮肤 #10006048」，
+    //    库洛米紫族）激活后各屏巡扫，供 README 展示 ──
+    /// 包由宿主编排预置进容器 Documents/themes/（同 S8 前置路径）；本测试仅
+    /// 驱动 UI 选中并截主题生效后的各屏；末段切回「像素主题」恢复默认——
+    /// 不把紫色态留给后续用例。全程防御：不达预期仅 NSLog("KUROMI ...")
+    /// 续走、无 XCTAssert；恢复步骤再宽容一档。
+    ///
+    /// 主题包面板是 PixelBottomSheet（自底滑入，元素可不在 app.buttons）——
+    /// 统一走 descendants(matching: .any)；settings 外观段在中部，tile 首屏
+    /// 未必露，swipeUp 滚找。tile label 形如「主题包, <当前值>」，
+    /// BEGINSWITH '主题包' 天然不撞「主题, 跟随系统」行。
+    @MainActor
+    private func kuromiOpenPackSheet(_ app: XCUIApplication) -> Bool {
+        if btn(app, "导入主题包").exists { return true }
+        let p = NSPredicate(format: "label BEGINSWITH '主题包'")
+        for _ in 0...8 {
+            let hits = app.descendants(matching: .any).matching(p)
+            for i in 0..<min(hits.count, 8) {
+                let e = hits.element(boundBy: i)
+                if e.exists && e.isHittable && e.frame.minY > 60
+                    && e.frame.intersects(app.windows.firstMatch.frame) {
+                    e.tap()
+                    sleep(2)
+                    return btn(app, "导入主题包").exists
+                        || kuromiSheetRow(app, "像素主题") != nil
+                }
+            }
+            app.swipeUp()
+            usleep(600_000)
+        }
+        NSLog("KUROMI tile「主题包」missing")
+        return false
+    }
+
+    /// sheet 内选行：label CONTAINS frag 的件中取屏内可点最宽者（行体满宽；
+    /// radio/徽标/「删除 …」钮皆窄件，hasPrefix「删除」再剔一道）。
+    @MainActor
+    private func kuromiSheetRow(_ app: XCUIApplication,
+                                _ frag: String) -> XCUIElement? {
+        let q = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", frag))
+        var best: XCUIElement? = nil
+        var bestW: CGFloat = 0
+        for i in 0..<min(q.count, 12) {
+            let e = q.element(boundBy: i)
+            if !e.exists || !e.isHittable || e.label.hasPrefix("删除")
+                || !e.frame.intersects(app.windows.firstMatch.frame) { continue }
+            if e.frame.width > bestW { best = e; bestW = e.frame.width }
+        }
+        return best
+    }
+
+    /// 关 sheet：下滑手势，残留则 scrim 顶缘补点（同 S8 dismissSheet 路径）；
+    /// 判据 = 「导入主题包」钮离场。
+    @MainActor
+    private func kuromiDismissSheet(_ app: XCUIApplication) {
+        app.swipeDown()
+        usleep(800_000)
+        if btn(app, "导入主题包").exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
+            usleep(800_000)
+        }
+    }
+
+    /// kuromi-01 sheet（内置像素+导入包列表）→ 激活 6048 → -02 settings 紫 →
+    /// -10 home → -11 歌单 → -12 miniplayer → -13 player → -14 歌词 →
+    /// -99 恢复像素。每步失败只记 NSLog 不中断。
+    @MainActor
+    func testKuromiThemeShots() throws {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(6)
+        ensureLoggedIn(app)   // 已登录则空转
+
+        // ── 设置 → 主题包 sheet ──
+        if btn(app, "设置").exists {
+            btn(app, "设置").tap()
+            sleep(2)
+        } else {
+            NSLog("KUROMI 设置入口 missing")
+        }
+        if !kuromiOpenPackSheet(app) {
+            NSLog("KUROMI 主题包 sheet 未开")
+            dump(app, tag: "kuromiSheet")
+        }
+        sleep(1)
+        shot("kuromi-01-themepack-sheet")
+
+        // ── 激活「QQ 皮肤 #10006048」（行合并 label 含 QQ 号/包名）──
+        if let row = kuromiSheetRow(app, "10006048")
+            ?? kuromiSheetRow(app, "QQ 皮肤") {
+            row.tap()
+            sleep(3)   // theme_id 落盘 + 配色/decor 重组要几帧
+        } else {
+            NSLog("KUROMI 「QQ 皮肤 #10006048」行 missing")
+            dump(app, tag: "kuromiSheet")
+        }
+        // sheet 不随选中自关——收层回设置屏再截
+        kuromiDismissSheet(app)
+        sleep(1)
+        shot("kuromi-02-settings-purple")
+        if btn(app, "返回").exists { btn(app, "返回").tap() }
+        sleep(1)
+        shot("kuromi-10-home")
+
+        // ── 歌单详情（本地魔理菇）──
+        if openPlaylist(app, "本地魔理菇") {
+            shot("kuromi-11-playlist")
+        } else {
+            NSLog("KUROMI openPlaylist 本地魔理菇未达详情")
+        }
+
+        // ── 点播 → MiniPlayer → player → 歌词（同 readme-15 探页逻辑）──
+        if tapTrackRow(app, "雨天") {
+            var playing = false
+            for _ in 0..<40 {
+                sleep(1)
+                if miniplayerRow(app) != nil { playing = true; break }
+            }
+            if playing {
+                shot("kuromi-12-miniplayer")
+            } else {
+                NSLog("KUROMI MiniPlayer ≤40s 未上屏")
+            }
+            if openPlayer(app) {
+                sleep(2)
+                shot("kuromi-13-player")
+                let ly = btn(app, "歌词")
+                if ly.exists {
+                    ly.tap()
+                    sleep(3)
+                    shot("kuromi-14-lyrics")
+                    let lb = btn(app, "返回")
+                    if lb.exists { lb.tap(); sleep(1) }
+                } else {
+                    NSLog("KUROMI 歌词钮 missing——上滑探歌词页")
+                    app.swipeUp()
+                    sleep(2)
+                    if btn(app, "上一首").exists
+                        || waitFrag(app, "歌词", timeout: 2) {
+                        shot("kuromi-14-lyrics")
+                        let lb = btn(app, "返回")
+                        if lb.exists { lb.tap(); sleep(1) }
+                    } else {
+                        NSLog("KUROMI 歌词页不可得，跳过 kuromi-14")
+                    }
+                }
+                if !dismissPlayerSwipe(app) {
+                    NSLog("KUROMI player sheet 未解散")
+                }
+            } else {
+                NSLog("KUROMI player 未开")
+            }
+        } else {
+            NSLog("KUROMI 雨天行不可点")
+        }
+        // 回 home（详情屏「返回」；player 未收时也先试返回）
+        if btn(app, "返回").exists { btn(app, "返回").tap() }
+        usleep(900_000)
+
+        // ── 恢复默认：重开 sheet 点「像素主题」行（宽容档——失败仅记日志）──
+        var restored = false
+        if btn(app, "设置").exists {
+            btn(app, "设置").tap()
+            sleep(2)
+            if kuromiOpenPackSheet(app) {
+                sleep(1)
+                if let px = kuromiSheetRow(app, "像素主题")
+                    ?? kuromiSheetRow(app, "像素") {
+                    px.tap()
+                    sleep(3)
+                    restored = true
+                } else {
+                    NSLog("KUROMI sheet「像素主题」行 missing(恢复)")
+                }
+                kuromiDismissSheet(app)
+                sleep(1)
+            } else {
+                NSLog("KUROMI 主题包 sheet 重开失败(恢复)")
+            }
+            if btn(app, "返回").exists { btn(app, "返回").tap() }
+            sleep(1)
+        } else {
+            NSLog("KUROMI 设置入口 missing(恢复)")
+        }
+        NSLog("KUROMI 恢复像素主题=%d", restored ? 1 : 0)
+        shot("kuromi-99-restore")
+        dump(app, tag: "kuromiEnd")
+    }
 }
