@@ -4350,9 +4350,11 @@ final class iosAppNavSmokeTests: XCTestCase {
 /// 记录后续走，绝不用断言中断；截到几张算几张，仅「home 未达」允许 XCTFail。
 final class iosAppReadmeShotsTests: XCTestCase {
 
-    private let serverURL = "127.0.0.1:32101"   // README 巡扫隔离服
-    private let user = "smoke"
-    private let pass = "2026smokepass"          // 数字打头防键盘首字母大写
+    private let serverURL = "127.0.0.1:3101"    // 生产服
+    private let user = "akari"
+    // 字母打头：密码框在 iOS a11y 落 textView（非 secureField）——模拟器
+    // 键盘首字母自动大写会把 "def23333" 打成 "Def23333"，靠 typeAuth 收 shift
+    private let pass = "def23333"
 
     @MainActor
     private func shot(_ name: String) {
@@ -4411,6 +4413,38 @@ final class iosAppReadmeShotsTests: XCTestCase {
         usleep(300_000)
     }
 
+    /// 字母打头凭据专用（用户名 akari/密码 def23333 同坑）：登录两框在
+    /// iOS a11y 落 textView（非 secureField），模拟器键盘首字母自动大写
+    /// 会把 "akari"/"def23333" 打成 "Akari"/"Def23333" 登录失败（用户名
+    /// 比对大小写敏感）。tap 出键盘后若 shift 键在场先点一次收回小写态
+    /// 再打字；replace=true 先长按全选清旧值（登录失败重试路径）
+    @MainActor
+    private func typeAuth(_ app: XCUIApplication, _ el: XCUIElement,
+                              _ text: String, replace: Bool = false) {
+        XCTAssertTrue(el.exists, "auth element missing")
+        el.tap()
+        usleep(500_000)
+        if replace {
+            el.press(forDuration: 1.2)
+            usleep(600_000)
+            let selectAll = app.menuItems["全选"].exists
+                ? app.menuItems["全选"]
+                : app.menuItems["Select All"]
+            if selectAll.exists { selectAll.tap(); usleep(400_000) }
+        }
+        var shift = app.keys["shift"]
+        if !shift.exists {
+            shift = app.keys.matching(NSPredicate(
+                format: "label == 'shift' OR label == 'Shift'")).firstMatch
+        }
+        if shift.exists {
+            shift.tap()
+            usleep(300_000)
+        }
+        app.typeText(text)
+        usleep(300_000)
+    }
+
     @MainActor
     private func dismissKeyboard(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
@@ -4451,10 +4485,10 @@ final class iosAppReadmeShotsTests: XCTestCase {
         }
         if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
             || btn(app, "登录").exists {
-            typeInto(app, inputAt(app, 0), user)
+            typeAuth(app, inputAt(app, 0), user)
             let pwd = app.secureTextFields.firstMatch.exists
                 ? app.secureTextFields.firstMatch : inputAt(app, 1)
-            typeInto(app, pwd, pass)
+            typeAuth(app, pwd, pass)
             NSLog("NAVTREE login-fields u=[%@] p=[%@]",
                   app.textViews.element(boundBy: 0).label,
                   app.textViews.element(boundBy: 1).label)
@@ -4466,16 +4500,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
                       app.textViews.element(boundBy: 0).label,
                       app.textViews.element(boundBy: 1).label)
                 let pwd2 = inputAt(app, 1)
-                pwd2.tap()
-                usleep(400_000)
-                pwd2.press(forDuration: 1.2)
-                usleep(600_000)
-                let selectAll = app.menuItems["全选"].exists
-                    ? app.menuItems["全选"]
-                    : app.menuItems["Select All"]
-                if selectAll.exists { selectAll.tap(); usleep(400_000) }
-                app.typeText(pass)
-                usleep(300_000)
+                typeAuth(app, pwd2, pass, replace: true)
                 dismissKeyboard(app)
                 btn(app, "登录").tap()
                 sleep(6)
@@ -4483,17 +4508,21 @@ final class iosAppReadmeShotsTests: XCTestCase {
         }
     }
 
-    /// archives tab → 点歌单行 → 详情（「乱序」header 操作为详情屏判据）
+    /// 点歌单行 → 详情（「乱序」header 操作为详情屏判据）。生产库歌单可能
+    /// 在首页默认「我的歌单」tab——先就地找行，找不到再点「已下载」tab 找
     @MainActor
     @discardableResult
     private func openPlaylist(_ app: XCUIApplication, _ name: String) -> Bool {
-        let tab = btn(app, "已下载")
-        if tab.exists { tab.tap(); sleep(2) }
-        let row = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-        if !row.waitForExistence(timeout: 8) {
-            NSLog("NAVTREE archives row %@ missing", name)
-            return false
+        let p = NSPredicate(format: "label BEGINSWITH %@", name)
+        var row = app.descendants(matching: .any).matching(p).firstMatch
+        if !row.waitForExistence(timeout: 5) {
+            let tab = btn(app, "已下载")
+            if tab.exists { tab.tap(); sleep(2) }
+            row = app.descendants(matching: .any).matching(p).firstMatch
+            if !row.waitForExistence(timeout: 8) {
+                NSLog("NAVTREE archives row %@ missing", name)
+                return false
+            }
         }
         row.tap()
         return waitFrag(app, "乱序", timeout: 6)
@@ -4637,11 +4666,11 @@ final class iosAppReadmeShotsTests: XCTestCase {
         if app.staticTexts["使用服务器账号登录"].waitForExistence(timeout: 2)
             || btn(app, "登录").exists {
             let u = inputAt(app, 0)
-            if u.exists { typeInto(app, u, user) }
+            if u.exists { typeAuth(app, u, user) }
             else { NSLog("SHOTS login 账号框 missing") }
             let pwd = app.secureTextFields.firstMatch.exists
                 ? app.secureTextFields.firstMatch : inputAt(app, 1)
-            if pwd.exists { typeInto(app, pwd, pass) }
+            if pwd.exists { typeAuth(app, pwd, pass) }
             else { NSLog("SHOTS login 密码框 missing") }
             NSLog("SHOTS login-fields u=[%@] p=[%@]",
                   app.textViews.element(boundBy: 0).label,
@@ -4656,16 +4685,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
                       app.textViews.element(boundBy: 1).label)
                 let pwd2 = inputAt(app, 1)
                 if pwd2.exists {
-                    pwd2.tap()
-                    usleep(400_000)
-                    pwd2.press(forDuration: 1.2)
-                    usleep(600_000)
-                    let selectAll = app.menuItems["全选"].exists
-                        ? app.menuItems["全选"]
-                        : app.menuItems["Select All"]
-                    if selectAll.exists { selectAll.tap(); usleep(400_000) }
-                    app.typeText(pass)
-                    usleep(300_000)
+                    typeAuth(app, pwd2, pass, replace: true)
                 }
                 dismissKeyboard(app)
                 btn(app, "登录").tap()
@@ -4688,7 +4708,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
         shot("readme-10-home")
 
         // ── 歌单详情 + 顶栏 ⋮ 菜单 ──
-        if openPlaylist(app, "烟测歌单") {
+        if openPlaylist(app, "本地魔理菇") {
             shot("readme-11-playlist-detail")
             var more = topMore(app)
             if more == nil {
@@ -4707,11 +4727,11 @@ final class iosAppReadmeShotsTests: XCTestCase {
                 NSLog("SHOTS 详情顶栏 ⋮ missing")
             }
         } else {
-            NSLog("SHOTS openPlaylist 烟测歌单未达详情")
+            NSLog("SHOTS openPlaylist 本地魔理菇未达详情")
         }
 
         // ── 点播 → MiniPlayer → player → 歌词（歌词页不可得则跳过）──
-        if tapTrackRow(app, "海阔天空") {
+        if tapTrackRow(app, "雨天") {
             var playing = false
             for _ in 0..<40 {
                 sleep(1)
@@ -4752,7 +4772,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
                 NSLog("SHOTS player 未开")
             }
         } else {
-            NSLog("SHOTS 海阔天空行不可点")
+            NSLog("SHOTS 雨天行不可点")
         }
         // 回 home（详情屏「返回」；player 未收时也先试返回）
         if btn(app, "返回").exists { btn(app, "返回").tap() }
@@ -4767,7 +4787,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
             shot("readme-16-search")
             let sf = inputAt(app, 0)
             if sf.exists {
-                typeInto(app, sf, "海阔天空")
+                typeInto(app, sf, "雨天")
                 sleep(3)
                 shot("readme-17-search-results")
             } else {
@@ -4828,8 +4848,8 @@ final class iosAppReadmeShotsTests: XCTestCase {
         }
 
         // ── 回 archives 再入详情：曲级行 ⋮ → 音源/换源菜单 ──
-        if openPlaylist(app, "烟测歌单") {
-            if let rm = rowMore(app, "海阔天空") {
+        if openPlaylist(app, "本地魔理菇") {
+            if let rm = rowMore(app, "雨天") {
                 rm.tap()
                 sleep(1)
                 let src = app.descendants(matching: .any).matching(
@@ -4845,7 +4865,7 @@ final class iosAppReadmeShotsTests: XCTestCase {
                     CGVector(dx: 0.5, dy: 0.3)).tap()
                 usleep(500_000)
             } else {
-                NSLog("SHOTS 海阔天空行 ⋮ missing")
+                NSLog("SHOTS 雨天行 ⋮ missing")
             }
         } else {
             NSLog("SHOTS 再入歌单详情失败")

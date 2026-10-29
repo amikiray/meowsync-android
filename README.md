@@ -29,7 +29,7 @@
 
 | 歌单详情 | 歌单菜单 | 播放中（MiniPlayer） |
 |---|---|---|
-| ![playlist](docs/screenshots/ios/readme-11-playlist-detail.png) | ![menu](docs/screenshots/ios/readme-12-playlist-menu.png) | ![miniplayer](docs/screenshots/ios/readme-13-miniplayer.png) |
+| ![playlist](docs/screenshots/ios/readme-22-playlist-loaded.png) | ![menu](docs/screenshots/ios/readme-12-playlist-menu.png) | ![miniplayer](docs/screenshots/ios/readme-13-miniplayer.png) |
 
 | 播放器 | 双语歌词 |
 |---|---|
