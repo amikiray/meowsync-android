@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -418,9 +417,9 @@ fun PixelSnackbarHost(
 ) {
     SnackbarHost(
         hostState = hostState,
-        // v5 C-3：自持 navigationBars 垫——非 sheet 路由下游 navBars 已被壳层
-        // 消耗（=0 不双垫）；sheet 路由浮上手势区
-        modifier = modifier.navigationBarsPadding().padding(12.dp),
+        // v5 C-3：自持 navigationBars 垫（iOS 截顶收口）——非 sheet 路由下游
+        // navBars 已被壳层消耗（=0 不双垫）；sheet 路由浮上手势区
+        modifier = modifier.platformNavBottomPadding().padding(12.dp),
     ) { data ->
         PixelSnackbar(data)
     }

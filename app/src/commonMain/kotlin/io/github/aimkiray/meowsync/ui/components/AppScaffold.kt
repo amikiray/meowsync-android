@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -74,6 +73,7 @@ import io.github.aimkiray.meowsync.ui.pixel.navBgContentInsetPx
 import io.github.aimkiray.meowsync.ui.pixel.paintDecorFitHeightTile
 import io.github.aimkiray.meowsync.ui.pixel.pixelDecorBackdrop
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
+import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
@@ -92,7 +92,8 @@ import kotlin.time.TimeSource
  * 之上不糊，§5.15）；snackbar 宿主换 `PixelSnackbarHost`。
  * themepack-visual-v5 C-1 常驻 edge-to-edge（D-9 反转）：Scaffold
  * `contentWindowInsets` 永久置零，inset 所有权下放各条栏自持（顶栏
- * statusBarsPadding / 底栏与各屏底条 navigationBarsPadding），底衬层不参与
+ * statusBarsPadding / 底栏与各屏底条 platformNavBottomPadding——iOS 侧
+ * navigationBars 底边经 PixelInsets 截顶收口），底衬层不参与
  * inset 语义——按路由门控 inset 会在转场首帧翻转两端页面上下跳变，常驻 0
  * 无任何翻转点。
  *
@@ -383,8 +384,9 @@ fun AppScaffold(
                                 ) {
                                     // 带容器底色兜底收窄（v7）：仅 navBg 缺席时 pxSurface；
                                     // 在场时透明透出列底平铺带（父级 drawBehind 先绘、
-                                    // 天然垫底）。navigationBarsPadding 原位保留——垫区
-                                    // 在列内、被列图覆盖，非挂载期整容器不存在 → 子页零 nav_bg
+                                    // 天然垫底）。platformNavBottomPadding 原位保留——垫区
+                                    // 在列内、被列图覆盖，非挂载期整容器不存在 → 子页零 nav_bg；
+                                    // iOS 底边截顶（PixelInsets 收口），TabBar 不悬于手势条上
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
@@ -395,7 +397,7 @@ fun AppScaffold(
                                                     Modifier
                                                 },
                                             )
-                                            .navigationBarsPadding(),
+                                            .platformNavBottomPadding(),
                                     ) {
                                         HomeTabBar(
                                             selected = homeTab,
@@ -406,9 +408,10 @@ fun AppScaffold(
                                 // 非 TabBar 路由手势垫（v6 #2，替代旧外层列
                                 // navPadding）：恒透明——MiniPlayerSlot 底缘抬过
                                 // 手势条；像素主题子页垫区透 pxBg+扫描线
-                                //（有意变更，与空壳透底同语言，记回归面）
+                                //（有意变更，与空壳透底同语言，记回归面）。
+                                // iOS 底边截顶（PixelInsets 收口）——丸底不再悬空
                                 if (!appliedDeltaChrome.first) {
-                                    Spacer(Modifier.navigationBarsPadding())
+                                    Spacer(Modifier.platformNavBottomPadding())
                                 }
                             }
                         }
