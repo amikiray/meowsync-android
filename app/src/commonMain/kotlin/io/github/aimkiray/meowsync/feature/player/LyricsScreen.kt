@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -48,6 +47,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
@@ -168,7 +168,7 @@ fun LyricsScreen(
                     Column(
                         Modifier.fillMaxWidth().background(
                             if (chromeless) Color.Transparent else PixelColors.pxSurface,
-                        ).navigationBarsPadding(),   // v5 C-3：底栏自持 navBars，bg 覆盖手势区
+                        ).platformNavBottomPadding(),   // v5 C-3：底栏自持 navBars（iOS 截顶），bg 覆盖手势区
                     ) {
                         if (!chromeless) {
                             PixelDivider(thickness = 2.dp)

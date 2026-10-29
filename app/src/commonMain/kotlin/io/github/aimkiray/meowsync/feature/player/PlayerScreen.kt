@@ -121,6 +121,7 @@ import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
 import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
+import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomInsets
 import io.github.aimkiray.meowsync.ui.pixel.rememberBayerBrush
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
@@ -337,8 +338,9 @@ fun AnimatedContentScope.PlayerScreen(
                 },
                 containerColor = Color.Transparent,
                 // v5 C-3：内层 Scaffold 自持 navigationBars——内容列坐上手势区上缘，
-                // 外层马赛克底衬仍全出血铺满手势区（壳层已常驻 0-inset，C-1）
-                contentWindowInsets = WindowInsets.navigationBars,
+                // 外层马赛克底衬仍全出血铺满手势区（壳层已常驻 0-inset，C-1）。
+                // iOS 底边截顶（PixelInsets 收口）——底操作行不再被 34pt 手势区顶高
+                contentWindowInsets = platformNavBottomInsets(),
             ) { padding ->
                 val item = queue.current
                 if (item == null) {

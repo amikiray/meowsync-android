@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,10 +39,12 @@ import androidx.compose.ui.window.DialogProperties
  * 顶边 `2dp pxBorderHi` 亮线、拖柄=24×4 像素块、scrim 62%。
  * drag/手势/焦点行为全继承 `ModalBottomSheet`。
  * 默认全展开（skipPartiallyExpanded=true，长内容不再半屏截断）；
- * 内容统一 `navigationBarsPadding()`，调用方不得再加。
+ * 内容统一 `platformNavBottomPadding()`，调用方不得再加。
  *（事实：M3 1.4.0 `ModalBottomSheet` 默认 `contentWindowInsets =
  * safeDrawing.only(Top+Bottom)` 已施加并消费底部 inset，本层
- * `navigationBarsPadding` 在默认参数下为零增量兜底。）
+ * `platformNavBottomPadding` 在默认参数下为零增量兜底——内部经
+ * `windowInsetsPadding` 保留 consumed-insets 抵扣，截顶只收 iOS
+ * home 手势条区视觉死带，不影响已消费路径。）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +84,7 @@ fun PixelBottomSheet(
                     drawRect(hiBorder, size = Size(size.width, size.height))
                 },
         )
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) { content() }
+        Column(Modifier.fillMaxWidth().platformNavBottomPadding()) { content() }
     }
 }
 
