@@ -33,10 +33,15 @@ import kotlinx.coroutines.test.runTest
  */
 class ServerArtifactProberTest {
 
-    private fun readyStatus(plId: Long = 7L, audioBitrate: Long? = null) =
+    private fun readyStatus(plId: Long = 7L, audioBitrate: Long? = null, audioFormat: String? = null) =
         SongDownloadStatusResponse(
             200,
-            SongDownloadStatus(audioReady = true, audioPlaylistId = plId, audioBitrate = audioBitrate),
+            SongDownloadStatus(
+                audioReady = true,
+                audioPlaylistId = plId,
+                audioBitrate = audioBitrate,
+                audioFormat = audioFormat,
+            ),
         )
 
     private fun boundHit(updatedAt: String?) =
@@ -49,6 +54,7 @@ class ServerArtifactProberTest {
         var probeCalls: Int,
         var probeHandler: suspend (String) -> ManualProbe,
         var now: Long,
+        val audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable,
     ) {
         fun prober(): ServerArtifactProber = ServerArtifactProber(
             api = api,
@@ -56,12 +62,14 @@ class ServerArtifactProberTest {
             serverUrlProvider = provider,
             settings = settings,
             clock = { now },
+            audioDecodable = audioDecodable,
         )
     }
 
     // settings 居首——probeHandler 保末位让 `newHarness { ... }` trailing lambda 不破
     private fun newHarness(
         settings: SettingsRepository = testSettingsRepository(),
+        audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable,
         probeHandler: suspend (String) -> ManualProbe = { ManualProbe.NotBound },
     ): Harness {
         val api = FakeMeowSyncApi()
@@ -74,6 +82,7 @@ class ServerArtifactProberTest {
             0,
             probeHandler,
             1_600_000_000_000L,
+            audioDecodable,
         )
     }
 
@@ -441,13 +450,14 @@ class ServerArtifactProberTest {
     // etag 在场=新服务端铁证：manual+HEAD 全省；boundUpdatedAt null=权威未绑定；
     // floor=max(墓碑, boundUpdatedAt)；分腿/新鲜度闸语义不变。
 
-    /** status-enrich 回包构造——三字段全在场的新服务端面（br-gate 批次再增 audioBitrate） */
+    /** status-enrich 回包构造——三字段全在场的新服务端面（br-gate 批次再增 audioBitrate，格式闸再增 audioFormat） */
     private fun enrichedStatus(
         plId: Long = 7L,
         etag: String? = "W/\"2048-1700000000000\"",
         boundUpdatedAt: Long? = null,
         artifactAt: Double? = 1700000000000.0,
         audioBitrate: Long? = null,
+        audioFormat: String? = null,
     ) = SongDownloadStatusResponse(
         200,
         SongDownloadStatus(
@@ -457,6 +467,7 @@ class ServerArtifactProberTest {
             audioEtag = etag,
             boundUpdatedAt = boundUpdatedAt,
             audioBitrate = audioBitrate,
+            audioFormat = audioFormat,
         ),
     )
 
@@ -805,6 +816,90 @@ class ServerArtifactProberTest {
         assertTrue(!isArtifactBelowQuality(192000, 192000))   // 等档不判低
         assertTrue(!isArtifactBelowQuality(320000, 192000))
         assertTrue(!isArtifactBelowQuality(1, 0))             // 非音质域 br=0 恒放行
+    }
+
+    // ── 格式闸（artifact-format-gate）──
+    // 注入 `audioDecodable = { it != "webm" }` 模拟 iOS 白名单闸：status 携
+    // audioFormat 在场且平台不可解 → 两腿同 Absent；m4a 放行、null（旧服务
+    // 端/stat 读败域缺）放行——无证据不降级同 audioBitrate 口径。缺省参
+    // 走 `::platformAudioArtifactDecodable` 平台 actual（android 恒放行）。
+
+    @Test
+    fun `格式闸 塌缩径 - webm不可解两腿同Absent`() = runTest {
+        val h = newHarness(audioDecodable = { it != "webm" }) { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioFormat = "webm") }
+        listOf(
+            ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT,
+        ).forEach { mode ->
+            assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(p.probe("123", mode), "$mode 应弃")
+        }
+        assertEquals(0, h.probeCalls)
+    }
+
+    @Test
+    fun `格式闸 塌缩bound径 - webm不可解Absent`() = runTest {
+        // bound 径同罩：绑定戳+新鲜工件戳先判 Ready 再被格式闸降——闸位在
+        // Ready 出口，与径别/分腿无关（绑定戳 2020 < 工件戳 1700000000000 新鲜）
+        val h = newHarness(audioDecodable = { it != "webm" }) { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = {
+            enrichedStatus(plId = 5L, boundUpdatedAt = 1577836800000L, audioFormat = "webm")
+        }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
+    fun `格式闸 - m4a可解与audioFormat缺域两腿放行Ready`() = runTest {
+        val h = newHarness(audioDecodable = { it != "webm" }) { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioFormat = "m4a") }
+        listOf(
+            ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+            ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT,
+        ).forEach { mode ->
+            assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(p.probe("123", mode), "$mode 应供")
+        }
+        // audioFormat==null（旧服务端/stat 读败）放行——无证据不降级
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioFormat = null) }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+    }
+
+    @Test
+    fun `格式闸 legacy径 - webm不可解两腿同Absent`() = runTest {
+        // etag 缺场 → legacy manual+HEAD 径：NotBound TRIAL 放行 Ready 与
+        // strict HEAD 携回 Ready 同被闸降
+        val h = newHarness(audioDecodable = { it != "webm" })
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { readyStatus(5L, audioFormat = "webm") }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT),
+        )
+        h.api.headSongArtifactHandler = { _, _, _ -> "W/\"2048-1600000000000\"" }
+        assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(
+            p.probe("123", ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT),
+        )
+    }
+
+    @Test
+    fun `格式闸 - audioDecodable缺省走平台actual 判决与平台实现一致`() = runTest {
+        // 不注入 → 构造缺省 ::platformAudioArtifactDecodable——android
+        // ExoPlayer actual 恒放行（webm→Ready）；iOS AVPlayer actual 白名单
+        // 外（webm→Absent）。commonTest 双端各钉本平台 actual 语义
+        val h = newHarness { error("塌缩径不应打 manual") }
+        val p = h.prober()
+        h.api.songDownloadStatusHandler = { enrichedStatus(plId = 5L, audioFormat = "webm") }
+        val v = p.probe("123", ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT)
+        if (platformAudioArtifactDecodable("webm")) {
+            assertIs<ServerArtifactProber.ArtifactVerdict.Ready>(v)
+        } else {
+            assertIs<ServerArtifactProber.ArtifactVerdict.Absent>(v)
+        }
     }
 
     // ── ETag 解析与 fresh 判定（纯函数面）──

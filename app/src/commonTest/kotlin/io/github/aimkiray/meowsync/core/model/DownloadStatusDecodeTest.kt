@@ -16,7 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * 实体值/null、旧服务端整字段缺省同归 null；未知域照旧跳过。
  * `audioArtifactAt` 为 `Double` 收双形：新服务端整数/截断修复前服务端浮点
  * `mtimeMs` 皆不炸。
- * br-gate 批次再钉 `audioBitrate`（audio_br INTEGER → `Long?`）。
+ * br-gate 批次再钉 `audioBitrate`（audio_br INTEGER → `Long?`）；
+ * artifact-format-gate 批次再钉 `audioFormat`（工件容器扩展名 → `String?`）。
  */
 class DownloadStatusDecodeTest {
 
@@ -86,6 +87,29 @@ class DownloadStatusDecodeTest {
     }
 
     @Test
+    fun `audioFormat 字符串解码 缺省与显式null同归null`() {
+        // artifact-format-gate 批次增量：服务端回带命中工件容器扩展名
+        // （/file 寻址路径 extname，小写不带点）；旧服务端/stat 读败 →
+        // null/域缺——无证据不降级，同 audioBitrate 口径
+        val d = decode(
+            """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,""" +
+                """"audioEtag":"W/\"2048-1700000000123\"","audioFormat":"webm"}}""",
+        ).data!!
+        assertEquals("webm", d.audioFormat)
+
+        assertNull(
+            decode(
+                """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,"audioFormat":null}}""",
+            ).data!!.audioFormat,
+        )
+        assertNull(
+            decode(
+                """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9}}""",
+            ).data!!.audioFormat,
+        )
+    }
+
+    @Test
     fun `三字段显式null - 无绑定与stat读败同归null`() {
         val d = decode(
             """{"code":200,"data":{"audioReady":true,"audioPlaylistId":9,""" +
@@ -123,6 +147,7 @@ class DownloadStatusDecodeTest {
                         audioEtag = "W/\"1-1\"",
                         boundUpdatedAt = 2L,
                         audioBitrate = 192000L,
+                        audioFormat = "webm",
                     ),
                 ),
             ),
@@ -131,5 +156,6 @@ class DownloadStatusDecodeTest {
         assertEquals("W/\"1-1\"", s["audioEtag"]!!.jsonPrimitive.content)
         assertEquals(2.0, s["boundUpdatedAt"]!!.jsonPrimitive.double)
         assertEquals(192000.0, s["audioBitrate"]!!.jsonPrimitive.double)
+        assertEquals("webm", s["audioFormat"]!!.jsonPrimitive.content)
     }
 }

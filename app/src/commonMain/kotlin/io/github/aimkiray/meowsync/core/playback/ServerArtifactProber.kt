@@ -65,6 +65,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    qq 工件 100% 误弃；其余 id 置 0 闸恒放行）；快照随发次取——
  *    切档后次探即生效，
  *    verdict/floor 两表皆是 br 无关的绑定证据面，键不含 br 段。
+ * 7. **格式闸**（artifact-format-gate 批次，与 §6 质量闸并列同罩 Ready
+ *    出口）：status 携回 `audioFormat`（命中工件容器扩展名）在场且本
+ *    平台不可解（iOS AVPlayer 不吃 webm/ogg/opus/mkv——短路供 /file
+ *    会 cannot open）→ 降 Absent，调用方回落原链（/qq/stream→mp4 等
+ *    可解链）；`audioFormat` 为 null（旧服务端/stat 读败）放行——
+ *    无证据不降级，同 `audioBitrate` 口径。判式经
+ *    [platformAudioArtifactDecodable] expect/actual 平台分流
+ *    （Android ExoPlayer 全收恒放行），构造可注入便于测试。
  *
  * 全部网络步包 [PROBE_BUDGET_MS] 总预算（status 5s/manual 35s/HEAD 30s 的
  * RequestPolicies 档对播放路径等不起）；CE 全程传播不吞——取消语义优先于
@@ -81,6 +89,7 @@ class ServerArtifactProber(
     private val settings: SettingsRepository,
     private val clock: () -> Long,
     private val logger: DownloadLogger = DownloadLogger.NOOP,
+    private val audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable,
 ) {
 
     companion object {
@@ -209,6 +218,16 @@ class ServerArtifactProber(
         // 回落原链）；audioBitrate==null（存量行/旧服务端域缺）放行——
         // 无证据不降级，避免老档集体失效（spec-br-gate §app 侧）
         if (isArtifactBelowQuality(data.audioBitrate, requestedBr)) {
+            return ArtifactVerdict.Absent
+        }
+
+        // 格式闸（artifact-format-gate）：工件容器本平台不可解（iOS webm/
+        // ogg/opus/mkv）→ 降 Absent——短路供 /file 会让 AVPlayer cannot
+        // open，回落原链（/qq/stream→mp4 等可解链）；audioFormat==null
+        // （旧服务端/stat 读败）放行——无证据不降级，同 audioBitrate 口径
+        if (verdict is ArtifactVerdict.Ready && data.audioFormat != null &&
+            !audioDecodable(data.audioFormat)
+        ) {
             return ArtifactVerdict.Absent
         }
 
