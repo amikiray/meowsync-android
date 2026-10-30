@@ -4977,10 +4977,12 @@ final class iosAppReadmeShotsTests: XCTestCase {
         shot("kuromi-02-settings-purple")
         if btn(app, "返回").exists { btn(app, "返回").tap() }
         sleep(1)
+        sleep(2)   // home 歌单行/最近播放封面异步加载，1s 内截易抓占位符
         shot("kuromi-10-home")
 
         // ── 歌单详情（我喜欢）──
         if openPlaylist(app, "我喜欢") {
+            sleep(4)   // 封面异步加载——openPlaylist 只等「乱序」按钮，立即截会抓到占位符
             shot("kuromi-11-playlist")
         } else {
             NSLog("KUROMI openPlaylist 我喜欢未达详情")
