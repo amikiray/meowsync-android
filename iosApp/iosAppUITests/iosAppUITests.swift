@@ -4979,12 +4979,15 @@ final class iosAppReadmeShotsTests: XCTestCase {
         sleep(1)
         shot("kuromi-10-home")
 
-        // ── 歌单详情（本地魔理菇）──
-        if openPlaylist(app, "本地魔理菇") {
+        // ── 歌单详情（我喜欢）──
+        if openPlaylist(app, "我喜欢") {
             shot("kuromi-11-playlist")
         } else {
-            NSLog("KUROMI openPlaylist 本地魔理菇未达详情")
+            NSLog("KUROMI openPlaylist 我喜欢未达详情")
         }
+        // 回 home 再进本地魔理菇走点播链（雨天只在本地魔理菇内）
+        if btn(app, "返回").exists { btn(app, "返回").tap(); sleep(1) }
+        _ = openPlaylist(app, "本地魔理菇")
 
         // ── 点播 → MiniPlayer → player → 歌词（同 readme-15 探页逻辑）──
         if tapTrackRow(app, "雨天") {
