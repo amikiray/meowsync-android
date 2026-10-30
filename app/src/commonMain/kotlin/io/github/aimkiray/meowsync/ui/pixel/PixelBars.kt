@@ -246,7 +246,9 @@ fun PixelNavBar(
                         .semantics {
                             this.contentDescription = item.contentDescription ?: item.label
                         }
-                        .padding(vertical = 6.dp),
+                        // 装饰态收窄垂直垫：栏高刚够 28dp 图标+标签；
+                        // 像素回落态保持 6.dp（marker 组视觉不变）
+                        .padding(vertical = if (decorated) 3.dp else 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (!decorated) {
@@ -270,8 +272,12 @@ fun PixelNavBar(
     }
 }
 
-/** tab 立绘装饰图显示尺寸——v3 §0#9：28→36dp（120×100 源在浅蕾丝带上要够看） */
-private val DECOR_TAB_ICON_SIZE = 36.dp
+/**
+ * tab 立绘装饰图显示尺寸——v3 §0#9 曾 28→36dp（120×100 源在浅蕾丝带上要够看），
+ * 现回缩 28dp：装饰态整栏降高（项 ≈ 图标+标签+少量上下垫），立绘风格化图
+ * 在 28dp 仍清晰可读。
+ */
+private val DECOR_TAB_ICON_SIZE = 28.dp
 
 /** 装饰槽查表：非 null = 槽位已配置（双态成对由装配层保证，decor-v2 §3.4） */
 private fun PixelNavItem.decorTabIcons(decor: PixelDecor): PixelTabIcons? =
@@ -289,7 +295,7 @@ private fun navItemLabelColor(decorated: Boolean, isSel: Boolean): Color = when 
 
 /**
  * NavBar/NavRail 共用 item 图标（§5.5 三态）：
- * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 36dp 立绘
+ * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 28dp 立绘
  * （双态随 `isSel` 切 selected/normal 路径——切态重组换新模型请求，coil
  * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/加载中/解码失败 → 20dp 像素
  * 图标染 pxPrimary/pxTextDim，无空帧。
@@ -380,7 +386,9 @@ fun PixelNavRail(
                         onClick = { onSelect(index) },
                     )
                     .semantics { this.contentDescription = item.contentDescription ?: item.label }
-                    .padding(vertical = 6.dp),
+                    // 与 PixelNavBar 同口径：装饰态收窄垂直垫，
+                    // 像素回落态保持 6.dp
+                    .padding(vertical = if (decorated) 3.dp else 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
