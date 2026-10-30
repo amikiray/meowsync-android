@@ -22,6 +22,10 @@ import kotlinx.serialization.Serializable
  * `download_tasks.audio_br`（INTEGER，完成时 `result.br` 实测码率；存量行
  * NULL=未知）。`ServerArtifactProber` Ready 出口质量闸消费：低于请求档判
  * Absent、null 放行。
+ * artifact-format-gate 批次再增 `audioFormat`——命中工件的容器扩展名
+ * （服务端从 /file 寻址路径 extname 取；旧服务端/stat 读败 → null）。
+ * `ServerArtifactProber` Ready 出口平台可解码闸消费：本平台不可解
+ * （iOS AVPlayer 不吃 webm/ogg/opus/mkv）判 Absent、null 放行。
  */
 @Serializable
 data class SongDownloadStatusResponse(
@@ -51,4 +55,10 @@ data class SongDownloadStatus(
      * （对照 `audioArtifactAt` 须 `Double` 收双形的版本倾斜教训）。
      */
     val audioBitrate: Long? = null,
+    /**
+     * 命中工件的容器扩展名（小写不带点；服务端从 /file 寻址路径 extname 取）。
+     * 平台可解码闸消费——iOS AVPlayer 不吃 webm/ogg/opus/mkv，
+     * null（旧服务端/stat 读败）放行不误伤。
+     */
+    val audioFormat: String? = null,
 )
