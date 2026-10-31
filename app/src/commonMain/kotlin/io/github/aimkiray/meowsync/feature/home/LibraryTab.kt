@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -202,6 +203,8 @@ fun LibraryTab(
                                         onClick = onShowAllRecent,
                                         size = PixelButtonSize.Small,
                                         variant = PixelButtonVariant.Ghost,
+                                        // 右移 Small 档 12dp 内边距——文字右缘对齐节头内容右缘
+                                        modifier = Modifier.offset(x = 12.dp),
                                     )
                                 }
                             }
@@ -290,6 +293,8 @@ fun LibraryTab(
                                         onClick = onShowAllRecent,
                                         size = PixelButtonSize.Small,
                                         variant = PixelButtonVariant.Ghost,
+                                        // 右移 Small 档 12dp 内边距——文字右缘对齐节头内容右缘
+                                        modifier = Modifier.offset(x = 12.dp),
                                     )
                                 }
                             }
@@ -347,6 +352,9 @@ private fun LibrarySectionHeader(
             icon = if (toGrid) PixelIcons.Grid2x2 else PixelIcons.BulletList,
             onClick = onToggle,
             contentDescription = if (toGrid) "切换为网格视图" else "切换为列表视图",
+            // 右移其内 14dp 空白边（48 盒内 20 图标居中）——图标右缘对齐
+            // 节头 12dp 内容右缘，与标题左间距相同；透明盒越界不可见
+            modifier = Modifier.offset(x = 14.dp),
             boxed = false,
         )
     }
