@@ -158,37 +158,53 @@ fun PixelListItem(
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            if (marqueeHeadline) {
-                PixelMarquee(
-                    text = headline,
-                    style = PixelTypography.body,
-                    color = if (selected) PixelColors.pxPrimary else PixelColors.pxText,
-                )
-            } else {
-                PixelText(
-                    text = headline,
-                    style = PixelTypography.body,
-                    color = if (selected) PixelColors.pxPrimary else PixelColors.pxText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            // PixelLine 定高槽：回退字体度量膨胀只溢出空衬，主/次行墨迹间距恒定
+            PixelLine(PixelTypography.body) {
+                if (marqueeHeadline) {
+                    PixelMarquee(
+                        text = headline,
+                        style = PixelTypography.body,
+                        color = if (selected) PixelColors.pxPrimary else PixelColors.pxText,
+                    )
+                } else {
+                    PixelText(
+                        text = headline,
+                        style = PixelTypography.body,
+                        color = if (selected) PixelColors.pxPrimary else PixelColors.pxText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (supporting != null) {
                 Spacer(Modifier.height(2.dp))
-                PixelText(
-                    text = supporting,
+                val supportingStyle = if (supportingMaxLines > 1) {
                     // v6 E-2：多行 supporting（supportingMaxLines>1）行高 16→18sp——
                     // 11sp 字/16sp 行高下回退 CJK 字形吃满行框，行间实测 0px；
                     // 单行槽保持原样零变化
-                    style = if (supportingMaxLines > 1) {
-                        PixelTypography.bodySm.copy(lineHeight = 18.sp)
-                    } else {
-                        PixelTypography.bodySm
-                    },
-                    color = PixelColors.pxTextDim,
-                    maxLines = supportingMaxLines,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    PixelTypography.bodySm.copy(lineHeight = 18.sp)
+                } else {
+                    PixelTypography.bodySm
+                }
+                if (supportingMaxLines > 1) {
+                    PixelText(
+                        text = supporting,
+                        style = supportingStyle,
+                        color = PixelColors.pxTextDim,
+                        maxLines = supportingMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    PixelLine(PixelTypography.bodySm) {
+                        PixelText(
+                            text = supporting,
+                            style = supportingStyle,
+                            color = PixelColors.pxTextDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
         if (trailing != null) {

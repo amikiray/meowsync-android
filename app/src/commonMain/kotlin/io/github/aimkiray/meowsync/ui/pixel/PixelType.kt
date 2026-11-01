@@ -15,8 +15,12 @@ import org.jetbrains.compose.resources.Font
 /**
  * DESIGN.md §3 字体系统（T6a CMP 化）。
  *
- * - [PixelBody]：Fusion Pixel 12px 等宽（GB2312 子集）——正文/CJK 主力，
- *   缺字落平台自动回退。
+ * - [PixelBody]：Fusion Pixel 12px 等宽（2026.02.27 zh_hans 全量版按
+ *   白名单裁取 ≈21.7k cps——原 GB2312 子集外扩 CJK 统一表意全块（含
+ *   JIS/Big5 汉字）、全假名、CJK 符号/全半角、拉丁扩展、希腊/西里尔/
+ *   泰/希/阿语、圈号月份等曲目元数据高频码面）——正文/CJK 主力；
+ *   码面外（emoji、谚文等极端残留）仍落平台回退，行距一致性由
+ *   `PixelLine` 定高槽在布局层兜底。
  * - [PixelDisplay]：SilkFusion 合并体（composeResources
  *   `silkfusion_merged_{regular,bold}.ttf`）——原 Android API29+
  *   `Typeface.CustomFallbackBuilder` 串 Silkscreen→Fusion Pixel→系统回退

@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -18,6 +20,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +84,29 @@ fun PixelMarquee(
         style = style,
         maxLines = 1,
         overflow = if (reduced) TextOverflow.Ellipsis else TextOverflow.Clip,
+    )
+}
+
+/**
+ * 单行文字定高槽：槽高恒 = `style.fontSize`（sp→dp 随 fontScale 同步），
+ * 子内容在槽内居中。行内任一 codepoint 落到系统回退字体时，该行 Text
+ * 行框随回退字体度量膨胀（≈1.5em vs 像素体 1.0em）——定高槽使超出的
+ * 行框上下对称溢出、墨迹仍恒定居中，行间视觉间距不再随码面命中漂移
+ * （字级表 lineHeight 之外的布局双保险；码面外的极端残留如 emoji/
+ * 谚文回退也由此钉住行距）。
+ */
+@Composable
+fun PixelLine(
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.CenterStart,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val slotHeight = with(LocalDensity.current) { style.fontSize.toDp() }
+    Box(
+        modifier = modifier.height(slotHeight),
+        contentAlignment = alignment,
+        content = content,
     )
 }
 
