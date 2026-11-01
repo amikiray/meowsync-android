@@ -112,6 +112,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.PixelLine
 import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelSlider
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
@@ -1083,8 +1084,9 @@ private fun PlayerContent(
 @Composable
 private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
     val track = item.track
-    // 曲名 marquee（title 档）+ 艺人·专辑行
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    // 曲名 marquee（title 档）+ 艺人·专辑行——PixelLine 定高槽：回退字体
+    // 度量膨胀只溢出空衬，双行墨迹间距恒定
+    PixelLine(PixelTypography.title, Modifier.fillMaxWidth(), Alignment.Center) {
         PixelMarquee(
             text = track.name,
             style = PixelTypography.title,
@@ -1092,16 +1094,18 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
         )
     }
     Spacer(Modifier.height(6.dp))
-    PixelText(
-        text = track.artistsText +
-            (track.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-        style = PixelTypography.bodySm,
-        color = PixelColors.pxTextDim,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    PixelLine(PixelTypography.bodySm, Modifier.fillMaxWidth(), Alignment.Center) {
+        PixelText(
+            text = track.artistsText +
+                (track.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+            style = PixelTypography.bodySm,
+            color = PixelColors.pxTextDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     failureHint?.let { hint ->
         Spacer(Modifier.height(6.dp))
         // 单行钉死：FAILED_REASON_DP 按 caption 单行 14 预留高，多行会挤破布局。

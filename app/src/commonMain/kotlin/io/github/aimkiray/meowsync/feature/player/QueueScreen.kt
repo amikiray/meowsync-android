@@ -77,6 +77,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.PixelLine
 import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
@@ -864,37 +865,42 @@ private fun QueueRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PixelMarquee(
-                        text = item.track.name,
-                        style = PixelTypography.body,
-                        color = if (isCurrent) {
-                            PixelColors.pxPrimary
-                        } else {
-                            PixelColors.pxText
-                        },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    item.failedReason?.let {
-                        Icon(
-                            PixelIcons.SquareAlert,
-                            // 裸枚举名不朗读——走 §8.8 文案映射（播放页错误带同源）
-                            contentDescription = "失败：${failedReasonLabel(it)}",
-                            tint = PixelColors.pxError,
-                            modifier = Modifier
-                                .padding(start = 6.dp)
-                                .size(14.dp),
+                // PixelLine 定高槽：回退字体度量膨胀只溢出空衬，双行墨迹间距恒定
+                PixelLine(PixelTypography.body) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PixelMarquee(
+                            text = item.track.name,
+                            style = PixelTypography.body,
+                            color = if (isCurrent) {
+                                PixelColors.pxPrimary
+                            } else {
+                                PixelColors.pxText
+                            },
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        item.failedReason?.let {
+                            Icon(
+                                PixelIcons.SquareAlert,
+                                // 裸枚举名不朗读——走 §8.8 文案映射（播放页错误带同源）
+                                contentDescription = "失败：${failedReasonLabel(it)}",
+                                tint = PixelColors.pxError,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .size(14.dp),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(2.dp))   // v5 C-11：曲名/艺人双行 2dp 行距
-                PixelText(
-                    text = item.track.artistsText,
-                    style = PixelTypography.bodySm,
-                    color = PixelColors.pxTextDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                PixelLine(PixelTypography.bodySm) {
+                    PixelText(
+                        text = item.track.artistsText,
+                        style = PixelTypography.bodySm,
+                        color = PixelColors.pxTextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (item.track.durationMs > 0) {
                 Spacer(Modifier.width(8.dp))
