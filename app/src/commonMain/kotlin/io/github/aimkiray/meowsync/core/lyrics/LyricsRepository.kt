@@ -71,7 +71,8 @@ data class LyricsResult(
  * 译文 LRC（均会话级记忆，200 响应含 null 负结果）；±0.5s 时间窗附着回写由
  * ViewModel postProcess 完成，译文 `[offset:]` 缺失时用主词 offset 兜底。
  *
- * `rawLrc` 返回未合并的主 LRC 原文——下载三件式工件落盘用（§11.3 步骤 4）。
+ * `rawLrc` 返回词源原文（file_ 远端工件兜底携回的是服务端合并形态工件
+ * 原文，非未合并主词）——下载三件式工件落盘用（§11.3 步骤 4）。
  * `song-meta` 校准：正值 = 歌词提前显示（`displayTime = positionMs + offsetMs`）。
  */
 @OptIn(ExperimentalAtomicApi::class)
@@ -84,7 +85,7 @@ class LyricsRepository(
 
     suspend fun fetch(track: Track): LyricsResult = bundleCached(track).result
 
-    /** §11.3 主 LRC 原文（`file_` 本地工件命中无需另取返 null；远端工件兜底命中时携回原文） */
+    /** §11.3 词源原文（`file_` 本地工件命中无需另取返 null；远端工件兜底命中时携回服务端合并形态工件原文） */
     suspend fun rawLrc(track: Track): String? = bundleCached(track).raw
 
     // ── song-meta 偏移校准（§4.10，歌词屏可选挂载）──
@@ -638,11 +639,13 @@ class LyricsRepository(
             api.fileSongArtifact(trackId, "local_uploads", "lyrics")
         }.getOrElse { e -> if (e is CancellationException) throw e else null }
             ?.takeIf { it.isNotBlank() } ?: return Bundle(local, raw = null)
-        // 远端原文与本地工件同口径解析：LRC → synced；纯文本 → -1 哨兵行
-        val parsed = LrcParser.parse(text)
+        // 远端原文与本地工件同口径解析：合并 LRC 折叠（同戳附属行归
+        // translation/romaji 槽——服务端 file_ 歌词工件即 mergeLrcText 落盘
+        // 形态，平铺解析会把译文/罗马音渲染成独立行交错错位）；无轴 → -1 哨兵行
+        val parsed = parseMergedLrc(text)
         val result = when {
             parsed.isNotEmpty() -> LyricsResult(
-                lines = parsed.map { LyricLine(it.timeMs, it.text) },
+                lines = parsed,
                 synced = true,
                 source = SOURCE_LOCAL,
                 ownerId = trackId,
@@ -665,10 +668,12 @@ class LyricsRepository(
     private suspend fun localResult(trackId: String): LyricsResult {
         val text = downloads.lyricsFile(trackId)?.let { runCatching { platformReadText(it) }.getOrNull() }
             ?: return LyricsResult.Empty
-        val parsed = LrcParser.parse(text)
+        // 工件按合并 LRC 口径读（服务端落盘与本端自写同形——同戳附属行折叠
+        // 成 translation/romaji，已下载曲才显双语）；纯主词工件产出等价旧表
+        val parsed = parseMergedLrc(text)
         return if (parsed.isNotEmpty()) {
             LyricsResult(
-                lines = parsed.map { LyricLine(it.timeMs, it.text) },
+                lines = parsed,
                 synced = true,
                 source = SOURCE_LOCAL,
                 ownerId = trackId,
