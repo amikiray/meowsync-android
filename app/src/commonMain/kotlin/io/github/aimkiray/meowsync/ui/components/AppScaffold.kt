@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,6 +55,7 @@ import io.github.aimkiray.meowsync.feature.home.HomeNavRail
 import io.github.aimkiray.meowsync.feature.home.HomeTab
 import io.github.aimkiray.meowsync.feature.home.HomeTabBar
 import io.github.aimkiray.meowsync.feature.player.MINI_PLAYER_HIDDEN_ROUTES
+import io.github.aimkiray.meowsync.feature.player.MINI_ROW_HEIGHT
 import io.github.aimkiray.meowsync.ui.adaptive.LocalWindowWidthClass
 import io.github.aimkiray.meowsync.ui.adaptive.WindowWidthClass
 import io.github.aimkiray.meowsync.ui.adaptive.currentWindowWidthClass
@@ -124,6 +126,10 @@ fun AppScaffold(
     val homeTab = HomeTab.entries.firstOrNull { it.name == homeTabName } ?: HomeTab.LIBRARY
     // StateFlow 初值 true 乐观防首帧闪横幅；首个探测失败会即时纠正
     val reachable by serverReachability.reachable.collectAsStateWithLifecycle()
+    // §13.2 底槽分带：nav_bg 合带图（迷你区+TabBar 一体设计）按列高
+    // 等比铺——空队列时 MiniPlayer 早退槽高塌 0，整带图被压到
+    // TabBar+垫高，带内按钮顶出设计带面；据此垫住迷你区画布
+    val queue by playbackController.queueState.collectAsStateWithLifecycle()
     val widthClass = currentWindowWidthClass()
     // sheet（player/login/onboarding 等隐藏路由屏）在场信号 → bottomBar/NavRail
     // 隐藏口径，见 LocalSheetChromeSuppressed（v5 C-4 集合语义——非空即抑制）
@@ -365,6 +371,27 @@ fun AppScaffold(
                                         navController.navigate(Routes.Player) { launchSingleTop = true }
                                     },
                                 )
+                                // 空队列画布垫（navbg-empty-band）：带图解码成功且
+                                // current 缺席 → MiniPlayer 早退槽高塌 0，整列
+                                // 塌到 TabBar+垫、253px 合带图被压扁——设计里的
+                                // 蕾丝带区同缩薄，tab 按钮顶出带面。垫住
+                                // MINI_ROW_HEIGHT 迷你区画布让带图保住设计比例；
+                                // nav_bg 缺席/像素态不垫（壳层口径零回归），
+                                // current 回填当帧胶囊无缝顶替（总高恒定）。
+                                // 判据镜像 MiniPlayer 渲染条件（current==null）——
+                                // 彼处新增渲染态时本垫须同步。
+                                if (miniCanvasPadVisible(
+                                        navBgReady = navBg != null,
+                                        tabBarMounted = appliedDeltaChrome.first,
+                                        hasCurrent = queue.current != null,
+                                    )
+                                ) {
+                                    Spacer(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(MINI_ROW_HEIGHT),
+                                    )
+                                }
                                 // TabBar 挂载/卸载跟随 appliedDeltaChrome——栈顶
                                 // RESUMED 后才翻转，enter/exit 与转场解耦（外层
                                 // AnimatedVisibility 只管 sheet 抑制；本层挂载即
@@ -624,6 +651,21 @@ internal fun showsHomeTabBar(route: String?, widthClass: WindowWidthClass): Bool
 /** home 路由且 Expanded → 左侧 HomeNavRail。 */
 internal fun showsHomeNavRail(route: String?, widthClass: WindowWidthClass): Boolean =
     route == "home" && widthClass == WindowWidthClass.Expanded
+
+/**
+ * navbg-empty-band 空队列画布垫门控：`nav_bg` 合带图（QQ「迷你条+底栏」
+ * 一体设计，如 750×253@xhdpi）经 `paintDecorFitHeightTile` 按列高 `s=dstH/ch`
+ * 等比铺——列高即画布高度契约。空队列时 MiniPlayer 早退槽高塌 0、整列塌到
+ * TabBar+垫高（~1/3 设计高），带内蕾丝条区同比缩薄、tab 按钮顶出带面。
+ * 门控 = 绘制门（navBgReady && tabBarMounted）&& !hasCurrent——垫区挂载
+ * ⟹ 带图在画，永不出现「垫了高而没画图」帧；隐藏路由/非 home 下
+ * tabBarMounted 恒 false，像素态/nav_bg 缺席 navBgReady 恒 false，双重锁死。
+ */
+internal fun miniCanvasPadVisible(
+    navBgReady: Boolean,
+    tabBarMounted: Boolean,
+    hasCurrent: Boolean,
+): Boolean = navBgReady && tabBarMounted && !hasCurrent
 
 /**
  * 底槽空壳判定：chromeSuppressed（sheet 在场抑制）恒透底；否则槽内既无 TabBar、
