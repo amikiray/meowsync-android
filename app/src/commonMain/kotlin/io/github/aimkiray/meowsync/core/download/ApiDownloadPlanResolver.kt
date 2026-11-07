@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.lyrics.mergeLrcText
 import io.github.aimkiray.meowsync.core.model.LyricResponse
 import io.github.aimkiray.meowsync.core.model.QqLyricResponse
 import io.github.aimkiray.meowsync.core.model.Track
@@ -341,21 +342,43 @@ class ApiDownloadPlanResolver(
                 mapOf("mid" to mid),
                 exemptUiRequestTimeout = true,
             ).let { json.decodeFromJsonElement(QqLyricResponse.serializer(), it) }
-                .let { it.lyric?.ifBlank { null } ?: it.trans?.ifBlank { null } }
+                .let { r ->
+                    // lyric 非空 → 主词+trans 合并落盘（与服务端 mergeLrcLayers
+                    // 同形态——播放侧 parseMergedLrc 折叠回双语行）；
+                    // lyric 空 → 维持旧兜底 trans 原文
+                    r.lyric?.ifBlank { null }
+                        ?.let { mergeLrcText(it, r.trans?.ifBlank { null }) }
+                        ?: r.trans?.ifBlank { null }
+                }
         }.getOrNull()
         return text?.let(RemoteArtifact::Text)
     }
 
-    /** §10.3 级联：`/lyric` → `/lyric_new` → `/lyric/external`（主 LRC 原文） */
+    /**
+     * §10.3 级联：`/lyric` → `/lyric_new` → `/lyric/external`。主词携
+     * `romalrc`/`tlyric` 经 [mergeLrcText] 合并成同戳多行 LRC 落盘
+     * （层序 [roma, trans]，与服务端 file-downloader `mergeLrcLayers`
+     * 同序同形态）——此前只写 `lrc.lyric` 主词，已下载曲全程无译文。
+     */
     private suspend fun neteaseLyrics(trackId: String, track: Track?): RemoteArtifact? {
-        val primary = runCatching { music.lyric(trackId).lrc?.lyric }.getOrNull()
-        if (!primary.isNullOrBlank()) return RemoteArtifact.Text(primary)
+        val primary = runCatching { music.lyric(trackId) }.getOrNull()
+        val lrc = primary?.lrc?.lyric
+        if (!lrc.isNullOrBlank()) {
+            return RemoteArtifact.Text(
+                mergeLrcText(lrc, primary?.romalrc?.lyric, primary?.tlyric?.lyric),
+            )
+        }
         val alt = runCatching {
             json.decodeFromJsonElement<LyricResponse>(
                 music.call("lyric_new", mapOf("id" to trackId)),
-            ).lrc?.lyric
+            )
         }.getOrNull()
-        if (!alt.isNullOrBlank()) return RemoteArtifact.Text(alt)
+        val altLrc = alt?.lrc?.lyric
+        if (!altLrc.isNullOrBlank()) {
+            return RemoteArtifact.Text(
+                mergeLrcText(altLrc, alt?.romalrc?.lyric, alt?.tlyric?.lyric),
+            )
+        }
         return externalLyrics(trackId, track)
     }
 
