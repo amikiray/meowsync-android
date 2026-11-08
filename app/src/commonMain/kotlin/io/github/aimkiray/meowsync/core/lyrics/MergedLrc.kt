@@ -22,11 +22,19 @@ private val TAG_BODY = Regex("^(\\d+):(\\d{1,2})(?:[.:](\\d{1,3}))?$")
 /** 附着窗 ±0.5s 严格小于（lrc.js `MERGE_WINDOW_SEC`/LyricLine.kt `MERGE_WINDOW_MS` 同口径） */
 private const val MERGE_WINDOW_MS = 500L
 
-/** 单戳串 → ms；毫秒段 1–3 位右补零（`.5`=500，与 LrcParser msFrac 同口径） */
+/**
+ * 单戳串 → ms；毫秒段 1–3 位右补零（`.5`=500，与 LrcParser msFrac 同口径）。
+ * 分钟位 `\d+` 无界：超 Long/乘法溢出域（[LrcParser.MAX_TAG_MINUTES]）归
+ * null——行原样透传不改写（JS `parseInt` 不抛、产超巨时间后附着窗内恒无
+ * 近邻，落盘效果同为行不动）。
+ */
 private fun tagMs(tagBody: String): Long? {
     val m = TAG_BODY.matchEntire(tagBody) ?: return null
     val msFrac = m.groupValues[3].padEnd(3, '0').toLongOrNull() ?: 0L
-    return m.groupValues[1].toLong() * 60_000 + m.groupValues[2].toLong() * 1000 + msFrac
+    val min = m.groupValues[1].toLongOrNull()
+        ?.takeIf { it <= LrcParser.MAX_TAG_MINUTES } ?: return null
+    val sec = m.groupValues[2].toLongOrNull() ?: return null
+    return min * 60_000 + sec * 1000 + msFrac
 }
 
 /**
@@ -59,8 +67,8 @@ fun mergeLrcText(lrc: String, vararg layers: String?): String {
     if (layerRows.isEmpty()) return lrc
     return lrc.split('\n').joinToString("\n") { line ->
         val m = LEADING_TAG.find(line) ?: return@joinToString line
-        val tagMs = tagMs(m.groupValues[1]) ?: return@joinToString line
-        val t = maxOf(0L, tagMs - mainOff)
+        val tagTimeMs = tagMs(m.groupValues[1]) ?: return@joinToString line
+        val t = maxOf(0L, tagTimeMs - mainOff)
         // JS `line.slice(m[0].length).trim()`——首戳后余文（多戳行其余戳留在
         // srcText 内仅作同文判定，不回贴）
         val srcText = line.substring(m.value.length).trim()
@@ -77,8 +85,9 @@ fun mergeLrcText(lrc: String, vararg layers: String?): String {
 /**
  * 合并 LRC 的读取折叠：`LrcParser.parse` 稳定排序后，连续同 `timeMs` 行
  * 首行=主行、其余=附属行（文件序即 [主, 罗马音?, 译文?]，稳定排序保序）。
- * 附属行按字集归槽：含 CJK 表意/假名/谚文/全角字符 → translation，纯拉丁
- * → romaji；与主行同文的附属行丢弃，槽位外剩余附属行同样丢弃。
+ * 附属行按字集归槽：CJK 占比主导（[hasCjk]）→ translation，拉丁占优/持平
+ * → romaji；与主行同文的附属行丢弃。**未被归槽且与主行异文的落选附属行
+ * 作独立行挂到组尾保文件序**——双声部/多译行不再整行丢文本。
  *
  * 这是**服务端落盘合并形态与通用双语 LRC**（同戳原文+译文对）的读取
  * 口径——仅本地工件/远端工件兜底用；折叠只认**严格同戳**行对，LRCLIB 等
@@ -86,12 +95,12 @@ fun mergeLrcText(lrc: String, vararg layers: String?): String {
  * external）与手选词走既有平铺合并，不改动。
  *
  * 固有歧义（格式无层标识的取舍，目标工件恒正确）：折叠只凭「同 timeMs
- * 连续行」——非合并来源的合法同戳行第二行起同样归入 translation/romaji
- * 槽：offset 负钳 0 坍缩的双真主行、手写多语 LRC、file_ 用户上传的任意
- * LRC 皆然；误归仅损附属槽、不伤主行序。字集归槽同属取舍：纯拉丁附属行
- * 一律落 romaji——英文等非 CJK 译文归 romaji 而非 translation；全角拉丁
- * （FF21-FF5A 命中全角段）附属行偏归 translation、谚文 Jamo
- * （1100-11FF 未纳入字集）附属行偏归 romaji。
+ * 连续行」——非合并来源的合法同戳行第二行起同样按字集归附属槽、落选者
+ * 保留为同戳附加主行：offset 负钳 0 坍缩的双真主行、手写多语 LRC、file_
+ * 用户上传的任意 LRC 皆然；误归仅损附属槽归位、不伤主行序与文本留存。
+ * 字集归槽同属取舍：拉丁占优附属行一律落 romaji——英文等非 CJK 译文归
+ * romaji 而非 translation；全角拉丁（FF21-FF5A 命中全角段）附属行偏归
+ * translation、谚文 Jamo（1100-11FF 未纳入字集）附属行偏归 romaji。
  */
 fun parseMergedLrc(text: String?): List<LyricLine> {
     val rows = LrcParser.parse(text)
@@ -105,21 +114,43 @@ fun parseMergedLrc(text: String?): List<LyricLine> {
             extras += rows[j].text
             j++
         }
+        val transText = extras.firstOrNull { it != primary.text && hasCjk(it) }
+        val romaText = extras.firstOrNull { it != primary.text && !hasCjk(it) }
         out += LyricLine(
             timeMs = primary.timeMs,
             text = primary.text,
-            translation = extras.firstOrNull { it != primary.text && hasCjk(it) },
-            romaji = extras.firstOrNull { it != primary.text && !hasCjk(it) },
+            translation = transText,
+            romaji = romaText,
         )
+        // 落选附属行止损：未归槽且与主行异文——作独立行挂组尾保文件序
+        //（双声部/多译行不丢文本；同文行与已归槽行仍弃）
+        for (extra in extras) {
+            if (extra != primary.text && extra != transText && extra != romaText) {
+                out += LyricLine(timeMs = primary.timeMs, text = extra)
+            }
+        }
         i = j
     }
     return out
 }
 
-/** CJK 表意(\u3400-\u9FFF)/假名(\u3040-\u30FF)/谚文(\uAC00-\uD7AF)/全角(\uFF00-\uFFEF) 任一即 true */
-private fun hasCjk(s: String): Boolean = s.any {
-    it in '\u3400'..'\u9FFF' ||
-        it in '\u3040'..'\u30FF' ||
-        it in '\uAC00'..'\uD7AF' ||
-        it in '\uFF00'..'\uFFEF'
+/**
+ * CJK 占比主导判定：`cjkCount > latinCount` 才 true。
+ * cjkCount = CJK 表意(\u3400-\u9FFF)/假名(\u3040-\u30FF)/谚文(\uAC00-\uD7AF)/
+ * 全角(\uFF00-\uFFEF) 命中数；latinCount = ASCII 字母 a-zA-Z 计数。
+ * 占比口径令罗马音行夹带的 `・`(30FB)/`～`(FF5E)/CJK 标点不再误判——
+ * 纯拉丁+零星标点仍 latinCount 占优归 romaji；无拉丁的纯标点行维持旧结局
+ *（cjk>0 即占主导——与「任一命中即 true」殊途同归）。
+ */
+private fun hasCjk(s: String): Boolean {
+    var cjk = 0
+    var latin = 0
+    for (ch in s) {
+        when {
+            ch in '\u3400'..'\u9FFF' || ch in '\u3040'..'\u30FF' ||
+                ch in '\uAC00'..'\uD7AF' || ch in '\uFF00'..'\uFFEF' -> cjk++
+            ch in 'a'..'z' || ch in 'A'..'Z' -> latin++
+        }
+    }
+    return cjk > latin
 }

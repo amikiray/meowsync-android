@@ -14,6 +14,7 @@ import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -161,16 +162,19 @@ class MergedLrcTest {
     }
 
     @Test
-    fun `parseMergedLrc - 三以上附属行各槽取首个命中 - 余丢弃`() {
+    fun `parseMergedLrc - 三以上附属行各槽取首个命中 - 落选者作独立行保留`() {
         // extras=[roma1, 译1, roma2, 译2]：translation/romaji 各 firstOrNull
-        // 取首，槽位外剩余附属行丢弃不另生行
+        // 取首；落选附属行（roma2/译2）与主行异文不丢——挂组尾作独立行保
+        // 文件序（F2 止损：多译行/双声部不再整行消失）
         val lines = parseMergedLrc(
             "[00:01.00]主词\n[00:01.00]roma1\n[00:01.00]译1" +
                 "\n[00:01.00]roma2\n[00:01.00]译2",
         )
-        assertEquals(1, lines.size)
+        assertEquals(3, lines.size)
         assertEquals("roma1", lines[0].romaji)
         assertEquals("译1", lines[0].translation)
+        assertEquals("roma2", lines[1].text)
+        assertEquals("译2", lines[2].text)
     }
 
     @Test
@@ -289,7 +293,7 @@ class MergedLrcTest {
     }
 
     @Test
-    fun `ApiDownloadPlanResolver - qq lyric 携 trans 合并 - lyric 空回退 trans 原文`() = runTest {
+    fun `ApiDownloadPlanResolver - qq lyric 携 trans 合并 - lyric 空不落 trans 主词`() = runTest {
         val api = FakeMeowSyncApi()
         api.neteaseHandler = { name, params ->
             assertEquals("qq/lyric", name)
@@ -300,11 +304,157 @@ class MergedLrcTest {
         val a = newResolver(api).lyricsArtifact("qq_m9", track)
         assertEquals("[00:01.00]主词\n[00:01.00]译文", (a as RemoteArtifact.Text).content)
 
-        // lyric 空 → 维持旧兜底 trans 原文
+        // lyric 空 → 服务端同口径：trans 不作主词；无 neteaseId 嫁接 →
+        // external 兜底（track.name 空白 → external 也不打）→ null
         api.neteaseHandler = { _, _ ->
             json("""{"code":200,"lyric":"","trans":"[00:09.00]译文"}""")
         }
-        val b = newResolver(api).lyricsArtifact("qq_m9", track)
-        assertEquals("[00:09.00]译文", (b as RemoteArtifact.Text).content)
+        assertNull(newResolver(api).lyricsArtifact("qq_m9", track))
+    }
+
+    // ── F9 边界行为钉死（offset 负钳坍缩 / extras-前置 / 层内平局）──
+
+    @Test
+    fun `mergeLrcText - 主词 offset 大于行戳负钳 0 - 层行同钳仍附着`() {
+        // 主词 [offset:+20000]：主行 t=max(0,10000-20000)=0；层行缺 offset
+        // 继承 20000 同钳 0 → Δ=0 附着（offset 超戳不阻断层附着）
+        val merged = mergeLrcText(
+            "[offset:+20000]\n[00:10.00]主词",
+            "[00:10.00]译文",
+        )
+        assertEquals("[offset:+20000]\n[00:10.00]主词\n[00:10.00]译文", merged)
+        // 读回：parse 对全行同减 20000 → 两行均负钳 0 同戳 → 仍折叠归槽
+        val lines = parseMergedLrc(merged)
+        assertEquals(1, lines.size)
+        assertEquals(0L, lines[0].timeMs)
+        assertEquals("译文", lines[0].translation)
+    }
+
+    @Test
+    fun `parseMergedLrc - extras-前置畸形文件 文件序首行=主行`() {
+        // 同戳行组文件序首行恒为主行——「译文在前主词在后」的畸形文件按
+        // 文件序取主（主行=译文文，主词文归附属槽），不 swapped 校正
+        val lines = parseMergedLrc("[00:01.00]译文\n[00:01.00]主词")
+        assertEquals(1, lines.size)
+        assertEquals("译文", lines[0].text)
+        assertEquals("主词", lines[0].translation)
+        assertNull(lines[0].romaji)
+    }
+
+    @Test
+    fun `mergeLrcText - 层内两等距行绝对距平局取先`() {
+        // 主行 t=1000；层行 t=900/t=1100 等距——minByOrNull 与 JS `d < bd`
+        // 严进同为「首个最小」取先者。钉死与在线 mergeLyrics `<=` 取后的
+        // 反差（落盘合并与屏显合并同曲可产不同贴文——格式取舍记档）
+        assertEquals(
+            "[00:01.00]主词\n[00:01.00]先",
+            mergeLrcText("[00:01.00]主词", "[00:00.90]先\n[00:01.10]后"),
+        )
+    }
+
+    // ── 新行为：落选 extras 止损 / 字集占比 / 溢出词文 / 元行滤 ──
+
+    @Test
+    fun `parseMergedLrc - 落选附属行作独立行保留不丢文本`() {
+        // extras 三条全中 CJK 槽——translation 取首条，落选两条作独立行
+        // 挂组尾保文件序（双声部/多译行不再整行消失）
+        val lines = parseMergedLrc(
+            "[00:01.00]主词\n[00:01.00]译1\n[00:01.00]译2\n[00:01.00]译3",
+        )
+        assertEquals(3, lines.size)
+        assertEquals("主词", lines[0].text)
+        assertEquals("译1", lines[0].translation)
+        assertEquals("译2", lines[1].text)
+        assertNull(lines[1].translation)
+        assertEquals("译3", lines[2].text)
+        assertTrue(lines.all { it.timeMs == 1000L })
+        // 对照：同戳两行同文仍弃（独立行保留只救异文附属行）
+        assertEquals(
+            1,
+            parseMergedLrc("[00:01.00]same\n[00:01.00]same").size,
+        )
+    }
+
+    @Test
+    fun `parseMergedLrc - 罗马音行含 CJK 标点不驱逐 CJK 译文`() {
+        // 「ni・hon・go」：・(30FB) 命中假名段 cjk=2 < latin=7 → 拉丁占优归
+        // romaji；旧「任一命中即 true」会把罗马音误归 translation 并驱逐真译文
+        val lines = parseMergedLrc(
+            "[00:01.00]日本語\n[00:01.00]ni・hon・go\n[00:01.00]译文",
+        )
+        assertEquals(1, lines.size)
+        assertEquals("日本語", lines[0].text)
+        assertEquals("ni・hon・go", lines[0].romaji)
+        assertEquals("译文", lines[0].translation)
+    }
+
+    @Test
+    fun `toLongOrNull 溢出词文不崩溃 - 超界戳按非法处理`() {
+        // 分钟位 \d+ 无界：20 位超 Long、18 位内 Long 但乘法溢出——皆按戳
+        // 非法跳过，不抛不产出回绕钳 0 的伪行（远端词文不可信）
+        val lines = parseMergedLrc(
+            "[99999999999999999999:00]x\n[999999999999999999:00]big\n[00:01.00]y",
+        )
+        assertEquals(1, lines.size)
+        assertEquals("y", lines[0].text)
+        // mergeLrcText 侧同口径：超界戳行原样透传不改写、不附层行
+        assertEquals(
+            "[99999999999999999999:00]x\n[00:01.00]主词\n[00:01.00]译文",
+            mergeLrcText(
+                "[99999999999999999999:00]x\n[00:01.00]主词",
+                "[00:01.00]译文",
+            ),
+        )
+    }
+
+    @Test
+    fun `neteaseLyricBody - nolyric-uncollected-占位词归空 占位不透 tlyric`() {
+        assertEquals(
+            "" to "",
+            neteaseLyricBody(nolyric = true, uncollected = false, lrc = "[00:01.00]词", tlyric = "x"),
+        )
+        assertEquals(
+            "" to "",
+            neteaseLyricBody(nolyric = false, uncollected = true, lrc = "[00:01.00]词", tlyric = "x"),
+        )
+        // 纯音乐占位 → 归空且不透 tlyric（「纯音乐」的翻译层没有语义）
+        assertEquals(
+            "" to "",
+            neteaseLyricBody(
+                nolyric = false, uncollected = false,
+                lrc = "[00:00.00]纯音乐，请欣赏", tlyric = "[00:00.00]instrumental",
+            ),
+        )
+        // 正常词 → (lrc, tlyric) 归一非空串
+        assertEquals(
+            "[00:01.00]词" to "[00:01.00]译",
+            neteaseLyricBody(false, false, "[00:01.00]词", "[00:01.00]译"),
+        )
+        // lrc 缺席/空 → 归空
+        assertEquals("" to "", neteaseLyricBody(false, false, null, "x"))
+        assertEquals("" to "", neteaseLyricBody(false, false, "", "x"))
+    }
+
+    @Test
+    fun `isInstrumentalPlaceholder - 整份占位才算 署名行滤除后数行`() {
+        assertTrue(isInstrumentalPlaceholder("[00:00.00]纯音乐，请欣赏"))
+        assertTrue(isInstrumentalPlaceholder("纯音乐\nInstrumental"))
+        assertTrue(isInstrumentalPlaceholder("作词：某某\n纯音乐"))   // 署名行滤除后剩 1 行
+        // 正文夹带关键词不算：≥3 行出局、含无关键词行出局、>40 字行出局
+        assertFalse(isInstrumentalPlaceholder("纯音乐\n正文\n纯音乐"))
+        assertFalse(isInstrumentalPlaceholder("纯音乐\n正文词"))
+        assertFalse(isInstrumentalPlaceholder("纯音乐" + "长".repeat(40)))
+        assertFalse(isInstrumentalPlaceholder("[00:01.00]正文词"))
+    }
+
+    @Test
+    fun `plainTextLines - 元行与残留戳行滤除`() {
+        // [ti:]/[re:]/[ve:] 元行与残留戳行不再渲染成词；剥行首戳后取字保留
+        val lines = plainTextLines(
+            "[ti:标题]\n[re:MeowSync lrclib_1]\n[ve:align-llm]\n" +
+                "[00:01.00]剥戳行\n[12:34]\n正文行",
+        )
+        assertEquals(listOf("剥戳行", "正文行"), lines.map { it.text })
+        assertTrue(lines.all { it.timeMs == -1L })
     }
 }

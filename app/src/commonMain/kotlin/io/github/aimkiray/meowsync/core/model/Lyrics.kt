@@ -9,6 +9,10 @@ data class LyricResponse(
     val lrc: LrcBlock? = null,
     val tlyric: LrcBlock? = null,
     val romalrc: LrcBlock? = null,
+    // 网易云「无词/未收录」旗标（web neteaseLyricBody 归一消费的字段；
+    // 缺省 false 与不携带同义）
+    val nolyric: Boolean = false,
+    val uncollected: Boolean = false,
 )
 
 @Serializable
