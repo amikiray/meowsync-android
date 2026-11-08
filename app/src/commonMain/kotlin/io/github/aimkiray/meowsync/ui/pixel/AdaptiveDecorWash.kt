@@ -198,16 +198,20 @@ private fun washOver(wash: Color, alpha: Float, dst: Color): Color {
 
 /**
  * 采样链的位图/内存键约束（expect/actual——release 实机崩溃修复 + 热缓存
- * 静默失效修复）：Android coil3 默认将可硬件加速的位图解为 HARDWARE
- * config，`renderPainterAvg` 把该 BitmapPainter 画进软件 `ImageBitmap`
- * canvas 即抛 `IllegalArgumentException: Software rendering doesn't
- * support hardware bitmaps`；Android actual 落 `bitmapConfig(ARGB_8888)`
- * +`allowHardware(false)` 强制软件位图，并 `memoryCacheKeyExtra` 把内存
- * 键与展示链解耦——bitmapConfig/size 不入 coil 内存键，不解耦热缓存会
- * 命中展示链的 HARDWARE entry，读回即被 runCatching 吞成 null、功能
- * 稳态静默失效。iOS 无 HARDWARE bitmap 语义 → actual 为 no-op（Skia
- * 位图绘软件 canvas 合法；不解耦反而能命中展示链的全尺寸软图，省一次
- * 解码）。
+ * 静默失效修复）。Android actual 三道：`bitmapConfig(ARGB_8888)` 强制
+ * 软件位图——coil3 默认将可硬件加速的位图解为 HARDWARE config，
+ * `renderPainterAvg` 把该 BitmapPainter 画进软件 `ImageBitmap` canvas
+ * 即抛 `IllegalArgumentException: Software rendering doesn't support
+ * hardware bitmaps`；`allowHardware(false)` 使 `isCacheValueValid` 拒读
+ * 展示链的 HARDWARE entry（不拒则读回硬件位图、被 runCatching 吞成
+ * null，功能稳态静默失效）；`memoryCacheKeyExtra("decor_sample","64")`
+ * 将内存键与展示链解耦（bitmapConfig/size 不入 coil 内存键）。iOS
+ * actual 仅键解耦一道——Skia 位图恒 raster 可读回、无 HARDWARE 语义，
+ * bitmapConfig/allowHardware 不需要。键解耦两端同需：「共享键命中展示
+ * 链全尺寸图、省一次解码」是错误前提——两端 ImageLoader 默认
+ * Precision.EXACT，cached 尺寸 != 请求尺寸的 entry 被
+ * `isCacheValueValidForSize` 判 invalid → remove，64px↔~750px 共享键
+ * 实为互剔 ping-pong（每轮各多一次解码）。
  */
 internal expect fun ImageRequest.Builder.forceSoftwareBitmap(): ImageRequest.Builder
 
@@ -215,12 +219,15 @@ internal expect fun ImageRequest.Builder.forceSoftwareBitmap(): ImageRequest.Bui
  * 采样链请求构建（独立纯函数，JVM 可钉）：`.size(64px)` 小图解码——
  * 采样均值不需要大图（≤64×64 ARGB_8888 软图 ~16KB 即够，顺带省解码
  * 内存）；[forceSoftwareBitmap] 钉软件位图（Android HARDWARE 位图渲进
- * 软件 canvas 必崩，见上）。Android 侧 cache key 经 memoryCacheKeyExtra
- * 与展示链解耦——bitmapConfig/size 不入 coil 内存键，不解耦热缓存下
- * 会读回展示链的 HARDWARE 位图、被 runCatching 吞成 null 致功能静默
- * 失效；代价是同一 decor 图双解码（展示链原尺寸 + 采样链 64px）——换
- * 崩溃安全与采样通路，可接受。iOS 不解耦：命中展示链全尺寸软图反而
- * 省一次解码。
+ * 软件 canvas 必崩，见上）。两端 cache key 均经 memoryCacheKeyExtra
+ * 与展示链解耦——bitmapConfig/size 不入 coil 内存键：Android 不解耦
+ * 热缓存下会读回展示链的 HARDWARE 位图、被 runCatching 吞成 null 致
+ * 功能静默失效；iOS 虽无硬件位图之虞，两端 ImageLoader 默认
+ * Precision.EXACT——cached 尺寸 != 请求尺寸的 entry 被
+ * `isCacheValueValidForSize` 判 invalid → remove，共享键实为 64px↔
+ * ~750px 互剔 ping-pong 而非复用（各多一次解码）。代价是同一 decor
+ * 图双解码（展示链原尺寸 + 采样链 64px）——换崩溃安全与采样通路，
+ * 可接受。
  */
 internal fun decorSampleRequest(context: PlatformContext, path: String): ImageRequest =
     ImageRequest.Builder(context)
