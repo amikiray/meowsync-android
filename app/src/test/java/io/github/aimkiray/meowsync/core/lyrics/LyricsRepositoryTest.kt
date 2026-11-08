@@ -195,6 +195,20 @@ class LyricsRepositoryTest {
     }
 
     @Test
+    fun `netease 曲本地 lrc 命中 - rawLrc 携工件原文`() = runTest {
+        val f = tmp.newFile("33894313.lrc").apply {
+            writeText("[00:01.00]本地词\n[00:01.00]译文行")
+        }
+        downloads.lyricFiles["33894313"] = f
+        val track = Track(id = "33894313")
+        val r = repo.fetch(track)
+        assertTrue(r.synced)
+        // LocalHit/Bundle(local.result, raw=local.text) 直钉——raw 是工件原文
+        // verbatim（合并形态落盘材料），不是剥戳后的行集
+        assertEquals("[00:01.00]本地词\n[00:01.00]译文行", repo.rawLrc(track))
+    }
+
+    @Test
     fun `qq 曲本地 lrc 工件优先 - 不打 qq lyric`() = runTest {
         val f = tmp.newFile("qq_m1.lrc").apply { writeText("[00:01.00]本地词") }
         downloads.lyricFiles["qq_m1"] = f
