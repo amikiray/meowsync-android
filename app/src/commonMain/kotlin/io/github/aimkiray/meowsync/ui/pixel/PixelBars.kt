@@ -297,8 +297,12 @@ private fun navItemLabelColor(decorated: Boolean, isSel: Boolean): Color = when 
  * NavBar/NavRail 共用 item 图标（§5.5 三态）：
  * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 28dp 立绘
  * （双态随 `isSel` 切 selected/normal 路径——切态重组换新模型请求，coil
- * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/加载中/解码失败 → 20dp 像素
- * 图标染 pxPrimary/pxTextDim，无空帧。
+ * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/解码失败 → 20dp 像素图标
+ * 染 pxPrimary/pxTextDim，无空帧。
+ *
+ * 装饰待定态（槽命中、Loading/Empty 未 Success 未 Error）：20dp 像素图标外
+ * 包 `DECOR_TAB_ICON_SIZE` 槽——视觉仍是 20dp 但占 28dp，Loading→Success
+ * 整项高度恒定不跳（装饰态 item 无 marker，高 = 图标+标签+垫）。
  *
  * NIT-2：painter 由 item 作用域上提创建（该处 isSel 已知、双态路径已定），
  * 连同已订阅的 state 一并传入复用——本函数不二次 `rememberDecorPainter`、
@@ -318,7 +322,21 @@ private fun NavItemIcon(
             modifier = Modifier.size(DECOR_TAB_ICON_SIZE),
             contentScale = ContentScale.Fit,
         )
+    } else if (decorPainter != null && decorState !is AsyncImagePainter.State.Error) {
+        // 装饰待定态（Success 支已先行返回，剩余即 Loading/Empty）：20dp 像素
+        // 图标外包 28dp 槽——像素件视觉尺寸不变但占位与立绘一致，Loading→Success
+        // 不抖高（decorated 门控已藏 marker，本槽补齐最后一处高度差）
+        Box(Modifier.size(DECOR_TAB_ICON_SIZE), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = null,
+                tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     } else {
+        // 槽未配（decorPainter == null）/永久解码失败（Error）：完整像素回落，
+        // 20dp 裸 Icon——marker 随 !decorated 回归，整项按像素态度量
         Icon(
             imageVector = item.icon,
             contentDescription = null,

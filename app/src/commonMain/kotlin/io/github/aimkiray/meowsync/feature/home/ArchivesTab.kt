@@ -326,6 +326,8 @@ private fun RowMenu(
                 PixelMenuItem(
                     text = "从网易云重新拉取",
                     onClick = { menuOpen = false; onRefresh() },
+                    // 协议（PixelMenu.kt:25-26）：disabled 需调用方压 pxTextDim
+                    color = if (busy) PixelColors.pxTextDim else PixelColors.pxText,
                     enabled = !busy,
                 )
             }
@@ -334,13 +336,15 @@ private fun RowMenu(
                 PixelMenuItem(
                     text = "下载到本机",
                     onClick = { menuOpen = false; onDownloadAll() },
+                    color = if (busy) PixelColors.pxTextDim else PixelColors.pxText,
                     enabled = !busy,
                 )
             }
             if (!isUploads) {
                 PixelMenuItem(
                     text = "删除歌单",
-                    color = PixelColors.pxError,
+                    // 保 pxError 错误色族，busy 时统一压 dim
+                    color = if (busy) PixelColors.pxTextDim else PixelColors.pxError,
                     onClick = { menuOpen = false; onDelete() },
                     enabled = !busy,
                 )
