@@ -64,7 +64,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -118,12 +117,14 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSlider
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.adaptiveDecorWash
 import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
 import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomInsets
 import io.github.aimkiray.meowsync.ui.pixel.rememberBayerBrush
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorImgAvg
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImage
@@ -580,12 +581,18 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-            // 染层：暗包暗纱 0.55 / 亮包亮纱 0.50——v4 §0#4 降档仅亮包生效；
-            // 暗包 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线，回调 v3 值
+            // 染层改自适应求解（themepack-lyrics）：floor 仍=旧 luma 规则——
+            // 暗包暗纱 0.55 / 亮包亮纱 0.50（v4 §0#4 降档仅亮包生效；暗包
+            // 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线）；亮包+暗图按
+            // 图实测亮度升 α 至有效底对比达标，cap 0.88 保纹理
+            val decorImgAvg = rememberDecorImgAvg(playerBg)
+            val pxText = PixelColors.pxText
+            // 与 LyricsScreen 对称：参数均可记忆，一图一次求解
+            val playerWash = remember(decorImgAvg, pxBg, pxText) {
+                adaptiveDecorWash(decorImgAvg, pxBg, pxText)
+            }.washColor
             Box(
-                Modifier.fillMaxSize().background(
-                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.50f),
-                ),
+                Modifier.fillMaxSize().background(playerWash),
             )
         } else {
             Crossfade(

@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,7 +46,9 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.adaptiveDecorWash
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorImgAvg
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
@@ -116,6 +117,16 @@ fun LyricsScreen(
             it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
 
+    // themepack-lyrics 自适应染层：按 decor 图实测均值亮度解 α——亮包+暗图
+    // 时 floor 0.50 亮纱把深图洗成中调、暗字亮字双杀（QQ 紫包 10006048：
+    // 浅紫底深灰图，pxText 对比实算 ~3.2）。effBg=染后有效底，经 legibleRef
+    // 透传给词文色地板；无图/未 Success → wash=旧规则、effBg=pxBg 零行为差
+    val pxText = PixelColors.pxText
+    val decorImgAvg = rememberDecorImgAvg(lyricsBg)
+    val decorWash = remember(decorImgAvg, pxBg, pxText) {
+        adaptiveDecorWash(decorImgAvg, pxBg, pxText)
+    }
+
     // §0#11 评审增补：镜像 PlayerScreen——壁纸满幅垫在 Scaffold 之下
     //（顶栏/内容/底栏全部区域），透明 LyricsTopBar 透出的是壁纸而非
     // pxBg 色带（旧法 Image 挂内容根 Box，顶栏区透出 containerColor
@@ -128,13 +139,11 @@ fun LyricsScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-            // 染层同 PlayerScreen luma 规则：暗包 0.55 / 亮包 0.50
-            //（v4 §0#4 降档仅亮包生效——暗包 0.45 时壁纸 luma>0.28 即破
-            // pxText≥4.5 对比底线，回调 v3 值 0.55）
+            // 染层同 PlayerScreen 口径改自适应求解（floor 仍=旧 luma 规则：
+            // 暗包 0.55 / 亮包 0.50；亮包+暗图时按图亮度升 α 至有效底达标，
+            // 暗包不弱化 floor、cap 0.88 保纹理——themepack-lyrics）
             Box(
-                Modifier.fillMaxSize().background(
-                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.50f),
-                ),
+                Modifier.fillMaxSize().background(decorWash.washColor),
             )
         }
         Scaffold(
@@ -293,7 +302,11 @@ fun LyricsScreen(
                         title = "暂无歌词",
                         modifier = Modifier.fillMaxSize(),
                     )
-                    !ui.synced -> StaticLyrics(shownLines, ui.fontScale)
+                    !ui.synced -> StaticLyrics(
+                        shownLines,
+                        ui.fontScale,
+                        legibleRef = decorWash.effBg,
+                    )
                     else -> SyncedLyrics(
                         trackId = ui.trackId,
                         lines = shownLines,
@@ -301,6 +314,7 @@ fun LyricsScreen(
                         offsetMs = ui.offsetMs,
                         fontScale = ui.fontScale,
                         onLineClick = vm::seekToLine,
+                        legibleRef = decorWash.effBg,
                     )
                 }
             }
