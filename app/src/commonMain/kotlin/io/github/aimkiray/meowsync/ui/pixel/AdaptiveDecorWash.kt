@@ -13,10 +13,15 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import coil3.PlatformContext
 import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import okio.Path.Companion.toPath
 
 // ── 主题包 decor 图染层自适应（themepack-lyrics；QQ 紫包 10006048 实证）─────
 // 旧染层 `pxBg@floor` 假定「图色方向与 pxBg 同轴」：skin_floor=#e9e4ef 浅紫
@@ -26,6 +31,11 @@ import kotlin.math.roundToInt
 // 两层修复之一在本文件：染层 α 按**图实测均值亮度**自适应求解，并把合成出的
 // 有效底色 effBg 输出给词文色对比度地板（LyricListItems.kt lyricLegibleColor
 // 的 legibleRef）作第二层保底。
+// 采样链独立于展示 painter（release 实机崩溃修复）：Android coil3 默认解
+// HARDWARE config 位图，往 `renderPainterAvg` 的软件 ImageBitmap canvas
+// 重绘即抛 `Software rendering doesn't support hardware bitmaps`——
+// `rememberDecorImgAvg` 改收路径、自起一支 `bitmapConfig(ARGB_8888)` 的
+// 64px 采样链，与展示链零共享（详见函数 KDoc）。
 
 /**
  * 自适应染层产物：[washColor] = 染层刷色（pxBg@α）；
@@ -148,20 +158,53 @@ private fun washOver(wash: Color, alpha: Float, dst: Color): Color {
 }
 
 /**
- * decor 图均值采样（@Composable）：订阅 `painter.state`，Success 时取
- * `state.painter` **离屏重绘**至 ≤[DECOR_AVG_SAMPLE_PX]px 的 ImageBitmap 求
- * 全均值——重绘本身即盒滤波下采样，且对 BitmapPainter/DrawablePainter/
- * ImagePainter 一切 coil3 产物同口径（不解包平台位图；BitmapPainter.image
- * 在 androidx ui-graphics 为私有字段，coil3.Image 在 commonMain 无位图
- * 出口，重绘是唯一的全平台通路）。Loading/Error/无图/内禀非有限 → null。
- * `remember(state)` 缓存——一图一次采样，换图/换包才重算。
+ * 采样链的软件位图约束（expect/actual——release 实机崩溃修复）：Android
+ * coil3 默认将可硬件加速的位图解为 HARDWARE config，`renderPainterAvg`
+ * 把该 BitmapPainter 画进软件 `ImageBitmap` canvas 即抛
+ * `IllegalArgumentException: Software rendering doesn't support hardware
+ * bitmaps`；Android actual 落 `bitmapConfig(ARGB_8888)` 强制软件位图。
+ * iOS 无 HARDWARE bitmap 语义 → actual 为 no-op（Skia 位图绘软件 canvas
+ * 合法）。
+ */
+internal expect fun ImageRequest.Builder.forceSoftwareBitmap(): ImageRequest.Builder
+
+/**
+ * 采样链请求构建（独立纯函数，JVM 可钉）：`.size(64px)` 小图解码——
+ * 采样均值不需要大图（≤64×64 ARGB_8888 软图 ~16KB 即够，顺带省解码
+ * 内存）；[forceSoftwareBitmap] 钉软件位图（Android HARDWARE 位图渲进
+ * 软件 canvas 必崩，见上）。与展示链解耦的代价是同一 decor 图双解码
+ *（展示链原尺寸 + 采样链 64px）——换崩溃安全与采样通路，可接受。
+ */
+internal fun decorSampleRequest(context: PlatformContext, path: String): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(path.toPath())
+        .size(DECOR_AVG_SAMPLE_PX, DECOR_AVG_SAMPLE_PX)
+        .forceSoftwareBitmap()
+        .build()
+
+/**
+ * decor 图均值采样（@Composable）：入参收**路径**、自起一支采样专用
+ * `rememberAsyncImagePainter`（旧版收展示 painter 二次订阅其 state——
+ * 其 Success painter 在 Android 是 HARDWARE config 硬件位图，
+ * `renderPainterAvg` 离屏重绘进软件 canvas 必抛，见上）。Success 时离屏
+ * 重绘至 ≤[DECOR_AVG_SAMPLE_PX]px 的 ImageBitmap 求全均值——重绘本身
+ * 即盒滤波下采样，且对 BitmapPainter/DrawablePainter/ImagePainter 一切
+ * coil3 产物同口径（不解包平台位图；BitmapPainter.image 在 androidx
+ * ui-graphics 为私有字段，coil3.Image 在 commonMain 无位图出口，重绘是
+ * 唯一的全平台通路）。Loading/Error/无图/内禀非有限 → null。
+ * `remember(state)` 缓存——一图一次采样，换图/换包才重算；`runCatching`
+ * 兜底——采样路径任何异常归 null（wash 回落 floor 规则），永不可崩 UI。
  */
 @Composable
-fun rememberDecorImgAvg(painter: AsyncImagePainter?): Color? {
+fun rememberDecorImgAvg(path: String?): Color? {
+    val context = LocalPlatformContext.current
+    val painter = path?.let { p ->
+        rememberAsyncImagePainter(remember(p, context) { decorSampleRequest(context, p) })
+    }
     val state = painter?.state?.collectAsState()?.value
     return remember(state) {
         val success = state as? AsyncImagePainter.State.Success ?: return@remember null
-        renderPainterAvg(success.painter)
+        runCatching { renderPainterAvg(success.painter) }.getOrNull()
     }
 }
 

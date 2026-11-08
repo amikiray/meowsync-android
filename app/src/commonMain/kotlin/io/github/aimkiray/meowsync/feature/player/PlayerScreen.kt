@@ -568,11 +568,16 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
     val pxBg = PixelColors.pxBg
     // §0#11：Success 门控与 MiniPlayerSlot 胶囊同口径——coil Path 链，
     // 非 Success 不给 painter 进树（无半成品空帧）
-    val playerBg = LocalPixelDecor.current.playerBgPath
+    val playerBgPath = LocalPixelDecor.current.playerBgPath
+    val playerBg = playerBgPath
         ?.let { rememberDecorPainter(it) }
         ?.takeIf {
             it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
+    // 染层采样链独立于展示链（release 实机崩溃修复——展示 painter 的
+    // HARDWARE 位图往软件 canvas 采样重绘即抛）：rememberDecorImgAvg
+    // 收路径自起 64px 软件位图解码，不复用展示 painter、不二次订阅其 state
+    val decorImgAvg = rememberDecorImgAvg(playerBgPath)
     Box(Modifier.fillMaxSize()) {
         if (playerBg != null) {
             Image(
@@ -585,7 +590,6 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
             // 暗包暗纱 0.55 / 亮包亮纱 0.50（v4 §0#4 降档仅亮包生效；暗包
             // 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线）；亮包+暗图按
             // 图实测亮度升 α 至有效底对比达标，cap 0.88 保纹理
-            val decorImgAvg = rememberDecorImgAvg(playerBg)
             val pxText = PixelColors.pxText
             // 与 LyricsScreen 对称：参数均可记忆，一图一次求解
             val playerWash = remember(decorImgAvg, pxBg, pxText) {

@@ -111,7 +111,8 @@ fun LyricsScreen(
     val pxBg = PixelColors.pxBg
     // themepack-visual-v3 §0#11/§2：`lyrics_bg` 底图（链 player_theme_lyric_bg
     // → player_theme_bg）——painter Success 才进树（无半成品空帧）
-    val lyricsBg = LocalPixelDecor.current.lyricsBgPath
+    val lyricsBgPath = LocalPixelDecor.current.lyricsBgPath
+    val lyricsBg = lyricsBgPath
         ?.let { rememberDecorPainter(it) }
         ?.takeIf {
             it.state.collectAsState().value is AsyncImagePainter.State.Success
@@ -120,9 +121,12 @@ fun LyricsScreen(
     // themepack-lyrics 自适应染层：按 decor 图实测均值亮度解 α——亮包+暗图
     // 时 floor 0.50 亮纱把深图洗成中调、暗字亮字双杀（QQ 紫包 10006048：
     // 浅紫底深灰图，pxText 对比实算 ~3.2）。effBg=染后有效底，经 legibleRef
-    // 透传给词文色地板；无图/未 Success → wash=旧规则、effBg=pxBg 零行为差
+    // 透传给词文色地板；无图/未 Success → wash=旧规则、effBg=pxBg 零行为差。
+    // 采样链独立于展示链——rememberDecorImgAvg 收路径自起 64px 软件位图
+    // 解码（展示 painter 的 HARDWARE 位图重绘软件 canvas 即抛，release
+    // 实机崩溃锚），不复用展示 painter、不二次订阅其 state
     val pxText = PixelColors.pxText
-    val decorImgAvg = rememberDecorImgAvg(lyricsBg)
+    val decorImgAvg = rememberDecorImgAvg(lyricsBgPath)
     val decorWash = remember(decorImgAvg, pxBg, pxText) {
         adaptiveDecorWash(decorImgAvg, pxBg, pxText)
     }
