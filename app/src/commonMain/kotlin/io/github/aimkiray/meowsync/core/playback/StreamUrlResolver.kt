@@ -58,6 +58,9 @@ class StreamUrlResolver(
     private val registry: TrackRegistry,
     private val baseUrlStore: ServerUrlProvider,
     private val prober: ServerArtifactProber,
+    // 本地完成件扩展名平台解码闸——与 ServerArtifactProber 同款注入缝
+    //（缺省 `::platformAudioArtifactDecodable` 平台 actual；测试可注伪闸）
+    private val audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable,
 ) {
 
     // ── §3.1 补 正缓存 ──
@@ -127,7 +130,18 @@ class StreamUrlResolver(
     suspend fun resolve(trackId: String, forceRefresh: Boolean = false): ResolvedStream {
         // §3.1 补：本地完成件短路在缓存之前——file:// 结果不入缓存（走盘不走网，
         // 且下载中→完成的迁移不能被缓存钉死）
-        downloads.audioFile(trackId)?.let { return ResolvedStream(platformFileUri(it)) }
+        downloads.audioFile(trackId)?.let { file ->
+            // 格式闸对拍（artifact-format-gate）：闸上线前落盘的不可解件不
+            // 短路——iOS AVPlayer 不吃 webm/ogg/opus/mkv，短路供 file:// 会
+            // cannot open 死面（重激活恒回同一死链）。扩展名在场且本平台不
+            // 可解 → 不短路，落穿下方连通性/探测/live 链；本地件不删——用户
+            // 可经下载管理清除。ext 为空（无扩展名）按可解放行——同 prober
+            // 「域缺=无证据不降级」口径。
+            val ext = file.getName().substringAfterLast('.', "")
+            if (ext.isEmpty() || audioDecodable(ext)) {
+                return ResolvedStream(platformFileUri(file))
+            }
+        }
         if (!connectivity.isOnlineNow()) {
             throw UnplayableException(UnplayableReason.NO_NETWORK_LOCAL_ONLY, trackId)
         }
@@ -186,6 +200,17 @@ class StreamUrlResolver(
             }
         }
         return resolved
+    }
+
+    /**
+     * prober 判决逐出转发口——iOS 自愈径（`IosQueuePlayer.startTerminalLinkHeal`）
+     * 对拍 Android `ArtifactLinkHealer.healSpec`：其 forceRefresh 前先
+     * `prober.forget(trackId)` 逐 5min 绑定判决缓存并推进 verdictSeq；iOS 侧
+     * 无 prober 直参经本口转发——缺它则 forceRefresh 虽逐正缓存，探测仍复用
+     * 前语境判决、在途窗世代闸不推进（判决晚一拍）。
+     */
+    fun forget(trackId: String) {
+        prober.forget(trackId)
     }
 
     /**
