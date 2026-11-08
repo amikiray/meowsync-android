@@ -47,6 +47,9 @@ class StreamUrlResolverTest {
     private var manualProbe: suspend (String) -> ManualProbe = { ManualProbe.NotBound }
     private var manualProbeCalls = 0
     private var fakeNow = 1_600_000_000_000L
+    // 本地完成件格式闸——构造注入缝（ServerArtifactProber.audioDecodable 同款）：
+    // 平台 actual 于 androidUnitTest 恒放行，注伪闸钉「闸拒不短路」径
+    private var audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable
 
     private val resolver: StreamUrlResolver
         get() = StreamUrlResolver(
@@ -62,6 +65,7 @@ class StreamUrlResolverTest {
             registry = registry,
             baseUrlStore = urlStore,
             prober = prober,
+            audioDecodable = audioDecodable,
         )
 
     private fun songUrlBody(vararg items: SongUrlItem): JsonObject =
@@ -101,6 +105,7 @@ class StreamUrlResolverTest {
         qqLoggedIn = false
         manualProbe = { ManualProbe.NotBound }
         manualProbeCalls = 0
+        audioDecodable = ::platformAudioArtifactDecodable
         prober = testArtifactProber(
             api,
             urlStore,
@@ -437,6 +442,52 @@ class StreamUrlResolverTest {
     fun `本地完成件优先于工件 - 不消耗探测`() = runTest {
         downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
         api.songDownloadStatusHandler = { error("本地件在不应探测") }
+        assertTrue(resolver.resolve("33894312").uri.startsWith("file:"))
+    }
+
+    // ── 本地完成件格式闸（artifact-format-gate 存量件对拍）──
+    // 构造注入伪闸 `{ it != "webm" }` 模拟 iOS 白名单外件——平台 actual 于
+    // androidUnitTest 恒放行，无注入则闸径在本域不可达。
+
+    @Test
+    fun `本地件格式闸 - webm闸拒不短路落穿连通性闸`() = runTest {
+        // 闸上线前落盘的不可解件不喂 file://——短路位在连通性检查之前，
+        // 离线撞 NO_NETWORK_LOCAL_ONLY 即证已落穿原链（本地件不删）
+        audioDecodable = { it != "webm" }
+        downloads.audioFiles["33894312"] = File("/tmp/dead.webm")
+        connectivity.online = false
+        assertEquals(UnplayableReason.NO_NETWORK_LOCAL_ONLY, expectReason("33894312"))
+    }
+
+    @Test
+    fun `本地件格式闸 - webm闸拒在线走探测加live链`() = runTest {
+        audioDecodable = { it != "webm" }
+        downloads.audioFiles["33894312"] = File("/tmp/dead.webm")
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, data = null) }
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/a.mp3")) }
+        assertEquals("https://cdn.x/a.mp3", resolver.resolve("33894312").uri)
+        // 落穿证据：探测真被打（status 一发）+ song_url 履约——非 file:// 短路
+        assertEquals(1, api.calls.count { it.startsWith("songDownloadStatus") })
+        assertEquals(1, songUrlCalls().size)
+    }
+
+    @Test
+    fun `本地件格式闸 - 闸拒webm下mp3可解件照短路`() = runTest {
+        // 可解件不回归——同一伪闸下 mp3 仍走 file:// 短路且不消耗探测
+        audioDecodable = { it != "webm" }
+        downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
+        api.songDownloadStatusHandler = { error("短路不应探测") }
+        val r = resolver.resolve("33894312")
+        assertTrue(r.uri.startsWith("file:"))
+        assertTrue(r.uri.endsWith("/x.mp3"))
+    }
+
+    @Test
+    fun `本地件格式闸 - 无扩展名按可解照短路`() = runTest {
+        // ext 空（无扩展名）= 无证据不降级——连「全拒」伪闸下也照短路
+        audioDecodable = { false }
+        downloads.audioFiles["33894312"] = File("/tmp/noext")
+        api.songDownloadStatusHandler = { error("短路不应探测") }
         assertTrue(resolver.resolve("33894312").uri.startsWith("file:"))
     }
 

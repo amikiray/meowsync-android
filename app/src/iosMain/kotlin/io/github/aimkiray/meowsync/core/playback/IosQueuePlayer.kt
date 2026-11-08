@@ -941,6 +941,11 @@ class IosQueuePlayer(
         }
         slot.healInFlight = true
         pendingResolve = true
+        // prober.forget 对拍 Android `ArtifactLinkHealer.healSpec`——forceRefresh
+        // 逐正缓存前先逐探测判决：否则 5min 绑定判决缓存把前语境 verdict 喂回
+        // 重探、verdictSeq 不推进（在途窗世代闸失效），判决晚一拍；trackId 取
+        // 径与 resolveSlot 同源（槽内 queueItem.track.id）
+        resolver.forget(slot.queueItem.track.id)
         resolveSlot(slot, activationGen, forceRefresh = true, markHealed = true)
     }
 
