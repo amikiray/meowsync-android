@@ -46,12 +46,17 @@ fun PixelStepper(
     modifier: Modifier = Modifier,
     decreaseLabel: String = "-",
     increaseLabel: String = "+",
-    /** false → 全段禁点（含复位），单元字回落 `pxTextDim`。 */
+    /** false → 全段禁点（含复位），单元字回落 [dimColor]。 */
     enabled: Boolean = true,
     /** 值格 contentDescription；null 不挂语义。 */
     valueDesc: String? = null,
-    /** 值格字色（默认 `pxTextDim`；异常态可覆写 `pxError` 等）。 */
-    valueColor: Color = PixelColors.pxTextDim,
+    /**
+     * 次级字色（禁点单元回落色，兼作 [valueColor] 缺省）：纯透传槽——
+     * 坐染层有效底的屏传词文色地板解后色；默认 `pxTextDim` 与旧行为等价。
+     */
+    dimColor: Color = PixelColors.pxTextDim,
+    /** 值格字色（默认取 [dimColor]；异常态可覆写 `pxError` 等）。 */
+    valueColor: Color = dimColor,
     /** 非 null → 加格后再挂一段复位（需同传 [onReset]）。 */
     resetLabel: String? = null,
     onReset: (() -> Unit)? = null,
@@ -74,6 +79,7 @@ fun PixelStepper(
             desc = decreaseDesc,
             enabled = enabled,
             onClick = onDecrease,
+            dimColor = dimColor,
         )
         StepperDivider()
         StepperValueCell(label = valueLabel, desc = valueDesc, color = valueColor)
@@ -83,6 +89,7 @@ fun PixelStepper(
             desc = increaseDesc,
             enabled = enabled,
             onClick = onIncrease,
+            dimColor = dimColor,
         )
         if (resetLabel != null && onReset != null) {
             StepperDivider()
@@ -91,18 +98,20 @@ fun PixelStepper(
                 desc = resetDesc ?: resetLabel,
                 enabled = enabled,
                 onClick = onReset,
+                dimColor = dimColor,
             )
         }
     }
 }
 
-/** 可点单元格：整高 + `8dp` 横 padding，pressed 字变 `pxPrimary`。 */
+/** 可点单元格：整高 + `8dp` 横 padding，pressed 字变 `pxPrimary`、禁点回落 [dimColor]。 */
 @Composable
 private fun RowScope.StepperCell(
     label: String,
     desc: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    dimColor: Color,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -124,7 +133,7 @@ private fun RowScope.StepperCell(
             text = label,
             style = PixelTypography.caption,
             color = when {
-                !enabled -> PixelColors.pxTextDim
+                !enabled -> dimColor
                 pressed -> PixelColors.pxPrimary
                 else -> PixelColors.pxText
             },

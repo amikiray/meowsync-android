@@ -4,11 +4,14 @@ import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.BilibiliMeta
 import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
 import io.github.aimkiray.meowsync.core.model.FileMeta
+import io.github.aimkiray.meowsync.core.model.LyricManualHitResponse
+import io.github.aimkiray.meowsync.core.model.ManualLyricHit
 import io.github.aimkiray.meowsync.core.model.QqMeta
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.YoutubeMeta
+import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
@@ -526,8 +529,240 @@ class ApiDownloadPlanResolverTest {
         }
         val track = Track(id = "bv_BV1ab", name = "b 曲")
         assertEquals("ext", (h.resolver.lyricsArtifact("bv_BV1ab", track) as RemoteArtifact.Text).content)
-        // 名字空白 → external 也不打（与 android 同口径）
-        assertNull(h.resolver.lyricsArtifact("bv_BV1ab", track.copy(name = "")))
+        // 名字空白也照打——trackId 自带 bvid，服务端仍能定位（判据与
+        // neteaseBundle 的 external 支同口径：track 在场即发起，无本地 name 闸）
+        h.api.externalLyricHandler = { _, title, artist, _ ->
+            assertEquals("", title)
+            assertEquals("", artist)
+            ExternalLyricResponse(code = 200, plain = "ext2")
+        }
+        assertEquals("ext2", (h.resolver.lyricsArtifact("bv_BV1ab", track.copy(name = "")) as RemoteArtifact.Text).content)
+    }
+
+    // ── F5 手选绑定覆盖层置顶（file-downloader 下载相位同口径）──
+
+    @Test
+    fun `lyricsArtifact - 手选绑定命中压过自动级联 lrc 优先`() = runTest {
+        val h = newHarness()
+        h.api.manualLyricHandler = { id ->
+            assertEquals("12345", id)
+            LyricManualHitResponse(
+                200,
+                hit = ManualLyricHit(
+                    lrc = "[00:01.00]手选词",
+                    plain = "plain 兜底不取",
+                    source = "lrclib", extId = "lrclib_1",
+                ),
+            )
+        }
+        h.api.neteaseHandler = { name, _ -> error("绑定曲不应打 $name") }
+        val a = h.resolver.lyricsArtifact("12345", Track(id = "12345", name = "歌"))
+        assertEquals("[00:01.00]手选词", (a as RemoteArtifact.Text).content)
+    }
+
+    @Test
+    fun `lyricsArtifact - 手选纯文本绑定取 plain - file_ 曲同置顶`() = runTest {
+        val h = newHarness()
+        h.api.manualLyricHandler = { id ->
+            assertEquals("file_ab12", id)
+            LyricManualHitResponse(200, hit = ManualLyricHit(plain = "手选纯文本"))
+        }
+        val a = h.resolver.lyricsArtifact("file_ab12", Track(id = "file_ab12", name = "歌"))
+        assertEquals("手选纯文本", (a as RemoteArtifact.Text).content)
+    }
+
+    @Test
+    fun `lyricsArtifact - 手选未绑-空槽-读故障放行级联`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, _ ->
+            assertEquals("lyric", name)
+            json("""{"code":200,"lrc":{"lyric":"[00:01.00]官方词"}}""")
+        }
+        val track = Track(id = "12345", name = "歌")
+        // HTTP 404 未绑 → 级联
+        h.api.manualLyricHandler = { throw ApiException(404, "no binding", httpStatus = 404) }
+        assertEquals(
+            "[00:01.00]官方词",
+            (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content,
+        )
+        // 体 code 404 → 级联
+        h.api.manualLyricHandler = { LyricManualHitResponse(404) }
+        assertEquals(
+            "[00:01.00]官方词",
+            (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content,
+        )
+        // hit 两槽皆空 → 级联
+        h.api.manualLyricHandler = { LyricManualHitResponse(200, hit = ManualLyricHit()) }
+        assertEquals(
+            "[00:01.00]官方词",
+            (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content,
+        )
+        // 读故障（非 CE 异常）→ 级联——覆盖层永不锁死主链
+        h.api.manualLyricHandler = { error("net down") }
+        assertEquals(
+            "[00:01.00]官方词",
+            (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content,
+        )
+    }
+
+    // ── F4 neteaseLyricBody 归一（nolyric/占位词归缺词）──
+
+    @Test
+    fun `lyricsArtifact - 网易 nolyric 旗标两级归空不落盘`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, _ ->
+            when (name) {
+                "lyric", "lyric_new" ->
+                    json("""{"code":200,"nolyric":true,"lrc":{"lyric":"[00:01.00]词"}}""")
+                else -> error("unexpected $name")
+            }
+        }
+        h.api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        val track = Track(id = "12345", name = "歌")
+        // nolyric → 两级皆归缺词 → external 全灭 → null（不落占位/旗标词）
+        assertNull(h.resolver.lyricsArtifact("12345", track))
+    }
+
+    @Test
+    fun `lyricsArtifact - 网易占位词归缺词跳级 lyric_new 真词接管`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, _ ->
+            when (name) {
+                // 首级为纯音乐占位（含署名行）→ 归缺词跳级
+                "lyric" -> json(
+                    """{"code":200,"lrc":{"lyric":"[ti:x]\n[00:00.00]作词：某\n[00:00.10]纯音乐，请欣赏"},""" +
+                        """"tlyric":{"lyric":"[00:00.10]instrumental"}}""",
+                )
+                "lyric_new" -> json("""{"code":200,"lrc":{"lyric":"[00:01.00]真词"}}""")
+                else -> error("unexpected $name")
+            }
+        }
+        val track = Track(id = "12345", name = "歌")
+        assertEquals(
+            "[00:01.00]真词",
+            (h.resolver.lyricsArtifact("12345", track) as RemoteArtifact.Text).content,
+        )
+    }
+
+    // ── F6 qq 空 lyric：neteaseId 嫁接 / external 兜底（trans 不作主词）──
+
+    @Test
+    fun `lyricsArtifact - qq lyric 空走 neteaseId 嫁接不落 trans 主词`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, params ->
+            when (name) {
+                "qq/lyric" -> json("""{"code":200,"lyric":"","trans":"[00:09.00]译文"}""")
+                "lyric" -> {
+                    assertEquals("777", params["id"])
+                    json(
+                        """{"code":200,"lrc":{"lyric":"[00:02.00]嫁接词"},""" +
+                            """"tlyric":{"lyric":"[00:02.10]嫁接译"}}""",
+                    )
+                }
+                else -> error("unexpected $name")
+            }
+        }
+        val track = Track(id = "qq_m9", name = "歌", neteaseId = "777", qq = QqMeta(mid = "m9"))
+        val a = h.resolver.lyricsArtifact("qq_m9", track)
+        // 嫁接命中：网易回落体 tlyric 照常合并——qq 自家 trans 不入主词槽
+        assertEquals("[00:02.00]嫁接词\n[00:02.00]嫁接译", (a as RemoteArtifact.Text).content)
+    }
+
+    @Test
+    fun `lyricsArtifact - qq lyric 空无 neteaseId 落 external 兜底`() = runTest {
+        val h = newHarness()
+        h.api.neteaseHandler = { name, _ ->
+            assertEquals("qq/lyric", name)
+            json("""{"code":200,"lyric":"","trans":"[00:09.00]译文"}""")
+        }
+        h.api.externalLyricHandler = { id, _, _, _ ->
+            assertEquals("qq_m9", id)
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词")
+        }
+        val track = Track(id = "qq_m9", name = "歌", qq = QqMeta(mid = "m9"))
+        assertEquals(
+            "[00:03.00]外部词",
+            (h.resolver.lyricsArtifact("qq_m9", track) as RemoteArtifact.Text).content,
+        )
+        // external 全灭 → null（trans 原文兜底已移除——服务端无词即无工件）
+        h.api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
+        assertNull(h.resolver.lyricsArtifact("qq_m9", track))
+    }
+
+    @Test
+    fun `lyricsArtifact - qq 占位词归缺词走嫁接与 external`() = runTest {
+        // 服务端 file-downloader 对 qq 合成包过 neteaseLyricOf（含占位判定）：
+        // 「纯音乐，请欣赏」占位稿不落工件也不透 trans——归缺词转嫁接链。
+        // 播放侧 qqBundle 不做此判定（与 web getQQLyric 同口径，占位稿照常播）
+        val h = newHarness()
+        h.api.neteaseHandler = { name, params ->
+            when (name) {
+                "qq/lyric" -> json(
+                    """{"code":200,"lyric":"[00:00.00]纯音乐，请欣赏","trans":"[00:09.00]译文"}""",
+                )
+                "lyric" -> {
+                    assertEquals("777", params["id"])
+                    json("""{"code":200,"lrc":{"lyric":"[00:02.00]嫁接词"}}""")
+                }
+                else -> error("unexpected $name")
+            }
+        }
+        val track = Track(id = "qq_m9", name = "歌", neteaseId = "777", qq = QqMeta(mid = "m9"))
+        assertEquals(
+            "[00:02.00]嫁接词",
+            (h.resolver.lyricsArtifact("qq_m9", track) as RemoteArtifact.Text).content,
+        )
+
+        // 无嫁接 → external 兜底（占位原文与 trans 都不落工件）
+        h.api.neteaseHandler = { name, _ ->
+            assertEquals("qq/lyric", name)
+            json("""{"code":200,"lyric":"[00:00.00]纯音乐，请欣赏","trans":"[00:09.00]译文"}""")
+        }
+        h.api.externalLyricHandler = { id, _, _, _ ->
+            assertEquals("qq_m9", id)
+            ExternalLyricResponse(200, lrc = "[00:03.00]外部词")
+        }
+        val bare = Track(id = "qq_m9", name = "歌", qq = QqMeta(mid = "m9"))
+        assertEquals(
+            "[00:03.00]外部词",
+            (h.resolver.lyricsArtifact("qq_m9", bare) as RemoteArtifact.Text).content,
+        )
+    }
+
+    @Test
+    fun `lyricsArtifact - external 喂料走 lyricSearchFeedOf provider 字段`() = runTest {
+        // UGC 曲 ar 恒空——artistsText 的 "未知艺术家" 哨兵进 artist 参数会被
+        // 服务端 artistHit 硬滤成全灭 404；feed 产出 provider 标题/频道名
+        //（name 可能是网易云匹配名），空场也只落空串不落哨兵
+        val h = newHarness()
+        h.api.externalLyricHandler = { id, title, artist, _ ->
+            assertEquals("bv_BV1ab", id)
+            assertEquals("B站标题", title)      // bilibili.title 优先于 track.name
+            assertEquals("UP主名", artist)      // bilibili.author——绝非哨兵
+            ExternalLyricResponse(200, lrc = "[00:01.00]词")
+        }
+        val track = Track(
+            id = "bv_BV1ab", name = "匹配名",
+            bilibili = BilibiliMeta(bvid = "BV1ab", title = "B站标题", author = "UP主名"),
+        )
+        assertEquals(
+            "[00:01.00]词",
+            (h.resolver.lyricsArtifact("bv_BV1ab", track) as RemoteArtifact.Text).content,
+        )
+
+        // 裸 yt_ id、ar 空、无 provider 块：title 回退 track.name，artist 空串
+        h.api.externalLyricHandler = { _, title, artist, _ ->
+            assertEquals("歌名", title)
+            assertEquals("", artist)
+            ExternalLyricResponse(200, lrc = "[00:02.00]词")
+        }
+        assertEquals(
+            "[00:02.00]词",
+            (h.resolver.lyricsArtifact(
+                "yt_abcdefg",
+                Track(id = "yt_abcdefg", name = "歌名"),
+            ) as RemoteArtifact.Text).content,
+        )
     }
 
     // ── coverArtifact ──

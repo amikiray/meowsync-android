@@ -11,6 +11,15 @@ object LrcParser {
     private val INLINE_TAG = Regex("<\\d+:\\d{1,2}(?:[.:]\\d{1,3})?>")
     private val OFFSET_TAG = Regex("(?im)^\\s*\\[offset:\\s*([+-]?\\d+)\\s*\\]")
 
+    /**
+     * 戳分钟位上限（TIME_TAG 的 `\d+` 无界）：超 Long 或 `min*60_000` 乘法
+     * 溢出域按戳非法跳过——远端词文不可信，`toLong` 会抛（JS `parseInt`
+     * 不抛、产超巨时间；行丢弃/透传效果与「不解析」等价）。1.5e14 分钟
+     * 留足 `sec*1000+msFrac` 余量（Long.MAX/60_000 ≈ 1.537e14）。
+     * MergedLrc.tagMs 同消费。
+     */
+    internal const val MAX_TAG_MINUTES = 150_000_000_000_000L
+
     fun offsetMs(text: String?): Long? =
         OFFSET_TAG.find(text ?: "")?.groupValues?.get(1)?.toLongOrNull()
 
@@ -28,8 +37,12 @@ object LrcParser {
             for (m in tags) {
                 // .5→500 .25→250 .123→123：毫秒分位右补零到 3 位
                 val msFrac = m.groupValues[3].padEnd(3, '0').toLongOrNull() ?: 0L
-                val t = m.groupValues[1].toLong() * 60_000 +
-                    m.groupValues[2].toLong() * 1000 + msFrac - offset
+                // 分钟位 \d+ 无界：超 Long/乘法溢出域按戳非法跳过本戳（多戳行
+                // 其余合法戳照常产行）——toLong 会抛、Long 回绕会把行钳到 0
+                val min = m.groupValues[1].toLongOrNull()
+                    ?.takeIf { it <= MAX_TAG_MINUTES } ?: continue
+                val sec = m.groupValues[2].toLongOrNull() ?: continue
+                val t = min * 60_000 + sec * 1000 + msFrac - offset
                 out += Line(maxOf(0L, t), body)
             }
         }

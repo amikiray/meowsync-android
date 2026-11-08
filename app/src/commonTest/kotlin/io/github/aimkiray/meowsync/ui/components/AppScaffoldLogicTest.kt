@@ -127,6 +127,39 @@ class AppScaffoldLogicTest {
         )
     }
 
+    // ── navbg-empty-band 空队列画布垫门控 ──────────────────────────
+
+    @Test
+    fun `miniCanvasPadVisible - 三门全真才垫`() {
+        // 绘制门（navBgReady && tabBarMounted）&& 无 current —— 唯一挂载态
+        assertTrue(miniCanvasPadVisible(navBgReady = true, tabBarMounted = true, hasCurrent = false))
+        // current 在 → MiniPlayer 占据画布，不垫
+        assertFalse(miniCanvasPadVisible(navBgReady = true, tabBarMounted = true, hasCurrent = true))
+        // nav_bg 未解码成功（Loading/Error/未配置）→ 像素壳口径不垫
+        assertFalse(miniCanvasPadVisible(navBgReady = false, tabBarMounted = true, hasCurrent = false))
+        // TabBar 未挂载（隐藏路由/非 home/RESUMED 前）→ 无带图不垫
+        assertFalse(miniCanvasPadVisible(navBgReady = true, tabBarMounted = false, hasCurrent = false))
+        assertFalse(miniCanvasPadVisible(navBgReady = false, tabBarMounted = false, hasCurrent = false))
+    }
+
+    @Test
+    fun `miniCanvasPadVisible - 垫区恒为绘制门子集`() {
+        // 垫在 ⟹ 带图在画（navBgReady && tabBarMounted）——不出现「垫了高而没画图」帧
+        for (navBgReady in listOf(true, false)) {
+            for (tabBarMounted in listOf(true, false)) {
+                for (hasCurrent in listOf(true, false)) {
+                    val pad = miniCanvasPadVisible(navBgReady, tabBarMounted, hasCurrent)
+                    if (pad) {
+                        assertTrue(
+                            navBgReady && tabBarMounted,
+                            "navBgReady=$navBgReady tabBarMounted=$tabBarMounted hasCurrent=$hasCurrent",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun `showsHomeTabBar showsHomeNavRail - 互斥且仅 home`() {
         for (route in routes) {

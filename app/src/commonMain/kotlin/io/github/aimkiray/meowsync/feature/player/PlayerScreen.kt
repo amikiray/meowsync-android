@@ -64,7 +64,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -104,6 +103,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.nav.routeBase
+import io.github.aimkiray.meowsync.ui.pixel.DecorWash
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -118,12 +118,14 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSlider
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.adaptiveDecorWash
 import io.github.aimkiray.meowsync.ui.pixel.pixelBorder
 import io.github.aimkiray.meowsync.ui.pixel.pixelFrame
 import io.github.aimkiray.meowsync.ui.pixel.pixelScanline
 import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomInsets
 import io.github.aimkiray.meowsync.ui.pixel.rememberBayerBrush
+import io.github.aimkiray.meowsync.ui.pixel.rememberDecorImgAvg
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImage
@@ -319,8 +321,20 @@ fun AnimatedContentScope.PlayerScreen(
                 },
         ) {
             // §6.8 马赛克底衬（垫在 Scaffold 之下，透明容器透出）
-            PixelPlayerBackdrop(
+            val playerWash = PixelPlayerBackdrop(
                 coverUrl = queue.current?.let { vm.coverUrl(it.track, BACKDROP_COVER_PX) },
+            )
+            // chrome 次级字地板与 LyricsScreen 同口径（themepack-lyrics 收口）：
+            // 参考底 = 壁纸在场（playerBg painter Success）时的染后 effBg，
+            // 否则 pxBg——cover 马赛克分支自带 0.78 pxBg 暗罩底衬，按非 decor
+            // 态参考。pxTextDim 槽（顶栏来源、艺人·专辑、FeatureTag、seek 双端
+            // 标签、次级行 caption）minRatio 2.4、toward=opaque pxText——染后
+            // 实算 ~2.05 欠线，向主文色微收敛逼近 QQ 原生 2.3 语义；非 decor
+            // 态对 6048 类 dim 色同规则微收敛（评审认可一致性）。
+            // pxText 主色槽（曲名 5.0 已达）不动
+            val legibleRef = playerWash?.effBg ?: PixelColors.pxBg
+            val chromeTextDim = lyricLegibleColor(
+                PixelColors.pxTextDim, legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
             )
             Scaffold(
                 // v5 C-3 补遗：本层 contentWindowInsets 已把 snackbar 抬过手势区，
@@ -335,6 +349,7 @@ fun AnimatedContentScope.PlayerScreen(
                     PlayerTopBar(
                         onClose = { nav.popOrHome() },
                         sourceName = queue.source?.name,
+                        dimColor = chromeTextDim,
                     )
                 },
                 containerColor = Color.Transparent,
@@ -358,6 +373,7 @@ fun AnimatedContentScope.PlayerScreen(
                 } else {
                     PlayerContent(
                         exiting = exiting,
+                        dimColor = chromeTextDim,
                         data = PlayerContentData(
                             item = item,
                             playback = playback,
@@ -560,18 +576,37 @@ private fun rememberSettledViewport(exiting: Boolean, maxWidth: Dp, maxHeight: D
  * 0.50（themepack-visual-v4 §0#4 降档仅亮包生效：完成稿插画透出；暗包 0.45
  * 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线，回调 v3 值 0.55）。Loading/
  * Error/无槽 → 下方像素底衬原状全量回落。
+ *
+ * 返回染层解（`DecorWash`）：壁纸在场时非 null——`effBg` 上抛给屏级
+ * chrome 次级字地板参考底（LyricsScreen `legibleRef` 同口径）；cover
+ * 马赛克分支（自带 `pxBg@78%` 暗罩，按非 decor 态对待）/无槽 → null。
  */
 @Composable
-private fun PixelPlayerBackdrop(coverUrl: String?) {
+private fun PixelPlayerBackdrop(coverUrl: String?): DecorWash? {
     val context = LocalPlatformContext.current
     val pxBg = PixelColors.pxBg
     // §0#11：Success 门控与 MiniPlayerSlot 胶囊同口径——coil Path 链，
     // 非 Success 不给 painter 进树（无半成品空帧）
-    val playerBg = LocalPixelDecor.current.playerBgPath
+    val playerBgPath = LocalPixelDecor.current.playerBgPath
+    val playerBg = playerBgPath
         ?.let { rememberDecorPainter(it) }
         ?.takeIf {
             it.state.collectAsState().value is AsyncImagePainter.State.Success
         }
+    // 染层采样链独立于展示链（release 实机崩溃修复——展示 painter 的
+    // HARDWARE 位图往软件 canvas 采样重绘即抛）：rememberDecorImgAvg
+    // 收路径自起 64px 软件位图解码，不复用展示 painter、不二次订阅其 state
+    val decorImgAvg = rememberDecorImgAvg(playerBgPath)
+    // 染层改自适应求解（themepack-lyrics）：floor 仍=旧 luma 规则——
+    // 暗包暗纱 0.55 / 亮包亮纱 0.50（v4 §0#4 降档仅亮包生效；暗包
+    // 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线）；亮包+暗图按
+    // 图实测亮度升 α 至有效底对比达标，cap 0.88 保纹理。
+    // 求解提到绘制分支外与 LyricsScreen 对称（参数均可记忆，一图一次）——
+    // imgAvg=null 时返回 floor+effBg=pxBg 的恒等解，cover 分支不取用零代价
+    val pxText = PixelColors.pxText
+    val playerWash = remember(decorImgAvg, pxBg, pxText) {
+        adaptiveDecorWash(decorImgAvg, pxBg, pxText)
+    }
     Box(Modifier.fillMaxSize()) {
         if (playerBg != null) {
             Image(
@@ -580,12 +615,8 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-            // 染层：暗包暗纱 0.55 / 亮包亮纱 0.50——v4 §0#4 降档仅亮包生效；
-            // 暗包 0.45 时壁纸 luma>0.28 即破 pxText≥4.5 对比底线，回调 v3 值
             Box(
-                Modifier.fillMaxSize().background(
-                    pxBg.copy(alpha = if (pxBg.luminance() < 0.35f) 0.55f else 0.50f),
-                ),
+                Modifier.fillMaxSize().background(playerWash.washColor),
             )
         } else {
             Crossfade(
@@ -615,6 +646,9 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
             Spacer(Modifier.matchParentSize().pixelScanline(alpha = 0.05f))
         }
     }
+    // 壁纸在场才上抛染层解（effBg 供 chrome 次级字地板参考）；cover 马赛克
+    // 分支自带 0.78 暗罩底衬，按非 decor 态返回 null → 调用方回落 pxBg
+    return if (playerBg != null) playerWash else null
 }
 
 /**
@@ -624,7 +658,12 @@ private fun PixelPlayerBackdrop(coverUrl: String?) {
  * 「正在播放」+ 队列来源副标（`QueueSource.name`，无来源不挂行）。
  */
 @Composable
-private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
+private fun PlayerTopBar(
+    onClose: () -> Unit,
+    sourceName: String?,
+    /** 来源副标字色——坐染层有效底时传词文色地板解后色（pxTextDim 槽） */
+    dimColor: Color = PixelColors.pxTextDim,
+) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -670,7 +709,7 @@ private fun PlayerTopBar(onClose: () -> Unit, sourceName: String?) {
                 PixelText(
                     text = sourceName,
                     style = PixelTypography.caption,
-                    color = PixelColors.pxTextDim,
+                    color = dimColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -719,6 +758,8 @@ private data class PlayerActionCallbacks(
 @Composable
 private fun PlayerContent(
     exiting: Boolean,
+    /** 次级 caption 字色（pxTextDim 槽）——屏级词文色地板解后色，透传各叶件 */
+    dimColor: Color,
     data: PlayerContentData,
     transport: PlayerTransportCallbacks,
     actions: PlayerActionCallbacks,
@@ -853,7 +894,11 @@ private fun PlayerContent(
                             ) {
                                 Spacer(Modifier.height(8.dp))
 
-                                PlayerTrackInfo(item = item, failureHint = failureHint)
+                                PlayerTrackInfo(
+                                    item = item,
+                                    failureHint = failureHint,
+                                    dimColor = dimColor,
+                                )
 
                                 Spacer(Modifier.height(12.dp))
 
@@ -865,6 +910,7 @@ private fun PlayerContent(
                                     quality = quality,
                                     onQualityClick = onQualityClick,
                                     onSpeedClick = onSpeedClick,
+                                    dimColor = dimColor,
                                 )
 
                                 Spacer(Modifier.height(12.dp))
@@ -877,6 +923,7 @@ private fun PlayerContent(
                                     onDownloadClick = onDownloadClick,
                                     onDownloadedClick = onDownloadedClick,
                                     onMoreClick = onMoreClick,
+                                    dimColor = dimColor,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 4.dp, bottom = 8.dp),
@@ -899,6 +946,7 @@ private fun PlayerContent(
                                 positionMs = playback.positionMs,
                                 durationMs = playback.durationMs,
                                 onSeek = onSeek,
+                                dimColor = dimColor,
                             )
 
                             Spacer(Modifier.height(4.dp))
@@ -930,7 +978,11 @@ private fun PlayerContent(
                             ) {
                                 Spacer(Modifier.height(8.dp))
 
-                                PlayerTrackInfo(item = item, failureHint = failureHint)
+                                PlayerTrackInfo(
+                                    item = item,
+                                    failureHint = failureHint,
+                                    dimColor = dimColor,
+                                )
 
                                 Spacer(Modifier.height(12.dp))
 
@@ -942,6 +994,7 @@ private fun PlayerContent(
                                     quality = quality,
                                     onQualityClick = onQualityClick,
                                     onSpeedClick = onSpeedClick,
+                                    dimColor = dimColor,
                                 )
 
                                 Spacer(Modifier.height(16.dp))
@@ -952,6 +1005,7 @@ private fun PlayerContent(
                                     positionMs = playback.positionMs,
                                     durationMs = playback.durationMs,
                                     onSeek = onSeek,
+                                    dimColor = dimColor,
                                 )
 
                                 Spacer(Modifier.height(8.dp))
@@ -980,6 +1034,7 @@ private fun PlayerContent(
                             onDownloadClick = onDownloadClick,
                             onDownloadedClick = onDownloadedClick,
                             onMoreClick = onMoreClick,
+                            dimColor = dimColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = CONTENT_H_PADDING, top = 4.dp, end = CONTENT_H_PADDING, bottom = 16.dp),
@@ -1015,7 +1070,11 @@ private fun PlayerContent(
 
                         Spacer(Modifier.height(20.dp))
 
-                        PlayerTrackInfo(item = item, failureHint = failureHint)
+                        PlayerTrackInfo(
+                            item = item,
+                            failureHint = failureHint,
+                            dimColor = dimColor,
+                        )
 
                         Spacer(Modifier.height(12.dp))
 
@@ -1027,6 +1086,7 @@ private fun PlayerContent(
                             quality = quality,
                             onQualityClick = onQualityClick,
                             onSpeedClick = onSpeedClick,
+                            dimColor = dimColor,
                         )
 
                         Spacer(Modifier.height(16.dp))
@@ -1037,6 +1097,7 @@ private fun PlayerContent(
                             positionMs = playback.positionMs,
                             durationMs = playback.durationMs,
                             onSeek = onSeek,
+                            dimColor = dimColor,
                         )
 
                         Spacer(Modifier.height(8.dp))
@@ -1065,6 +1126,7 @@ private fun PlayerContent(
                     onDownloadClick = onDownloadClick,
                     onDownloadedClick = onDownloadedClick,
                     onMoreClick = onMoreClick,
+                    dimColor = dimColor,
                     modifier = Modifier
                         .widthIn(max = CONTENT_MAX_WIDTH_DP)
                         .fillMaxWidth()
@@ -1082,7 +1144,12 @@ private fun PlayerContent(
  * 单列与双栏右栏共用（逐字搬移，不加包裹 Layout）。
  */
 @Composable
-private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
+private fun PlayerTrackInfo(
+    item: QueueItem,
+    failureHint: String?,
+    /** 艺人·专辑行字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
+    dimColor: Color = PixelColors.pxTextDim,
+) {
     val track = item.track
     // 曲名 marquee（title 档）+ 艺人·专辑行——PixelLine 定高槽：回退字体
     // 度量膨胀只溢出空衬，双行墨迹间距恒定
@@ -1099,7 +1166,7 @@ private fun PlayerTrackInfo(item: QueueItem, failureHint: String?) {
             text = track.artistsText +
                 (track.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
             style = PixelTypography.bodySm,
-            color = PixelColors.pxTextDim,
+            color = dimColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1248,6 +1315,8 @@ private fun PlayerSecondaryActions(
     onDownloadClick: () -> Unit,
     onDownloadedClick: () -> Unit,
     onMoreClick: () -> Unit,
+    /** 各动作 caption 字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
+    dimColor: Color = PixelColors.pxTextDim,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1260,11 +1329,13 @@ private fun PlayerSecondaryActions(
             label = "队列",
             onClick = onQueueClick,
             contentDescription = "播放队列",   // 沿用原 IconButton 的 a11y 文案
+            dimColor = dimColor,
         )
         PlayerAction(
             icon = PixelIcons.BadgeCaptions,
             label = "歌词",
             onClick = onLyricsClick,
+            dimColor = dimColor,
         )
         when {
             isDownloading(downloadState) -> PlayerAction(
@@ -1273,6 +1344,7 @@ private fun PlayerSecondaryActions(
                 onClick = {},
                 enabled = false,
                 iconTint = PixelColors.pxInfo,
+                dimColor = dimColor,
             )
             isDownloaded(downloadState) -> PlayerAction(
                 icon = PixelIcons.Check,
@@ -1280,17 +1352,20 @@ private fun PlayerSecondaryActions(
                 onClick = onDownloadedClick,
                 iconTint = PixelColors.pxPrimary,
                 contentDescription = "已下载，点击查看下载管理",
+                dimColor = dimColor,
             )
             else -> PlayerAction(
                 icon = PixelIcons.Download,
                 label = "下载到本机",
                 onClick = onDownloadClick,
+                dimColor = dimColor,
             )
         }
         PlayerAction(
             icon = PixelIcons.MoreVertical,
             label = "更多",
             onClick = onMoreClick,
+            dimColor = dimColor,
         )
     }
 }
@@ -1409,6 +1484,8 @@ private fun FeatureChipsRow(
     quality: Int,
     onQualityClick: () -> Unit,
     onSpeedClick: () -> Unit,
+    /** 来源 FeatureTag 字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
+    dimColor: Color = PixelColors.pxTextDim,
 ) {
     val track = item.track
     // 来源标签约定：播放页 chip 位宽足，用全称（"YouTube"）；
@@ -1435,7 +1512,7 @@ private fun FeatureChipsRow(
         sourceLabel?.let {
             FeatureTag(
                 it,
-                color = PixelColors.pxTextDim,
+                color = dimColor,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
         }
@@ -1609,6 +1686,8 @@ private fun DecorTransportButton(
  * 合并成一个节点——a11y 朗读 = label）。
  * `iconTint` 显式传入时禁用态也用之（「下载中」进行中 `pxInfo`，§2.1）；
  * 缺省 `Unspecified` → enabled `pxText` / disabled `pxTextDim`。
+ * caption 字色取 [dimColor]（pxTextDim 槽——坐染层有效底时传地板解后色；
+ * 禁用态在其上再乘 0.6α）。
  */
 @Composable
 private fun PlayerAction(
@@ -1619,6 +1698,7 @@ private fun PlayerAction(
     enabled: Boolean = true,
     iconTint: Color = Color.Unspecified,
     contentDescription: String = label,
+    dimColor: Color = PixelColors.pxTextDim,
 ) {
     Column(
         modifier = modifier
@@ -1648,7 +1728,7 @@ private fun PlayerAction(
         PixelText(
             text = label,
             style = PixelTypography.caption,
-            color = if (enabled) PixelColors.pxTextDim else PixelColors.pxTextDim.copy(alpha = 0.6f),
+            color = if (enabled) dimColor else dimColor.copy(alpha = 0.6f),
             maxLines = 1,
         )
     }
@@ -1687,6 +1767,8 @@ private fun SeekBar(
     positionMs: Long,
     durationMs: Long,
     onSeek: (Long) -> Unit,
+    /** 双端 mono 时间标签字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
+    dimColor: Color = PixelColors.pxTextDim,
 ) {
     var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：thumb+标签先钉在这里，等轮询追平或超时再交还实时值
@@ -1774,13 +1856,13 @@ private fun SeekBar(
             PixelText(
                 formatDurationMs(effectivePosition),
                 style = PixelTypography.mono,
-                color = PixelColors.pxTextDim,
+                color = dimColor,
             )
             Spacer(Modifier.weight(1f))
             PixelText(
                 formatDurationMs(durationMs),
                 style = PixelTypography.mono,
-                color = PixelColors.pxTextDim,
+                color = dimColor,
             )
         }
     }

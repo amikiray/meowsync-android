@@ -55,6 +55,6 @@ interface DownloadPlanResolver {
     /** 封面副工件（原图 / `file_` 的 kind=cover 端点）；无封面 → null */
     suspend fun coverArtifact(track: Track?): RemoteArtifact?
 
-    /** 歌词副工件（§10.3 主 LRC 原文 / `file_` 的 kind=lyrics）；无词 → null */
+    /** 歌词副工件（§10.3 词源原文——合并形态 LRC：主词+同戳层行 / `file_` 的 kind=lyrics）；无词 → null */
     suspend fun lyricsArtifact(trackId: String, track: Track?): RemoteArtifact?
 }

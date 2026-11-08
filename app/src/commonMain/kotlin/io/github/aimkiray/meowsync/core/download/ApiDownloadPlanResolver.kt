@@ -1,6 +1,10 @@
 package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.lyrics.isInstrumentalPlaceholder
+import io.github.aimkiray.meowsync.core.lyrics.lyricSearchFeedOf
+import io.github.aimkiray.meowsync.core.lyrics.mergeLrcText
+import io.github.aimkiray.meowsync.core.lyrics.neteaseLyricBody
 import io.github.aimkiray.meowsync.core.model.LyricResponse
 import io.github.aimkiray.meowsync.core.model.QqLyricResponse
 import io.github.aimkiray.meowsync.core.model.Track
@@ -11,6 +15,7 @@ import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.absoluteUrl
+import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
 import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
@@ -54,9 +59,16 @@ import kotlinx.serialization.json.decodeFromJsonElement
  * - 网易数字 id 走 `song_url` 单曲懒请求（服务端 30/min 限流，禁批量），
  *   `isPlayable` 判定链与 §4.5/§8.6 一致：试听/解锁失败 → 同曲 provider
  *   回退 → 降档 192000 重试一次 → 抛 `DownloadUnplayableException`。
- * - `file_` 歌词走 `kind=lyrics` 工件端点；`qq_` 走 `{base}/qq/lyric`
- *   （响应复用 `QqLyricResponse` 模型）；网易系 `lyric → lyric_new →
- *   external` 级联；`bv_/yt_` 仅 external 链（track 缺失则跳过）。
+ * - 歌词链顶为手选绑定覆盖层（`GET /lyric/manual`——服务端
+ *   file-downloader 下载相位与播放链 `bundle()` 链顶同口径：用户点名的
+ *   词是终审，压过全部自动词源；未绑 404/空槽/读故障归 null 放行级联）；
+ *   `file_` 歌词走 `kind=lyrics` 工件端点；`qq_` 走 `{base}/qq/lyric`
+ *   （响应复用 `QqLyricResponse` 模型，占位词归缺词——服务端对 qq
+ *   合成包过 `neteaseLyricOf` 同口径；播放侧 `qqBundle` 不做判定，
+ *   与 web `getQQLyric` 一致）；网易系 `lyric → lyric_new →
+ *   external` 级联（两级均过 `neteaseLyricBody` 归一——nolyric/
+ *   uncollected/占位词归缺词）；`bv_/yt_` 仅 external 链（track 缺失则跳过，
+ *   检索喂料与播放链 `lyricSearchFeedOf` 同口径——无 "未知艺术家" 哨兵）。
  */
 class ApiDownloadPlanResolver(
     private val api: MeowSyncApi,
@@ -291,8 +303,14 @@ class ApiDownloadPlanResolver(
             ?.let { RemoteArtifact.Url(it) }
     }
 
-    override suspend fun lyricsArtifact(trackId: String, track: Track?): RemoteArtifact? =
-        when {
+    override suspend fun lyricsArtifact(trackId: String, track: Track?): RemoteArtifact? {
+        // 手选绑定覆盖层置顶（服务端 file-downloader 下载相位 + 播放链
+        // bundle() 链顶同口径）：song_lyric_manual 有行即终态——压过 file_
+        // 工件/QQ/网易/外源级联全部自动词源；404/空槽/读故障归 null 放行
+        // 级联（覆盖层永不锁死词载主链）。id 形态闸在服务端 SONG_ID_RES，
+        // 本地不预判——全 trackId 一律先查
+        manualLyricArtifact(trackId)?.let { return it }
+        return when {
             FILE_TRACK_ID_RE.matches(trackId) -> {
                 serverUrlProvider.currentHttpUrlString()
                     ?.let(::platformHttpUrlBuilder)?.let { base ->
@@ -313,6 +331,28 @@ class ApiDownloadPlanResolver(
 
             else -> externalLyrics(trackId, track)    // bv_/yt_ 等仅 external 链
         }
+    }
+
+    /**
+     * `GET /lyric/manual` 手选绑定读口（与 `LyricsRepository.manualHitOrNull`
+     * 同归一口径——本处无提示账副作用）：hit 的 `lrc`/`plain` 非空即产
+     * [RemoteArtifact.Text]（lrc 优先，纯文本绑定取 plain）；HTTP 404、
+     * 体 code 非 200、两槽皆空、读故障一律归 null 放行自动级联；
+     * CE 照常外抛（下载相位取消语义不吞）。
+     */
+    private suspend fun manualLyricArtifact(trackId: String): RemoteArtifact? {
+        val hit = try {
+            apiCall(json) { api.manualLyric(trackId) }
+                .takeIf { it.code == 200 }?.resolvedHit
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        } ?: return null
+        val text = hit.lrc?.takeIf { it.isNotBlank() }
+            ?: hit.plain?.takeIf { it.isNotBlank() } ?: return null
+        return RemoteArtifact.Text(text)
+    }
 
     /**
      * `{base}/qq/lyric?mid=`——端点不在 `MeowSyncApi` 命名面，走
@@ -335,40 +375,90 @@ class ApiDownloadPlanResolver(
             ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
             ?: return null
         base()    // 缺 base 前置抛 NO_SERVER_URL（基线同位语义；builder 产物弃用）
-        val text = runCatching {
+        val resp = runCatching {
             api.neteaseApi(
                 "qq/lyric",
                 mapOf("mid" to mid),
                 exemptUiRequestTimeout = true,
             ).let { json.decodeFromJsonElement(QqLyricResponse.serializer(), it) }
-                .let { it.lyric?.ifBlank { null } ?: it.trans?.ifBlank { null } }
-        }.getOrNull()
-        return text?.let(RemoteArtifact::Text)
+        }.getOrNull() ?: return null
+        // 占位词归缺词：服务端 file-downloader 对 qq 合成包过 neteaseLyricOf
+        //（含 isInstrumentalPlaceholder 判定）——「纯音乐，请欣赏」占位稿
+        // 不落工件，归 neteaseId 嫁接/external 级联。只限下载侧：播放链
+        // qqBundle 不做占位判定，与 web getQQLyric 同口径（占位稿照常播）。
+        val lrc = resp.lyric?.takeIf { it.isNotBlank() && !isInstrumentalPlaceholder(it) }
+        if (lrc != null) {
+            // lyric 非空 → 主词+trans 合并落盘（与服务端 mergeLrcLayers
+            // 同形态——播放侧 parseMergedLrc 折叠回双语行）
+            return RemoteArtifact.Text(
+                mergeLrcText(lrc, resp.trans?.ifBlank { null }),
+            )
+        }
+        // lyric 空 → 服务端 file-downloader 同口径：trans 不作主词（无词即无
+        // 工件——播放侧在线链本就以 mergeTranslations 合 trans，不存在「只有
+        // 译文没有原词」的落盘形态）；neteaseId 词源嫁接（neteaseLyrics 内含
+        // lyric/lyric_new/external 全链）→ external 兜底 → null
+        val graftId = track?.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) }
+        return graftId?.let { neteaseLyrics(it, track) }
+            ?: externalLyrics(trackId, track)
     }
 
-    /** §10.3 级联：`/lyric` → `/lyric_new` → `/lyric/external`（主 LRC 原文） */
+    /**
+     * §10.3 级联：`/lyric` → `/lyric_new` → `/lyric/external`。主词携
+     * `romalrc`/`tlyric` 经 [mergeLrcText] 合并成同戳多行 LRC 落盘
+     * （层序 [roma, trans]，与服务端 file-downloader `mergeLrcLayers`
+     * 同序同形态）——此前只写 `lrc.lyric` 主词，已下载曲全程无译文。
+     */
     private suspend fun neteaseLyrics(trackId: String, track: Track?): RemoteArtifact? {
-        val primary = runCatching { music.lyric(trackId).lrc?.lyric }.getOrNull()
-        if (!primary.isNullOrBlank()) return RemoteArtifact.Text(primary)
+        val primary = runCatching { music.lyric(trackId) }.getOrNull()
+        // F4：两级均过 neteaseLyricBody 归一（nolyric/uncollected/占位词归
+        // 缺词——与服务端 file-downloader neteaseLyricOf 同口径）；占位主词
+        // 不透 tlyric，lrc 空即跳本级
+        val body = primary?.let {
+            neteaseLyricBody(it.nolyric, it.uncollected, it.lrc?.lyric, it.tlyric?.lyric)
+        }
+        val lrc = body?.first?.takeIf { it.isNotEmpty() }
+        if (lrc != null) {
+            return RemoteArtifact.Text(
+                mergeLrcText(lrc, primary.romalrc?.lyric, body.second),
+            )
+        }
         val alt = runCatching {
             json.decodeFromJsonElement<LyricResponse>(
                 music.call("lyric_new", mapOf("id" to trackId)),
-            ).lrc?.lyric
+            )
         }.getOrNull()
-        if (!alt.isNullOrBlank()) return RemoteArtifact.Text(alt)
+        val altBody = alt?.let {
+            neteaseLyricBody(it.nolyric, it.uncollected, it.lrc?.lyric, it.tlyric?.lyric)
+        }
+        val altLrc = altBody?.first?.takeIf { it.isNotEmpty() }
+        if (altLrc != null) {
+            return RemoteArtifact.Text(
+                mergeLrcText(altLrc, alt.romalrc?.lyric, altBody.second),
+            )
+        }
         return externalLyrics(trackId, track)
     }
 
-    /** `/lyric/external`：需要 track 元信息（title/artist/duration）；404/异常 → null */
+    /**
+     * `/lyric/external`：检索喂料走 [lyricSearchFeedOf]——provider 原标题/
+     * 频道名优先（UGC 曲 name 可能是匹配名），ar 空时 artist 为空串，绝
+     * 不用 `artistsText` 的 "未知艺术家" 哨兵（服务端 artistHit 硬滤会拿
+     * 哨兵当真实艺人名滤完全部候选——bv_/yt_ 曲 ar 恒空，外源腿恒死）。
+     * 判据与 `LyricsRepository.neteaseBundle` 的 external 支同口径：track
+     * 缺席即 null（无材料可组），在场即发起——trackId 本身是服务端
+     * 检索线索（yt_ 抽 videoId 走 YTM 支路），喂料空场也照常降级而非
+     * 本地预杀；404/异常 → null。
+     */
     private suspend fun externalLyrics(trackId: String, track: Track?): RemoteArtifact? {
         track ?: return null
-        if (track.name.isBlank()) return null
+        val feed = lyricSearchFeedOf(track)
         val resp = runCatching {
             api.externalLyric(
                 id = trackId,
-                title = track.name,
-                artist = track.artistsText,
-                durationSec = track.durationMs / 1000,
+                title = feed.title,
+                artist = feed.artist,
+                durationSec = feed.durationSec,
             )
         }.getOrNull() ?: return null
         val text = resp.lrc?.takeIf { it.isNotBlank() }

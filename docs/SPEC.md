@@ -1557,7 +1557,7 @@ suspend fun fetch(track: Track): LyricsResult = when {
 
 - `LyricsResult = data class(lines: List<LyricLine>, synced: Boolean, source: String?, extId: String?)`；`synced=false` 时 `lines` 为按 `\n` 分段的纯文本（`timeMs=-1` 哨兵）。
 - `song-meta` 校准（可选 UI）：`GET /song-meta/<id>` 拿 `offsetMs`；歌词屏 ±0.5s 步进调整 → `PUT /song-meta/<id> {offsetMs}`（0=复位）；应用方式 `displayTime = positionMs + offsetMs`。
-- 下载场景：解析出的**主 LRC 原文**（未合并的 `lrc.lyric` 或 external `lrc`/`plain`）落 `<trackId>.<ext>.lrc`（§11）。
+- 下载场景：解析出的**词源原文**（合并形态 LRC——主词+同戳 roma/trans 层行 `mergeLrcText` 产物，或 external `lrc`/`plain` 原文）落 `<trackId>.<ext>.lrc`（§11）。
 
 ---
 

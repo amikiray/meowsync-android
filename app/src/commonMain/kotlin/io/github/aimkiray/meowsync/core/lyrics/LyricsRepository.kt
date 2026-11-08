@@ -71,7 +71,9 @@ data class LyricsResult(
  * 译文 LRC（均会话级记忆，200 响应含 null 负结果）；±0.5s 时间窗附着回写由
  * ViewModel postProcess 完成，译文 `[offset:]` 缺失时用主词 offset 兜底。
  *
- * `rawLrc` 返回未合并的主 LRC 原文——下载三件式工件落盘用（§11.3 步骤 4）。
+ * `rawLrc` 返回词源原文（file_ 远端工件兜底携回的是服务端工件原文——上传件
+ * verbatim、下载器自产件为 mergeLrcText 合并形态；本地工件命中同携原文；
+ * 在线链携未合并主词）——下载三件式工件落盘用（§11.3 步骤 4）。
  * `song-meta` 校准：正值 = 歌词提前显示（`displayTime = positionMs + offsetMs`）。
  */
 @OptIn(ExperimentalAtomicApi::class)
@@ -84,7 +86,7 @@ class LyricsRepository(
 
     suspend fun fetch(track: Track): LyricsResult = bundleCached(track).result
 
-    /** §11.3 主 LRC 原文（`file_` 本地工件命中无需另取返 null；远端工件兜底命中时携回原文） */
+    /** §11.3 词源原文（本地/远端工件命中携工件原文；在线链携未合并主词；file_ 本地命中同携原文） */
     suspend fun rawLrc(track: Track): String? = bundleCached(track).raw
 
     // ── song-meta 偏移校准（§4.10，歌词屏可选挂载）──
@@ -460,8 +462,11 @@ class LyricsRepository(
 
     // ── 内部 ──
 
-    /** (展示结果, 主词原文) 双产物——fetch/rawLrc 共用一条链避免重复请求 */
+    /** (展示结果, 词源原文) 双产物——fetch/rawLrc 共用一条链避免重复请求 */
     private class Bundle(val result: LyricsResult, val raw: String?)
+
+    /** 本地工件探测双产物：(展示结果, 工件原文)——原文携回供 Bundle.raw（§11.3） */
+    private class LocalHit(val result: LyricsResult, val text: String)
 
     /**
      * 不可变快照 CAS 写口（SessionCookies/TrackRegistry 同式）：commonMain 无
@@ -609,14 +614,15 @@ class LyricsRepository(
         if (FILE_TRACK_ID_RE.matches(track.id)) return localBundle(track.id)
         // S8 本地优先：非 file_ 已下载曲的 `.lrc` 工件先于一切网络分支
         // （离线/省流正确性；qq_/数字/UGC 同口径）。与 file_ 本地命中同语义——
-        // 有词行才算命中；退化/空白工件不算，落回在线链，raw 携 null
-        //（本地已有工件时 §11.3 三件式无需再取原文）
+        // 有词行才算命中；退化/空白工件不算，落回在线链；命中时 raw 携工件
+        // 原文（§11.3 三件式取词源原文——合并形态工件原文，非未合并主词）
         // N-k 会话级取舍记档②：本地词命中是永久遮蔽——`.lrc` 工件存续期间
         // 服务端歌词修正（官方换源/时间轴修补）不可达 UI；工件被删/退化
         // （无词行）才回流在线链。重下曲目（行删后 enqueue）会重置工件，
         // 但同 id 在线结果若已入 bundleCache 仍按 ① 不回溯。
+        // raw 携回工件原文（§11.3 三件式落盘取词源原文不再恒 null）
         val local = localResult(track.id)
-        if (local.lines.isNotEmpty()) return Bundle(local, raw = null)
+        if (local.result.lines.isNotEmpty()) return Bundle(local.result, raw = local.text)
         return when {
             track.qq != null || QQ_TRACK_ID_RE.matches(track.id) -> qqBundle(track)
             else -> neteaseBundle(track)
@@ -631,25 +637,29 @@ class LyricsRepository(
      */
     private suspend fun localBundle(trackId: String): Bundle {
         val local = localResult(trackId)
-        if (local.lines.isNotEmpty()) return Bundle(local, raw = null)
+        // raw 携回工件原文——file_ 词源即该工件本身（§11.3 rawLrc 不再恒 null）
+        if (local.result.lines.isNotEmpty()) return Bundle(local.result, raw = local.text)
         // 挂起调用的 runCatching 须放行 CE：吞掉会让 inflight deferred 携空 bundle
         // 正常完成 → await 的 follower 吃瞬态空结果，而非摘牌自领重试（bundleCached 契约）
         val text = runCatching {
             api.fileSongArtifact(trackId, "local_uploads", "lyrics")
         }.getOrElse { e -> if (e is CancellationException) throw e else null }
-            ?.takeIf { it.isNotBlank() } ?: return Bundle(local, raw = null)
-        // 远端原文与本地工件同口径解析：LRC → synced；纯文本 → -1 哨兵行
-        val parsed = LrcParser.parse(text)
+            ?.takeIf { it.isNotBlank() } ?: return Bundle(local.result, raw = null)
+        // 远端原文与本地工件同口径解析：合并 LRC 折叠（同戳附属行归
+        // translation/romaji 槽——kind=lyrics 工件原文透传：服务端对上传件
+        // verbatim 存储、下载器自产工件为 mergeLrcText 合并形态，parseMergedLrc
+        // 两形通吃；平铺解析会把译文/罗马音渲染成独立行交错错位）；无轴 → -1 哨兵行
+        val parsed = parseMergedLrc(text)
         val result = when {
             parsed.isNotEmpty() -> LyricsResult(
-                lines = parsed.map { LyricLine(it.timeMs, it.text) },
+                lines = parsed,
                 synced = true,
                 source = SOURCE_LOCAL,
                 ownerId = trackId,
             )
             else -> {
                 val plain = plainTextLines(text)
-                if (plain.isEmpty()) return Bundle(local, raw = null)
+                if (plain.isEmpty()) return Bundle(local.result, raw = null)
                 LyricsResult(
                     lines = plain,
                     synced = false,
@@ -662,13 +672,15 @@ class LyricsRepository(
         return Bundle(result, raw = text)
     }
 
-    private suspend fun localResult(trackId: String): LyricsResult {
+    private suspend fun localResult(trackId: String): LocalHit {
         val text = downloads.lyricsFile(trackId)?.let { runCatching { platformReadText(it) }.getOrNull() }
-            ?: return LyricsResult.Empty
-        val parsed = LrcParser.parse(text)
-        return if (parsed.isNotEmpty()) {
+            ?: return LocalHit(LyricsResult.Empty, "")
+        // 工件按合并 LRC 口径读（服务端落盘与本端自写同形——同戳附属行折叠
+        // 成 translation/romaji，已下载曲才显双语）；纯主词工件产出等价旧表
+        val parsed = parseMergedLrc(text)
+        val result = if (parsed.isNotEmpty()) {
             LyricsResult(
-                lines = parsed.map { LyricLine(it.timeMs, it.text) },
+                lines = parsed,
                 synced = true,
                 source = SOURCE_LOCAL,
                 ownerId = trackId,
@@ -681,6 +693,7 @@ class LyricsRepository(
                 ownerId = trackId,
             )
         }
+        return LocalHit(result, text)
     }
 
     private suspend fun qqBundle(track: Track): Bundle {
@@ -722,7 +735,13 @@ class LyricsRepository(
             runCatching { music.lyric(id) }
                 .getOrElse { e -> if (e is CancellationException) throw e else null }
         }
-        val lrcText = resp?.lrc?.lyric
+        // F4：nolyric/uncollected 旗标与纯占位词一律归缺词落 external 级联
+        //（web getLyrics 经共享层 neteaseLyricBody 同口径）；占位主词不透
+        // tlyric——「纯音乐」的翻译层没有语义，透下去会被当成真词稿
+        val body = resp?.let {
+            neteaseLyricBody(it.nolyric, it.uncollected, it.lrc?.lyric, it.tlyric?.lyric)
+        }
+        val lrcText = body?.first?.takeIf { it.isNotEmpty() }
         val primary = LrcParser.parse(lrcText)
         if (primary.isNotEmpty()) {
             val offset = LrcParser.offsetMs(lrcText)
@@ -730,7 +749,7 @@ class LyricsRepository(
                 result = LyricsResult(
                     lines = mergeLyrics(
                         primary = primary,
-                        trans = LrcParser.parse(resp?.tlyric?.lyric, fallbackOffsetMs = offset),
+                        trans = LrcParser.parse(body?.second, fallbackOffsetMs = offset),
                         roma = LrcParser.parse(resp?.romalrc?.lyric, fallbackOffsetMs = offset),
                     ),
                     synced = true,
