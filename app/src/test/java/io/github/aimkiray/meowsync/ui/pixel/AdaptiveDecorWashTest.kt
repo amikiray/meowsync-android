@@ -20,6 +20,18 @@ class AdaptiveDecorWashTest {
         return (l1 + 0.05f) / (l2 + 0.05f)
     }
 
+    /** src 按自身 α 叠不透明 dst 的 opaque 合成（与产品侧 overOpaque/washOver 同口径） */
+    private fun overOpaque(src: Color, dst: Color): Color {
+        val a = src.alpha
+        val keep = 1f - a
+        return Color(
+            red = src.red * a + dst.red * keep,
+            green = src.green * a + dst.green * keep,
+            blue = src.blue * a + dst.blue * keep,
+            alpha = 1f,
+        )
+    }
+
     /** QQ 紫包：亮包 + 深灰 decor 图 → α 显著升档且有效底对 pxText 对比达标 */
     @Test
     fun `亮包暗图 - α 升档至有效底达标（QQ 10006048 回归锚）`() {
@@ -28,7 +40,7 @@ class AdaptiveDecorWashTest {
         val imgAvg = Color(0xFF454442)
         val wash = adaptiveDecorWash(imgAvg, pxBg, pxText)
 
-        // 旧 floor 0.50 实合成对比仅 ~3.2——必须实质升档（cap 0.88 内）
+        // 旧 floor 0.50 实合成对比仅 ~2.9——必须实质升档（cap 0.88 内）
         assertTrue(
             "α=${wash.washColor.alpha} 应显著高于 floor 0.50",
             wash.washColor.alpha >= 0.75f,
@@ -129,6 +141,83 @@ class AdaptiveDecorWashTest {
         )
         assertTrue(
             "effBg 对亮字对比=${contrast(pxText, wash.effBg)} 应 ≥4.2",
+            contrast(pxText, wash.effBg) >= 4.2f,
+        )
+    }
+
+    /** 半透明 pxText：txtLum 按叠 pxBg 后的有效亮度（~0.31 中调）判方向——
+     *  若误用 opaque 亮度（~0.07）会把 safeLum 算成可达（得 α~0.79）；
+     *  overOpaque 口径下 hi 目标不可达 → 升档 cap 尽力保底，且有效底压向
+     *  cap 的对比（~1.9）仍优于 floor 处 V 谷底（~1.0） */
+    @Test
+    fun `半透明 pxText - 有效字色中调走 overOpaque 分支升 cap`() {
+        val pxBg = Color(0xFFE9E4EF)
+        val imgAvg = Color(0xFF454442)
+        val pxText = Color(0xFF5B3E77).copy(alpha = 0.5f)
+        val wash = adaptiveDecorWash(imgAvg, pxBg, pxText)
+
+        assertEquals(pxBg.copy(alpha = 0.88f), wash.washColor)
+        val effText = overOpaque(pxText, pxBg)
+        val floorEff = overOpaque(pxBg.copy(alpha = 0.50f), imgAvg)
+        assertTrue(
+            "cap 对比=${contrast(effText, wash.effBg)} 应优于 floor 对比=" +
+                "${contrast(effText, floorEff)}",
+            contrast(effText, wash.effBg) > contrast(effText, floorEff),
+        )
+    }
+
+    /** bgLum≈imgLum（差 <1e-4）：解无方向 → 维持 floor、effBg=pxBg */
+    @Test
+    fun `图色约等于包底 - 退化维持 floor`() {
+        val pxBg = Color(0xFF101010)
+        val pxText = Color(0xFF808080)
+        // 图色=包底色：解无方向 → floor + effBg=pxBg（等价无图）
+        val same = adaptiveDecorWash(imgAvg = pxBg, pxBg = pxBg, pxText = pxText)
+        assertEquals(pxBg.copy(alpha = 0.55f), same.washColor)
+        assertEquals(pxBg, same.effBg)
+        // 非恒等但 lum 差 <1e-4（#101011 对 #101010 差 ~3e-5）：同走退化支
+        val near = adaptiveDecorWash(
+            imgAvg = Color(0xFF101011),
+            pxBg = pxBg,
+            pxText = pxText,
+        )
+        assertEquals(pxBg.copy(alpha = 0.55f), near.washColor)
+    }
+
+    /** 亮字 + 亮包 + 更暗图：本侧（压暗）与拉向反向、反侧目标恒 >1
+     *  不可达 → 无对称反侧解，恒 floor 0.50（S2 反侧分支只属暗字） */
+    @Test
+    fun `亮字亮包更暗图 - pullHelps 不成立且无反侧解回落 floor`() {
+        val pxBg = Color(0xFFE9E4EF)
+        val wash = adaptiveDecorWash(
+            imgAvg = Color(0xFF303030),   // 图比包底暗（bgLum>imgLum）
+            pxBg = pxBg,
+            pxText = Color(0xFFE2E8DD),
+        )
+        assertEquals(pxBg.copy(alpha = 0.50f), wash.washColor)
+    }
+
+    /** S2 反侧解回归锚：中调暗字 + 暗包 + 更亮图——本侧（提亮）无解，
+     *  压暗反侧可达：压向 cap 的对比（~4.4）优于 floor（~3.2）→ 改解
+     *  lo 目标，α 实质升档且 effBg 对 pxText 对比 ≥4.2 */
+    @Test
+    fun `中调暗字暗包更亮图 - 反侧解升 α 至 effBg 达标`() {
+        val pxBg = Color(0xFF101010)
+        val pxText = Color(0xFF808080)
+        val wash = adaptiveDecorWash(
+            imgAvg = Color(0xFF606060),
+            pxBg = pxBg,
+            pxText = pxText,
+        )
+
+        // 旧逻辑恒 floor 0.55（实合对比仅 ~3.2）；反侧解升 α（实算至 cap 0.88）
+        assertTrue(
+            "α=${wash.washColor.alpha} 应高于 floor 0.55",
+            wash.washColor.alpha > 0.55f,
+        )
+        assertEquals(pxBg.copy(alpha = 0.88f), wash.washColor)
+        assertTrue(
+            "effBg 对 pxText 对比=${contrast(pxText, wash.effBg)} 应 ≥4.2",
             contrast(pxText, wash.effBg) >= 4.2f,
         )
     }

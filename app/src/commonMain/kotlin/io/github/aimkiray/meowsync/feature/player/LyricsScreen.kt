@@ -120,7 +120,7 @@ fun LyricsScreen(
 
     // themepack-lyrics 自适应染层：按 decor 图实测均值亮度解 α——亮包+暗图
     // 时 floor 0.50 亮纱把深图洗成中调、暗字亮字双杀（QQ 紫包 10006048：
-    // 浅紫底深灰图，pxText 对比实算 ~3.2）。effBg=染后有效底，经 legibleRef
+    // 浅紫底深灰图，pxText 对比实算 ~2.9）。effBg=染后有效底，经 legibleRef
     // 透传给词文色地板；无图/未 Success → wash=旧规则、effBg=pxBg 零行为差。
     // 采样链独立于展示链——rememberDecorImgAvg 收路径自起 64px 软件位图
     // 解码（展示 painter 的 HARDWARE 位图重绘软件 canvas 即抛，release
@@ -130,6 +130,25 @@ fun LyricsScreen(
     val decorWash = remember(decorImgAvg, pxBg, pxText) {
         adaptiveDecorWash(decorImgAvg, pxBg, pxText)
     }
+    // legibleRef 与染层展示门控对齐：染层只在 lyricsBg（展示 painter
+    // Success）在场时绘制——词文色地板参考底同样只在壁纸在场时取 effBg，
+    // 否则 pxBg（采样链先行 Success、展示链未就位的窗口期，参考底不致与
+    // 实屏底分叉；imgAvg=null 时 effBg==pxBg 本就等价，此闸只对齐门控语义）
+    val legibleRef = if (lyricsBg != null) decorWash.effBg else PixelColors.pxBg
+    // 评审记录（themepack-lyrics 收口）：
+    // - 高亮行色地板（LyricRow 高亮态 pxPrimary→3.0 档）向 opaque pxText
+    //   收敛会弱化色相强调——当前行区别改由行底 tint+左指针块+微缩放承担，
+    //   已评审接受；
+    // - 坐同一有效底的 chrome 次级字（pxTextDim 槽：顶栏艺人 caption、
+    //   步进器值格/禁点±格、底部时间标签）过同口径 2.4 地板——染后实算
+    //   ~2.05 欠线，向 opaque pxText 微收敛逼近 QQ 原生 2.3 语义；
+    //   非 decor 态（ref=pxBg）对 6048 类 dim 色同规则生效（~2.3→过 2.4
+    //   微收敛），评审认可此一致性；pxText 主色槽不动。
+    //   PixelProgressBar 的 pxPrimary 进度条刻意不过地板——非文字槽，
+    //   收敛会改填充色观感（进度条色相=主强调语义），评审取舍记录。
+    val chromeTextDim = lyricLegibleColor(
+        PixelColors.pxTextDim, legibleRef, pxText.copy(alpha = 1f), 2.4f,
+    )
 
     // §0#11 评审增补：镜像 PlayerScreen——壁纸满幅垫在 Scaffold 之下
     //（顶栏/内容/底栏全部区域），透明 LyricsTopBar 透出的是壁纸而非
@@ -167,6 +186,7 @@ fun LyricsScreen(
                     onOpenPicker = vm::openPicker,
                     // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
                     onBack = { nav.popOrHome() },
+                    dimColor = chromeTextDim,
                 )
             },
             bottomBar = {
@@ -199,12 +219,15 @@ fun LyricsScreen(
                                 fontScale = ui.fontScale,
                                 onAdjustFontScale = vm::adjustFontScale,
                                 modifier = Modifier.centeredMaxWidth(AdaptiveWidths.List),
+                                dimColor = chromeTextDim,
                             )
                         }
                         if (!chromeless) {
                             PixelDivider(thickness = 1.dp)
                         }
-                        // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）
+                        // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）。
+                        // 进度条 pxPrimary 填充不过词文色地板——非文字槽，收敛会改
+                        // 填充色观感（评审取舍，见 legibleRef 处记录）
                         PixelProgressBar(
                             progress = { progressFraction(playback.positionMs, playback.durationMs) },
                             height = 3.dp,
@@ -266,7 +289,7 @@ fun LyricsScreen(
                                 PixelText(
                                     text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
                                     style = PixelTypography.mono,
-                                    color = PixelColors.pxTextDim,
+                                    color = chromeTextDim,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(end = 8.dp),
@@ -309,7 +332,7 @@ fun LyricsScreen(
                     !ui.synced -> StaticLyrics(
                         shownLines,
                         ui.fontScale,
-                        legibleRef = decorWash.effBg,
+                        legibleRef = legibleRef,
                     )
                     else -> SyncedLyrics(
                         trackId = ui.trackId,
@@ -318,7 +341,7 @@ fun LyricsScreen(
                         offsetMs = ui.offsetMs,
                         fontScale = ui.fontScale,
                         onLineClick = vm::seekToLine,
-                        legibleRef = decorWash.effBg,
+                        legibleRef = legibleRef,
                     )
                 }
             }
