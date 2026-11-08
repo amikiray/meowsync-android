@@ -54,6 +54,8 @@ internal fun LyricsTopBar(
     onCycleMode: () -> Unit,
     onOpenPicker: () -> Unit,
     onBack: () -> Unit,
+    /** 艺人 caption 字色——坐染层有效底时传词文色地板解后色（默认 `pxTextDim` 零行为差） */
+    dimColor: Color = PixelColors.pxTextDim,
 ) {
     val decorActive = LocalPixelDecor.current.lyricsBgPath != null
     Column(
@@ -86,7 +88,7 @@ internal fun LyricsTopBar(
                     PixelText(
                         text = artistText,
                         style = PixelTypography.caption,
-                        color = PixelColors.pxTextDim,
+                        color = dimColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -149,6 +151,8 @@ internal fun LyricAdjustBar(
     fontScale: Float,
     onAdjustFontScale: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    /** 步进器次级字色（值格缺省 + 禁点±格回落）——坐染层有效底时传地板解后色 */
+    dimColor: Color = PixelColors.pxTextDim,
 ) {
     Row(
         modifier = modifier
@@ -168,7 +172,8 @@ internal fun LyricAdjustBar(
                 decreaseDesc = "减少歌词偏移 0.5 秒",
                 increaseDesc = "增加歌词偏移 0.5 秒",
                 valueDesc = "当前歌词偏移 ${formatOffsetMs(offsetMs)}",
-                valueColor = if (failed) PixelColors.pxError else PixelColors.pxTextDim,
+                valueColor = if (failed) PixelColors.pxError else dimColor,
+                dimColor = dimColor,
                 enabled = !saving,
                 resetLabel = if (offsetMs != 0) "复位" else null,
                 onReset = onReset,
@@ -186,6 +191,7 @@ internal fun LyricAdjustBar(
             decreaseDesc = "减小歌词字号",
             increaseDesc = "增大歌词字号",
             valueDesc = "当前歌词字号 ${fontScaleLabel(fontScale)}",
+            dimColor = dimColor,
         )
     }
 }

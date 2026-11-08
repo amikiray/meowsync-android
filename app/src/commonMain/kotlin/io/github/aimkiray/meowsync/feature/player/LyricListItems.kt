@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
@@ -80,12 +81,73 @@ private val LYRICS_EDGE_FADE_TOP = 36.dp
 /** 词表底缘渐隐带高（对称口径 24dp） */
 private val LYRICS_EDGE_FADE_BOTTOM = 24.dp
 
+// ── 词文色对比度地板（themepack-lyrics 第二层保底）───────────────────────────
+// 染层 α 有 cap 0.88 封顶——极端图（近纯黑壁纸+亮包）洗到位仍可能不足；
+// 词文色再对「有效底 ref」（adaptiveDecorWash 的 effBg，无图时=pxBg）做
+// WCAG 对比地板：不足则向主文色混色收敛。阈值分层：主行/高亮 3.0、
+// 译文 2.4、罗马音 2.0、静态主文 4.0——越次要的字越允许贴底。
+
+/**
+ * 词文色 WCAG 对比度地板：[base] 按自身 α 叠参考底 [ref] 得有效色 eff；
+ * eff 对 ref 的 WCAG 对比 < [minRatio] → 以 0.2 步进向 [toward] 混色直至
+ * 达标；用尽仍欠 → eff/towardEff 较优者（尽力保底——[toward] 比 eff 更
+ * 贴 ref 时不反向退化）。恒返回 opaque 合成色——返回值即最终上屏色，
+ * 不再是带 α 的源色。调用侧 [toward] 一律传 `pxText.copy(alpha = 1f)`：
+ * 主文色半透明主题包下「向不透明 pxText 收敛」才是真实的提对比方向
+ * （base==toward 原值传参会让迭代恒 no-op）；opaque pxText 包下退化为
+ * no-op，与旧行为一致。
+ */
+internal fun lyricLegibleColor(base: Color, ref: Color, toward: Color, minRatio: Float): Color {
+    val eff = overOpaque(base, ref)
+    if (contrastRatio(eff, ref) >= minRatio) return eff
+    val towardEff = overOpaque(toward, ref)
+    var t = 0.2f
+    while (t < 1f) {
+        val c = mix(eff, towardEff, t)
+        if (contrastRatio(c, ref) >= minRatio) return c
+        t += 0.2f
+    }
+    // 用尽仍欠：toward 未必优于 base——取对 ref 对比较优者保底
+    return if (contrastRatio(towardEff, ref) > contrastRatio(eff, ref)) towardEff else eff
+}
+
+/** src 按自身 α 叠不透明 dst 的合成色（opaque 输出） */
+private fun overOpaque(src: Color, dst: Color): Color {
+    val a = src.alpha
+    if (a >= 1f) return src.copy(alpha = 1f)
+    val keep = 1f - a
+    return Color(
+        red = src.red * a + dst.red * keep,
+        green = src.green * a + dst.green * keep,
+        blue = src.blue * a + dst.blue * keep,
+        alpha = 1f,
+    )
+}
+
+/** a、b 线性混色（t=0 取 a、t=1 取 b；opaque 输出） */
+private fun mix(a: Color, b: Color, t: Float): Color =
+    Color(
+        red = a.red + (b.red - a.red) * t,
+        green = a.green + (b.green - a.green) * t,
+        blue = a.blue + (b.blue - a.blue) * t,
+        alpha = 1f,
+    )
+
+/** WCAG 对比度 (L1+.05)/(L2+.05)，L 取 Compose `Color.luminance()`（相对亮度） */
+private fun contrastRatio(a: Color, b: Color): Float {
+    val l1 = maxOf(a.luminance(), b.luminance())
+    val l2 = minOf(a.luminance(), b.luminance())
+    return (l1 + 0.05f) / (l2 + 0.05f)
+}
+
 /** synced=false：纯文本行居中静态展示（timeMs=-1 哨兵不高亮不跳播；fontScale 同样生效） */
 @Composable
 internal fun StaticLyrics(
     lines: List<LyricLine>,
     fontScale: Float,
     modifier: Modifier = Modifier,
+    /** 词文色地板参考底——adaptiveDecorWash 的 effBg；默认 pxBg 与旧行为等价 */
+    legibleRef: Color = PixelColors.pxBg,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize().lyricsEdgeFade(),
@@ -98,7 +160,10 @@ internal fun StaticLyrics(
             PixelText(
                 text = line.text,
                 style = scaledLyricStyle(PixelTypography.lyric, fontScale),
-                color = PixelColors.pxText,
+                // main 文本 4.0 地板（非同步词整屏皆主文，取正文级阈值）
+                color = lyricLegibleColor(
+                    PixelColors.pxText, legibleRef, PixelColors.pxText.copy(alpha = 1f), 4.0f,
+                ),
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .widthIn(max = AdaptiveWidths.Text)
@@ -117,6 +182,8 @@ internal fun LyricRow(
     highlighted: Boolean,
     fontScale: Float,
     onLineClick: (LyricLine) -> Unit,
+    /** 词文色地板参考底——adaptiveDecorWash 的 effBg；默认 pxBg 与旧行为等价 */
+    legibleRef: Color = PixelColors.pxBg,
 ) {
     val accent = PixelColors.pxPrimary
     val accentBlock = PixelColors.pxPrimary.copy(
@@ -153,9 +220,13 @@ internal fun LyricRow(
                     fontScale,
                 ),
                 color = if (highlighted) {
-                    PixelColors.pxPrimary
+                    lyricLegibleColor(
+                        PixelColors.pxPrimary, legibleRef, PixelColors.pxText.copy(alpha = 1f), 3.0f,
+                    )
                 } else {
-                    PixelColors.pxTextDim
+                    lyricLegibleColor(
+                        PixelColors.pxTextDim, legibleRef, PixelColors.pxText.copy(alpha = 1f), 3.0f,
+                    )
                 },
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -165,9 +236,14 @@ internal fun LyricRow(
                     text = trans,
                     style = scaledLyricStyle(PixelTypography.bodySm, fontScale),
                     color = if (highlighted) {
-                        PixelColors.pxText
+                        lyricLegibleColor(
+                            PixelColors.pxText, legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
+                        )
                     } else {
-                        PixelColors.pxTextDim.copy(alpha = 0.7f)
+                        lyricLegibleColor(
+                            PixelColors.pxTextDim.copy(alpha = 0.7f),
+                            legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
+                        )
                     },
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -179,7 +255,10 @@ internal fun LyricRow(
                 PixelText(
                     text = roma,
                     style = scaledLyricStyle(PixelTypography.caption, fontScale),
-                    color = PixelColors.pxTextDim.copy(alpha = 0.6f),
+                    color = lyricLegibleColor(
+                        PixelColors.pxTextDim.copy(alpha = 0.6f),
+                        legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.0f,
+                    ),
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()

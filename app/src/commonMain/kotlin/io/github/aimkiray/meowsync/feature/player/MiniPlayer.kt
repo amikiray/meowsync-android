@@ -548,7 +548,9 @@ private val SEEK_BAND_HEIGHT = 16.dp
 // ── 槽几何常量链（行高加高后重锚；MiniPlayerSlot 侧 8/4 内缩、50% clip 不变——
 //    槽实测高 = MINI_ROW_HEIGHT 由内容撑出，胶囊/帽径/封面同心几何随之推导）──
 
-/** 内容行高 = 槽实测总高（56→64 加高；进度线/挂件叠层不占流高） */
+/** 内容行高 = 槽实测总高（56→64 加高；进度线/挂件叠层不占流高）。
+ * AppScaffold 空队列画布垫（navbg-empty-band）复用本值——垫高须恒 =
+ * 槽实测高，改行高时垫高自动跟随、带图画布比例不破 */
 internal val MINI_ROW_HEIGHT = 64.dp
 
 /** 胶囊左右内缩——镜像 MiniPlayerSlot Spacer 链 `padding(horizontal = 8)` */

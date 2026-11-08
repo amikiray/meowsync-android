@@ -78,7 +78,29 @@ fun attachTranslations(
     }
 }
 
+/**
+ * 行首时间戳串剥除（web `plainLyricLines` 同口径）：`[mm:ss…]` 连续戳串，
+ * 戳后空白一并吞——`[12:34]` 残留戳行剥空后弃、不渲染成词。
+ */
+private val LEADING_STAMP_RE = Regex("^\\s*(?:\\[\\d+:[^\\]]*\\]\\s*)+")
+
+/**
+ * `[ti:]`/`[re:]`/`[ve:]` 等元行（`[\w-]+:` 标签头——`\w` 含数字，判定必须
+ * 在剥行首戳**之后**，否则 `[0:05]` 短戳词行会被误杀）。
+ */
+private val LRC_META_LINE_RE = Regex("^\\[[\\w-]+:")
+
+/**
+ * 纯文本行取字链（web `plainLyricLines` 同口径）：剥行首时间戳串 → trim →
+ * 空行弃、`[tag:]` 元行弃——`[ti:]`/`[re:]`/`[ve:]`/残留戳行不再渲染成词。
+ * [plainTextLines] 与 [isInstrumentalPlaceholder] 同消费。
+ */
+internal fun plainLyricLineTexts(text: String?): List<String> =
+    text?.split('\n')
+        ?.map { it.replace(LEADING_STAMP_RE, "").trim() }
+        ?.filter { it.isNotEmpty() && !LRC_META_LINE_RE.containsMatchIn(it) }
+        ?: emptyList()
+
 /** `synced=false` 纯文本行集：按 `\n` 分段，`timeMs=-1` 哨兵（§10.3） */
 fun plainTextLines(text: String?): List<LyricLine> =
-    text?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() }
-        ?.map { LyricLine(timeMs = -1, text = it) } ?: emptyList()
+    plainLyricLineTexts(text).map { LyricLine(timeMs = -1, text = it) }

@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
+import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import kotlin.math.abs
 import kotlin.time.Clock
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +51,8 @@ internal fun SyncedLyrics(
     fontScale: Float,
     onLineClick: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
+    /** 词文色地板参考底——LyricsScreen 透传 adaptiveDecorWash 的 effBg；默认 pxBg 与旧行为等价 */
+    legibleRef: Color = PixelColors.pxBg,
 ) {
     val listState = remember(trackId) { LazyListState() }
     val positionMs by positionFlow.collectAsStateWithLifecycle()
@@ -134,6 +138,7 @@ internal fun SyncedLyrics(
                     highlighted = i == currentLine,
                     fontScale = fontScale,
                     onLineClick = onLineClick,
+                    legibleRef = legibleRef,
                 )
             }
         }

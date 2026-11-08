@@ -45,7 +45,7 @@ internal class DownloadSidecarFetcher(
         }
     }
 
-    /** §11.3/§10.3 歌词副工件（主 LRC 原文或纯文本）；失败仅记备注（含 resolver 解析异常——N10） */
+    /** §11.3/§10.3 歌词副工件（词源原文——合并形态 LRC：主词+同戳层行，或纯文本）；失败仅记备注（含 resolver 解析异常——N10） */
     suspend fun fetchLyrics(
         trackId: String,
         track: Track?,
