@@ -502,6 +502,24 @@ class QueueManagerTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `skipToNext - 空偏好默认 ALL 队尾回卷 0 不落 ToEnd`() = runTest {
+        // 复合钉（本 feature 的用户面行为差）：从未写过偏好的用户——空偏好
+        // 经 init collect 落定 DEFAULT_LOOP_MODE（=ALL），队尾按下一首回卷
+        // 队首续播；旧默认 NONE 时代同路径落 seekToEnd → ENDED。
+        qm = newManager()                                     // 空偏好——不播种 loop 键
+        runCurrent()                                          // init collect 首发落定 ALL
+        assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
+        qm.playQueue(tracks("n", 3), startIndex = 2, source = src)   // 当前即队尾
+        assertEquals(QueuePlayer.REPEAT_ALL, player.repeatMode)
+        qm.skipToNext()
+        assertTrue(player.ops.contains("seekToIndex(0,0)"))   // 回卷队首——非 seekToEnd
+        assertTrue(player.ops.none { it == "seekToEnd" })
+        assertEquals(0, qm.queueState.value.currentIndex)
+        assertTrue(player.playbackState != QueuePlayer.STATE_ENDED)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `init - 脏 loopMode 偏好自愈为默认 ALL`() = runTest {
         qm = QueueManager(
             dao, JsonUtil.json, registry,
