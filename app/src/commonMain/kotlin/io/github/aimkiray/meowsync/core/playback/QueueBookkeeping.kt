@@ -147,13 +147,15 @@ internal fun loopModeFor(repeatMode: Int): LoopMode = when (repeatMode) {
 
 /**
  * `settings.loopMode` 串（`LoopMode.name`；repo 读口已白名单自愈）→ 枚举——
- * 脏值/null 兜底**用户默认**（`SettingsRepository.DEFAULT_LOOP_MODE` 的枚举形，
- * 与 repo 读口「未写/脏值→默认」同口径）。调用面的串源在 repo 读口之后，
- * 理论不可达——本函数是防漂移第二闸。
+ * 三层兜底：**原串名 → 出厂默认（`SettingsRepository.DEFAULT_LOOP_MODE`）→
+ * `NONE` 终极**。出厂默认串自身若漂成非枚举名（`valueOf` 会 IAE）也回落
+ * NONE 而非抛穿——与 repo 读口「未写/脏值→默认」同口径。调用面的串源
+ * 在 repo 读口之后，理论不可达——本函数是防漂移第二闸。
  */
 internal fun String?.toLoopModeOrDefault(): LoopMode =
     LoopMode.entries.firstOrNull { it.name == this }
-        ?: LoopMode.valueOf(SettingsRepository.DEFAULT_LOOP_MODE)
+        ?: LoopMode.entries.firstOrNull { it.name == SettingsRepository.DEFAULT_LOOP_MODE }
+        ?: LoopMode.NONE
 
 // ── 播放意图与重放判定 ──
 
