@@ -104,7 +104,7 @@ class QueueManager(
         scope.launch {
             runCatching {
                 settings.loopMode.distinctUntilChanged().collect { raw ->
-                    val mode = raw.toLoopModeOrNone()
+                    val mode = raw.toLoopModeOrDefault()
                     // 锁内提交——mutex 仍互斥 suspend 写序；写本体改走 `mutate`
                     // CAS 读-改-写：主线程回调（onItemTransition/onRepeatMode-
                     // Changed）是无锁 CAS 写者，捕获式盲写旧 s 会在锁内窗口回退
@@ -587,7 +587,7 @@ class QueueManager(
         player?.repeatMode = repeatModeFor(mode)
         // F1：写穿用户偏好真源（fire-and-forget）。载荷须捕获本次意图
         // `mode` 而非协程内读镜像末值——init collect 的消费序晚于本写
-        // 时，其先到的陈旧发射（如初始 NONE）会先把镜像打回原值，惰性
+        // 时，其先到的陈旧发射（如初始默认读）会先把镜像打回原值，惰性
         // 读到的就不是调用方意图（写丢）；捕获 `mode` 后写落定即回流
         // 发射，镜像经 collect 同值短路收敛回正（回声零成本）。
         scope.launch {
@@ -765,7 +765,7 @@ class QueueManager(
         // 向后兼容载荷，恢复时被偏好覆盖；空行/空快照早返同样吃到本次校准
         //（attach 先于偏好落地的竞态在此收口：service 恒 attach 后即调本函数）
         val preferred = runCatching { settings.loopMode.first() }
-            .getOrNull().toLoopModeOrNone()
+            .getOrNull().toLoopModeOrDefault()
         return mutex.withLock {
         // 锁内预读校准：init collect 可能未首发（冷启竞态窗口）——按偏好
         // 补一次镜像；collect 到案后同值短路。player.repeatMode 随落定

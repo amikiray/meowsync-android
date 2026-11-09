@@ -59,7 +59,8 @@ class SettingsRepository(
         const val DEFAULT_LYRIC_DISPLAY_MODE = "dual"
         const val DEFAULT_PIXEL_SCANLINES = true
         const val DEFAULT_PIXEL_DITHER = false
-        const val DEFAULT_LOOP_MODE = "NONE"
+        /** §9.1 循环模式出厂默认 = 列表循环（ALL）——未写偏好/脏值时 `loopMode` 读口兜底值 */
+        const val DEFAULT_LOOP_MODE = "ALL"
 
         /** 平台 KV 侧 server_url 键（SharedPrefsServerUrlStore 私有键同字面值——兜底读用） */
         private const val SP_KEY_SERVER_URL = "server_url"
@@ -176,7 +177,7 @@ class SettingsRepository(
         it[KEY_PIXEL_DITHER] ?: DEFAULT_PIXEL_DITHER
     }
 
-    /** §9.1 队列循环模式偏好——存 `LoopMode.name`（NONE/ALL/ONE）；脏值兜底 NONE 自愈 */
+    /** §9.1 队列循环模式偏好——存 `LoopMode.name`（NONE/ALL/ONE）；未写/脏值兜底 DEFAULT_LOOP_MODE（=ALL）自愈 */
     val loopMode: Flow<String> = dataStore.data.map {
         it[KEY_LOOP_MODE]?.takeIf(LOOP_MODES::contains) ?: DEFAULT_LOOP_MODE
     }.distinctUntilChanged()

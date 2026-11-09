@@ -96,8 +96,16 @@ class PrefetcherCoreTest {
             JsonUtil.json.encodeToString(SongUrlResponse(200, items.toList())),
         ).jsonObject
 
+    // 预热链路钉测按「不循环（NONE）」边界口径断言——显式播种偏好 NONE，
+    // 不吃出厂默认 ALL（默认面钉测归 QueueManagerTest/SettingsRepositoryTest）
     private fun TestScope.newManager() =
-        QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), backgroundScope)
+        QueueManager(
+            dao, JsonUtil.json, registry,
+            testSettingsRepository(
+                preferencesOf(SettingsRepository.KEY_LOOP_MODE to "NONE"),
+            ),
+            backgroundScope,
+        )
 
     private fun TestScope.newPrefetcher(qm: QueueManager) =
         PrefetcherCore(qm, resolver, backgroundScope)

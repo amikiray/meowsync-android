@@ -114,15 +114,23 @@ class SettingsRepositoryTest {
         assertEquals("dual", repo.lyricDisplayMode.first())
         assertEquals(true, repo.pixelScanlines.first())
         assertEquals(false, repo.pixelDither.first())
-        assertEquals("NONE", repo.loopMode.first())
+        assertEquals("ALL", repo.loopMode.first())
+    }
+
+    @Test
+    fun `DEFAULT_LOOP_MODE 常量钉 - 出厂默认列表循环且在白名单内`() {
+        // 读口兜底/toLoopModeOrDefault 共同真源：串值必须是 LoopMode.name 白名单成员
+        assertEquals("ALL", SettingsRepository.DEFAULT_LOOP_MODE)
+        assertTrue(SettingsRepository.DEFAULT_LOOP_MODE in SettingsRepository.LOOP_MODES)
     }
 
     @Test
     fun `setLoopMode 写读回 + 脏值自愈`() = runTest {
-        repo.setLoopMode("ALL")
-        assertEquals("ALL", repo.loopMode.first())
+        repo.setLoopMode("ONE")
+        assertEquals("ONE", repo.loopMode.first())
         ds.edit { it[stringPreferencesKey("loop_mode")] = "bogus" }
-        assertEquals("NONE", repo.loopMode.first())
+        // 脏值兜底 DEFAULT_LOOP_MODE（=ALL）自愈
+        assertEquals("ALL", repo.loopMode.first())
     }
 
     @Test

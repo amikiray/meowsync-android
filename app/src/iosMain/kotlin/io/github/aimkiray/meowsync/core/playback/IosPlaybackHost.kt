@@ -76,7 +76,7 @@ class IosPlaybackHost(
 
     /**
      * `service.onCreate` 等价。幂等面：重复 attach 时 `QueueManager.attachPlayer`
-     * 按现有 state 续播/保持暂停，`restoreSnapshot` 活队列优先短路（QM.kt:461）
+     * 按现有 state 续播/保持暂停，`restoreSnapshot` 活队列优先短路（QM.kt:780）
      * ——宿主重建播放器后直调即可。
      *
      * `this.player` 登记放在挂接链**末尾**：中途任一步失败时 `player` 保持
