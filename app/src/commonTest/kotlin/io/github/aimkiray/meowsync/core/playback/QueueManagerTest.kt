@@ -118,6 +118,7 @@ class QueueManagerTest {
     @Test
     fun `skipByOffset - loop NONE 尾部越界走 seekToEnd`() = runTest {
         qm = newManager()
+        qm.setLoopMode(LoopMode.NONE)                          // 显式不循环（不吃默认/瞬态）
         qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
         qm.skipToNext()
         assertTrue(player.ops.contains("seekToEnd"))
@@ -138,6 +139,7 @@ class QueueManagerTest {
     @Test
     fun `skipToPrevious - 头部越界 NONE 夹到 0`() = runTest {
         qm = newManager()
+        qm.setLoopMode(LoopMode.NONE)                          // NONE 才夹取（ALL 会回卷队尾）
         qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
         qm.skipToPrevious()
         assertTrue(player.ops.contains("seekToIndex(0,0)"))
@@ -218,6 +220,7 @@ class QueueManagerTest {
     @Test
     fun `skipToNext - REPEAT_OFF 暂停态队尾自然 ENDED 不救回`() = runTest {
         qm = newManager()
+        qm.setLoopMode(LoopMode.NONE)                          // 显式 REPEAT_OFF 语义钉
         qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
         qm.pause()
         val opsBefore = player.ops.size
@@ -240,6 +243,7 @@ class QueueManagerTest {
     @Test
     fun `skipToPrevious - 暂停态队首夹取重启当前曲起播`() = runTest {
         qm = newManager()
+        qm.setLoopMode(LoopMode.NONE)                          // NONE 才夹取（ALL 会回卷队尾）
         qm.playQueue(tracks("n", 3), startIndex = 0, source = src)
         qm.pause()
         val opsBefore = player.ops.size
@@ -450,6 +454,8 @@ class QueueManagerTest {
     @Test
     fun `toggleLoopMode - Finamp 次序 NONE-ALL-ONE-NONE`() = runTest {
         qm = newManager()
+        // 未泵 init collect——此时读到的是 QueueState 瞬态占位 NONE，
+        // 非用户默认读回（默认面钉测见下方「空偏好默认 ALL」用例）
         assertEquals(LoopMode.NONE, qm.queueState.value.loopMode)
         qm.toggleLoopMode()
         assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
@@ -482,13 +488,36 @@ class QueueManagerTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `init - 脏 loopMode 偏好自愈为 NONE`() = runTest {
+    fun `init - 空偏好默认列表循环 ALL 镜像并投影播放器`() = runTest {
+        // 钉默认面：空偏好 → repo 读口兜底 DEFAULT_LOOP_MODE（=ALL）→ 镜像+投影
+        qm = QueueManager(
+            dao, JsonUtil.json, registry,
+            testSettingsRepository(), backgroundScope,
+        )
+        runCurrent()                                            // init collect 首发落定
+        assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
+        qm.attachPlayer(player)
+        assertEquals(QueuePlayer.REPEAT_ALL, player.repeatMode)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `init - 脏 loopMode 偏好自愈为默认 ALL`() = runTest {
         qm = QueueManager(
             dao, JsonUtil.json, registry,
             testSettingsRepository(prefsWithLoop("BOGUS")), backgroundScope,
         )
         runCurrent()
-        assertEquals(LoopMode.NONE, qm.queueState.value.loopMode)
+        // 白名单外 → repo 读口兜底 DEFAULT_LOOP_MODE（=ALL）自愈
+        assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
+    }
+
+    @Test
+    fun `toLoopModeOrDefault - 白名单外脏串与 null 兜底用户默认 ALL`() {
+        assertEquals(LoopMode.ALL, "BOGUS".toLoopModeOrDefault())
+        assertEquals(LoopMode.ALL, null.toLoopModeOrDefault())
+        assertEquals(LoopMode.NONE, "NONE".toLoopModeOrDefault())
+        assertEquals(LoopMode.ONE, "ONE".toLoopModeOrDefault())
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -510,13 +539,33 @@ class QueueManagerTest {
         qm.writeSnapshot()                                      // 快照 loopMode=ALL（遗留字段照写）
         val dao2 = FakeQueueSnapshotDao().also { it.stored = dao.stored }
         val player2 = FakeQueuePlayer()
-        // 冷启新装：偏好 NONE → settings 覆盖快照 ALL 并校准 repeatMode
+        // 冷启新装：显式偏好 NONE → settings 覆盖快照 ALL 并校准 repeatMode
+        //（空偏好现即默认 ALL——覆盖方向的钉测须显式播种 NONE）
         val qm2 = QueueManager(dao2, JsonUtil.json, TrackRegistry(),
-            testSettingsRepository(), backgroundScope)
+            testSettingsRepository(prefsWithLoop("NONE")), backgroundScope)
         qm2.attachPlayer(player2)
         assertTrue(qm2.restoreSnapshot())
         assertEquals(LoopMode.NONE, qm2.queueState.value.loopMode)
         assertEquals(QueuePlayer.REPEAT_OFF, player2.repeatMode)
+    }
+
+    @Test
+    fun `restoreSnapshot - 未写偏好默认 ALL 覆盖快照 NONE`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), startIndex = 1, source = src)
+        qm.setLoopMode(LoopMode.NONE)
+        qm.writeSnapshot()                                      // 快照 loopMode=NONE（旧默认时代遗留载荷）
+        val dao2 = FakeQueueSnapshotDao().also { it.stored = dao.stored }
+        val player2 = FakeQueuePlayer()
+        // 老用户升级路径：快照存 NONE、新偏好键从未写——repo 读口兜底
+        // DEFAULT_LOOP_MODE（=ALL）经 restoreSnapshot 锁外预读覆盖快照字段，
+        // 镜像与 player.repeatMode 同校准（与上例「偏好胜快照」同向同机制）
+        val qm2 = QueueManager(dao2, JsonUtil.json, TrackRegistry(),
+            testSettingsRepository(), backgroundScope)
+        qm2.attachPlayer(player2)
+        assertTrue(qm2.restoreSnapshot())
+        assertEquals(LoopMode.ALL, qm2.queueState.value.loopMode)
+        assertEquals(QueuePlayer.REPEAT_ALL, player2.repeatMode)
     }
 
     // ── B2：loopMode 偏好热同步（init collect 替代一次性 fill） ──
@@ -527,20 +576,21 @@ class QueueManagerTest {
         val settings = testSettingsRepository()
         qm = newManager(settings)
         runCurrent()
-        assertEquals(LoopMode.NONE, qm.queueState.value.loopMode)
-        // 设置页等外部写口直改偏好真源 → collect 热同步镜像（B2）
-        settings.setLoopMode("ALL")
-        runCurrent()
+        // 空偏好首发即 DEFAULT_LOOP_MODE（=ALL）落镜像
         assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
-        // collect 侧 repeatMode 校准时机按平台分派：JVM runTest 缺 Main 时
-        // withContext(Main.immediate) 降级、写延至下一事件沿对账；native 上
-        // Main.immediate 内联即落 player。殊途同归——事件沿后恒为 ALL。
-        player.listener?.onStateChanged()                      // 模拟播放器事件沿
-        assertEquals(QueuePlayer.REPEAT_ALL, player.repeatMode)
-        // 显式 NONE 同样经热同步落地——setLoopMode 回声亦被同值短路吸收
+        // 设置页等外部写口直改偏好真源 → collect 热同步镜像（B2）
         settings.setLoopMode("NONE")
         runCurrent()
         assertEquals(LoopMode.NONE, qm.queueState.value.loopMode)
+        // collect 侧 repeatMode 校准时机按平台分派：JVM runTest 缺 Main 时
+        // withContext(Main.immediate) 降级、写延至下一事件沿对账；native 上
+        // Main.immediate 内联即落 player。殊途同归——事件沿后恒与镜像一致。
+        player.listener?.onStateChanged()                      // 模拟播放器事件沿
+        assertEquals(QueuePlayer.REPEAT_OFF, player.repeatMode)
+        // 显式 ALL 同样经热同步落地——setLoopMode 回声亦被同值短路吸收
+        settings.setLoopMode("ALL")
+        runCurrent()
+        assertEquals(LoopMode.ALL, qm.queueState.value.loopMode)
     }
 
     // ── B3：通知/外部控制器直改 player.repeatMode → QM 回写链 ──
@@ -600,6 +650,7 @@ class QueueManagerTest {
     @Test
     fun `自然播完 - REPEAT_OFF 队尾落 ENDED 清播放意图`() = runTest {
         qm = newManager()
+        qm.setLoopMode(LoopMode.NONE)                          // 显式 REPEAT_OFF 语义钉
         qm.playQueue(tracks("n", 2), startIndex = 1, source = src)
         player.simulateNaturalEnd()
         assertEquals(QueuePlayer.STATE_ENDED, player.playbackState)

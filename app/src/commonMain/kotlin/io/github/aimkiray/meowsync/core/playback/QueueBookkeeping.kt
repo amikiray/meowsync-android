@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 
 /**
@@ -144,9 +145,15 @@ internal fun loopModeFor(repeatMode: Int): LoopMode = when (repeatMode) {
     else -> LoopMode.NONE
 }
 
-/** `settings.loopMode` 串（`LoopMode.name`；repo 读口已白名单自愈）→ 枚举——脏值/null 兜底 NONE */
-internal fun String?.toLoopModeOrNone(): LoopMode =
-    LoopMode.entries.firstOrNull { it.name == this } ?: LoopMode.NONE
+/**
+ * `settings.loopMode` 串（`LoopMode.name`；repo 读口已白名单自愈）→ 枚举——
+ * 脏值/null 兜底**用户默认**（`SettingsRepository.DEFAULT_LOOP_MODE` 的枚举形，
+ * 与 repo 读口「未写/脏值→默认」同口径）。调用面的串源在 repo 读口之后，
+ * 理论不可达——本函数是防漂移第二闸。
+ */
+internal fun String?.toLoopModeOrDefault(): LoopMode =
+    LoopMode.entries.firstOrNull { it.name == this }
+        ?: LoopMode.valueOf(SettingsRepository.DEFAULT_LOOP_MODE)
 
 // ── 播放意图与重放判定 ──
 
