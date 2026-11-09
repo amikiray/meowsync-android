@@ -51,7 +51,7 @@ import org.junit.rules.TemporaryFolder
 
 /**
  * §14 设置屏 `SettingsViewModel` 回归（纯 JVM——MapDataStore/MapSharedPreferences 装配）：
- * - §9.1 `uiState.loopMode` 透传 `SettingsRepository.loopMode` 真源流（脏值兜底 NONE），
+ * - §9.1 `uiState.loopMode` 透传 `SettingsRepository.loopMode` 真源流（脏值兜底 DEFAULT_LOOP_MODE=ALL），
  *   `setLoopMode` 写穿 DataStore——QueueManager 收流镜像不在本 VM 职责内（F1 单向）；
  * - 白名单外取值被 repo `require` 拒写，uiState 维持原值（runCatching 吞错不崩）；
  * - themepack-A §5.5：`uiState.themeId` 透传 `theme_id` 流 + 写穿；
@@ -138,11 +138,11 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         // LOOP_MODES 白名单外 → SettingsRepository require 拒写（runCatching 吞错），
-        // 真源与 uiState 均保持 NONE
+        // 真源与 uiState 均保持未写偏好时的兜底默认（DEFAULT_LOOP_MODE=ALL）
         vm.setLoopMode("BOGUS")
         advanceUntilIdle()
-        assertEquals("NONE", settings.loopMode.first())
-        assertEquals("NONE", seen.last())
+        assertEquals("ALL", settings.loopMode.first())
+        assertEquals("ALL", seen.last())
 
         job.cancel()
     }

@@ -1090,6 +1090,9 @@ DAO（`Daos.kt`）：常规 `@Insert(onConflict=REPLACE)` upsert + `Flow` 查询
 | `download_token` | String? | `null` | §4.9 可选写令牌 |
 | `qq_logged_in` | Boolean | `false` | `/qq/status` 缓存（冷启兜底） |
 | `lyric_font_scale` | Float | `1.0` | 歌词字号 |
+| `loop_mode` | String | `"ALL"` | §9.1 循环模式——存 `LoopMode.name` 串（`NONE`/`ALL`/`ONE`）；出厂默认=列表循环，未写/脏值读口兜底 `DEFAULT_LOOP_MODE` |
+
+<!-- 存量缺口（非本改动域，留档待补）：`lyric_display_mode`、`pixel_scanlines`、`pixel_dither`、`theme_id` 已落地未入本表 -->
 
 ### 7.3 仓库面
 
