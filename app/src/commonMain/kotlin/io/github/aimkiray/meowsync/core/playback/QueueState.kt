@@ -25,6 +25,9 @@ data class QueueState(
     val currentIndex: Int = -1,            // items 下标；空队列 -1
     val nextUpIds: Set<Long> = emptySet(), // NextUp 成员 queueId 集合（窗口成员身份）
     val order: PlaybackOrder = PlaybackOrder.LINEAR,
+    // loopMode 字段默认 NONE 是「settings 偏好 collect 落定前」的瞬态占位
+    //（QueueState.EMPTY 同理）——出厂用户默认的真源是
+    // SettingsRepository.DEFAULT_LOOP_MODE（=ALL），勿以本初值推断出厂模式
     val loopMode: LoopMode = LoopMode.NONE,
     val source: QueueSource? = null,       // 队列创建来源
     val revision: Long = 0,                // 变更计数（UI 重组锚）

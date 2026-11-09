@@ -22,6 +22,9 @@ data class QueueSnapshot(
     val currentIndex: Int,
     val nextUpCount: Int,
     val order: PlaybackOrder = PlaybackOrder.LINEAR,
+    // F1 向后兼容载荷：仍随快照落盘，但恢复时被 settings 偏好覆盖——
+    // loopMode 真源 = `settings.loopMode`（校准在 `QueueManager.restoreSnapshot`
+    // 锁外预读 + 锁内填充完成），勿以本字段推断用户模式
     val loopMode: LoopMode = LoopMode.NONE,
     val source: QueueSource? = null,
     val positionMs: Long = 0,

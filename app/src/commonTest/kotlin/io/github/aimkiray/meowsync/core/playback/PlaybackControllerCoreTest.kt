@@ -216,15 +216,19 @@ class PlaybackControllerCoreTest {
         runCurrent()
         val baseEnsures = ctl.events.count { it == "ensure" }
 
-        ctl.toggleLoop()
+        // 空偏好 → DEFAULT_LOOP_MODE（=ALL）经 init collect 落镜像——切环自 ALL 起
         assertEquals(LoopMode.ALL, ctl.queueState.value.loopMode)
         ctl.toggleLoop()
         assertEquals(LoopMode.ONE, ctl.queueState.value.loopMode)
+        ctl.toggleLoop()
+        assertEquals(LoopMode.NONE, ctl.queueState.value.loopMode)
+        ctl.toggleLoop()
+        assertEquals(LoopMode.ALL, ctl.queueState.value.loopMode)
         ctl.toggleShuffle()
         assertEquals(PlaybackOrder.SHUFFLED, ctl.queueState.value.order)
         ctl.toggleShuffle()
         assertEquals(PlaybackOrder.LINEAR, ctl.queueState.value.order)
-        assertEquals(baseEnsures + 4, ctl.events.count { it == "ensure" })
+        assertEquals(baseEnsures + 5, ctl.events.count { it == "ensure" })
     }
 
     @Test

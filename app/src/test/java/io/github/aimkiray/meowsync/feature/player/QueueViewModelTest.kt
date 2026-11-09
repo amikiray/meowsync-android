@@ -251,13 +251,10 @@ class QueueViewModelTest {
     @Test
     fun `toggleLoop cycles NONE-ALL-ONE and writes through to settings`() = runTest(scheduler) {
         // §9.3 Finamp 次序 NONE→ALL→ONE→NONE；F1：镜像落 queueState.loopMode 且
-        // 写穿 SettingsRepository 真源（顶栏循环钮链路 = vm.toggleLoop → QueueManager）
-        assertEquals(LoopMode.NONE, vm.queueState.value.loopMode)
-
-        vm.toggleLoop()
+        // 写穿 SettingsRepository 真源（顶栏循环钮链路 = vm.toggleLoop → QueueManager）。
+        // 空偏好 → 出厂默认 DEFAULT_LOOP_MODE（=ALL）经 init collect 先落镜像——切环自 ALL 起
         scheduler.advanceUntilIdle()
         assertEquals(LoopMode.ALL, vm.queueState.value.loopMode)
-        assertEquals("ALL", settings.loopMode.first())
 
         vm.toggleLoop()
         scheduler.advanceUntilIdle()
@@ -268,6 +265,11 @@ class QueueViewModelTest {
         scheduler.advanceUntilIdle()
         assertEquals(LoopMode.NONE, vm.queueState.value.loopMode)
         assertEquals("NONE", settings.loopMode.first())
+
+        vm.toggleLoop()
+        scheduler.advanceUntilIdle()
+        assertEquals(LoopMode.ALL, vm.queueState.value.loopMode)
+        assertEquals("ALL", settings.loopMode.first())
     }
 
     @Test
