@@ -106,13 +106,44 @@
 
 ## 构建
 
+要求 JDK 17+（`JAVA_HOME` 显式指定）、Android SDK。
+
 ```bash
-# Android
+# Android debug
 ./gradlew :app:installDebug
+
+# Android release（arm64-v8a，产出未签名 APK）
+./gradlew :app:assembleRelease
+# → app/build/outputs/apk/release/app-release-unsigned.apk
 
 # iOS
 xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+```
+
+### Release 签名
+
+Gradle 不内置签名配置，release 包在构建后用 `apksigner`（Android SDK `build-tools` 自带）手动签名：
+
+```bash
+apksigner sign \
+  --ks <你的 keystore.jks> \
+  --ks-key-alias <别名> \
+  --ks-pass pass:<密钥库口令> \
+  --out meowsync-release.apk \
+  app/build/outputs/apk/release/app-release-unsigned.apk
+
+# 校验签名（所有已装设备须同证书才能覆盖升级）
+apksigner verify --print-certs meowsync-release.apk
+```
+
+本地约定：keystore 路径与口令放在 `local.properties`（不入库），键名
+`KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`，
+签名命令从该文件读取，口令不写进任何脚本或历史。
+
+```bash
+# 安装到已连接设备
+adb install -r meowsync-release.apk
 ```
 
 ## 测试
