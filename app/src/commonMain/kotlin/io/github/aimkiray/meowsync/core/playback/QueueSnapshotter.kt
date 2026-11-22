@@ -1,69 +1,55 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * §9.6 快照持久化泵——防抖 `queue_snapshot` upsert + 载荷编解码。
- *
- * `QueueManager` 持有的有状态协作者：自身只拥 `persistJob` 防抖句柄；
- * 队列态/播放位经 `state`/`positionMs` 读口回采（不引入第二事实源——
- * 真值仍在 QM）。防抖协程跑在注入的 ApplicationScope（只碰 state/dao，
- * 不碰 player——位置采样须在调度方主线程完成，见 `QueueManager`
- * 调度点注释）。
- *
- * 语义与原内联实现逐位同构：
- * - `schedule` = cancel 在途任务 + `delay(debounceMs)` + `runCatching{write()}`；
- * - `writeDeferred` = detach 路径的即时异步落盘（无防抖，异常静默）；
- * - `write` = 当前态 → `QueueSnapshot` → `dao.save`。
- */
+/** Debounces immutable queue/position samples and serializes writes in request order. */
+@OptIn(ExperimentalAtomicApi::class)
 internal class QueueSnapshotter(
     private val dao: QueueSnapshotDao,
     private val json: Json,
     private val scope: CoroutineScope,
     private val debounceMs: Long,
-    private val state: () -> QueueState,
-    private val positionMs: () -> Long,
 ) {
     private var persistJob: Job? = null
+    private val latest = AtomicLong(0L)
+    private val writeMutex = Mutex()
 
-    /** §9.6 防抖汇聚：新调度取消在途旧任务，debounceMs 后落一次 `queue_snapshot` upsert */
-    fun schedule() {
+    fun schedule(state: QueueState, positionMs: Long, immediate: Boolean = false) {
+        val version = latest.incrementAndFetch()
         persistJob?.cancel()
         persistJob = scope.launch {
-            delay(debounceMs)
-            runCatching { write() }
+            if (!immediate) delay(debounceMs)
+            runCatching { save(state, positionMs, version) }
         }
     }
 
-    /** 取消在途防抖任务（detach 先停泵再立即写——见 `QueueManager.detachPlayer`） */
-    fun cancelScheduled() {
-        persistJob?.cancel()
-    }
+    suspend fun write(state: QueueState, positionMs: Long) =
+        save(state, positionMs, latest.incrementAndFetch())
 
-    /** 即时异步落盘（detach 路径——无防抖窗口，异常静默吞） */
-    fun writeDeferred() {
-        scope.launch { runCatching { write() } }
-    }
-
-    /** 立即写快照（防抖任务与 detach/测试直写路径共用落点） */
-    suspend fun write() {
-        val s = state()
-        // kotlin.time.Clock：System.currentTimeMillis 的公共对等（墙钟毫秒戳）
+    private suspend fun save(state: QueueState, positionMs: Long, version: Long) = writeMutex.withLock {
+        if (version != latest.load()) return@withLock
         @OptIn(ExperimentalTime::class)
         val savedAt = Clock.System.now().toEpochMilliseconds()
-        val snapshot = s.toSnapshotPayload(
-            positionMs = positionMs().coerceAtLeast(0),
-            savedAt = savedAt,
-        )
-        dao.save(json.encodeToString(snapshot), snapshot.savedAt)
+        val snapshot = state.toSnapshotPayload(positionMs.coerceAtLeast(0), savedAt)
+        // Cancel a pending debounce, not an upsert that has already taken the write lock.
+        withContext(NonCancellable) {
+            dao.save(json.encodeToString(snapshot), snapshot.savedAt)
+        }
     }
 }
 

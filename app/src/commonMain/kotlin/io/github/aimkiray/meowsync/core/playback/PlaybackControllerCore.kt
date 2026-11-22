@@ -137,6 +137,7 @@ open class PlaybackControllerCore(
                 positionMs = positionMs.coerceAtLeast(0),
                 bufferedMs = bufferedMs.coerceAtLeast(0),
             )
+            queueManager.onPositionHeartbeat()
             delay(POSITION_POLL_MS)
         }
     }

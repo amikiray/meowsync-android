@@ -39,7 +39,7 @@ class MeowSyncTransportIosTest {
     ) = meowSyncHttpClient(
         MockEngine,
         MeowSyncClientConfig(
-            baseUrl = { "http://192.0.0.5:1234" },
+            baseUrl = { "http://192.168.0.5:1234" },
             userAgent = "MeowSync-iOS/0.1.0-test",
             cookieStorage = AcceptAllCookiesStorage(),
             nowMs = { 0L },

@@ -39,25 +39,13 @@ internal class DownloadTaskRunner(
         // 已把行转走 → 0，直接退出（不读-改-写，绝无复活窗）
         val claimStamp = clock()
         if (dao.markRunningIfQueued(trackId, claimStamp) == 0) return
-        // N8 `.resume` 血缘门：`.epoch` 行代际戳（缺件立戳=本代际首戳——
-        // deleteFor 连戳同清，删后重建的新代际重立新戳 → 旧代际残件
-        // 判死信整下；同代际续跑戳不推进 → 合法 `.resume` 放行）。
-        // rowDeleted：戳推进过本 claim（行已删重建）→ 迟到的
-        // resumeData 回调径不落盘（陈旧凭据防复活）。
-        val resumeGate = DownloadResumeGate(
-            consumeBarrier = layout.markResumeEpochIfAbsent(trackId, claimStamp),
-            claimStamp = claimStamp,
-            rowDeleted = { layout.resumeEpochStamp(trackId) > claimStamp },
-        )
         val row = dao.byTrackId(trackId)
         try {
             val track = trackRefs[trackId]
             var plan = planResolver.audioUrl(trackId, track)
-            logger.info("下载开始 id=$trackId url=${redactUrlForLog(plan.url)} tag=${plan.srcTag}")
+            logger.info("下载开始 url=${redactUrlForLog(plan.url)} artifact=${plan.isArtifactPlan}")
             val part = layout.partFile(trackId)
-            // `.src` 血缘门：前次字节前缀属他桶工件则清档（.resume 同桶域
-            // 连带——resumeData 内嵌旧 URL，续它即拼错工件），随后写本次桶
-            reconcilePartLineage(trackId, plan)
+            var resumeGate = reconcilePartLineage(trackId, plan)
             val onStart: suspend (Long?, Long?) -> Unit = { total, remaining ->
                 // §11.4 存储门：enqueue 时 Content-Length 未知，响应头
                 // 到达后校验。D4：判「还需写入的字节」——206 续传时
@@ -71,26 +59,37 @@ internal class DownloadTaskRunner(
                 }
                 // 条件写 totalBytes：pause 落库后在飞帧不复活 RUNNING
                 dao.byTrackId(trackId)?.let {
+                    val startsOver = total == remaining
+                    if (startsOver) progress.evict(trackId)
                     dao.updateProgressIfRunning(
-                        trackId, it.progress, it.bytes, total,
+                        trackId, if (startsOver) 0f else it.progress, if (startsOver) 0L else it.bytes, total,
                     )
                 }
             }
             val onProgress: suspend (Long, Long?) -> Unit =
                 { bytes, total -> progress.persist(trackId, bytes, total) }
+            suspend fun transfer(): DownloadResult = try {
+                transport.download(plan.url, part, resumeGate, onStart, onProgress).also {
+                    it.requireComplete(layout.partFile(trackId))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is DownloadLengthException || resumeGate.lineage.read() == null) {
+                    resetParts(trackId, resumeGate.lineage)
+                }
+                throw e
+            }
             val result = try {
-                transport.download(plan.url, part, resumeGate, onStart, onProgress)
+                transfer()
             } catch (e: DownloadHttpException) {
-                // 工件 404 窄口径自愈（local-file-shortcut）：art:/up: 桶计划的
-                // /file 404 = 工件在 plan 后被清——prober.forget 逐判决余温后
-                // 恰一次重 plan（status 如实报无工件 → net 计划）重传；再败
-                // 或非工件桶/非 404 归原失败面
                 if (e.code != 404 || !plan.isArtifactPlan) throw e
+                resetParts(trackId, resumeGate.lineage)
                 artifactProber?.forget(trackId)
                 plan = planResolver.audioUrl(trackId, track)
-                logger.info("工件 404 重 plan id=$trackId url=${redactUrlForLog(plan.url)} tag=${plan.srcTag}")
-                reconcilePartLineage(trackId, plan)
-                transport.download(plan.url, part, resumeGate, onStart, onProgress)
+                logger.info("工件 404 重 plan url=${redactUrlForLog(plan.url)}")
+                resumeGate = reconcilePartLineage(trackId, plan)
+                transfer()
             }
             val ext = layout.audioExt(
                 result.contentType,
@@ -98,18 +97,16 @@ internal class DownloadTaskRunner(
                 result.url,
             )
             val target = layout.audioFile(trackId, ext)
-            target.getParentFile()?.mkdirs()
-            if (target.exists()) target.delete()
+            val targetPath = layout.relative(target)
             if (!part.renameTo(target)) {
                 throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
             }
             val notes = mutableListOf<String>()
-            // N8：副工件 `.cover.resume`/`.lrc.resume` 同工件域——同门透传
-            val coverPath = sidecars.fetchCover(trackId, track, ext, notes, resumeGate)
-            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes, resumeGate)
+            val coverPath = sidecars.fetchCover(trackId, track, ext, notes)
+            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes)
             val completed = dao.completeIfRunning(
                 trackId = trackId,
-                filePath = layout.relative(target),
+                filePath = targetPath,
                 coverPath = coverPath,
                 lyricsPath = lyricsPath,
                 bytes = result.bytes,
@@ -124,17 +121,17 @@ internal class DownloadTaskRunner(
                 //   有效保留；仅命名脱钩的残件删除
                 val cur = dao.byTrackId(trackId)
                 if (cur?.state == DownloadState.COMPLETED) {
-                    if (cur.filePath != layout.relative(target)) {
+                    if (cur.filePath != targetPath) {
                         runCatching { target.delete() }
                     }
                 } else {
                     runCatching { if (!target.renameTo(part)) target.delete() }
                     listOfNotNull(coverPath, lyricsPath)
-                        .forEach { runCatching { layout.resolve(it).delete() } }
+                        .forEach { runCatching { layout.resolve(it)?.delete() } }
                 }
                 return
             }
-            logger.info("下载完成 id=$trackId bytes=${result.bytes} file=${layout.relative(target)}")
+            logger.info("下载完成 bytes=${result.bytes}")
             // 副工件失败备注：completeIfRunning 不写 error 列——COMPLETED
             // 稳定态上补登。D6：条件 UPDATE（WHERE state='COMPLETED'）替代
             // 旧「读-改-写」upsert——读与写之间 delete 可插队复活整行，
@@ -160,7 +157,8 @@ internal class DownloadTaskRunner(
                 dao.failIfActive(trackId, newState, reason, clock()) > 0
             if (transitioned) {
                 // PAUSED(NETWORK) 与 FAILED 同记——断网暂停与真失败都该留痕
-                logger.warn("下载中断 id=$trackId → $newState error=$reason", e)
+                // The persisted reason may carry retry details; only its fixed category goes to logs.
+                logger.warn("下载中断 → $newState error=${reason.substringBefore(':')}")
             }
             if (transitioned && newState == DownloadState.FAILED) {
                 trackRefs.remove(trackId)   // FAILED 终态清凭据
@@ -168,46 +166,23 @@ internal class DownloadTaskRunner(
         }
     }
 
-    /**
-     * `.src` 血缘门（local-file-shortcut U4）：`.part` 已存在且 `.src` 记录
-     * 与本次桶不符 → 清 `.part`（前次字节前缀属他桶工件——Range 续传
-     * 即跨工件拼档；`.resume` 同桶域连带清——iOS resumeData 内嵌旧请求
-     * URL，续它同样拼错工件；android 无此件 delete no-op）。
-     * `.src` 读径三分：缺件按 [AudioPlan.TAG_NET] 计——升级前落下的
-     * `.part` 续传语义不回归；**存在但读败/空件按「恒不匹配」计**
-     * （recorded=null 异桶清档——不可读≠缺席，与其赌他桶前缀混档不如
-     * 保守清档重下）。随后无条件写本次桶——为下一次续跑立血缘凭据；
-     * 写败分桶处置：net 计划维持静默宽容（凭据缺失只退化为缺件口径）；
-     * 工件计划（`art:`/`up:`）血缘凭据立不住时 `.part` 不可证——清
-     * `.part`（`.resume` 同域连带）+ 抛 IOException 归 FAILED，宁可
-     * 整档重下不留写败静默混档窗。
-     */
-    private fun reconcilePartLineage(trackId: String, plan: AudioPlan) {
-        val part = layout.partFile(trackId)
-        val src = layout.srcFile(trackId)
-        // 三分读径：缺件→"net"（升级前语义不回归）；存在→读回非空串；
-        // 读败/空件→null=恒不匹配（不可读≠缺席——清档向保守）
-        val recorded: String? = if (src.exists()) {
-            runCatching { platformReadText(src).trim().takeIf { it.isNotEmpty() } }
-                .getOrNull()
-        } else {
-            AudioPlan.TAG_NET
+    private suspend fun reconcilePartLineage(trackId: String, plan: AudioPlan): DownloadResumeGate {
+        val lineage = DownloadLineage(layout.srcFile(trackId), plan.lineageKey())
+        // URLSession resumeData does not expose a validator bound to this plan.
+        layout.resumePartFile(trackId).removeDownloadPart()
+        val size = layout.partFile(trackId).diskLength() ?: 0L
+        val validator = lineage.read()
+        if (validator == null || size <= 0 || (validator.total != null && size >= validator.total)) {
+            resetParts(trackId, lineage)
+            dao.updateProgressIfRunning(trackId, 0f, 0L, null)
+            progress.evict(trackId)
         }
-        if (part.exists() && recorded != plan.srcTag) {
-            runCatching { part.delete() }
-            runCatching { layout.resumePartFile(trackId).delete() }
-        }
-        val written = runCatching {
-            if (!layout.tmpDir.exists()) layout.tmpDir.mkdirs()
-            platformWriteText(src, plan.srcTag)
-        }
-        if (written.isFailure && plan.isArtifactPlan) {
-            // 工件桶凭据立不住——留 .part 即「下次按缺件/net 口径续传他桶
-            // 前缀」混档窗：清档后抛 IOException 归 FAILED（net 计划不进
-            // 此枝，宽容径不变）
-            runCatching { part.delete() }
-            runCatching { layout.resumePartFile(trackId).delete() }
-            throw IOException("src lineage write failed: ${written.exceptionOrNull()?.message}")
-        }
+        return DownloadResumeGate(lineage)
+    }
+
+    private fun resetParts(trackId: String, lineage: DownloadLineage) {
+        lineage.clear()
+        layout.partFile(trackId).removeDownloadPart()
+        layout.resumePartFile(trackId).removeDownloadPart()
     }
 }

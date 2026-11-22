@@ -142,17 +142,15 @@ class DownloadRefreshScanner(
         } catch (e: CancellationException) {
             _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = true)
             throw e
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             // 防御：probe 实现/redownload 的意外异常不留 Running 僵尸态
             // （在飞那曲按失败收口）。吞掉不上抛——appScope SupervisorJob 根
             // 无 CoroutineExceptionHandler，rethrow 在 Android 即进程崩；
             // 语义承认：单曲级故障扩散为整轮提前终止（已完成曲的计数保留）
             _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed + 1, cancelled = false)
-            logWarn("扫描循环异常终止", e)
+            logger.warn("扫描循环异常终止")
         }
     }
-
-    private fun logWarn(msg: String, e: Throwable?) = logger.warn(msg, e)
 
     /**
      * 429 单退避（CTO裁注#3）：限流首发 → 按 `retryAfterMs`（封顶 60s，

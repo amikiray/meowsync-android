@@ -4,31 +4,32 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.aimkiray.meowsync.core.themepack.PACK_ID_PATTERN
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.io.IOException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
-/**
- * §7.2 设置仓库（DataStore）。
- *
- * 协调点（task §4/§7.2）：`server_url` 与 `download_token` 两键须同时写
- * 同步读载体（原 `SharedPrefsServerUrlStore`/`DownloadTokenStore`——拦截器
- * OkHttp 同步链只能同步读平台 KV，读不到 DataStore；KMP 化后该载体抽象为
- * `KeyValueStore`，Android actual 落同一 SharedPreferences 文件同键位）。
- * 写路径双写；读口走 DataStore Flow，并对「KV 已写而 DS 未写」的外部写场景
- * 做 KV 兜底回填。
- *
- * 注入面：KMP 化摘除 `@Inject`（javax.inject 无 common 变体）——装配收口在
- * `di/DatabaseModule` 显式 `@Provides`（singleton 语义不变）。
- */
-class SettingsRepository(
+/** DataStore preferences; URL and token use the same synchronous KV as the transport. */
+class SettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val kv: KeyValueStore,
+    private val verifyCredentials: (() -> Unit)?,
 ) {
+    constructor(dataStore: DataStore<Preferences>, kv: KeyValueStore) : this(dataStore, kv, null)
+
     // ── 键清单 §7.2 ──
     companion object {
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
@@ -93,21 +94,45 @@ class SettingsRepository(
         val THEME_ID_PATTERN = Regex("^pack:(${PACK_ID_PATTERN.pattern})$")
     }
 
-    /**
-     * 带前缀的完整 base URL；未配置为空串。KV 兜底覆盖「外部先写平台 KV」场景——
-     * 回 KV 原始串而非 HttpUrl.toString()：DS 存的就是 trim 后原文，HttpUrl
-     * 归一会补尾斜杠/编码，两读口形态须一致（否则设置页显示抖动）。
-     */
-    val serverUrl: Flow<String> = dataStore.data.map { p ->
-        p[KEY_SERVER_URL]?.takeIf { it.isNotBlank() }
-            ?: kv.getString(SP_KEY_SERVER_URL)?.trim()?.takeIf { it.isNotBlank() }
-            ?: ""
+    private val kvRevision = MutableStateFlow(0L)
+    val serverUrl: Flow<String> = kvRevision.map {
+        kv.getString(SP_KEY_SERVER_URL)?.trim().orEmpty()
+    }.distinctUntilChanged()
+
+    internal suspend fun verifyServerCredentials() {
+        val verify = verifyCredentials ?: return
+        withContext(platformIoDispatcher) {
+            try {
+                verify()
+            } finally {
+                kvRevision.update { it + 1 }
+            }
+        }
+    }
+
+    /** Called under the server switch mutex before opening the startup gate. */
+    internal suspend fun migrateLegacyServerSettings() {
+        val legacy = dataStore.data.first()
+        val legacyUrl = legacy[KEY_SERVER_URL]?.trim()?.takeIf { isHttpUrl(it) }
+        withContext(platformIoDispatcher) {
+            if (kv.getString(SP_KEY_SERVER_URL) == null && legacyUrl != null) {
+                writeServerSetting(SP_KEY_SERVER_URL, legacyUrl)
+            }
+            // iOS validates the record once the final deployment is committed.
+            if (verifyCredentials == null) kv.getString(SP_KEY_DOWNLOAD_TOKEN)
+        }
+        if (legacy.contains(KEY_SERVER_URL) || legacy.contains(KEY_DOWNLOAD_TOKEN)) {
+            dataStore.edit {
+                it.remove(KEY_SERVER_URL)
+                // A stale token has no reliable deployment binding; never promote it.
+                it.remove(KEY_DOWNLOAD_TOKEN)
+            }
+        }
     }
 
     /**
      * S3 换服迁移未完成标记读口：非空 = 目标 base URL（已完成 flip、清域可能
-     * 被返回键/进程死亡截断）。读不到（上游异常）由消费方按「无未完成迁移」
-     * 降级并告警——不阻塞登录。
+     * 被返回键/进程死亡截断）。读取失败阻止同步和启动导航，直到重试成功。
      */
     val pendingServerSwitch: Flow<String?> = dataStore.data.map { p ->
         p[KEY_PENDING_SERVER_SWITCH]?.takeIf { it.isNotBlank() }
@@ -137,7 +162,13 @@ class SettingsRepository(
     /** 蜂窝下暂停排队下载任务（§11.2） */
     val wifiOnly: Flow<Boolean> = dataStore.data.map { it[KEY_WIFI_ONLY] ?: true }
 
-    val themeMode: Flow<String> = dataStore.data.map {
+    // The startup error screen still needs a theme when the preferences file is unreadable.
+    private val appearancePrefs = dataStore.data.catch { error ->
+        if (error !is Exception || error is CancellationException) throw error
+        emit(emptyPreferences())
+    }
+
+    val themeMode: Flow<String> = appearancePrefs.map {
         it[KEY_THEME_MODE]?.takeIf(THEME_MODES::contains) ?: DEFAULT_THEME_MODE
     }
 
@@ -147,10 +178,9 @@ class SettingsRepository(
     }
 
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */
-    val downloadToken: Flow<String?> = dataStore.data.map { p ->
-        p[KEY_DOWNLOAD_TOKEN]?.takeIf { it.isNotBlank() }
-            ?: kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
-    }
+    val downloadToken: Flow<String?> = kvRevision.map {
+        kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
+    }.distinctUntilChanged()
 
     /** /qq/status 缓存（冷启兜底，§4.7 isUnplayable 凭据感知） */
     val qqLoggedIn: Flow<Boolean> = dataStore.data.map { it[KEY_QQ_LOGGED_IN] ?: false }
@@ -168,12 +198,12 @@ class SettingsRepository(
     }.distinctUntilChanged()
 
     /** §7.3/§8 CRT 扫描线总开关（REDESIGN-SPEC：默认开、设置可关）；经 LocalPixelEffects 生效 */
-    val pixelScanlines: Flow<Boolean> = dataStore.data.map {
+    val pixelScanlines: Flow<Boolean> = appearancePrefs.map {
         it[KEY_PIXEL_SCANLINES] ?: DEFAULT_PIXEL_SCANLINES
     }
 
     /** §8.3 播放器底衬 Bayer 抖动网点（默认关，可选增强）；经 LocalPixelEffects 生效 */
-    val pixelDither: Flow<Boolean> = dataStore.data.map {
+    val pixelDither: Flow<Boolean> = appearancePrefs.map {
         it[KEY_PIXEL_DITHER] ?: DEFAULT_PIXEL_DITHER
     }
 
@@ -187,32 +217,34 @@ class SettingsRepository(
      * 脏值/残值回落 pixel，同 themeMode 自愈口径 + distinctUntilChanged）。
      * 包删后残留 `pack:*` 由解析层 `load()==null → pixel` 二次自愈（双保险）。
      */
-    val themeId: Flow<String> = dataStore.data.map {
+    val themeId: Flow<String> = appearancePrefs.map {
         it[KEY_THEME_ID]?.takeIf { v ->
             v == THEME_ID_PIXEL || THEME_ID_PATTERN.matches(v)
         } ?: DEFAULT_THEME_ID
     }.distinctUntilChanged()
 
-    /**
-     * 写 server_url：先写平台 KV（拦截器即刻可见），再落 DataStore。
-     * 归一化与原口径同位：trim；非 http(s) URL 视为清除
-     *（isHttpUrl Android actual 即 `toHttpUrlOrNull() != null` 原判据）。
-     */
     suspend fun setServerUrl(raw: String) {
         val normalized = raw.trim().takeIf { it.isNotBlank() && isHttpUrl(it) }
-        kv.setString(SP_KEY_SERVER_URL, normalized)
-        dataStore.edit { p ->
-            if (normalized == null) p[KEY_SERVER_URL] = "" else p[KEY_SERVER_URL] = normalized
-        }
+        // Invalidate the only legacy URL source before a user write/clear can supersede it.
+        dataStore.edit { it.remove(KEY_SERVER_URL) }
+        writeServerSetting(SP_KEY_SERVER_URL, normalized)
     }
 
-    /** 写 download_token：双写平台 KV + DataStore；blank/null = 清除 */
-    suspend fun setDownloadToken(token: String?) {
-        val normalized = token?.trim()?.takeIf { it.isNotBlank() }
-        kv.setString(SP_KEY_DOWNLOAD_TOKEN, normalized)
-        dataStore.edit { p ->
-            if (normalized == null) p.remove(KEY_DOWNLOAD_TOKEN) else p[KEY_DOWNLOAD_TOKEN] = normalized
-        }
+    suspend fun setDownloadToken(token: String?) = serverSwitchMigrationMutex.withLock {
+        if (pendingServerSwitch.first() != null) throw IOException("server switch incomplete")
+        writeDownloadToken(token)
+    }
+
+    internal suspend fun clearDownloadTokenForServerSwitch() = writeDownloadToken(null)
+
+    private suspend fun writeDownloadToken(token: String?) {
+        dataStore.edit { it.remove(KEY_DOWNLOAD_TOKEN) }
+        writeServerSetting(SP_KEY_DOWNLOAD_TOKEN, token?.trim()?.takeIf { it.isNotBlank() })
+    }
+
+    private suspend fun writeServerSetting(key: String, value: String?) = withContext(platformIoDispatcher) {
+        kv.setString(key, value)
+        kvRevision.update { it + 1 }
     }
 
     suspend fun setAudioQuality(br: Int) {

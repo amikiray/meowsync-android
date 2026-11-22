@@ -155,6 +155,7 @@ class HomeViewModelTest {
                 json = JsonUtil.json,
                 connectivity = connectivity,
                 appScope = scope,
+                initiallyReady = true,
             ),
             downloads = manager,
             controller = controller,

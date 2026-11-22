@@ -40,6 +40,14 @@ class OkHttpDownloadTransport(
         onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit,
         onProgress: suspend (bytes: Long, total: Long?) -> Unit,
     ): DownloadResult = downloader.download(url, partFile, onStart, onProgress)
+
+    override suspend fun download(
+        url: String,
+        partFile: PlatformFile,
+        resumeGate: DownloadResumeGate?,
+        onStart: suspend (Long?, Long?) -> Unit,
+        onProgress: suspend (Long, Long?) -> Unit,
+    ): DownloadResult = downloader.downloadWithLineage(url, partFile, resumeGate?.lineage, onStart, onProgress)
 }
 
 /**
@@ -65,7 +73,7 @@ class LogDownloadLogger : DownloadLogger {
     }
 
     override fun warn(msg: String, e: Throwable?) {
-        runCatching { Log.w(TAG, msg, e) }
+        runCatching { Log.w(TAG, msg) }
     }
 
     private companion object {

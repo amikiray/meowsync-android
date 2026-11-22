@@ -31,6 +31,7 @@ import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
+import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec.Ref
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec.Scope
 import io.github.aimkiray.meowsync.ui.components.AppNotices
@@ -554,7 +555,7 @@ class PlaylistViewModel(
             return
         }
         launch {
-            val n = downloads.removeDownloads(ids)
+            val n = downloads.removeDownloadsWithNotice(ids, ::notify) ?: return@launch
             notify("已删除 $n 首本地下载")
         }
     }
@@ -566,7 +567,7 @@ class PlaylistViewModel(
      * Room 流驱动行消失即反馈；确认框二击双发不再产矛盾 notice）。
      */
     fun deleteTrackDownload(track: Track) = launch {
-        downloads.removeDownloads(listOf(track.id))
+        downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──

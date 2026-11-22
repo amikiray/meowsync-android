@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.core.download
 
 import io.github.aimkiray.meowsync.core.model.Track
 import okio.IOException
+import okio.ByteString.Companion.encodeUtf8
 
 /** §11.3 副工件远端来源：直链下载 / 文本内容 */
 sealed interface RemoteArtifact {
@@ -13,21 +14,11 @@ sealed interface RemoteArtifact {
 class DownloadUnplayableException(val reason: String, trackId: String) :
     IOException("unplayable($reason): $trackId")
 
-/**
- * `DownloadPlanResolver.audioUrl` 出参（local-file-shortcut U4）——终链
- * URL + `.part` 续传血缘标签 [srcTag]。
- *
- * 桶词表（runner `.src` 件对照——异桶即清档重下，同桶续传）：
- * - [TAG_NET] `"net"`：provider/CDN/网易链等非 `/file` 计划——旧语义兜底桶
- *   （`.src` 缺件按 "net" 计，升级后旧 `.part` 续传语义不回归）；
- * - [TAG_ART_PREFIX] `"art:<etag>"`：服务端已下载工件
- *   （`/downloads/songs/{id}/file`——ETag `W/"<size>-<mtime>"` 原文入桶，
- *   换源/重下自然异桶清档）；
- * - [TAG_UP_PREFIX] `"up:<etag>"`：file_ 上传曲工件（local_uploads——
- *   重上传同 id 换文件的同型缺口收口；HEAD 缺席退化 `"up:none"` 常量桶）。
- */
-data class AudioPlan(val url: String, val srcTag: String) {
-    /** 工件血缘桶判形——`art:`/`up:` 前缀桶（runner 404 自愈的重 plan 门） */
+/** srcTag selects the artifact-404 fallback; it is not a byte validator. */
+data class AudioPlan(val url: String, val srcTag: String, val resumeScope: String = "") {
+    internal fun lineageKey(): String = listOf(resumeScope, srcTag.substringBefore(':'), url)
+        .joinToString("") { "${it.length}:$it" }.encodeUtf8().sha256().hex()
+
     val isArtifactPlan: Boolean
         get() = srcTag.startsWith(TAG_ART_PREFIX) || srcTag.startsWith(TAG_UP_PREFIX)
 
@@ -48,7 +39,7 @@ interface DownloadPlanResolver {
     /**
      * 音频终链计划（http/https；provider 302 端点直接给端点 URL，传输层自动
      * 跟随）。local-file-shortcut：返回 [AudioPlan]——服务端已下载工件命中
-     * 时产 `art:<etag>` 血缘桶计划，供 `.part` 续传血统对账。
+     * 时用 `art:<etag>` 标识，供 404 降级。
      */
     suspend fun audioUrl(trackId: String, track: Track?): AudioPlan
 

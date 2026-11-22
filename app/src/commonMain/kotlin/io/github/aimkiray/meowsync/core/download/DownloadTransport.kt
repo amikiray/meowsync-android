@@ -5,22 +5,9 @@ import kotlinx.coroutines.CancellationException
 import okio.IOException
 
 /**
- * T4 下载传输语义面：`DownloadEngine` 对 HTTP 执行体的唯一依赖。
- *
- * - Android actual：`OkHttpDownloadTransport` 薄包 `OkHttpDownloader`
- *   （OkHttp `execute()` 流式 + Range 续传——连接池/拦截器链共享，行为零变化）；
- * - iOS actual：Phase-4 D1 `NSURLSession` background 实现（`.part`+Range 语义复刻）。
- *
- * 语义契约（与 `OkHttpDownloader` 现行行为逐条对齐）：
- * - `resumeFrom = partFile` 已落盘字节：>0 发 `Range: bytes=<n>-`；
- *   206 追加写（Content-Range 起始偏移必须 == resumeFrom，错位/缺失按不可信
- *   清档重试一次），200 截断重写，416 清档后无 Range 重试一次；
- * - `onStart`：响应头到达、写盘前回调预期总长——实现方在此挂存储门，
- *   抛异常即中止（响应体关闭）。二参扩展形（下方 overload）增报
- *   `remainingBytes`=尚需写入字节数（D4：206 续传时总长含盘上前缀，
- *   存储门按全长判会把大文件续传误毙 INSUFFICIENT_STORAGE）；
- * - [onProgress]：每缓冲块回调 `(已落盘字节, 预期总长)`；落库节流归调用侧；
- * - 协程取消须传播中止传输。
+ * A transport may append only to a verified part, after validating the server's complete 206 tail.
+ * onStart reports resource length and bytes still needed separately; throwing aborts the transfer.
+ * onProgress includes the retained prefix. A cancelled transfer must not publish a final file.
  */
 interface DownloadTransport {
     suspend fun download(
@@ -48,12 +35,7 @@ interface DownloadTransport {
     ): DownloadResult =
         download(url, partFile, { total -> onStart(total, total) }, onProgress)
 
-    /**
-     * N8 `.resume` 血缘门扩展口（iOS downloadTask 净荷轨 resumeData——
-     * `.part`+Range 续传面无此工件）：语义同上方二参 `download`，
-     * `resumeGate=null` 时逐位等价。默认桥忽略门参——android
-     * `OkHttpDownloadTransport` 与测试 fake 无需跟进。
-     */
+    /** Passes the validator-bound part identity to platform transports. */
     suspend fun download(
         url: String,
         partFile: PlatformFile,
@@ -64,36 +46,12 @@ interface DownloadTransport {
         download(url, partFile, onStart, onProgress)
 }
 
-/**
- * N8 `.resume` 血缘门参数——`resumeData` 工件与「当前行代际」的血缘判据。
- * `.resume` 内嵌旧请求 URL 字节流、无 URL 血缘可校验（签名/短链逐轮轮换，
- * 比对不可靠），改用**时间界标**：行当前代际的首个夺行戳（`.tmp/<safe>.epoch`
- * 落盘件，`DownloadLayout.markResumeEpochIfAbsent` 维护——行删除经
- * `sweeper.deleteFor` 连戳同清，新代际重立）。
- *
- * - [consumeBarrier]：消费界标（`.epoch` 现戳）。`.resume` 落盘 mtime 或
- *   内嵌产出代际 claim 戳**早于**此戳 → 陈旧死信（已删行重建残件——
- *   `cancelByProducingResumeData`/`didCompleteWithError` 的 resumeData
- *   回调异步晚于 `deleteFor` 扫件的竞窗产物），清除走整下；`>=` 放行。
- * - [claimStamp]：本 attempt 的夺行戳（`markRunningIfQueued` 的 `now`）——
- *   persist 侧随信封落盘（产出代际自证）。
- * - [rowDeleted]：惰性判「行代际已推进过本 claim」——`.epoch` 戳 >
- *   claimStamp ⇒ 行已删重建（旧 claim 的迟到 resumeData 回调径不落盘，
- *   防陈旧凭据复活）。
- *
- * 时钟同源：claim/界标戳取引擎 `clock()`（iOS `epochMillisNow` 墙钟），
- * mtime 取 `FileSystem.metadata.lastModifiedAtMillis`（同域 epoch ms）。
- */
-class DownloadResumeGate(
-    val consumeBarrier: Long,
-    val claimStamp: Long,
-    val rowDeleted: () -> Boolean,
-)
+class DownloadResumeGate internal constructor(internal val lineage: DownloadLineage)
 
-/** 一次下载的最终事实 */
+/** [bytes] is the actual complete part length; [totalBytes] is the resource length if known. */
 data class DownloadResult(
     val bytes: Long,                // .part 落盘总字节（含续传前缀）
-    val totalBytes: Long?,          // 预期总长（Content-Length+续传前缀换算；chunked 为 null）
+    val totalBytes: Long?,          // 资源全长（206 从 Content-Range 取得；未知为 null）
     val contentType: String?,       // 供 §11.3 ext 推导
     val contentDisposition: String?,
     val url: String,                // 重定向后的最终请求 URL
@@ -127,14 +85,6 @@ open class DownloadHttpException(
 open class DownloadRangeMismatchException(start: Long, expected: Long) :
     IOException("Content-Range start=$start != resumeFrom=$expected")
 
-/**
- * `Content-Range: bytes <start>-<end>/<total|*>` 起始偏移解析正则——
- * android `OkHttpDownloader` 206 校验与 iOS `contentRangeStart` 共用
- *（两端同值私有副本收敛单源）：`(?i)` 大小写不敏感、`find` 非锚定
- *（前导空白容忍）、`\d+` 拒负号/缺 end/缺 total 判不可信（同 iosTest
- * `contentRangeStart` 钉面口径）。
- */
-internal val CONTENT_RANGE_RE = Regex("""(?i)bytes\s+(\d+)-\d+/(\d+|\*)""")
 
 /**
  * 下载失败可重试性统一判别（F-03 `retryable` 建模——本批只产类型位，
@@ -189,24 +139,10 @@ val Throwable.isRetryableDownloadFailure: Boolean
         else -> false
     }
 
-/** 日志 URL 截尾长度（防超长链接刷爆日志） */
-internal const val LOG_URL_TAIL = 72
-
-private const val AUDIO_PROXY_PATH = "/audio-proxy/"
-
-/** `/audio-proxy/` 之后保留的定位前缀长度（`t/` + token 前 6） */
-private const val AUDIO_PROXY_TAIL_KEEP = 8
-
-/**
- * 下载日志 URL 脱敏（G4 收口）：vault 凭证在 `/audio-proxy/t/<32 字符
- * token>` 尾段——全量落日志=凭证留痕。命中 `/audio-proxy/` 只记到 token
- * 前 6 字符 + `…`（`file=`/`resumeFrom` 已够定位）；未命中按
- * [LOG_URL_TAIL] 截尾（外部 provider 直链防刷爆同口径）。
- */
-internal fun redactUrlForLog(url: String): String {
-    val idx = url.indexOf(AUDIO_PROXY_PATH)
-    if (idx < 0) return url.takeLast(LOG_URL_TAIL)
-    val headEnd = idx + AUDIO_PROXY_PATH.length
-    val keep = minOf(AUDIO_PROXY_TAIL_KEEP, url.length - headEnd)
-    return url.take(headEnd + keep) + "…"
-}
+/** No part of an untrusted or signed download URL belongs in diagnostics. */
+internal fun redactUrlForLog(url: String): String =
+    when {
+        url.startsWith("https://", ignoreCase = true) -> "https://[redacted]"
+        url.startsWith("http://", ignoreCase = true) -> "http://[redacted]"
+        else -> "[redacted URL]"
+    }

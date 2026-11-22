@@ -7,6 +7,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -91,4 +92,5 @@ fun testTrackDownloadManager(
     scope = scope,
     workerDispatcher = workerDispatcher,
     clock = { 0L },
+    readyCredentialGeneration = MutableStateFlow(0L),
 )

@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -90,6 +91,7 @@ class PlayHistoryWriter(
                     return@collect
                 }
                 if (!isPlaying) return@collect
+                val deployment = sync.localWriteDeployment
                 val playlistKey = source
                     ?.takeIf { it.type == QueueItemSourceType.PLAYLIST }
                     ?.let { playlistHistoryId(it.id) }
@@ -101,11 +103,17 @@ class PlayHistoryWriter(
                 // 先写后钉闸：写失败不钉——下一次发射自然重试。
                 // track 闸须两写俱成才钉：play 成功而 playlist 失败时若钉了 track 闸，
                 // playlist 闸虽未钉能驱动重试，但曲 id 已被记死——两侧口径保持「先写后钉」
-                val playOk = !trackDirty || runCatching { recordPlayHistory(track) }
-                    .onFailure { log("[history] 播放历史写入失败: ${it.message}") }
+                val playOk = !trackDirty || runCatching { recordPlayHistory(track, deployment) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        log("[history] 播放历史写入失败: ${it.message}")
+                    }
                     .isSuccess
-                val playlistOk = !playlistDirty || runCatching { recordPlaylistHistory(source) }
-                    .onFailure { log("[history] 歌单历史写入失败: ${it.message}") }
+                val playlistOk = !playlistDirty || runCatching { recordPlaylistHistory(source, deployment) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        log("[history] 歌单历史写入失败: ${it.message}")
+                    }
                     .isSuccess
                 if (playlistOk) lastRecordedPlaylistKey.store(playlistKey)
                 if (playOk && playlistOk) {
@@ -130,9 +138,9 @@ class PlayHistoryWriter(
         ((this as? JsonObject)?.get("picUrl") as? JsonPrimitive)?.contentOrNull
 
     /** play-history：slimTrack prepend + id 去重 + 截 20（Web recordPlayHistory 同口径） */
-    private suspend fun recordPlayHistory(track: Track) {
+    private suspend fun recordPlayHistory(track: Track, deployment: Any?) {
         val entry = HistoryDocCodec.slimTrack(track, json)
-        sync.updatePushableDoc(HistoryDocCodec.DOC_PLAY_HISTORY) { current ->
+        sync.updatePushableDoc(HistoryDocCodec.DOC_PLAY_HISTORY, deployment) { current ->
             HistoryDocCodec.prependDedupCap(
                 HistoryDocCodec.elements(current, json),
                 entry,
@@ -145,7 +153,7 @@ class PlayHistoryWriter(
      * 路由 id）。`synced_playlist` 活行给 cover/trackCount（Web `userPlaylists.find`
      * 同口径）；查不到 → `QueueSource.name` 快照 stub {id,name}；不可入库 id 跳过。
      */
-    private suspend fun recordPlaylistHistory(source: QueueSource?) {
+    private suspend fun recordPlaylistHistory(source: QueueSource?, deployment: Any?) {
         if (source?.type != QueueItemSourceType.PLAYLIST) return
         val id = playlistHistoryId(source.id) ?: return
         val row = store.playlist(id)?.takeUnless { it.deleted }
@@ -159,7 +167,7 @@ class PlayHistoryWriter(
                 trackCount = row?.trackCount,
             ),
         )
-        sync.updatePushableDoc(HistoryDocCodec.DOC_PLAYLIST_HISTORY) { current ->
+        sync.updatePushableDoc(HistoryDocCodec.DOC_PLAYLIST_HISTORY, deployment) { current ->
             HistoryDocCodec.prependDedupCap(
                 HistoryDocCodec.elements(current, json),
                 entry,

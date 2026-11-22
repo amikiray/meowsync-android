@@ -72,6 +72,7 @@ actual class PingRepository(
  * `classifyPingFailure` 的子类序同构（先超时再 TLS 再兜底）。
  */
 internal fun classifyIosPingFailure(e: Throwable): PingResult.Fail = when (e) {
+    is CleartextPolicyException -> PingResult.Fail.CleartextBlocked
     is HttpRequestTimeoutException,
     is ConnectTimeoutException,
     is SocketTimeoutException,

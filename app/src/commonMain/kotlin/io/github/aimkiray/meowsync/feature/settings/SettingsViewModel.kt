@@ -256,9 +256,17 @@ class SettingsViewModel(
         viewModelScope.launch { runCatching { settings.setLoopMode(mode) } }
     }
 
-    /** §4.9 下载令牌：blank 视为清除；双写 DownloadTokenStore（拦截器同步读） */
+    /** §4.9 下载令牌：blank 视为清除。 */
     fun setDownloadToken(token: String?) {
-        viewModelScope.launch { runCatching { settings.setDownloadToken(token) } }
+        viewModelScope.launch {
+            try {
+                settings.setDownloadToken(token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _ephemeral.update { it.copy(notice = "保存下载令牌失败，请重试") }
+            }
+        }
     }
 
     // ── 主题包（themepack-A §5.5）：导入/删除/切换 ──────────────
@@ -359,7 +367,7 @@ class SettingsViewModel(
         _ephemeral.update { it.copy(pingResult = "检测中…", pingInFlight = true) }
         viewModelScope.launch {
             // S2：旗标双写（原子 + uiState 镜像）必须在 finally 归还——launch 体内
-            // 任何非取消异常（serverUrl.first() 的 DataStore 读、ping 的实现异常等）
+            // 任何非取消异常（serverUrl.first() 的 KV 读、ping 的实现异常等）
             // 否则会让「测试连接」永久禁用
             //
             // S1（评审）：全仓根 scope 无 CoroutineExceptionHandler——异常一旦逃逸
@@ -391,7 +399,7 @@ class SettingsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // DataStore 读失败无既有归因文案：复用最接近的「不可达」一条，
+                // KV 读失败无既有归因文案：复用最接近的「不可达」一条，
                 // 并把结果挂到当前展示地址，避免 S3 陈旧过滤吞掉失败提示
                 _ephemeral.update {
                     it.copy(

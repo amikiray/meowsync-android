@@ -19,7 +19,8 @@ class MediaItemMapper(
     private val baseUrlStore: ServerUrlStore,
     private val localCovers: DownloadedCoverIndex,
 ) {
-    fun toMediaItem(track: Track): MediaItem = MediaItem.Builder()
+    fun toMediaItem(track: Track, queueId: Long? = null): MediaItem = MediaItem.Builder()
+        .setTag(queueId)
         .setMediaId(track.id)
         .setUri("$RESOLVE_URI_PREFIX${Uri.encode(track.id)}")
         .setMediaMetadata(

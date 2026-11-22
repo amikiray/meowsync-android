@@ -182,7 +182,10 @@ val iosDataModule: Module =
         /** settings DataStore——`createSettingsDataStore(context)` iOS 忽略 context */
         single<DataStore<Preferences>> { createSettingsDataStore(null) }
 
-        single { SettingsRepository(get<DataStore<Preferences>>(), get<KeyValueStore>()) }
+        single {
+            val kv = get<KeyValueStore>()
+            SettingsRepository(get<DataStore<Preferences>>(), kv, kv::verifyServerCredentials)
+        }
 
         /**
          * 主题包存取（themepack-A §5.2，android `databaseModule` 同条目）：
@@ -272,7 +275,7 @@ val iosNetworkModule: Module =
         single<ServerUrlProvider> { KeyValueServerUrlProvider(get()) }
 
         /** §6.2 会话 cookie 内胆——Ktor HttpCookies 与 IosQueuePlayer 凭据注入共用 */
-        single { SessionCookies(get<CookieStore>(), ::epochMillisNow) }
+        single { SessionCookies(get<CookieStore>(), ::epochMillisNow, initiallyReady = false) }
         single { SessionCookieJar(get<SessionCookies>()) }
 
         single { SessionManager(get()) }
@@ -494,6 +497,7 @@ val iosDownloadModule: Module =
                 scope = get(applicationScopeQualifier),
                 workerDispatcher = platformIoDispatcher,
                 clock = ::epochMillisNow,
+                readyCredentialGeneration = get<SessionCookies>().readyCredentialGeneration,
                 wakeLock = get(),
                 logger = get(),
                 // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
@@ -765,7 +769,7 @@ val iosViewModelModule: Module =
  *
  * 启动期副作用逐条对位 android `MeowSyncApp.onCreate`：
  * - `koin.get<SessionCookieJar>()` → 本函数 `get<SessionCookieJar>()` 预热
- *   （SessionCookies init 从持久层回填 ms_session）；
+ *   （只构造实例；ms_session 在启动门内恢复）；
  * - `koin.get<OkHttpClient>()` + coil `SingletonImageLoader` → 本函数
  *   `SingletonImageLoader.setSafe` 装 ktor3 fetcher（主 `HttpClient`
  *   回带 ms_session/UA/base 重写——§6.1 同口径）；
@@ -794,7 +798,7 @@ fun startIosKoin(): Koin {
 
     // n1：预热各步独立 runCatching（bootstrap 同款风格——单步装配/起跑
     // 异常只丢该步留痕，后续步骤照走，不拖垮整块预热面终身缺席）
-    /** §6.2 预热加载（init 从持久层回填 ms_session） */
+    /** §6.2 预热实例；ms_session 在启动门内恢复。 */
     runCatching { koin.get<SessionCookieJar>() }
         .onFailure { iosNsLog("SessionCookieJar 预热失败：${it.message}") }
     /** 可达性看门狗起转（android 侧经 coil 取 OkHttpClient 间接触达） */
@@ -856,8 +860,6 @@ fun startIosKoin(): Koin {
 /** `KeyValueStore` 侧 download_token 键（SettingsRepository.SP_KEY_DOWNLOAD_TOKEN 同字面值） */
 private const val KV_KEY_DOWNLOAD_TOKEN = "download_token"
 
-private const val LOG_BODY_MAX = 200
-
 /**
  * §6.1 Ktor 传输行为配置——镜像 android `buildMeowSyncHttpClient` 入参面
  * （base/cookie/token/now/401 钩子逐环同语义；darwin 引擎计时由
@@ -875,9 +877,7 @@ private fun Scope.transportConfig(): MeowSyncClientConfig =
         },
         nowMs = ::epochMillisNow,
         onSessionExpired = { get<SessionManager>().notifySessionExpired() },
-        onHttpError = { status, error ->
-            iosNsLog("HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
-        },
+        onHttpError = { status, _ -> iosNsLog("HTTP $status") },
         // 可达性记账（= android reachability 参数等价）——惰性 `get` 防装配期环
         onServerContact = { host, port -> get<ServerReachability>().noteContact(host, port) },
         onServerFailure = { get<ServerReachability>().noteFailure() },

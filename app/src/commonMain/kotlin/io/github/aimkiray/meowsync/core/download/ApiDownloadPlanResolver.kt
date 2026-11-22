@@ -103,6 +103,7 @@ class ApiDownloadPlanResolver(
         // 服务端已下载工件短路（local-file-shortcut，DOWNLOAD_STRICT 腿——
         // srcTag 血缘取证不全不供工件）：Ready 恒携 ETag → /file 终链 +
         // art:<etag> 桶；Absent → 原链逐位不变（探测失败不升级终败）
+        val resumeScope = "${base.build()}|$br"
         val verdict = prober.probe(trackId, ServerArtifactProber.ArtifactProbeMode.DOWNLOAD_STRICT)
         if (verdict is ServerArtifactProber.ArtifactVerdict.Ready && verdict.etag != null) {
             return AudioPlan(
@@ -113,10 +114,11 @@ class ApiDownloadPlanResolver(
                     .addQueryParameter("kind", "audio")
                     .build(),
                 srcTag = "${AudioPlan.TAG_ART_PREFIX}${verdict.etag}",
+                resumeScope = resumeScope,
             )
         }
 
-        return when {
+        return (when {
             FILE_TRACK_ID_RE.matches(trackId) -> AudioPlan(
                 url = base
                     .addPathSegments("downloads/songs")
@@ -125,8 +127,6 @@ class ApiDownloadPlanResolver(
                     .addQueryParameter("playlistId", "local_uploads")
                     .addQueryParameter("kind", "audio")
                     .build(),
-                // U4b：file_ 上传曲血缘桶——重上传同 id 换文件的 .part 混档
-                // 缺口收口；HEAD 缺席退化 "up:none" 常量桶（不产异桶误清）
                 srcTag = fileUploadSrcTag(trackId),
             )
 
@@ -163,7 +163,7 @@ class ApiDownloadPlanResolver(
                 AudioPlan(resolveNetease(trackId, track, base, br), AudioPlan.TAG_NET)
 
             else -> throw DownloadUnplayableException("UNSUPPORTED_ID", trackId)
-        }
+        }).copy(resumeScope = resumeScope)
     }
 
     /**

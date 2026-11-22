@@ -6,6 +6,7 @@ import androidx.media3.session.MediaController
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
+import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import io.github.aimkiray.meowsync.core.data.FakeSyncStore
 import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
@@ -94,6 +95,7 @@ class PlaylistViewModelTest {
     private lateinit var scope: CoroutineScope
     private lateinit var api: FakePlaylistApi
     private lateinit var dao: FakeDownloadDao
+    private var deleteFailure: Exception? = null
     private lateinit var playlistDao: FakeSyncedPlaylistDao
     private lateinit var scanner: DownloadRefreshScanner
 
@@ -131,7 +133,12 @@ class PlaylistViewModelTest {
             QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
         val music = MusicRepository(api, JsonUtil.json)
         val manager = testTrackDownloadManager(
-            dao = dao,
+            dao = object : DownloadDao by dao {
+                override suspend fun deleteById(trackId: String) {
+                    deleteFailure?.let { throw it }
+                    dao.deleteById(trackId)
+                }
+            },
             layout = DownloadLayout(tmp.newFolder()) { Long.MAX_VALUE },
             settings = settings,
             connectivity = connectivity,
@@ -187,6 +194,7 @@ class PlaylistViewModelTest {
                 json = JsonUtil.json,
                 connectivity = connectivity,
                 appScope = scope,
+                initiallyReady = true,
             ),
             downloads = manager,
             refresher = scanner,
@@ -361,6 +369,29 @@ class PlaylistViewModelTest {
             job.cancel()
             scope.cancel()
         }
+
+    @Test
+    fun `download deletion failure posts no success and cancellation stays silent`() = runTest(scheduler) {
+        val vm = newViewModel()
+        dao.upsert(row("111", DownloadState.COMPLETED))
+        val notices = mutableListOf<String>()
+        val collector = launch { vm.notice.collect { notices += it } }
+        advanceUntilIdle()
+
+        deleteFailure = java.io.IOException("DAO delete failed")
+        vm.deleteDownloaded()
+        advanceUntilIdle()
+        assertEquals(listOf("删除下载失败，请重试"), notices)
+        assertEquals(DownloadState.COMPLETED, dao.byTrackId("111")?.state)
+
+        deleteFailure = kotlinx.coroutines.CancellationException("cancel delete")
+        vm.deleteTrackDownload(track("111"))
+        advanceUntilIdle()
+        assertEquals(listOf("删除下载失败，请重试"), notices)
+        assertEquals(DownloadState.COMPLETED, dao.byTrackId("111")?.state)
+        collector.cancel()
+        scope.cancel()
+    }
 
     @Test
     fun `deleteDownloaded empty - 没有已下载的曲目`() = runTest(scheduler) {

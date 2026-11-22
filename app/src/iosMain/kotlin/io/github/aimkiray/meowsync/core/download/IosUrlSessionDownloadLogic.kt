@@ -37,9 +37,6 @@ private const val POSIX_ENOSPC = 28L
 // `isAuthMarked` 薄委托接入，与 SessionExpiryInterceptor/OkHttpDownloader/
 // MeowSyncTransport 同单源）
 
-// Content-Range 起始偏移正则收敛 common `DownloadTransport.kt` 顶层
-// internal CONTENT_RANGE_RE（同包裸名直用，`contentRangeStart` 语义不变）
-
 /**
  * 416 清档重试门（`download()` catch 段提取）：服务端不满足 Range 且
  * 本地有残件（resumeFrom>0）且一次性预算未耗 → 放行一次清档整下。
@@ -51,22 +48,6 @@ internal fun shouldRetryRangeNotSatisfiable(
     rangeRetried: Boolean,
 ): Boolean =
     code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0 && !rangeRetried
-
-/**
- * 错位 206 清档重试门（同 416 语义，一次性预算）：resumeFrom==0 的野生
- * 206 同路径重发一次（同请求再发，惯性错响第二次即抛）。
- */
-internal fun shouldRetryRangeMismatch(rangeRetried: Boolean): Boolean = !rangeRetried
-
-/**
- * `Content-Range` 起始偏移解析（classify 206 校验提取件）：头缺失/畸形 →
- * null（调用点按不可信 RangeMismatch 清档整下）。
- */
-internal fun contentRangeStart(headerValue: String?): Long? =
-    CONTENT_RANGE_RE
-        .find(headerValue ?: "")
-        ?.groupValues?.get(1)
-        ?.toLongOrNull()
 
 /**
  * G5：磁盘满判定——file-op 错误码（`NSURLErrorCannotCreateFile`/
@@ -130,13 +111,7 @@ internal fun NSError.toThrowable(): Throwable =
         // finish() 按 `!aborted` 再判定改映射 IOException（N2 归因）
         CancellationException("download task cancelled")
     } else if (isDiskFullError()) {
-        // G5：daemon 写盘失败（downloadTask 体由 daemon 落 tmp、didFinish
-        // 移件）——本地化文案不含 "ENOSPC"/"No space left"，显式注入
-        // 归因串对齐引擎 `isStorageFull` 口径（→INSUFFICIENT_STORAGE
-        // 而非通用 FAILED；`InsufficientStorageException` 已 internal
-        // 可见（DownloadFailureVocab.kt），类型直抛同命中词表位——
-        // 本处沿用 ENOSPC 文案针原口径，与 android 归因面一致）
-        IOException("NSURLSession error $code ($domain): ENOSPC: $localizedDescription")
+        InsufficientStorageException()
     } else {
-        IOException("NSURLSession error $code ($domain): $localizedDescription")
+        IOException("NSURLSession error $code")
     }

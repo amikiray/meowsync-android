@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
@@ -77,6 +78,7 @@ fun HomeScreen(
     val downloadedCounts by viewModel.downloadedCounts.collectAsStateWithLifecycle()
     val downloadedTotal by viewModel.downloadedTotal.collectAsStateWithLifecycle()
     val syncing by viewModel.syncing.collectAsStateWithLifecycle()
+    val localPushBlocks by viewModel.localPushBlocks.collectAsStateWithLifecycle()
     val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
@@ -119,6 +121,15 @@ fun HomeScreen(
                 onOpenDownloads = onOpenDownloads,
                 onOpenHistory = onOpenHistory,
             )
+            if (tab == HomeTab.LIBRARY && localPushBlocks.isNotEmpty()) {
+                val reasons = localPushBlocks.values.toSet().map {
+                    when (it) {
+                        LocalPushBlock.TOO_LARGE -> "超过 256 KiB"
+                        LocalPushBlock.INVALID_VALUE_OR_KEY -> "数据格式不支持"
+                    }
+                }
+                PixelText("部分本地数据未同步：${reasons.joinToString("、")}", modifier = Modifier.padding(horizontal = 16.dp))
+            }
             when (tab) {
                 HomeTab.LIBRARY -> LibraryTab(
                     playlists = library,

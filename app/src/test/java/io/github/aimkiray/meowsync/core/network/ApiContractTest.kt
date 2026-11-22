@@ -238,6 +238,29 @@ class ApiContractTest {
         }
     }
 
+    @Test
+    fun `shared OkHttp reports status only and preserves marked 401 expiry`() {
+        val statuses = mutableListOf<Int>()
+        var expired = 0
+        val sharedClient = buildOkHttpClient(
+            cookieJar = cookieJar,
+            serverUrlStore = urlStore,
+            tokenProvider = { null },
+            onSessionExpired = { expired++ },
+            userAgent = testUa,
+            onHttpError = { statuses += it },
+        )
+        val body = """{"code":73645,"message":"synthetic fixture detail"}"""
+        val request = rawRequest("/downloads/songs/fixture/file")
+        server.enqueue(jsonResponse(401, body))
+        sharedClient.newCall(request).execute().use { assertEquals(body, it.body.string()) }
+        assertEquals(0, expired)
+        server.enqueue(jsonResponse(401, body).addHeader("X-Ms-Auth", "Required"))
+        sharedClient.newCall(request).execute().use { assertEquals(body, it.body.string()) }
+        assertEquals(1, expired)
+        assertEquals(listOf(401, 401), statuses)
+    }
+
     // ⑩ x-download-token 注入矩阵与 host 约束（§4.9）
     private fun rawRequest(path: String, method: String = "GET"): Request =
         Request.Builder().url(server.url(path))

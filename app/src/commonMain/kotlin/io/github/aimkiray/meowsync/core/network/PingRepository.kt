@@ -22,7 +22,7 @@ sealed interface PingResult {
          * `NSURLErrorAppTransportSecurityRequiresSecureConnection` -1022：
          * `NSAllowsLocalNetworking` 只放行私网，公网明文被拒）——语义不是
          * 证书校验失败（不归 Tls），文案引导改用 https 或局域网地址。
-         * 现仅 iosMain 产出（android `usesCleartextTraffic=true` 不拦明文）。
+         * Android 也会在真实出站边界拦截不允许的明文。
          */
         data object CleartextBlocked : Fail
 

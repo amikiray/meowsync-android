@@ -10,8 +10,8 @@ import io.github.aimkiray.meowsync.core.model.isTrialLike
 import io.github.aimkiray.meowsync.core.network.HttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
-import io.github.aimkiray.meowsync.core.network.absoluteUrl
 import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
+import io.github.aimkiray.meowsync.core.network.platformParseHttpUrl
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
@@ -20,7 +20,16 @@ import io.github.aimkiray.meowsync.core.util.YT_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.platformMonotonicMillis
 import io.ktor.http.Url
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -42,8 +51,7 @@ import kotlinx.coroutines.sync.withLock
  *   签名 URL 过期自愈语义不变（§8.5）。`resolveStream(track)` 是纯 URL 路径不挂缓存。
  * - §3.2 补：`notePrefetchedStream`——预热器 302 终链捕获回写口，与 `resolve()`
  *   同口径键写正缓存（详见 `StreamPrefetcher` 类头）；第二写点同套 F-02
- *   世代闸（`expectedEpoch` 比对——GET 在途期 `invalidate` 后迟到的旧绑定
- *   终链弃写，与 `resolve` 回写同判据同侧保守）。
+ *   世代闸（`ResolveSnapshot` 隔离服务、音质和 track invalidate）。
  * - local-file-shortcut：本地完成件/正缓存闸之后、provider 链之前插入
  *   [ServerArtifactProber] 工件探测（`TRIAL_LENIENT` 腿）——服务端已下载
  *   工件直产 `/downloads/songs/{id}/file` 终链短路；该终链**绝不进** 60s 正
@@ -77,11 +85,21 @@ class StreamUrlResolver(
      * F-02 每曲缓存世代（key=`trackId`，非全键形）：`invalidate` bump 本曲世代，
      * `resolve` 发起时快照、成功回写前比对——世代变即弃写，封死「在途 resolve
      *（旧 MediaSource open/重试、邻曲预热）于 invalidate 后回填旧链」窗口。
-     * 与 `resolveCache` 同帽有界收口（超 `CACHE_MAX` 删最老——驱逐只丢写不错写，
-     * 保守方向）；`epochSeq` 全局单调源保证驱逐后重建的世代与旧快照永不撞值。
+     * 与 `resolveCache` 同帽（超 `CACHE_MAX` 删最老）。驱逐时推进共享世代，
+     * 防止缺省 0 与 invalidate 前快照重合。
      */
     private val resolveEpoch = LinkedHashMap<String, Long>()
     private var epochSeq = 0L
+    private var configurationEpoch = 0L
+
+    data class ResolveSnapshot internal constructor(
+        internal val trackId: String,
+        internal val baseUrl: String?,
+        internal val serverKey: String?,
+        internal val bitRate: Int,
+        internal val trackEpoch: Long,
+        internal val configurationEpoch: Long,
+    )
 
     private class CacheEntry(val atMs: Long, val stream: ResolvedStream)
 
@@ -127,7 +145,17 @@ class StreamUrlResolver(
      *   缓存项却仍「新鲜」）；成功结果照旧回写。默认 `false`——既有调用面与
      *   缓存语义零变化。
      */
-    suspend fun resolve(trackId: String, forceRefresh: Boolean = false): ResolvedStream {
+    suspend fun resolve(trackId: String, forceRefresh: Boolean = false): ResolvedStream =
+        resolve(trackId, forceRefresh, null)
+
+    internal suspend fun resolve(snapshot: ResolveSnapshot): ResolvedStream =
+        resolve(snapshot.trackId, false, snapshot)
+
+    private suspend fun resolve(
+        trackId: String,
+        forceRefresh: Boolean,
+        prefetchSnapshot: ResolveSnapshot?,
+    ): ResolvedStream {
         // §3.1 补：本地完成件短路在缓存之前——file:// 结果不入缓存（走盘不走网，
         // 且下载中→完成的迁移不能被缓存钉死）
         downloads.audioFile(trackId)?.let { file ->
@@ -145,28 +173,23 @@ class StreamUrlResolver(
         if (!connectivity.isOnlineNow()) {
             throw UnplayableException(UnplayableReason.NO_NETWORK_LOCAL_ONLY, trackId)
         }
-        // S3-1：br 与 base 顶层各取一次贯穿全链——解析中途切档/切服不会写错键
-        val br = qualityBitRate(trackId)
-        val base = baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it) }
-        // §3.1 补：命中检查在锁内，命中即返回；锁内不做挂起网络调用——
-        // miss 出锁走原链，成功后再回锁写入。并发同键 miss 会双跑解析，
-        // 幂等无害（服务端另有 inflight 单飞）。
-        val key = cacheKey(trackId, br, base?.host)
-        // F-02：世代快照与命中检查同锁——invalidate 落在检查与快照之间时本发必带新世代
-        val epochAtStart = cacheMutex.withLock {
-            if (forceRefresh) {
-                // P6：逐出正缓存项——自愈调用方已证本链死，即便重打失败也不留陈链
-                resolveCache.remove(key)
-            } else {
-                resolveCache[key]?.let { entry ->
-                    if (nowMs() - entry.atMs <= TTL_MS) {
-                        putCacheLocked(key, entry)                 // 命中重插尾部=accessOrder
-                        return entry.stream
+        val snapshot = prefetchSnapshot ?: resolveEpochSnapshot(trackId)
+        val base = snapshot.baseUrl?.let(::platformHttpUrlBuilder)
+        val key = cacheKey(snapshot)
+        cacheMutex.withLock {
+            if (isCurrentLocked(snapshot)) {
+                if (forceRefresh) {
+                    resolveCache.remove(key)
+                } else {
+                    resolveCache[key]?.let { entry ->
+                        if (nowMs() - entry.atMs <= TTL_MS) {
+                            putCacheLocked(key, entry) // LRU touch
+                            return entry.stream
+                        }
+                        resolveCache.remove(key)
                     }
-                    resolveCache.remove(key)                       // 过期即删，防僵尸驻留
                 }
             }
-            resolveEpoch[trackId] ?: 0L
         }
         // 服务端已下载工件短路（local-file-shortcut）：本地完成件/联网/正缓存闸
         // 之后、provider 链之前。Ready → 直产 /file 终链返回——不触达下方缓存
@@ -177,7 +200,7 @@ class StreamUrlResolver(
                 trackId,
                 ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
             )
-            if (verdict is ServerArtifactProber.ArtifactVerdict.Ready) {
+            if (verdict is ServerArtifactProber.ArtifactVerdict.Ready && isCurrent(snapshot)) {
                 return ResolvedStream(artifactFileUrl(base, trackId, verdict.audioPlaylistId))
             }
         }
@@ -186,18 +209,13 @@ class StreamUrlResolver(
             trackId,
             track,
             base ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId),
-            br,
+            snapshot.bitRate,
+            snapshot.baseUrl,
         )
         // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）；
         // 工件终链判形弃写（与 notePrefetchedStream 同判据——/file 产物不落正缓存）
         if (!resolved.uri.startsWith("file:") && !isProbedArtifactUrl(trackId, resolved.uri)) {
-            cacheMutex.withLock {
-                // F-02 世代闸：解析在途期间 invalidate 已 bump 本曲世代——
-                // 旧绑定语境产出的陈旧链弃写（调用方仍拿返回值，只是不落缓存）
-                if ((resolveEpoch[trackId] ?: 0L) == epochAtStart) {
-                    putCacheLocked(key, CacheEntry(nowMs(), resolved))
-                }
-            }
+            cacheResolved(snapshot, resolved)
         }
         return resolved
     }
@@ -213,94 +231,114 @@ class StreamUrlResolver(
         prober.forget(trackId)
     }
 
-    /**
-     * §3.2 302 终链捕获回写口——`StreamPrefetcher` 首字节 GET 拿到 3xx `Location`
-     * （经 `ServerUrlProvider.absoluteUrl` 归一后的 `/audio-proxy/t/<token>` 终链）
-     * 时调用：与 `resolve()` 同口径取 `qualityBitRate(trackId)` +
-     * base host 算键写正缓存，播放 open 即命中终链，整段服务端重解被跳过——
-     * 不依赖服务端 §2 缓存是否部署。
-     * `absoluteUrl` 非 http(s) 开头直接 return（含 file:// 防御——本路径只应接
-     * 归一后的 vault URL，双检无副作用）。
-     * @param expectedEpoch F-02 第二写点闸基线——`resolveEpochSnapshot` 在
-     *   `resolver.resolve` 紧邻前快照的本曲世代，经 `warmFirstByte`/
-     *   `defaultWarmFirstByte` 形参链透传；GET 在途期 `invalidate` 已 bump
-     *   本曲世代时本次 302 终链弃写（与 `resolve` 回写世代闸同判据）。
-     */
-    internal suspend fun notePrefetchedStream(trackId: String, absoluteUrl: String, expectedEpoch: Long) {
-        if (!absoluteUrl.startsWith("http://") && !absoluteUrl.startsWith("https://")) return
-        // 服务端工件终链判形弃写——/file 产物不落 60s 正缓存（同 resolve 写块判据；
-        // file_ 上传曲终链 id 判集外不在此集，维持原缓存口径）
-        if (isProbedArtifactUrl(trackId, absoluteUrl)) return
-        val key = cacheKey(
-            trackId,
-            qualityBitRate(trackId),
-            baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it)?.host },
-        )
+    /** Normalize a redirect against the service that produced it, never the current settings. */
+    internal suspend fun notePrefetchedStream(trackId: String, location: String, snapshot: ResolveSnapshot) {
+        if (trackId != snapshot.trackId) return
+        val url = streamAbsoluteUrl(snapshot.baseUrl, location) ?: return
+        if (!isProbedArtifactUrl(trackId, url)) cacheResolved(snapshot, ResolvedStream(url))
+    }
+
+    private suspend fun cacheResolved(snapshot: ResolveSnapshot, stream: ResolvedStream) {
+        currentCoroutineContext().ensureActive()
+        if (snapshot.serverKey == null || qualityBitRate(snapshot.trackId) != snapshot.bitRate) return
         cacheMutex.withLock {
-            // F-02 第二写点同闸：预热 GET 在途期间 invalidate 已 bump 本曲世代——
-            // 旧绑定语境 302 终链弃写（与 resolve 回写世代闸同判据同侧保守）
-            if ((resolveEpoch[trackId] ?: 0L) == expectedEpoch) {
-                putCacheLocked(key, CacheEntry(nowMs(), ResolvedStream(absoluteUrl)))
-            }
+            if (isCurrentLocked(snapshot)) putCacheLocked(cacheKey(snapshot), CacheEntry(nowMs(), stream))
         }
     }
 
-    /**
-     * P6 iOS 用：本键正缓存命中项的缓存龄（ms；无命中项→null）。只读探视——
-     * 特意不重插尾部，观测不污染 LRU 淘汰序。`IosQueuePlayer` 用以判「命中
-     * 条目近 TTL 后台预热」与换算终链签发时点（`nowMs() - age`）。
-     */
+    /** P6 iOS: peek without touching LRU order. */
     internal suspend fun cacheEntryAgeMs(trackId: String): Long? {
-        val key = cacheKey(
-            trackId,
-            qualityBitRate(trackId),
-            baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it)?.host },
-        )
+        val snapshot = resolveEpochSnapshot(trackId)
         return cacheMutex.withLock {
-            resolveCache[key]?.let { nowMs() - it.atMs }
+            if (isCurrentLocked(snapshot)) resolveCache[cacheKey(snapshot)]?.let { nowMs() - it.atMs } else null
         }
     }
 
-    /** F-02 世代快照探视——预热链在 resolver.resolve 前快照本曲世代，随终链
-     *  回传 notePrefetchedStream 作闸基线；与 resolve 起点世代快照同锁同判据。 */
-    internal suspend fun resolveEpochSnapshot(trackId: String): Long =
-        cacheMutex.withLock { resolveEpoch[trackId] ?: 0L }
+    internal suspend fun resolveEpochSnapshot(trackId: String): ResolveSnapshot {
+        val generation = cacheMutex.withLock { configurationEpoch }
+        val br = qualityBitRate(trackId)
+        return cacheMutex.withLock {
+            val base = baseUrlStore.currentHttpUrlString()
+            ResolveSnapshot(trackId, base, playbackServerKey(base), br, resolveEpoch[trackId] ?: 0L, generation)
+        }
+    }
 
-    /** 换源绑定变更逐出口：`trackId|br|host` 全键逐出 60s 正缓存——br（音质档）
-     *  与 host（base）任意变体都不该再喂旧解析产物；负结果本就不入缓存无连锁。 */
-    suspend fun invalidate(trackId: String) {
-        cacheMutex.withLock {
-            resolveCache.keys.toSet().forEach { if (it.startsWith("$trackId|")) resolveCache.remove(it) }
-            // F-02：bump 本曲世代——invalidate 之前发起的在途 resolve 回写时
-            // 比对世代即弃写（`resolveCache` 逐出只清既有键，挡不住在途回填）；
-            // 世代表重插尾部保 LRU、超帽删最老（驱逐是丢写方向，不误放陈旧链）
-            resolveEpoch.remove(trackId)
-            resolveEpoch[trackId] = ++epochSeq
-            if (resolveEpoch.size > CACHE_MAX) {
-                resolveEpoch.remove(resolveEpoch.keys.first())
+    internal suspend fun isCurrent(snapshot: ResolveSnapshot): Boolean =
+        qualityBitRate(snapshot.trackId) == snapshot.bitRate && cacheMutex.withLock { isCurrentLocked(snapshot) }
+
+    private fun isCurrentLocked(snapshot: ResolveSnapshot): Boolean =
+        snapshot.trackEpoch == (resolveEpoch[snapshot.trackId] ?: 0L) &&
+            snapshot.configurationEpoch == configurationEpoch &&
+            snapshot.serverKey == playbackServerKey(baseUrlStore.currentHttpUrlString())
+
+    /** Detect A→B→A even when the same cache key is current again at completion. */
+    internal suspend fun observeConfiguration() = coroutineScope {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.serverUrl.map(::playbackServerKey).distinctUntilChanged().drop(1).catch { }.collect {
+                cacheMutex.withLock {
+                    configurationEpoch++
+                    prober.invalidateInFlight()
+                }
             }
         }
+        settings.audioQuality.distinctUntilChanged().drop(1).catch { }.collect {
+            cacheMutex.withLock { configurationEpoch++ }
+        }
+    }
+
+    /** 换源绑定变更逐出口：`trackId|br|service` 全键逐出 60s 正缓存——br（音质档）
+     *  与服务实例（base）任意变体都不该再喂旧解析产物；负结果本就不入缓存无连锁。 */
+    suspend fun invalidate(trackId: String) {
+        invalidateStreamUrls(trackId)
         // 工件探测闸联动逐出——绑定语境变更后首探必重取权威 updatedAt
         //（prober 侧 floor 墓碑语义保留，见 ServerArtifactProber.invalidate）
         prober.invalidate(trackId)
     }
 
+    /** Reset URL entries and reject older snapshots without invalidating artifact probes. */
+    internal suspend fun resetStreamUrlCache() {
+        cacheMutex.withLock {
+            resolveCache.clear()
+            configurationEpoch++
+        }
+    }
+
+    /** Evict one track's resolved URLs and fence old writers without invalidating artifact probes. */
+    internal suspend fun invalidateStreamUrls(trackId: String) {
+        cacheMutex.withLock {
+            resolveCache.keys.toSet().forEach { if (it.startsWith("$trackId|")) resolveCache.remove(it) }
+            // F-02：bump 本曲世代——invalidate 之前发起的在途 resolve 回写时
+            // 比对世代即弃写（`resolveCache` 逐出只清既有键，挡不住在途回填）；
+            // 世代表重插尾部，超帽时删最老并作废在途快照
+            resolveEpoch.remove(trackId)
+            resolveEpoch[trackId] = ++epochSeq
+            if (resolveEpoch.size > CACHE_MAX) {
+                resolveEpoch.remove(resolveEpoch.keys.first())
+                configurationEpoch++
+            }
+        }
+    }
+
     /** 纯 URL 路径（不含本地/联网判定）——当前无生产调用方（下载链走
      *  `ApiDownloadPlanResolver` 自有计划解析）；保留作测试面，br 自读一次 */
-    suspend fun resolveStream(track: Track): ResolvedStream =
-        resolveStream(
+    suspend fun resolveStream(track: Track): ResolvedStream {
+        val baseUrl = baseUrlStore.currentHttpUrlString()
+        return resolveStream(
             track.id,
             track,
-            baseUrlStore.currentHttpUrlString()?.let { platformHttpUrlBuilder(it) }
+            baseUrl?.let(::platformHttpUrlBuilder)
                 ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, track.id),
             qualityBitRate(track.id),
+            baseUrl,
         )
+    }
 
     private suspend fun resolveStream(
         trackId: String,
         track: Track?,
         base: HttpUrlBuilder,
         br: Int,
+        baseUrl: String?,
     ): ResolvedStream =
         when {
             FILE_TRACK_ID_RE.matches(trackId) -> ResolvedStream(
@@ -335,7 +373,7 @@ class StreamUrlResolver(
                 // onloaderror 腿暂未移植）。
                 val boundNeteaseId = track?.neteaseId?.takeIf { it.isNotBlank() }
                 if (boundNeteaseId != null && !settings.qqLoggedIn.first()) {
-                    resolveNetease(boundNeteaseId, track, base, br)
+                    resolveNetease(boundNeteaseId, track, base, br, baseUrl)
                 } else {
                     val mid = track?.qq?.mid
                         ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
@@ -343,7 +381,7 @@ class StreamUrlResolver(
                     ResolvedStream(qqStreamUrl(base, mid, track?.qq?.mediaMid, preferBest(br)))
                 }
             }
-            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br)
+            NETEASE_ID_RE.matches(trackId) -> resolveNetease(trackId, track, base, br, baseUrl)
             else -> throw UnplayableException(UnplayableReason.UNSUPPORTED_ID, trackId)
         }
 
@@ -356,6 +394,7 @@ class StreamUrlResolver(
         track: Track?,
         base: HttpUrlBuilder,
         br: Int,
+        baseUrl: String?,
     ): ResolvedStream {
         val items = music.songUrl(listOf(id), br)
         val item = items.firstOrNull { it.id == id }
@@ -363,7 +402,7 @@ class StreamUrlResolver(
 
         item.takeIf { it.isPlayable() }?.url?.let { url ->
             return ResolvedStream(
-                baseUrlStore.absoluteUrl(url)
+                streamAbsoluteUrl(baseUrl, url)
                     ?: throw UnplayableException(UnplayableReason.MALFORMED_URL, id),
             )
         }
@@ -379,7 +418,7 @@ class StreamUrlResolver(
                 .firstOrNull { it.id == id }
             retry?.takeIf { it.isPlayable() }?.url?.let { url ->
                 return ResolvedStream(
-                    baseUrlStore.absoluteUrl(url)
+                    streamAbsoluteUrl(baseUrl, url)
                         ?: throw UnplayableException(UnplayableReason.MALFORMED_URL, id),
                 )
             }
@@ -458,13 +497,8 @@ class StreamUrlResolver(
             0
         }
 
-    /**
-     * §3.1 补：缓存键 `trackId|br|host`——br 只与 netease/qq 的音质档相关（其余
-     * provider 置 0），音质切换 → 键变 → 旧档条目自然失效不串档；S3-3 host 段让
-     * 切服后旧键自然 miss（host 缺失置 "none"——无 base 本就不会写缓存，必然 miss）。
-     */
-    private fun cacheKey(trackId: String, br: Int, host: String?): String =
-        "$trackId|$br|${host ?: "none"}"
+    private fun cacheKey(snapshot: ResolveSnapshot): String =
+        "${snapshot.trackId}|${snapshot.bitRate}|${snapshot.serverKey}"
 
     companion object {
         const val CACHE_MAX = 32
@@ -487,4 +521,16 @@ class StreamUrlResolver(
                 fallback
             }
     }
+}
+
+/** Origin plus the deployment prefix; explicit/default ports are equivalent. */
+internal fun playbackServerKey(base: String?): String? =
+    base?.let(::platformParseHttpUrl)?.let {
+        "${it.scheme}://${it.host.lowercase()}:${it.port}${it.encodedPath.removeSuffix("/")}"
+    }
+
+private fun streamAbsoluteUrl(base: String?, url: String): String? = when {
+    url.startsWith("http://") || url.startsWith("https://") -> url
+    url.startsWith("/") -> base?.removeSuffix("/")?.plus(url)
+    else -> null
 }

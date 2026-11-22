@@ -11,6 +11,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.coverUrl
 import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
+import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -140,7 +141,7 @@ class QueueViewModel(
 
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = launch {
-        downloads.removeDownloads(listOf(track.id))
+        downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
     }
 
     private fun notify(message: String) {

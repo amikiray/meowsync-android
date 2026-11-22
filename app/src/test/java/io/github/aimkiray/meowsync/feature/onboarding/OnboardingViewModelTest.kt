@@ -41,6 +41,7 @@ import io.github.aimkiray.meowsync.feature.awaitRealCondition
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -82,6 +83,8 @@ class OnboardingViewModelTest {
     private lateinit var sessionManager: SessionManager
     private lateinit var tombstoneDao: FakePlaylistTombstoneDao
     private lateinit var mainScheduler: TestCoroutineScheduler
+    // Janitor purge is called directly; download bootstrap and its retries must not drive Main's test clock.
+    private val downloadScope = TestScope(StandardTestDispatcher(TestCoroutineScheduler()))
     private var dlCounter = 0
 
     @Before
@@ -96,6 +99,8 @@ class OnboardingViewModelTest {
 
     @After
     fun tearDown() {
+        downloadScope.cancel()
+        downloadScope.testScheduler.runCurrent()
         // S3 续做的标记读已落真实 IO（不阻塞主线程）：个别 test 结束时 init
         // 协程可能仍在 IO 上、随后要回主线程跑迁移。若直接 resetMain，该协程
         // 会永久卡在 Main 派发上并锁死进程级 serverSwitchMigrationMutex，
@@ -144,7 +149,7 @@ class OnboardingViewModelTest {
                 layout = DownloadLayout(tmp.newFolder("dl${dlCounter++}")) { Long.MAX_VALUE },
                 settings = settings,
                 connectivity = FakeConnectivityObserver(),
-                scope = TestScope(),
+                scope = downloadScope,
             ),
             lyricsRepository = LyricsRepository(
                 api, MusicRepository(api, JsonUtil.json), FakeLocalFileLocator(), JsonUtil.json,
@@ -473,26 +478,39 @@ class OnboardingViewModelTest {
     // ── S3 换服迁移原子性：未完成标记 + 下次构造续做 ─────────────
 
     @Test
-    fun `switch marker is persisted before the server url flip`() = runTest {
-        // 标记必须先于 flip 落盘——否则 [flip→清域] 之间进程死亡后
-        // 新址配旧域残留且无恢复线索
+    fun `failed marker write does not flip address clear credentials or navigate`() = runTest {
         enqueuePing(ok = true)
-        api.statusProvider = { status(authEnabled = true, authenticated = true, username = "meow") }
-        val store = RecordingDataStore()
-        val settings = SettingsRepository(store, MapSharedPreferences())
-        settings.setServerUrl("http://old.lan:3101/")
+        val store = MapDataStore()
+        val failing = object : DataStore<Preferences> by store {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                store.updateData { before ->
+                    transform(before).also { after ->
+                        if (after[SettingsRepository.KEY_PENDING_SERVER_SWITCH] != null) {
+                            throw java.io.IOException("marker write failed")
+                        }
+                    }
+                }
+        }
+        val settings = SettingsRepository(failing, MapSharedPreferences())
+        val previous = "http://old.lan:3101/"
+        settings.setServerUrl(previous)
+        settings.setDownloadToken("old-token")
+        var authCalls = 0
+        api.statusProvider = { authCalls++; status(authEnabled = true, authenticated = true) }
         val (vm, _) = newViewModel(settings)
-        val target = server.url("/").toString()
+        awaitRealCondition { vm.uiState.value.input == previous }
 
         vm.navEvents.test {
-            vm.onInputChange(target)
+            vm.onInputChange(server.url("/").toString())
             vm.submit()
-            awaitItem()
+            awaitRealCondition { vm.uiState.value.error != null && !vm.uiState.value.checking }
+            expectNoEvents()
         }
-        // 记录的是 server_url 写入那一刻 DataStore 里的标记值——必须已是目标址
-        assertEquals(target, store.markerWhenServerUrlWrites)
-        // 迁移完整跑完后标记清除（幂等清除）
+        assertEquals(previous, settings.serverUrl.first())
+        assertEquals("old-token", settings.downloadToken.first())
         assertNull(settings.pendingServerSwitch.first())
+        assertEquals(0, authCalls)
+        assertEquals(0, tombstoneDao.clearCalls)
     }
 
     @Test
@@ -501,8 +519,8 @@ class OnboardingViewModelTest {
         val settings = fakeSettingsRepository()
         val target = "http://new.lan:3101/"
         settings.setServerUrl(target)
-        settings.setPendingServerSwitch(target)
         settings.setDownloadToken("tok-old")
+        settings.setPendingServerSwitch(target)
         cookieStore.stored = "[]"
         cookieStore.saves.clear()
 
@@ -533,8 +551,8 @@ class OnboardingViewModelTest {
         // 滞留现场须在 init 续做跑完后造——构造前置标记会被 init 续做先行
         // 消费（回填即 resume 已返回的确定性信号）
         awaitRealCondition { vm.uiState.value.input == url }
-        settings.setPendingServerSwitch("http://new.lan:3101/")
         settings.setDownloadToken("tok-old")
+        settings.setPendingServerSwitch("http://new.lan:3101/")
         tombstoneDao.upsert(PlaylistTombstoneEntity("p1", deletedAt = 1, pushed = false))
         cookieStore.stored = "[]"
         cookieStore.saves.clear()
@@ -553,9 +571,7 @@ class OnboardingViewModelTest {
     }
 
     @Test
-    fun `unreadable pending marker is treated as no pending migration`() = runTest {
-        // 标记读失败（损坏值：String 键下存了 Boolean → 读取抛 ClassCastException）：
-        // 按「无未完成迁移」降级（告警）——不阻塞登录、不清域、不误清标记
+    fun `unreadable pending marker shows startup error without clearing old data`() = runTest {
         val store = MapDataStore()
         val settings = SettingsRepository(store, MapSharedPreferences())
         settings.setServerUrl("http://new.lan:3101/")
@@ -564,9 +580,9 @@ class OnboardingViewModelTest {
         store.updateData { it.toMutablePreferences().apply { this[corruptKey] = true } }
 
         val (vm, _) = newViewModel(settings)
-        // 损坏标记读失败也走真实 IO（读不再占主线程）：回填即 resume 已返回，
-        // 此后不再有任何清域动作——断言才有意义
-        awaitRealCondition { vm.uiState.value.input.isNotBlank() }
+        awaitRealCondition { vm.uiState.value.error != null }
+        assertTrue(vm.uiState.value.input.isBlank())
+        assertTrue(!vm.uiState.value.checking)
 
         assertTrue(store.data.first().contains(corruptKey))    // 标记未被误清
         assertEquals("tok-old", settings.downloadToken.first())  // 未触发清域
@@ -582,8 +598,8 @@ class OnboardingViewModelTest {
         val settings = fakeSettingsRepository()
         val target = "http://new.lan:3101/"
         settings.setServerUrl(target)
-        settings.setPendingServerSwitch(target)
         settings.setDownloadToken("tok-old")
+        settings.setPendingServerSwitch(target)
         cookieStore.stored = "[]"
         cookieStore.saves.clear()
         val sessionManager = SessionManager(SessionCookieJar(cookieStore))
@@ -637,33 +653,10 @@ class OnboardingViewModelTest {
 }
 
 /**
- * `updateData` 记录「server_url 变更那一刻」DataStore 内的迁移标记值——
- * 用来钉 S3「标记先于 flip 落盘」的顺序不变量。
- */
-private class RecordingDataStore(
-    private val inner: MapDataStore = MapDataStore(),
-) : DataStore<Preferences> {
-    override val data: Flow<Preferences> = inner.data
-
-    var markerWhenServerUrlWrites: String? = null
-
-    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
-        val before = inner.data.first()
-        val after = transform(before)
-        val urlChanged = before[SettingsRepository.KEY_SERVER_URL] !=
-            after[SettingsRepository.KEY_SERVER_URL]
-        if (urlChanged && after[SettingsRepository.KEY_SERVER_URL].orEmpty().isNotBlank()) {
-            markerWhenServerUrlWrites = after[SettingsRepository.KEY_PENDING_SERVER_SWITCH]
-        }
-        return inner.updateData { after }
-    }
-}
-
-/**
  * `data` 发射计数包装——S3 启动期续做的标记读已改落真实 IO（不阻塞主线程），
  * 虚拟钟 `advanceUntilIdle` 不再能等到它；[readCount] 给测试一个确定性的
  * 「init 协程已读完标记并回填」信号（init 共两次 DataStore 读：pending 标记 +
- * serverUrl）。
+ * legacy settings）。
  */
 private class CountingDataStore(
     private val inner: MapDataStore = MapDataStore(),

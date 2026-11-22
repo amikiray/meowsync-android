@@ -21,11 +21,16 @@ import io.github.aimkiray.meowsync.core.util.coverUrl
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -127,22 +132,7 @@ class LyricsViewModel(
      */
     private val lastEmitAt = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
-    /**
-     * §13.4 显示模式乐观写在途标记：cycleDisplayMode 置位后，DS 对首笔写的延迟
-     * 回射会先携带旧值到达——仅当回射值 == 本标记（落笔值）才采信并清位，
-     * 其余发射一律丢弃，防快速连点时 _ui 被打回过期间值。写读均在
-     * viewModelScope 主线程 + AtomicReference load/store 序足够，不引锁。
-     */
-    private val pendingModeWrite = AtomicReference<String?>(null)
-
-    /**
-     * §13.4 字号乐观写在途标记（pendingModeWrite 同款对账）：adjustFontScale
-     * 置位后，DS 对首笔写的延迟回射会先携带旧值到达——仅当回射值 == 本标记
-     *（落笔值）才采信并清位，其余发射一律丢弃，防快速连点时 _ui 被打回
-     * 过期间值。落笔值经 `nextFontScale` 十分位归一，DS Float 往返位级
-     * 保真，`==` 判等成立。
-     */
-    private val pendingScaleWrite = AtomicReference<Float?>(null)
+    private val settingsWriteMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -169,32 +159,14 @@ class LyricsViewModel(
             }
         }
 
-        // 显示模式持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）
         viewModelScope.launch {
-            settings.lyricDisplayMode.collect { mode ->
-                val pending = pendingModeWrite.load()
-                if (pending == null) {
-                    _ui.update { it.copy(displayMode = mode) }
-                } else if (mode == pending) {
-                    // 在途写落盘回射到达：采信并解除守卫；pending 期间其余
-                    // 发射皆为乐观期的过期回射（连点时 DS 先回旧值），丢弃
-                    pendingModeWrite.store(null)
-                    _ui.update { it.copy(displayMode = mode) }
-                }
+            settings.lyricDisplayMode.catch { settingsReadFailed(it) }.collect { mode ->
+                _ui.update { it.copy(displayMode = mode) }
             }
         }
-
-        // 歌词字号持久化选择 → ui（load() 整建 LyricsUiState 时须随拷贝保留）；
-        // pendingScaleWrite 对账口径与 lyricDisplayMode 收集块全同
         viewModelScope.launch {
-            settings.lyricFontScale.collect { scale ->
-                val pending = pendingScaleWrite.load()
-                if (pending == null) {
-                    _ui.update { it.copy(fontScale = scale) }
-                } else if (scale == pending) {
-                    pendingScaleWrite.store(null)
-                    _ui.update { it.copy(fontScale = scale) }
-                }
+            settings.lyricFontScale.catch { settingsReadFailed(it) }.collect { scale ->
+                _ui.update { it.copy(fontScale = scale) }
             }
         }
 
@@ -333,12 +305,13 @@ class LyricsViewModel(
     /** = `QueueManager.skipToNext`（不走 player.seekToNext——loop ONE 下语义漂移，§9.4） */
     fun next() = launch { controller.next() }
 
-    /** §13.4 显示模式循环：乐观落 _ui 即时生效，并写回 SettingsRepository 持久化 */
+    /** Read/modify/write inside the mutex so rapid taps advance the last saved choice. */
     fun cycleDisplayMode() {
-        val next = nextLyricDisplayMode(_ui.value.displayMode)
-        pendingModeWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
-        _ui.update { it.copy(displayMode = next) }
-        viewModelScope.launch { settings.setLyricDisplayMode(next) }
+        saveLyricSetting {
+            val next = nextLyricDisplayMode(settings.lyricDisplayMode.first())
+            settings.setLyricDisplayMode(next)
+            _ui.update { it.copy(displayMode = next) }
+        }
     }
 
     /** ±0.5s 校准：乐观更新 + PUT /song-meta/<ownerId>；失败回滚并标 offsetSaveFailed */
@@ -368,18 +341,30 @@ class LyricsViewModel(
         adjustOffset(-cur.offsetMs)
     }
 
-    /**
-     * §13.4 歌词字号 ±0.1 步进（0.8–1.6，写 `lyric_font_scale` 持久化）：
-     * 乐观落 _ui 即时生效；`nextFontScale` 十分位归一消 Float 累加尾差——
-     * 连点回读对账 `==` 判等成立（pendingScaleWrite 语义同 pendingModeWrite）。
-     */
     fun adjustFontScale(delta: Float) {
-        val cur = _ui.value.fontScale
-        val next = nextFontScale(cur, delta)
-        if (next == cur) return
-        pendingScaleWrite.store(next)   // 先立在途守卫：落盘前的过期回射不得打回 _ui
-        _ui.update { it.copy(fontScale = next) }
-        viewModelScope.launch { settings.setLyricFontScale(next) }
+        saveLyricSetting {
+            val current = settings.lyricFontScale.first()
+            val next = nextFontScale(current, delta)
+            if (next != current) settings.setLyricFontScale(next)
+            _ui.update { it.copy(fontScale = next) }
+        }
+    }
+
+    private fun saveLyricSetting(write: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                settingsWriteMutex.withLock { write() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _notice.trySend("保存歌词设置失败，请重试")
+            }
+        }
+    }
+
+    private fun settingsReadFailed(error: Throwable) {
+        if (error !is Exception || error is CancellationException) throw error
+        _notice.trySend("读取歌词设置失败，请重试")
     }
 
     // ── 手选词源（lyric-manual.js UI 层，数据面四读写在 LyricsRepository）──

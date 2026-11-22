@@ -1,18 +1,14 @@
 package io.github.aimkiray.meowsync.core.network
 
+import io.github.aimkiray.meowsync.core.data.IOS_COOKIE_KEY
+import io.github.aimkiray.meowsync.core.data.IOS_SERVER_URL_KEY
 import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.normalizeHttpUrlOrNull
 
-/**
- * `CookieStore` 的 iOS 生产实现——`NSUserDefaults`（[KeyValueStore]）后端，
- * 与 android `SharedPrefsCookieStore` **同键同格式**（`session_cookies` +
- * `PersistedCookie` json 列表）——持久化语义逐位一致。
- */
-class KeyValueCookieStore(private val kv: KeyValueStore) : CookieStore {
-    override fun load(): String? = kv.getString(KEY)
-    override fun save(serialized: String?) = kv.setString(KEY, serialized)
-
-    private companion object { const val KEY = "session_cookies" }
+/** The iOS KV routes this cookie only to Keychain; startup must not swallow a load error. */
+class KeyValueCookieStore(private val kv: KeyValueStore) : StartupHydratingCookieStore {
+    override fun load(): String? = kv.getString(IOS_COOKIE_KEY)
+    override fun save(serialized: String?) = kv.setString(IOS_COOKIE_KEY, serialized)
 }
 
 /**
@@ -26,7 +22,5 @@ class KeyValueCookieStore(private val kv: KeyValueStore) : CookieStore {
  */
 class KeyValueServerUrlProvider(private val kv: KeyValueStore) : ServerUrlProvider {
     override fun currentHttpUrlString(): String? =
-        kv.getString(KEY)?.let(::normalizeHttpUrlOrNull)
-
-    private companion object { const val KEY = "server_url" }
+        kv.getString(IOS_SERVER_URL_KEY)?.let(::normalizeHttpUrlOrNull)
 }

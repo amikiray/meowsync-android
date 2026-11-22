@@ -8,7 +8,6 @@ import io.github.aimkiray.meowsync.core.download.PlatformLock
 import io.github.aimkiray.meowsync.core.download.withLock
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
-import io.github.aimkiray.meowsync.core.network.platformParseHttpUrl
 import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
 import io.github.aimkiray.meowsync.core.unlock.ManualProbe
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
@@ -78,8 +77,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * RequestPolicies 档对播放路径等不起）；CE 全程传播不吞——取消语义优先于
  * 任何回落。
  *
- * 缓存键带 `host:port` 服务实例段（`trackId|host:port`，对齐 `ArtifactLinkHealer`
- * healKey 口径——同 host 异端口是不同服务实例，判决/墓碑都不该串账）：
+ * 缓存键区分服务 origin 和部署路径（默认端口归一）。
  * 旧实例绑定/工件判决不串新实例；两表各 [CACHE_MAX] 有界（写序摘头近似 LRU）。
  */
 class ServerArtifactProber(
@@ -121,7 +119,7 @@ class ServerArtifactProber(
 
     private data class VerdictEntry(val kind: CachedKind, val atMs: Long)
 
-    // 键 = "$trackId|host:port"——服务实例标签在键上，读取天然只命中当前实例条目；
+    // 键 = "$trackId|service"——服务实例标签在键上，读取天然只命中当前实例条目；
     // LinkedHashMap 写序即摘头序（evictOverflowLocked 逐出最老写——近似 LRU）
     private val cacheLock = PlatformLock()
     private val verdicts = LinkedHashMap<String, VerdictEntry>()
@@ -180,6 +178,10 @@ class ServerArtifactProber(
         }
     }
 
+    internal fun invalidateInFlight() {
+        cacheLock.withLock { verdictSeq++ }
+    }
+
     // ── 判流主体（单挂起点，withTimeoutOrNull 预算外壳之下）──
 
     private suspend fun probeInner(trackId: String, mode: ArtifactProbeMode): ArtifactVerdict {
@@ -191,6 +193,7 @@ class ServerArtifactProber(
         // 探测中切档不混入本发；切档效力归次探——verdict/floor 缓存皆为
         // br 无关的绑定证据，无逐出必要）
         val requestedBr = requestedBitRate(trackId)
+        val server = currentServerKey()
         val status = try {
             api.songDownloadStatus(trackId)
         } catch (e: CancellationException) {
@@ -203,7 +206,8 @@ class ServerArtifactProber(
             return ArtifactVerdict.Absent
         }
         val playlistId = data.audioPlaylistId
-        val key = "$trackId|${currentHostPort()}"
+        if (currentServerKey() != server) return ArtifactVerdict.Absent
+        val key = "$trackId|$server"
 
         // 单发塌缩径（status-enrich §2）：`audioEtag` 在场 = 新服务端铁证
         //（旧服务端不回带该域；audioReady 命中下 etag 缺场 = 旧服务端或 stat
@@ -211,7 +215,7 @@ class ServerArtifactProber(
         // 的 null 在塌缩径上是权威「未绑定」而非字段缺。
         val verdict = data.audioEtag?.takeIf { it.isNotBlank() }
             ?.let { collapsedVerdict(key, playlistId, it, data, mode, seqAtStart) }
-            ?: legacyVerdict(trackId, key, playlistId, mode)
+            ?: legacyVerdict(trackId, key, playlistId, mode, seqAtStart)
 
         // 质量闸（br-gate）：Ready 出口两径同罩——status 携回的工件实测
         // 码率低于本发请求档快照 → 降 Absent（低质工件不走短路，调用方
@@ -235,7 +239,7 @@ class ServerArtifactProber(
         // Ready 降 Absent 封死「单饮窗」（probeBindingAndCache 内另有同
         // 快照点的写闸——判决弃写；本闸管的是「判决返回」本身）
         if (verdict is ArtifactVerdict.Ready &&
-            cacheLock.withLock { verdictSeq } != seqAtStart
+            (currentServerKey() != server || cacheLock.withLock { verdictSeq } != seqAtStart)
         ) {
             return ArtifactVerdict.Absent
         }
@@ -304,8 +308,9 @@ class ServerArtifactProber(
         key: String,
         playlistId: Long,
         mode: ArtifactProbeMode,
+        seqAtStart: Long,
     ): ArtifactVerdict {
-        val kind = cachedVerdict(key) ?: probeBindingAndCache(trackId, key)
+        val kind = cachedVerdict(key) ?: probeBindingAndCache(trackId, key, seqAtStart)
         val floor = floorOf(key)
         val bound = floor > 0 || kind == CachedKind.BOUND
 
@@ -360,10 +365,7 @@ class ServerArtifactProber(
 
     private fun floorOf(key: String): Long = cacheLock.withLock { floors[key] ?: 0L }
 
-    private suspend fun probeBindingAndCache(trackId: String, key: String): CachedKind {
-        // 发 probe 前锁内快照世代——bindings.probe 在途期 invalidate/forget
-        // 已推进世代时，下方回写比对弃写（前判决不落缓存，次探重取权威判决）
-        val seqAtStart = cacheLock.withLock { verdictSeq }
+    private suspend fun probeBindingAndCache(trackId: String, key: String, seqAtStart: Long): CachedKind {
         val probe = try {
             bindings.probe(trackId)
         } catch (e: CancellationException) {
@@ -378,7 +380,7 @@ class ServerArtifactProber(
         }
         val now = clock()
         cacheLock.withLock {
-            if (verdictSeq == seqAtStart) {
+            if (verdictSeq == seqAtStart && key == "$trackId|${currentServerKey()}") {
                 verdicts[key] = VerdictEntry(kind, now)
                 evictOverflowLocked(verdicts)
                 // Bound → floor=max(floor, 合法非未来戳)：SQLite UTC 文本戳解析败
@@ -406,19 +408,7 @@ class ServerArtifactProber(
         }
     }
 
-    /**
-     * verdict/floor 两表键的服务实例段 `host:port`——`ParsedHttpUrl.port` 为
-     * 生效端口（显式端口或 scheme 默认端口），`http://h` 与 `http://h:80` 归
-     * 一键；与 `ArtifactLinkHealer` healKey（`trackId|host:port`，其注记「同
-     * host 异端口是不同服务实例」）及 `sameServerAs` 的 host:port 记账口径对齐。
-     * base 缺省/解析败 → [NO_HOST] 兜底（status 已成意味着 base 可解析，
-     * none 键仅「status 在途期 base 被清」微窗产生）。
-     */
-    private fun currentHostPort(): String =
-        serverUrlProvider.currentHttpUrlString()
-            ?.let { platformParseHttpUrl(it) }
-            ?.let { "${it.host}:${it.port}" }
-            ?: NO_HOST
+    private fun currentServerKey(): String = playbackServerKey(serverUrlProvider.currentHttpUrlString()) ?: NO_HOST
 
     /**
      * br-gate 闸基线快照——`StreamUrlResolver.qualityBitRate`/

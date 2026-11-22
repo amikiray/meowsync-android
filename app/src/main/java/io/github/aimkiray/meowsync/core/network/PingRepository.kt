@@ -61,6 +61,7 @@ class OkHttpPingRepository(
  * 先判更具体的子类）。internal 供单测用合成异常直接断言映射。
  */
 internal fun classifyPingFailure(e: IOException): PingResult.Fail = when (e) {
+    is CleartextPolicyException -> PingResult.Fail.CleartextBlocked
     is SocketTimeoutException -> PingResult.Fail.Timeout
     is SSLException -> PingResult.Fail.Tls
     else -> PingResult.Fail.Unreachable

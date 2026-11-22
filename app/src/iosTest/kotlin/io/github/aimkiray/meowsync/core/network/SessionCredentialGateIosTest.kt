@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.core.network
 
+import io.github.aimkiray.meowsync.core.download.buildDownloadRequest
+import io.github.aimkiray.meowsync.core.download.cleanDownloadRedirect
 import io.ktor.client.engine.darwin.DarwinClientEngineConfig
 import io.ktor.client.plugins.cookies.AcceptAllCookiesStorage
 import io.ktor.http.Url
@@ -180,6 +182,30 @@ class SessionCredentialGateIosTest {
         } finally {
             client.close()
         }
+    }
+
+    @Test
+    fun `download redirects keep cookie path and follow HTTPS CDN with clean headers`() {
+        val original = buildDownloadRequest(
+            "https://server.test/media/a", 0,
+            ScopedCookieHeaders("/media").apply { put("Cookie", "ms_session=fixture") },
+            forDaemon = false, userAgent = "test",
+        )
+        fun proposed(url: String) = req(url).apply {
+            SESSION_CREDENTIAL_HEADERS.forEach { setValue("copied-fixture", forHTTPHeaderField = it) }
+            setValue("bytes=2-", forHTTPHeaderField = "Range")
+        }
+        val inPath = cleanDownloadRedirect(original, original.URL, proposed("https://server.test/media/b"), false)
+        assertEquals("ms_session=fixture", inPath?.valueForHTTPHeaderField("Cookie"))
+        val outOfPath = cleanDownloadRedirect(original, original.URL, proposed("https://server.test/other"), false)
+        assertNull(outOfPath?.valueForHTTPHeaderField("Cookie"))
+        val cdn = cleanDownloadRedirect(original, original.URL, proposed("https://cdn.test/media/a"), false)
+        assertEquals("bytes=2-", cdn?.valueForHTTPHeaderField("Range"))
+        SESSION_CREDENTIAL_HEADERS.forEach { assertNull(cdn?.valueForHTTPHeaderField(it)) }
+        val returned = cleanDownloadRedirect(original, original.URL, proposed("https://server.test/media/b"), true)
+        assertEquals("bytes=2-", returned?.valueForHTTPHeaderField("Range"))
+        SESSION_CREDENTIAL_HEADERS.forEach { assertNull(returned?.valueForHTTPHeaderField(it)) }
+        assertNull(cleanDownloadRedirect(original, original.URL, proposed("http://server.test/media/a"), false))
     }
 
     // ── withoutSessionCredentials 剥离面 ──

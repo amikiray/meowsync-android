@@ -38,7 +38,7 @@ actual class PlaybackController(
         // → 邻曲首字节预热（幂等）→ 500ms 轮询喂 playback 流
         scope.launch(Dispatchers.Main) {
             ensurePlayerAttached()
-            prefetcher.start()
+            prefetcher.start(player.mediaResolution)
             pollPositionHeartbeat { player.positionMs to player.bufferedPositionMs }
         }
     }
@@ -109,7 +109,7 @@ actual class PlaybackController(
 
     /** 队列新立后邻曲预热立即就位（幂等） */
     override suspend fun afterPlayQueueEnqueued() {
-        prefetcher.start()
+        prefetcher.start(player.mediaResolution)
     }
 
     companion object {

@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.core.download
 
 import okio.ByteString.Companion.encodeUtf8
 import okio.IOException
+import okio.FileSystem
+import okio.Path.Companion.toPath
 
 /**
  * §11.3 下载工件布局与命名（纯文件逻辑，JVM 可测；commonMain 化后
@@ -44,89 +46,42 @@ class DownloadLayout(
         trackId.encodeUtf8().sha1().hex().take(NAME_HASH_LEN)
 
     fun audioFile(trackId: String, ext: String): PlatformFile =
-        PlatformFile(rootDir, "${safeName(trackId)}.$ext")
+        generated("${safeName(trackId)}.$ext")
 
     fun coverFile(trackId: String, ext: String): PlatformFile =
-        PlatformFile(rootDir, "${safeName(trackId)}.$ext.cover")
+        generated("${safeName(trackId)}.$ext.cover")
 
     fun lyricsFile(trackId: String, ext: String): PlatformFile =
-        PlatformFile(rootDir, "${safeName(trackId)}.$ext.lrc")
+        generated("${safeName(trackId)}.$ext.lrc")
 
     fun partFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.part")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.part")
 
     fun coverPartFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.cover.part")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.cover.part")
 
     fun lyricsPartFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.lrc.part")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.lrc.part")
 
     /**
-     * iOS `downloadTask` resumeData 暂存件（`.tmp/<safe>.resume`——
+     * 旧版 iOS `downloadTask` resumeData 暂存件（`.tmp/<safe>.resume`——
      * `IosUrlSessionDownloadTransport` 写盘/消费的本件命名规范同位源；
      * android 无此件——delete/清扫路径对缺件 no-op）。cover/lrc 副件
      * 经同一 transport 下载同样可产 `<kind>.resume` 件，命名规范
      *（`<part 名去 .part>.resume`）与三件套对称。
      */
     fun resumePartFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.resume")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.resume")
 
     fun coverResumePartFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.cover.resume")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.cover.resume")
 
     fun lyricsResumePartFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.lrc.resume")
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.lrc.resume")
 
-    /**
-     * `.tmp/<safe>.epoch`——N8 `.resume` 血缘门的**行代际戳**：当前行代际
-     * 首个 worker 夺行时立戳（[markResumeEpochIfAbsent] 缺件才写，同代际
-     * 续跑 claim 不推进）；行删除经 `sweeper.deleteFor` 连戳同清——删后
-     * 重建的新代际重立新戳，使「陈旧 `.resume`（落盘/内嵌戳早于此戳）
-     * = 死信」判据成立。合法 `.resume` 恒产自同代际某 claim 之后
-     *（mtime/内嵌戳 > 代际戳）自然放行。
-     *
-     * Android 侧注记：本界标件专为 iOS `.resume` 代际闸服务——
-     * `OkHttpDownloadTransport` 未覆写三参 `download`（`DownloadTransport`
-     * 默认桥丢弃 `resumeGate` 门参），`.epoch` 在 Android 属对称写入
-     * 开销；生命周期由 `sweeper.deleteFor` 连戳同清 + [reapOrphanParts]
-     * 超龄收割闭合，为可接受开销（非泄漏）。
-     */
-    fun resumeEpochFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.epoch")
-
-    /**
-     * `.tmp/<safe>.src`——local-file-shortcut `.part` 血缘标签件：worker 计划
-     * 落定后写本次 `AudioPlan.srcTag`（`net`/`art:<etag>`/`up:<etag>` 桶），
-     * 下次续跑对照——`.part` 已存在且记录与本次桶不符即清档重下（`.src`
-     * 缺件按 `"net"` 计——升级后旧 `.part` 续传语义不回归）。
-     * 生命周期同 `.part` 族：`sweeper.deleteFor` 连清 + [reapOrphanParts]
-     * 超龄收割 + 非终态行同名保护。
-     */
+    /** Strong response validator for the audio part; legacy bucket markers are untrusted. */
     fun srcFile(trackId: String): PlatformFile =
-        PlatformFile(tmpDir, "${safeName(trackId)}.src")
-
-    /** `.epoch` 代际戳读口——缺席/坏件 → 0（无戳按无门处理由调用点定）。 */
-    fun resumeEpochStamp(trackId: String): Long =
-        resumeEpochFile(trackId)
-            .takeIf { it.exists() }
-            ?.let {
-                runCatching { platformReadText(it).trim().toLongOrNull() }.getOrNull()
-            } ?: 0L
-
-    /**
-     * 代际首戳**缺件才立**：`.epoch` 已存（同代际续跑）→ 返回旧戳；
-     * 缺件/坏件 → 重写为 [claimStamp] 并返回之。写失败静默返回
-     * [claimStamp]——无戳时按本 claim 戳兜底（方向安全：宁可杀信不放假）。
-     */
-    fun markResumeEpochIfAbsent(trackId: String, claimStamp: Long): Long {
-        val existing = resumeEpochStamp(trackId)
-        if (existing > 0L) return existing
-        runCatching {
-            if (!tmpDir.exists()) tmpDir.mkdirs()
-            platformWriteText(resumeEpochFile(trackId), claimStamp.toString())
-        }
-        return claimStamp
-    }
+        generated("$TMP_DIR_NAME/${safeName(trackId)}.src")
 
     /**
      * rootDir 下该曲全部已落位工件（`<safeName>.<ext>[.cover|.lrc]` 前缀匹配）——
@@ -135,14 +90,61 @@ class DownloadLayout(
      */
     fun artifactFiles(trackId: String): List<PlatformFile> {
         val prefix = "${safeName(trackId)}."
-        return rootDir.listFiles()?.filter { it.getName().startsWith(prefix) }.orEmpty()
+        if (!isContained(rootDir, directory = true)) return emptyList()
+        val fs = FileSystem.SYSTEM
+        if (fs.metadataOrNull(rootDir.diskPath) == null) return emptyList()
+        return fs.list(rootDir.diskPath).map { PlatformFile(rootDir, it.name) }
+            .filter { it.getName().startsWith(prefix) && isContained(it, directory = false) }
     }
 
-    /** DB 相对路径 → 绝对 File（`filePath`/`coverPath`/`lyricsPath` 列的解析口） */
-    fun resolve(relPath: String): PlatformFile = PlatformFile(filesDir, relPath)
+    /** Database paths are relative to filesDir, including legacy names under downloads/. */
+    fun resolve(relPath: String): PlatformFile? = runCatching { resolveForDelete(relPath) }.getOrNull()
 
-    /** 绝对 File → DB 相对路径（仅接受 filesDir 下文件） */
-    fun relative(file: PlatformFile): String = platformRelativePath(file, filesDir)
+    // Policy denials are missing references; an I/O error must reach users and migration.
+    internal fun resolveForDelete(relPath: String): PlatformFile? {
+        val segments = relPath.split('/', '\\')
+        if (segments.size < 2 || segments.first() != DIR_NAME ||
+            segments.any { it.isBlank() || it == "." || it == ".." || ':' in it || '\u0000' in it }
+        ) return null
+        return PlatformFile(filesDir, segments.joinToString("/")).takeIf { isContained(it, directory = false) }
+    }
+
+    fun relative(file: PlatformFile): String {
+        if (!isContained(file, directory = false)) throw IOException("invalid download path")
+        return platformRelativePath(file, filesDir)
+    }
+
+    private fun generated(name: String): PlatformFile =
+        resolveForDelete("$DIR_NAME/$name") ?: throw IOException("invalid download path")
+
+    private fun checkedDirectory(file: PlatformFile): PlatformFile? =
+        runCatching { file.takeIf { isContained(it, directory = true) } }.getOrNull()
+
+    private fun isContained(file: PlatformFile, directory: Boolean): Boolean {
+        val base = filesDir.getAbsolutePath().toPath()
+        val segments = file.getAbsolutePath().toPath().relativeTo(base).segments
+        if (segments.firstOrNull() != DIR_NAME || (!directory && segments.size < 2) ||
+            segments.any { it == ".." || it == "." }
+        ) return false
+        val fs = FileSystem.SYSTEM
+        // filesDir is trusted (and can itself be under an OS alias, e.g. /var on iOS).
+        val canonicalBase = fs.canonicalize(base)
+        var child = base
+        var expected = canonicalBase
+        return segments.withIndex().all { (index, segment) ->
+            child /= segment
+            expected /= segment
+            val metadata = fs.metadataOrNull(child) ?: return@all true
+            metadata.symlinkTarget == null && fs.canonicalize(child) == expected &&
+                if (directory || index < segments.lastIndex) metadata.isDirectory else metadata.isRegularFile
+        }
+    }
+
+    internal fun tempNames(trackId: String): List<String> =
+        TEMP_SUFFIXES.map { safeName(trackId) + it }
+
+    internal fun tempArtifacts(trackId: String): List<PlatformFile> =
+        tempNames(trackId).map { generated("$TMP_DIR_NAME/$it") }
 
     fun ensureDirs() {
         // rootDir 先建：iOS 侧 mkdirs 附带 iCloud 备份排除标记
@@ -152,6 +154,12 @@ class DownloadLayout(
         // N3：mkdirs 返回 false 可能只是「目录已在」（mkdirs 语义=本次
         // 新建与否）——exists() 复核后才算真失败；真失败抛 IOException
         // 上抛 bootstrap runCatching → logWarn 留痕（不静默吞）。
+        if (checkedDirectory(rootDir) == null) {
+            throw IOException("ensureDirs failed: downloads is not a safe directory")
+        }
+        if (checkedDirectory(tmpDir) == null) {
+            throw IOException("ensureDirs failed: downloads/.tmp is not a safe directory")
+        }
         if (!rootDir.mkdirs() && !rootDir.exists()) {
             throw IOException("ensureDirs failed: ${rootDir.getAbsolutePath()}")
         }
@@ -169,24 +177,21 @@ class DownloadLayout(
      * 清扫面扩至 `.resume` 件（iOS downloadTask resumeData 暂存）——
      * 取消回调异步落盘晚于行删除的场景按孤儿件超龄清，防无界泄漏；
      * 非终态行的 `.resume` 名同样由 [protectedNames] 保护。
-     * N8：`.epoch` 代际戳件同入清扫面（行删除连戳同清的漏网孤儿超龄清；
-     * 非终态行同名件受 [protectedNames] 保护——收割代际戳会把同代际
-     * `.resume` 误判死信）。
-     * local-file-shortcut：`.src` 血缘标签件同入清扫面/同位保护。
+     * `.epoch` / `.resume` 旧版残件和 `.src` 校验器也纳入清扫。
      */
     fun reapOrphanParts(
         nowMs: Long,
         protectedNames: Set<String> = emptySet(),
         maxAgeMs: Long = ORPHAN_MAX_AGE_MS,
     ): Int =
-        tmpDir.listFiles()
+        checkedDirectory(tmpDir)?.listFiles()
             ?.filter {
                 (it.getName().endsWith(PART_SUFFIX) ||
                     it.getName().endsWith(RESUME_SUFFIX) ||
                     it.getName().endsWith(EPOCH_SUFFIX) ||
                     it.getName().endsWith(SRC_SUFFIX)) &&
                     it.getName() !in protectedNames &&
-                    nowMs - it.lastModified() > maxAgeMs
+                    resolve("$DIR_NAME/$TMP_DIR_NAME/${it.getName()}") != null && nowMs - it.lastModified() > maxAgeMs
             }
             ?.count { it.delete() }
             ?: 0
@@ -248,6 +253,9 @@ class DownloadLayout(
         const val MIN_FREE_MARGIN = 64L * 1024 * 1024         // §11.4 存储余量
         const val ORPHAN_MAX_AGE_MS = 24L * 60 * 60 * 1000    // §11.4 残件超龄阈值
 
+        private val TEMP_SUFFIXES = listOf(
+            ".part", ".cover.part", ".lrc.part", ".resume", ".cover.resume", ".lrc.resume", ".epoch", ".src",
+        )
         private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._-]")
         private val EXT_RE = Regex("[a-z0-9]{1,5}")
         private const val NAME_HASH_LEN = 8
@@ -259,7 +267,7 @@ class DownloadLayout(
 
         /** expectedBytes 未知(null) → true；available 为负/零恒不足 */
         fun hasEnoughSpace(available: Long, expectedBytes: Long?): Boolean =
-            expectedBytes == null || available >= expectedBytes + MIN_FREE_MARGIN
+            expectedBytes == null || (available >= MIN_FREE_MARGIN && expectedBytes <= available - MIN_FREE_MARGIN)
 
         private val MIME_EXT = mapOf(
             "audio/mpeg" to "mp3", "audio/mp3" to "mp3", "audio/mpeg3" to "mp3",

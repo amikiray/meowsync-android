@@ -1,27 +1,38 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
-import io.github.aimkiray.meowsync.core.network.absoluteUrl
+import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver.ResolveSnapshot
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.plugin
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentLength
+import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.discard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * §3.2 `StreamPrefetcher`——邻曲首字节预热器（iOS/ktor-darwin 平台壳）。
  *
- * 调度核（queueState collect → 三键 distinct → 世代作废 → 双目标并发预热 →
- * 在途去重 → `resolve`（走 §3.1 正缓存）→ http(s) 终链才发首字节 GET）已在
- * commonMain `PrefetcherCore` 单源；本壳只供传输段：覆写 [defaultWarmFirstByte]
- * 为 ktor-darwin 实现，并保留 `drainBodyCapped`/`prefetchTargets`/常量转发面
- * （既有 iosTest/调用点零改）。
+ * iOS pins the queue's credential context before resolving or warming neighbor links.
+ * Target selection and transport limits still use [PrefetcherCore].
  *
  * 传输差分：
  * - [client] 须以 `followRedirects=false` 构建（302 终链捕获前提——ktor 的
@@ -37,41 +48,92 @@ import kotlinx.coroutines.CoroutineScope
  *   流式面——`client.get` 非流式口径会先把 body 整段 SavedCall 缓冲进内存
  *   再返回（suspend 到整曲下载完），截断无从谈起；
  * - 非 2xx 且非 3xx+Location 会经 MeowSyncTransport 插件抛 ApiException——
- *   `prefetchOne` 的 runCatching 静默吞掉，与 android「读尽即弃」殊途同归。
+ *   预热协程忽略这些失败，播放负责错误上报。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class StreamPrefetcher(
-    queueManager: QueueManager,
+    private val queueManager: QueueManager,
     private val resolver: StreamUrlResolver,
     private val client: HttpClient,
-    private val serverUrlStore: ServerUrlProvider,
-    scope: CoroutineScope,
-) : PrefetcherCore(queueManager, resolver, scope) {
+    @Suppress("UNUSED_PARAMETER") serverUrlStore: ServerUrlProvider,
+    private val scope: CoroutineScope,
+) {
+    private val started = AtomicBoolean(false)
+    private val stillCurrent = AttributeKey<() -> Boolean>("meowsync-ios-media-prewarm-context")
+
+    init {
+        client.plugin(HttpSend).intercept { request ->
+            // The transport has already pinned its credentials in onRequest at this point.
+            check(request.attributes.getOrNull(stillCurrent)?.invoke() != false) { "Media resolution context changed" }
+            execute(request)
+        }
+    }
+
+    internal fun start(resolution: IosMediaResolution) {
+        if (!started.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.Main) {
+            launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
+            var batch: Job? = null
+            val inFlight = mutableSetOf<String>()
+            queueManager.queueState.distinctUntilChanged { old, new ->
+                old.items == new.items && old.currentIndex == new.currentIndex && old.loopMode == new.loopMode
+            }.collect { state ->
+                batch?.cancel()
+                val context = resolution.capture()
+                batch = launch {
+                    supervisorScope {
+                        for (item in prefetchTargets(state.items, state.currentIndex, state.loopMode)) launch prefetch@{
+                            val trackId = item.track.id
+                            if (!inFlight.add(trackId)) return@prefetch
+                            try {
+                                val snapshot = resolution.snapshot(trackId, context)
+                                val stream = resolver.resolve(snapshot)
+                                if ((stream.uri.startsWith("http:") || stream.uri.startsWith("https:")) &&
+                                    resolver.isCurrent(snapshot) && resolution.isCurrent(context)
+                                ) {
+                                    currentCoroutineContext().ensureActive()
+                                    warmFirstByte(trackId, stream.uri, snapshot, resolution, context)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Prewarm is best-effort; playback owns failure reporting.
+                            } finally {
+                                inFlight.remove(trackId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * 默认首字节 GET：`Range: bytes=0-0` + 禁跳转（client 级配置）+ 15s
      * requestTimeout + **`prepareGet().execute {}` 流式面**（关键——Ktor
      * 的 `client.get` 非流式口径会把 body 先整段 `SavedCall` 缓冲进内存再
      * 返回：服务端不理 Range 回 200 时整曲驻内存且 suspend 到下载完；
-     * `execute` 块内 `bodyAsChannel()` 才是真逐字节读，等价 android
-     * `byteStream()` 限读修法）。3xx `Location` 经
-     * `serverUrlStore.absoluteUrl` 归一（`/` 开头拼 base 含前缀、绝对链
-     * 原样放行、其他形态判 null 弃用）后调 `resolver.notePrefetchedStream`
-     * 写回 §3.1 正缓存——与 android 同口径。回写携 `expectedEpoch`
-     *（`prefetchOne` 在 `resolver.resolve` 前快照的本曲世代）作 F-02
-     * 第二写点闸基线——GET 在途期 `invalidate` 后迟到的旧绑定终链由
-     * resolver 弃写。非 3xx 响应 body 经
+     * `execute` 块内 `bodyAsChannel()` 才是真逐字节读；3xx Location 只按发起快照回写。
+     * 非 3xx 响应 body 经
      * [drainBodyCapped] 截断消费；4xx/5xx/无 Location 3xx 由传输插件抛
-     * ApiException（prefetchOne 的 runCatching 静默吞掉）。
+     * ApiException（由预热协程忽略）。
      */
-    override suspend fun defaultWarmFirstByte(trackId: String, url: String, expectedEpoch: Long) {
+    private suspend fun warmFirstByte(
+        trackId: String,
+        url: String,
+        snapshot: ResolveSnapshot,
+        resolution: IosMediaResolution,
+        context: IosMediaContext,
+    ) {
         client.prepareGet(url) {
+            attributes.put(stillCurrent) { resolution.isCurrent(context) }
             header(HttpHeaders.Range, "bytes=0-0")
             timeout { requestTimeoutMillis = WARM_CALL_TIMEOUT_MS }
         }.execute { response ->
+            if (!resolution.isCurrent(context)) return@execute
             if (response.status.value in 300..399) {
                 response.headers[HttpHeaders.Location]
-                    ?.let { serverUrlStore.absoluteUrl(it) }
-                    ?.let { resolver.notePrefetchedStream(trackId, it, expectedEpoch) }
+                    ?.let { resolver.notePrefetchedStream(trackId, it, snapshot) }
             } else {
                 drainBodyCapped(response.bodyAsChannel(), response.contentLength())
             }

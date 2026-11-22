@@ -17,6 +17,8 @@
 | 同步 | Web 端歌单收藏双向同步、播放历史 |
 | 主题 | 跟随系统深/浅色，主题包（themepack） |
 
+iOS 下载：携带会话凭据的请求仅使用前台会话，不保证切到后台或进程挂起后继续；符合条件的无凭据请求可交给系统后台会话，调度时机由 iOS 决定。
+
 ## 截图（iOS · iPhone 17 Pro）
 
 <table>
@@ -164,4 +166,4 @@ xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
 ## 文档
 
 - [产品规格](docs/PRODUCT.md) · [设计规范](docs/DESIGN.md) · [总体规格](docs/SPEC.md)
-- [iOS 适配规格](docs/IOS-ADAPTATION-SPEC.md) · [iOS 发布手册](docs/IOS-RELEASE-RUNBOOK.md)
+- [iOS 适配规格](docs/IOS-ADAPTATION-SPEC.md) · [iOS 发布手册](docs/IOS-RELEASE-RUNBOOK.md)（导出用本地模板副本，Team 与归档一致）

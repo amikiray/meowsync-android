@@ -13,6 +13,7 @@ import io.github.aimkiray.meowsync.core.data.FakeSyncedPlaylistDao
 import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SettingsRepository.Companion.KEY_PENDING_SERVER_SWITCH
 import io.github.aimkiray.meowsync.core.data.SyncApplier
 import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.data.serverSwitchMigrationMutex
@@ -21,6 +22,7 @@ import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
 import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
+import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.playback.FakeLocalFileLocator
 import io.github.aimkiray.meowsync.core.playback.FakeQueuePlayer
@@ -41,16 +43,21 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -93,6 +100,8 @@ class PendingServerSwitchResumerMainThreadTest {
 
     private lateinit var player: FakeQueuePlayer
     private lateinit var cookieStore: FakeCookieStore
+    private lateinit var cookieJar: SessionCookieJar
+    private lateinit var syncRepository: SyncRepository
     private val api = FakeMeowSyncApi()
 
     @Before
@@ -112,6 +121,7 @@ class PendingServerSwitchResumerMainThreadTest {
             }
         })
         cookieStore = FakeCookieStore()
+        cookieJar = SessionCookieJar(SessionCookies(cookieStore, System::currentTimeMillis, initiallyReady = false))
     }
 
     @After
@@ -121,26 +131,24 @@ class PendingServerSwitchResumerMainThreadTest {
     }
 
     /** 真 `ServerSwitchJanitor` + 全内存 fake；`QueueManager` 挂 `FakeQueuePlayer` 记录 stop/clear 线程 */
-    private fun newResumer(
-        settings: SettingsRepository,
-        sessionManager: SessionManager,
-    ): PendingServerSwitchResumer {
+    private fun newResumer(settings: SettingsRepository): PendingServerSwitchResumer {
         player = FakeQueuePlayer()
         val snapshotDao = FakeQueueSnapshotDao()
         val queueManager = QueueManager(
             snapshotDao, JsonUtil.json, TrackRegistry(), settings, TestScope(),
         )
         queueManager.attachPlayer(player)
+        syncRepository = SyncRepository(
+            api = FakeSyncApi(),
+            store = FakeSyncStore(),
+            applier = SyncApplier(),
+            json = JsonUtil.json,
+            connectivity = FakeConnectivityObserver(),
+            appScope = TestScope(),
+        )
         val janitor = ServerSwitchJanitor(
             settings = settings,
-            syncRepository = SyncRepository(
-                api = FakeSyncApi(),
-                store = FakeSyncStore(),
-                applier = SyncApplier(),
-                json = JsonUtil.json,
-                connectivity = FakeConnectivityObserver(),
-                appScope = TestScope(),
-            ),
+            syncRepository = syncRepository,
             syncedPlaylistDao = FakeSyncedPlaylistDao(),
             syncedKvDao = FakeSyncedKvDao(),
             playlistTombstoneDao = FakePlaylistTombstoneDao(),
@@ -157,12 +165,12 @@ class PendingServerSwitchResumerMainThreadTest {
             lyricsRepository = LyricsRepository(
                 api, MusicRepository(api, JsonUtil.json), FakeLocalFileLocator(), JsonUtil.json,
             ),
-            sessionManager = sessionManager,
+            sessionManager = SessionManager(cookieJar),
         )
         return PendingServerSwitchResumer(
             settings = settings,
             janitor = janitor,
-            cookieJar = SessionCookieJar(cookieStore),
+            cookieJar = cookieJar,
         )
     }
 
@@ -176,10 +184,9 @@ class PendingServerSwitchResumerMainThreadTest {
         val settings = fakeSettingsRepository()
         val target = "http://new.lan:3101/"
         settings.setServerUrl(target)
-        settings.setPendingServerSwitch(target)
         settings.setDownloadToken("tok-old")
-        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
-        val resumer = newResumer(settings, sessionManager)
+        settings.setPendingServerSwitch(target)
+        val resumer = newResumer(settings)
         val baseline = player.opThreadRefs.size
 
         val resumed = withTimeout(RESUME_TIMEOUT_MS) {
@@ -189,6 +196,8 @@ class PendingServerSwitchResumerMainThreadTest {
         }
 
         assertTrue("有标记须续做成功", resumed)
+        assertNotNull(cookieJar.generation())
+        assertNotNull(syncRepository.localWriteDeployment)
         val ops = player.ops.drop(baseline)
         assertTrue("迁移须实跑播放器清理，实际：$ops", ops.contains("stop") && ops.contains("clear"))
         val refs = player.opThreadRefs.drop(baseline)
@@ -210,8 +219,7 @@ class PendingServerSwitchResumerMainThreadTest {
         val settings = fakeSettingsRepository()
         settings.setServerUrl("http://old.lan:3101/")
         settings.setDownloadToken("tok")
-        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
-        val resumer = newResumer(settings, sessionManager)
+        val resumer = newResumer(settings)
         val baseline = mainRequests.get()
 
         val resumed = withTimeout(RESUME_TIMEOUT_MS) {
@@ -221,6 +229,7 @@ class PendingServerSwitchResumerMainThreadTest {
         }
 
         assertFalse(resumed)
+        assertNotNull(cookieJar.generation())
         assertEquals("无标记不得多一次主线程切换", baseline, mainRequests.get())
         assertTrue("无标记不得触碰播放器，实际：${player.ops}", player.ops.isEmpty())
         assertEquals("tok", settings.downloadToken.first())
@@ -228,49 +237,45 @@ class PendingServerSwitchResumerMainThreadTest {
 
     // ── S3 续做失败/并发/取消路径（标记保留与串行化收口） ─────────────
 
-    /**
-     * 续做失败路径：flip 抛异常（`setServerUrl` 的 DS 落盘写失败）→
-     * 返回 false、标记保留待下次重试、不崩溃。异常打在 flip 第一步，
-     * `cookieJar.clear` 与全部清域步（player stop/clear）一步未跑。
-     */
     @Test
-    fun `flip 抛异常——返回 false 标记保留不崩溃`() = runBlocking {
+    fun `recovery write failure propagates and keeps the marker`() = runBlocking {
         val store = ThrowingUpdateDataStore()
         val settings = SettingsRepository(store, MapSharedPreferences())
         val target = "http://new.lan:3101/"
         settings.setPendingServerSwitch(target)
-        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
-        val resumer = newResumer(settings, sessionManager)
+        val resumer = newResumer(settings)
         val opsBaseline = player.ops.size
         store.updateFailure = IOException("datastore write boom")
 
-        val resumed = withTimeout(RESUME_TIMEOUT_MS) {
-            resumer.resumePendingServerSwitch()
+        try {
+            withTimeout(RESUME_TIMEOUT_MS) { resumer.resumePendingServerSwitch() }
+            org.junit.Assert.fail("recovery failure must reach the UI boundary")
+        } catch (e: IOException) {
+            assertEquals("datastore write boom", e.message)
         }
-
-        assertFalse("续做失败须返回 false 而非外抛", resumed)
         assertEquals("标记须保留待下次重试", target, settings.pendingServerSwitch.first())
         assertTrue("flip 中途失败不得触达清域", player.ops.drop(opsBaseline).isEmpty())
         assertTrue("flip 第一步即抛——cookieJar.clear 未执行", cookieStore.saves.isEmpty())
+        assertNull(cookieJar.generation())
+        assertNull(syncRepository.localWriteDeployment)
     }
 
     /**
      * 并发双调续做：进程级 `serverSwitchMigrationMutex` 串行化——
      * 先占锁再放两个续做协程，释锁后到者只能读到胜者清过的空标记；
-     * migrate 副作用（cookieJar.clear、player stop/clear、主线程切换）
-     * 恰好各一次。
+     * migrate 副作用（cookieJar.clear、player stop/clear）恰好各一次，
+     * 播放器清理落在主线程。
      */
     @Test
     fun `并发双调续做被迁移锁串行化——migrate 只跑一次`() = runBlocking {
         val settings = fakeSettingsRepository()
         val target = "http://new.lan:3101/"
         settings.setServerUrl("http://old.lan:3101/")
-        settings.setPendingServerSwitch(target)
         settings.setDownloadToken("tok-old")
-        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
-        val resumer = newResumer(settings, sessionManager)
+        settings.setPendingServerSwitch(target)
+        val resumer = newResumer(settings)
         val opsBaseline = player.ops.size
-        val mainBaseline = mainRequests.get()
+        val threadBaseline = player.opThreadRefs.size
 
         // 占住迁移锁再放两个续做——二者均排进 mutex 等待队列，释锁后串行
         // 放行：先到者读标记跑 migrate，后到者只见空标记按「无标记」直返
@@ -293,7 +298,10 @@ class PendingServerSwitchResumerMainThreadTest {
         val ops = player.ops.drop(opsBaseline)
         assertEquals("player stop 只跑一次，实际：$ops", 1, ops.count { it == "stop" })
         assertEquals("player clear 只跑一次，实际：$ops", 1, ops.count { it == "clear" })
-        assertEquals("migrate 主线程切换只发生一次", 1, mainRequests.get() - mainBaseline)
+        assertTrue(
+            "player 调用须全在主线程，实际：${player.opThreads.drop(threadBaseline)}",
+            player.opThreadRefs.drop(threadBaseline).all { it === mainThread },
+        )
         assertNull(settings.pendingServerSwitch.first())
         assertNull(settings.downloadToken.first())
     }
@@ -309,8 +317,7 @@ class PendingServerSwitchResumerMainThreadTest {
         val settings = SettingsRepository(store, MapSharedPreferences())
         val target = "http://new.lan:3101/"
         settings.setPendingServerSwitch(target)
-        val sessionManager = SessionManager(SessionCookieJar(cookieStore))
-        val resumer = newResumer(settings, sessionManager)
+        val resumer = newResumer(settings)
         store.updateFailure = CancellationException("migrate cancelled mid-flip")
 
         val job = async(Dispatchers.IO) { resumer.resumePendingServerSwitch() }
@@ -325,27 +332,103 @@ class PendingServerSwitchResumerMainThreadTest {
         assertEquals("标记须保留待下次重试", target, settings.pendingServerSwitch.first())
     }
 
+    @Test
+    fun `startup marker read fails closed and retry reopens only after marker clear commits`() = runBlocking {
+        val store = ThrowingUpdateDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        val next = "https://server.test/new/".toHttpUrl()
+        settings.setServerUrl("https://server.test/old/")
+        settings.setPendingServerSwitch(next.toString())
+        val resumer = newResumer(settings)
+        val readError = IOException("marker read failed")
+        store.beforeRead = {
+            assertNull("credentials must already be closed while reading the marker", cookieJar.generation())
+            throw readError
+        }
+        assertEquals(readError.message, runCatching { resumer.resumePendingServerSwitch() }.exceptionOrNull()?.message)
+        assertNull(cookieJar.generation())
+        assertNull(syncRepository.localWriteDeployment)
+        store.beforeRead = {}
+
+        val clearError = IOException("marker clear failed")
+        var failClear = true
+        store.beforeWrite = { previous, candidate ->
+            if (previous[KEY_PENDING_SERVER_SWITCH] != null && candidate[KEY_PENDING_SERVER_SWITCH] == null) {
+                assertNull(cookieJar.generation())
+                assertNull(syncRepository.localWriteDeployment)
+                val stale = checkNotNull(Cookie.parse(next, "ms_session=stale; Secure; Path=/"))
+                cookieJar.saveFromResponse(next, listOf(stale))
+                assertNull(cookieStore.stored)
+                if (failClear) throw clearError
+            }
+        }
+        assertEquals(clearError.message, runCatching { resumer.resumePendingServerSwitch() }.exceptionOrNull()?.message)
+        assertEquals(next.toString(), settings.pendingServerSwitch.first())
+        assertNull(cookieJar.generation())
+        assertNull(syncRepository.localWriteDeployment)
+
+        failClear = false
+        assertTrue(withTimeout(RESUME_TIMEOUT_MS) { resumer.resumePendingServerSwitch() })
+        assertNull(settings.pendingServerSwitch.first())
+        assertNotNull(cookieJar.generation())
+        assertNotNull(syncRepository.localWriteDeployment)
+        assertTrue(cookieJar.loadForRequest(next).isEmpty())
+    }
+
+    @Test
+    fun `failed new marker restores old deployment only when no marker committed`() = runBlocking {
+        val store = ThrowingUpdateDataStore()
+        val settings = SettingsRepository(store, MapSharedPreferences())
+        val old = "https://server.test/old/".toHttpUrl()
+        val next = "https://server.test/new/"
+        settings.setServerUrl(old.toString())
+        settings.setDownloadToken("old-token")
+        val resumer = newResumer(settings)
+        resumer.resumePendingServerSwitch()
+        val cookie = checkNotNull(Cookie.parse(old, "ms_session=old; Secure; Path=/"))
+        cookieJar.saveFromResponse(old, listOf(cookie))
+        val error = IOException("marker write failed")
+        store.updateFailure = error
+
+        assertEquals(error.message, runCatching { resumer.saveServer(next) }.exceptionOrNull()?.message)
+        assertNull(settings.pendingServerSwitch.first())
+        assertEquals(old.toString(), settings.serverUrl.first())
+        assertEquals("old-token", settings.downloadToken.first())
+        assertEquals("old", cookieJar.loadForRequest(old).single().value)
+        assertNotNull(syncRepository.localWriteDeployment)
+
+        store.updateFailure = null
+        store.afterWrite = { if (it[KEY_PENDING_SERVER_SWITCH] != null) throw error }
+        assertEquals(error.message, runCatching { resumer.saveServer(next) }.exceptionOrNull()?.message)
+        assertEquals(next, settings.pendingServerSwitch.first())
+        assertNull(cookieJar.generation())
+        assertNull(syncRepository.localWriteDeployment)
+    }
+
     private companion object {
         /** 续做含一次真实 IO + 一次主线程迁移；超时即失败而非挂死 */
         const val RESUME_TIMEOUT_MS = 30_000L
     }
 }
 
-/**
- * 可编程「写失败」的 `DataStore<Preferences>`（S3 续做失败/取消注入）：
- * `updateData` 抛 [updateFailure]，读口照常透传——模拟「标记可读、
- * flip 写 server_url 时 DS 落盘失败/被取消」的现场。与
- * SettingsViewModelTest 的 ThrowingReadDataStore 同族（那只注读口）。
- */
+/** Inject failures at the marker read and before/after the durable update. */
 private class ThrowingUpdateDataStore(
     private val inner: MapDataStore = MapDataStore(),
 ) : DataStore<Preferences> {
     var updateFailure: Throwable? = null
+    var beforeRead: () -> Unit = {}
+    var beforeWrite: (Preferences, Preferences) -> Unit = { _, _ -> }
+    var afterWrite: (Preferences) -> Unit = {}
 
-    override val data: Flow<Preferences> = inner.data
+    override val data: Flow<Preferences> = flow {
+        beforeRead()
+        emitAll(inner.data)
+    }
 
     override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
         updateFailure?.let { throw it }
-        return inner.updateData(transform)
+        return inner.updateData { previous ->
+            transform(previous).also { beforeWrite(previous, it) }
+        }.also(afterWrite)
     }
 }

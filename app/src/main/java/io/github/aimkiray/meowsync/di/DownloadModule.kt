@@ -21,6 +21,7 @@ import io.github.aimkiray.meowsync.core.download.OkHttpDownloadTransport
 import io.github.aimkiray.meowsync.core.download.OkHttpDownloader
 import io.github.aimkiray.meowsync.core.download.PowerManagerDownloadWakeLock
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
+import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
 import kotlinx.coroutines.Dispatchers
 import org.koin.android.ext.koin.androidContext
@@ -49,6 +50,7 @@ val downloadModule =
                 scope = get(applicationScopeQualifier),
                 workerDispatcher = Dispatchers.IO,
                 clock = System::currentTimeMillis,
+                readyCredentialGeneration = get<SessionCookies>().readyCredentialGeneration,
                 wakeLock = get(),
                 logger = get(),
                 // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；

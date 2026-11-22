@@ -1,10 +1,12 @@
 package io.github.aimkiray.meowsync.core.network
 
-import io.github.aimkiray.meowsync.core.model.ApiErrorBody
-import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import kotlinx.serialization.decodeFromString
+import okhttp3.Cookie
+import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -59,24 +61,16 @@ class TimeoutOverrideInterceptor : Interceptor {
 
 /**
  * §6.6 会话失效：仅 `HTTP 401` + `x-ms-auth: required`（大小写不敏感）触发；
- * 裸 401（如登录密码错）不触发登出。非 2xx 时 peekBody 读 {code,message} 供诊断钩子
- *（peekBody 不消耗流，响应原样回链）。
+ * 裸 401（如登录密码错）不触发登出。诊断只报告非 2xx 的 HTTP 状态码，不读响应体。
  */
 class SessionExpiryInterceptor(
     private val onSessionExpired: () -> Unit,
-    private val onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
+    private val onHttpError: ((status: Int) -> Unit)? = null,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
         if (!response.isSuccessful) {
-            if (onHttpError != null) {
-                val error = runCatching {
-                    response.peekBody(PEEK_BYTES).string()
-                        .takeIf { it.isNotBlank() }
-                        ?.let { JsonUtil.json.decodeFromString<ApiErrorBody>(it) }
-                }.getOrNull()
-                onHttpError.invoke(response.code, error)
-            }
+            onHttpError?.invoke(response.code)
             if (response.code == 401 &&
                 isSessionAuthMarked(response.header(SESSION_AUTH_HEADER))
             ) {
@@ -85,41 +79,78 @@ class SessionExpiryInterceptor(
         }
         return response
     }
+}
 
-    private companion object {
-        const val PEEK_BYTES = 1024L * 1024L
+internal fun HttpUrl.httpOrigin(): HttpOrigin? = HttpOrigin.of(scheme, host, port)
+
+internal val LOOPBACK_DNS = Dns { host ->
+    if (host == "localhost") listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+    else Dns.SYSTEM.lookup(host)
+}
+
+internal fun requireDirectCleartextRoute(chain: Interceptor.Chain) {
+    if (!chain.request().url.isHttps && chain.connection()?.route()?.proxy?.type() != Proxy.Type.DIRECT) {
+        throw CleartextPolicyException()
     }
 }
 
-/**
- * §4.9 写保护头：服务端配置 DOWNLOAD_TOKEN 时注入 `x-download-token`：
- * - 非 GET/HEAD 且路径含 downloads/playlists/sync/song-meta/match/ai/lyric 受护段；
- * - GET 且路径末段为 `qq/stream`、`bilibili/stream`（`prefer=best` 档位要求 GET 也带 token）。
- * token 只发给与当前 serverUrl 同 host 的请求（本拦截器在 BaseUrlInterceptor
- * 重写之后运行，request.url.host 已是真实 host；直链 host 不匹配即放行）。
- * token 缺省或请求已自带该头时照常放行。
- * （provider 钩子归 U1；写值由 U7 设置页经 DataStore 落到 DownloadTokenStore）
- */
-class DownloadTokenInterceptor(
+/** OkHttp application interceptors only run once; this guard runs after Bridge on every wire hop. */
+internal class OutboundHopInterceptor(
     private val tokenProvider: () -> String?,
     private val serverUrlStore: ServerUrlStore,
+    private val cookies: SessionCookieJar,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (request.url.host != serverUrlStore.currentHttpUrl()?.host) return chain.proceed(request)
-        if (request.header(TOKEN_HEADER) != null) return chain.proceed(request)
-        if (!needsToken(request.method, request.url.pathSegments)) return chain.proceed(request)
-        val token = tokenProvider()?.takeIf { it.isNotBlank() } ?: return chain.proceed(request)
-        return chain.proceed(request.newBuilder().header(TOKEN_HEADER, token).build())
+        val scope = request.tag(CredentialScope::class.java) ?: throw CleartextPolicyException()
+        val target = request.url.httpOrigin()
+        scope.enter(target)
+        requireDirectCleartextRoute(chain)
+        fun trusted() = scope.permits(target, serverUrlStore.currentHttpUrlString(), cookies.generation())
+        val builder = request.newBuilder().removeHeader("Cookie")
+        val sendCredentials = trusted()
+        if (!sendCredentials || scope.crossedOrigin) SESSION_CREDENTIAL_HEADERS.forEach { builder.removeHeader(it) }
+        if (sendCredentials) {
+            val cookieHeader = cookies.loadForRequest(request.url).joinToString("; ") { "${it.name}=${it.value}" }
+            if (cookieHeader.isNotEmpty()) builder.header("Cookie", cookieHeader)
+            if ((scope.crossedOrigin || request.header(DOWNLOAD_TOKEN_HEADER) == null) &&
+                RequestPolicies.needsToken(request.method, request.url.pathSegments)
+            ) {
+                tokenProvider()?.takeIf { it.isNotBlank() }?.let { builder.header(DOWNLOAD_TOKEN_HEADER, it) }
+            }
+            if (scope.generation != cookies.generation()) {
+                SESSION_CREDENTIAL_HEADERS.forEach { builder.removeHeader(it) }
+            }
+        }
+        val response = chain.proceed(builder.build())
+        // Reject the next cleartext URL before OkHttp can resolve/connect to it.
+        if (response.code in REDIRECT_CODES) {
+            try {
+                response.header("Location")?.let(request.url::resolve)?.let { url ->
+                    val next = url.httpOrigin()
+                    scope.checkNext(next)
+                    if (next != target && request.method != "GET" && request.method != "HEAD") {
+                        throw IOException("Cross-origin write redirect blocked")
+                    }
+                }
+            } catch (e: IOException) {
+                response.close()
+                throw e
+            }
+        }
+        if (trusted()) {
+            try {
+                cookies.saveFromResponse(request.url, Cookie.parseAll(request.url, response.headers), scope.generation)
+                return response
+            } catch (e: Exception) {
+                response.close()
+                throw e
+            }
+        }
+        return response.newBuilder().removeHeader(SESSION_AUTH_HEADER).build()
     }
 
-    private companion object {
-        const val TOKEN_HEADER = "x-download-token"
-
-        /** 判定本体已上提 commonMain `RequestPolicies`（segments 常量同迁） */
-        fun needsToken(method: String, segments: List<String>): Boolean =
-            RequestPolicies.needsToken(method, segments)
-    }
+    private companion object { val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308) }
 }
 
 /**
@@ -134,8 +165,7 @@ class DownloadTokenInterceptor(
  * 路径均放行不记账——探活结果由看门狗自身映射，若失败探测再回本拦截器
  * noteFailure→poke→立即重探即成忙等环（ping 走同一 OkHttpClient 链）。
  * 本拦截器在 BaseUrlInterceptor 之后运行，request.url 已是重写后的真实
- * host:port。（口径注记：本处升级为 host+port 精确匹配；AntiCache /
- * DownloadToken 仍维持 host-only 同口径，本批不改它们。）
+ * host:port；此处只记可达性，不参与凭据授权。
  */
 class ServerContactInterceptor(
     private val serverUrlStore: ServerUrlStore,
