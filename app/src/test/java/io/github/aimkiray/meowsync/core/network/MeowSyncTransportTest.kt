@@ -39,7 +39,7 @@ class MeowSyncTransportTest {
     ) = meowSyncHttpClient(
         MockEngine,
         MeowSyncClientConfig(
-            baseUrl = { "http://192.0.0.5:1234" },
+            baseUrl = { "http://192.168.0.5:1234" },
             userAgent = "MeowSync-Android/0.1.0-test (Android 35)",
             cookieStorage = SessionCookiesStorage(
                 SessionCookies(InMemoryCookieStore(), System::currentTimeMillis),

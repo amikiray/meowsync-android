@@ -73,6 +73,8 @@ class IosPlaybackErrorMapper(
     private val serverUrlProvider: ServerUrlProvider,
 ) : PlaybackErrorCore(queueManager, sessionManager, scope) {
 
+    private val notifyProtectedSessionExpired = sessionManager::notifySessionExpired
+
     init {
         // 换项即作废在途退避——android `PlaybackErrorHandler.onMediaItemTransition`
         // →`cancelInFlightRetry` 对等：QM `current.queueId` 边沿（跳曲/换队/同位
@@ -131,7 +133,13 @@ class IosPlaybackErrorMapper(
                 retryAfterMs = c.retryAfterMs,
                 isRateLimited = c.rateLimited,
             )
-            PlaybackErrorAction.SESSION_EXPIRED -> dispatchSessionExpired()
+            PlaybackErrorAction.SESSION_EXPIRED -> {
+                if (error?.domain == PROTECTED_MEDIA_ERROR) {
+                    // The loader checked generation on this main-queue turn; do not enqueue a later logout.
+                    retryTracker.reset()
+                    notifyProtectedSessionExpired()
+                } else dispatchSessionExpired()
+            }
             PlaybackErrorAction.LOG_ONLY -> dispatchLogOnly(
                 error?.localizedDescription ?: resolveError?.message ?: "播放失败",
             )
@@ -173,7 +181,9 @@ internal fun classifyIosPlaybackError(
     // -1100=404 / -1013=401），沿链映射回 HTTP 码走同一张语义表；
     // 再回退——解析链 ApiException.httpStatus（resolve 层 HTTP 归因，
     // 与 android cause 链 ApiException 码面同构）
-    val httpStatus = errorLog?.events
+    val protectedError = nsChain.firstOrNull { it.domain == PROTECTED_MEDIA_ERROR }
+    val httpStatus = if (protectedError != null) protectedError.code.toInt().takeIf { it in 400..599 }
+    else errorLog?.events
         ?.filterIsInstance<AVPlayerItemErrorLogEvent>()
         ?.lastOrNull { it.errorStatusCode > 0 }
         ?.errorStatusCode?.toInt()
@@ -193,7 +203,8 @@ internal fun classifyIosPlaybackError(
     val baseUrl = serverBase?.let { runCatching { Url(it) }.getOrNull() }
     val serverMediaLink = failedUrl != null && baseUrl != null &&
         failedUrl.host == baseUrl.host && failedUrl.port == baseUrl.port
-    val authMarked = (
+    val authMarked = if (protectedError != null) protectedError.userInfo[PROTECTED_MEDIA_AUTH_MARK] == "required"
+    else (
         responseHeaders?.keys
             ?.any { it.equals("x-ms-auth", ignoreCase = true) } == true
         ) || (httpStatus == 401 && serverMediaLink)

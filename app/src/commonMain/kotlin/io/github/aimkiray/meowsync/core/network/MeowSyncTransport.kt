@@ -11,15 +11,12 @@ import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpResponseValidator
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.api.Send
+import io.ktor.client.plugins.api.SendingRequest
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.cookies.CookiesStorage
-import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.plugins.logging.DEFAULT
-import io.ktor.client.plugins.logging.LogLevel
 import io.ktor.client.plugins.logging.Logger
-import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
@@ -28,6 +25,8 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
+import io.ktor.http.parseServerSetCookieHeader
+import io.ktor.http.renderCookieHeader
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
@@ -45,15 +44,13 @@ internal const val PLACEHOLDER_HOST = "meowsync.invalid"
  * - [baseUrl]：当前 serverUrl 读口（占位 host 请求按其重写；`null` = 未配置，
  *   命中占位 host 时抛 IOException，与 BaseUrlInterceptor 同语义）
  * - [downloadToken]：`x-download-token` 读口（§4.9，缺省/空白不注入）
- * - [cookieStorage]：`ms_session` 存取（HttpCookies 后端，共享 SessionCookies 内胆）
+ * - [cookieStorage]：每跳按 origin 读写 `ms_session`（共享 SessionCookies 内胆）
  * - [onSessionExpired]：401+`x-ms-auth: required` 触发（同 SessionExpiryInterceptor）
  * - [onHttpError]：非 2xx 的 {code,message} 诊断钩子（peek 语义——读 body 后即抛）
  * - [onServerContact]/[onServerFailure]：可达性记账（同 ServerContactInterceptor，
  *   仅 server host:port、/ping 豁免、IO 失败才记账、取消不记账）
  * - [nowMs]：时钟注入（`_t` 注入与 cookie 过期判定；平台层提供）
- * - [requestLogging]：Ktor Logging 开关——对齐原 okhttp 链
- *   `if (BuildConfig.DEBUG) HttpLoggingInterceptor(BASIC)` 的 DEBUG 门控语义
- *   （BuildConfig 为 androidMain 私有，开关由平台层注入；release/单测默认关）
+ * - [requestLogging]：DEBUG 请求日志只记录方法及 origin，不记录路径或 query。
  */
 class MeowSyncClientConfig(
     val baseUrl: () -> String?,
@@ -66,9 +63,10 @@ class MeowSyncClientConfig(
     val onServerContact: (host: String, port: Int) -> Unit = { _, _ -> },
     val onServerFailure: () -> Unit = {},
     val requestLogging: Boolean = false,
+    internal val pinnedLocalhost: Boolean = false,
 )
 
-private const val TOKEN_HEADER = "x-download-token"
+private val CREDENTIAL_SCOPE = AttributeKey<CredentialScope>("meowsync-credential-scope")
 
 /** PingRepository 探活固定打根级 /ping（剥离 base-path 前缀，恒等此值）——可达性记账豁免 */
 private const val PING_PATH = "/ping"
@@ -109,14 +107,8 @@ private fun Throwable.isCancellation(): Boolean =
  * ContentNegotiation（JsonUtil.json）→ HttpTimeout（10s 连/30s socket 读写；
  *   客户端级不设 requestTimeout 总时限——长任务路径合法，总硬截止只按
  *   §6.4b 矩阵落在 UI 直等路径上，见 onRequest）→
- * HttpCookies（ms_session 内胆）→ Logging（`requestLogging` 开启时装，
- *   `LogLevel.INFO` = 请求/响应行+耗时，对齐 okhttp `Level.BASIC`；
- *   严禁 HEADERS/BODY——Cookie/Authorization/x-download-token 不落日志；
- *   `Logger.DEFAULT` 即 android→Logcat、darwin→NSLog）→
- * MeowSyncTransport 插件：
- * 占位 host 重写 → UA → `_t` 反缓存 → `x-download-token` 写保护 →
- * 路径超时覆写（§6.4 socket 档 + §6.4b UI 直等总时限档）；Send 钩子剥
- * Accept（retrofit 不发送，见下）；
+ * MeowSyncTransport：占位 host 重写 → UA → `_t` 反缓存 → 超时矩阵；
+ * 出站每跳校验 URL，按可信 origin 附加 Cookie/token，并剥除 Accept。
  * 响应侧：server host:port 记账 → 非 2xx peek {code,message}（onHttpError）→
  * 401+`x-ms-auth` 会话失效 → 抛 ApiException；IO 失败（非取消、非
  * ApiException）→ onServerFailure；ktor 超时异常族统一翻译为平台
@@ -138,18 +130,14 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
         connectTimeoutMillis = 10_000
         socketTimeoutMillis = 30_000
     }
-    install(HttpCookies) { storage = config.cookieStorage }
-    // DEBUG 请求日志对等（基线 BuildConfig.DEBUG 门控由平台层注入
-    // requestLogging）：INFO 级只记 METHOD/URL/状态/耗时，零泄 header/body
-    if (config.requestLogging) {
-        install(Logging) {
-            logger = Logger.DEFAULT
-            level = LogLevel.INFO
-        }
-    }
+    val sessions = config.cookieStorage as? SessionCookiesStorage
+    fun credentialGeneration(): Long? = if (sessions == null) 0L else sessions.generation()
     install(createClientPlugin("MeowSyncTransport") {
         onRequest { request, _ ->
-            val base = config.baseUrl()?.let(::parseBaseUrl)
+            val generation = credentialGeneration()
+            val baseUrl = config.baseUrl()
+            val base = baseUrl?.let(::parseBaseUrl)
+            request.attributes.put(CREDENTIAL_SCOPE, CredentialScope(base?.httpOrigin(), baseUrl, generation, config.pinnedLocalhost))
             if (request.url.host == PLACEHOLDER_HOST) {
                 val b = base ?: throw IOException("MeowSync server url not configured")
                 // 前缀拼接：base 尾斜杠与 API 路径头斜杠归一（同 BaseUrlInterceptor）
@@ -169,13 +157,6 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 request.url.parameters["_t"] == null
             ) {
                 request.url.parameters.append("_t", config.nowMs().toString())
-            }
-            // §4.9 写保护头：同 host + 未自带 + needsToken 命中 + token 非空白
-            if (sameHost && request.headers[TOKEN_HEADER] == null &&
-                RequestPolicies.needsToken(request.method.value, request.url.pathSegments)
-            ) {
-                config.downloadToken()?.takeIf { it.isNotBlank() }
-                    ?.let { request.headers.set(TOKEN_HEADER, it) }
             }
             // §6.4/§6.4b 两矩阵合并为单次 timeout{} 写：Ktor `timeout{}` 每次
             // 整体替换 HttpTimeoutConfig——分写时后写矩阵会整组盖掉先写矩阵
@@ -204,18 +185,45 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 }
             }
         }
-        // §4.1 wire 对齐：Retrofit 时代不发 Accept——须在所有注入之后剥除：
-        // ContentNegotiation 在 Transform 阶段注入 application/json，内置
-        // defaultTransformers 在 Render 阶段兜底 */*（且其注册在插件链之后，
-        // 同阶段拦截器后注册者后执行）——故挂 Send 钩子（引擎出包前最后一道）
-        // 统一剥除，onRequest(State)/Render 阶段移除都会被后续注入覆盖。
-        on(Send) { request ->
+        on(SendingRequest) { request, _ ->
+            val url = request.url.build()
+            val target = url.httpOrigin()
+            val scope = request.attributes[CREDENTIAL_SCOPE]
+            scope.enter(target)
+            val trusted = scope.permits(target, config.baseUrl(), credentialGeneration())
+            // Never persist or replay an arbitrary raw Cookie header; consult the Path/Secure-aware jar per hop.
             request.headers.remove(HttpHeaders.Accept)
-            proceed(request)
+            request.headers.remove(HttpHeaders.Cookie)
+            if (!trusted || scope.crossedOrigin) SESSION_CREDENTIAL_HEADERS.forEach { request.headers.remove(it) }
+            if (trusted) {
+                val cookies = config.cookieStorage.get(url)
+                if (cookies.isNotEmpty()) request.headers.set(HttpHeaders.Cookie, cookies.joinToString("; ", transform = ::renderCookieHeader))
+                if (request.headers[DOWNLOAD_TOKEN_HEADER] == null &&
+                    RequestPolicies.needsToken(request.method.value, url.pathSegments)
+                ) {
+                    config.downloadToken()?.takeIf { it.isNotBlank() }
+                        ?.let { request.headers.set(DOWNLOAD_TOKEN_HEADER, it) }
+                }
+                if (scope.generation != credentialGeneration()) {
+                    SESSION_CREDENTIAL_HEADERS.forEach { request.headers.remove(it) }
+                }
+            }
+            if (config.requestLogging) Logger.DEFAULT.log("${request.method.value} ${target?.scheme}://${target?.host}:${target?.port}")
         }
+        onClose { config.cookieStorage.close() }
         onResponse { response ->
             val reqUrl = response.request.url
             val base = config.baseUrl()?.let(::parseBaseUrl)
+            val scope = response.call.attributes.getOrNull(CREDENTIAL_SCOPE)
+            val trusted = scope?.permits(reqUrl.httpOrigin(), config.baseUrl(), credentialGeneration()) == true
+            if (trusted) {
+                response.headers.getAll(HttpHeaders.SetCookie).orEmpty().forEach { line ->
+                    val cookie = runCatching { parseServerSetCookieHeader(line) }.getOrNull() ?: return@forEach
+                    val generation = scope?.generation
+                    if (sessions != null && generation != null) sessions.addCookie(reqUrl, cookie, generation)
+                    else config.cookieStorage.addCookie(reqUrl, cookie)
+                }
+            }
             // 可达性记账：server host:port 任意 HTTP 响应（含 4xx/5xx——活着），/ping 豁免
             if (base != null && reqUrl.sameServerAs(base) && reqUrl.encodedPath != PING_PATH) {
                 config.onServerContact(reqUrl.host, reqUrl.port)
@@ -232,7 +240,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                         ?.let { JsonUtil.json.decodeFromString<ApiErrorBody>(it) }
                 }.getOrNull()
                 config.onHttpError?.invoke(status.value, error)
-                if (status.value == 401 &&
+                if (trusted && status.value == 401 &&
                     isSessionAuthMarked(response.headers[SESSION_AUTH_HEADER])
                 ) {
                     config.onSessionExpired()

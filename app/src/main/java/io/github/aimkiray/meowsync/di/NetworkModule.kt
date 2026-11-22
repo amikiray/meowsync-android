@@ -8,9 +8,10 @@ import io.github.aimkiray.meowsync.core.model.ApiErrorBody
 import io.github.aimkiray.meowsync.core.network.AntiCacheInterceptor
 import io.github.aimkiray.meowsync.core.network.BaseUrlInterceptor
 import io.github.aimkiray.meowsync.core.network.CookieStore
-import io.github.aimkiray.meowsync.core.network.DownloadTokenInterceptor
 import io.github.aimkiray.meowsync.core.network.DownloadTokenStore
 import io.github.aimkiray.meowsync.core.network.KtorMeowSyncApi
+import io.github.aimkiray.meowsync.core.network.LOOPBACK_DNS
+import io.github.aimkiray.meowsync.core.network.OutboundHopInterceptor
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MeowSyncClientConfig
 import io.github.aimkiray.meowsync.core.network.ServerContactInterceptor
@@ -29,16 +30,15 @@ import io.github.aimkiray.meowsync.core.network.UserAgentInterceptor
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.meowSyncHttpClient
+import io.github.aimkiray.meowsync.core.network.requireDirectCleartextRoute
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
 private const val TAG = "MeowSyncApi"
-private const val LOG_BODY_MAX = 200
 
 /** §6 网络栈装配 + network 域单体（T5 Koin 化，scope 逐条保持原口径） */
 val networkModule =
@@ -50,7 +50,7 @@ val networkModule =
         single<DownloadTokenStore> { DownloadTokenStore(get()) }
 
         /** §6.2 会话 cookie 内胆（commonMain）——SessionCookieJar 与 Ktor HttpCookies 共享 */
-        single { SessionCookies(get<CookieStore>(), System::currentTimeMillis) }
+        single { SessionCookies(get<CookieStore>(), System::currentTimeMillis, initiallyReady = false) }
         single { SessionCookieJar(get<SessionCookies>()) }
 
         /** §6.1 单例 OkHttpClient——Coil / ExoPlayer OkHttpDataSource / OkHttpDownloader / PingRepository 复用 */
@@ -61,9 +61,7 @@ val networkModule =
                 tokenProvider = get<DownloadTokenStore>()::token,
                 onSessionExpired = get<SessionManager>()::notifySessionExpired,
                 reachability = get(),
-                onHttpError = { status, error ->
-                    Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
-                },
+                onHttpError = { status -> Log.w(TAG, "HTTP $status") },
                 userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
             )
         }
@@ -75,9 +73,7 @@ val networkModule =
                 serverUrlStore = get(),
                 tokenProvider = get<DownloadTokenStore>()::token,
                 onSessionExpired = get<SessionManager>()::notifySessionExpired,
-                onHttpError = { status, error ->
-                    Log.w(TAG, "HTTP $status: ${error?.code} ${error?.message?.take(LOG_BODY_MAX)}")
-                },
+                onHttpError = { status, _ -> Log.w(TAG, "HTTP $status") },
                 reachability = get(),
                 userAgent = "MeowSync-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT})",
                 requestLogging = BuildConfig.DEBUG,
@@ -111,13 +107,11 @@ val networkModule =
 
 /**
  * §6.1 Ktor 传输装配（internal 供单测复用同一链路）：
- * OkHttp 引擎保持与既有 okhttp 栈一致（10s 连/30s 读写、连接失败重试、跟随重定向），
+ * OkHttp 引擎只发送单跳；Ktor 跟随跳转并在每次发送前重新授权。
  * BaseUrl 重写/UA/`_t`/token/超时矩阵/会话失效/可达性记账/ms_session 全部
  * 由 common 插件与 [SessionCookies] 内胆提供——与 okhttp 链逐环同语义（见
  * [meowSyncHttpClient] 装配注释）。
- * [requestLogging] 对齐 okhttp 链 `if (BuildConfig.DEBUG)` 门控：DI 侧传
- * `BuildConfig.DEBUG`；单测默认关（JVM 无 Logcat 宿主，`Logger.DEFAULT`
- * android 变体依赖 android.util.Log）。
+ * [requestLogging] 只记方法与 origin，不记 URL 路径或参数。
  */
 internal fun buildMeowSyncHttpClient(
     cookies: SessionCookies,
@@ -141,10 +135,18 @@ internal fun buildMeowSyncHttpClient(
         onServerContact = { host, port -> reachability?.noteContact(host, port) },
         onServerFailure = { reachability?.noteFailure() },
         requestLogging = requestLogging,
+        pinnedLocalhost = true,
     ),
 ) {
     engine {
         config {
+            dns(LOOPBACK_DNS)
+            followRedirects(false)
+            followSslRedirects(false)
+            addNetworkInterceptor { chain ->
+                requireDirectCleartextRoute(chain)
+                chain.proceed(chain.request())
+            }
             connectTimeout(10, TimeUnit.SECONDS)
             readTimeout(30, TimeUnit.SECONDS)
             writeTimeout(30, TimeUnit.SECONDS)
@@ -168,12 +170,8 @@ internal fun buildMeowSyncHttpClient(
 
 /**
  * §6.1 装配（internal 供单测复用同一链路）：
- * BaseUrlInterceptor 注册在最先（§6.7），随后 UA → _t 反缓存 → 超时覆写 →
- * 写令牌 → 会话失效 →（可选）服务器可达性记账 →（DEBUG）HTTP 日志；
- * 不发 Origin/Sec-Fetch-* 头（§4.1）。
- * token/_t 注入与可达性记账均经 serverUrlStore 同 host 校验（拦截器在
- * BaseUrl 重写后运行）；ServerContactInterceptor 挂链尾——request 已是
- * 各拦截器装饰后的最终形态，只对真实网络应答/IO 失败记账。
+ * BaseUrlInterceptor 先重写占位 URL；网络拦截器对实际每跳重算凭据，
+ * 不依赖 OkHttp 自动清理 Authorization，也不启用其自动 CookieJar。
  */
 internal fun buildOkHttpClient(
     cookieJar: SessionCookieJar,
@@ -181,28 +179,19 @@ internal fun buildOkHttpClient(
     tokenProvider: () -> String?,
     onSessionExpired: () -> Unit,
     userAgent: String,
-    onHttpError: ((status: Int, error: ApiErrorBody?) -> Unit)? = null,
+    onHttpError: ((status: Int) -> Unit)? = null,
     reachability: ServerReachability? = null,
 ): OkHttpClient = OkHttpClient.Builder()
-    .addInterceptor(BaseUrlInterceptor(serverUrlStore))
-    .cookieJar(cookieJar)
+    .addInterceptor(BaseUrlInterceptor(serverUrlStore, cookieJar::generation))
+    .addNetworkInterceptor(OutboundHopInterceptor(tokenProvider, serverUrlStore, cookieJar))
+    .dns(LOOPBACK_DNS)
     .addInterceptor(UserAgentInterceptor(userAgent))
     .addInterceptor(AntiCacheInterceptor(serverUrlStore))
     .addInterceptor(TimeoutOverrideInterceptor())
-    .addInterceptor(DownloadTokenInterceptor(tokenProvider, serverUrlStore))
     .addInterceptor(SessionExpiryInterceptor(onSessionExpired, onHttpError))
     .apply {
         if (reachability != null) {
             addInterceptor(ServerContactInterceptor(serverUrlStore, reachability))
-        }
-        if (BuildConfig.DEBUG) {
-            addInterceptor(
-                HttpLoggingInterceptor().apply {
-                    redactHeader("Cookie")
-                    redactHeader("Set-Cookie")
-                    level = HttpLoggingInterceptor.Level.BASIC
-                },
-            )
         }
     }
     .connectTimeout(10, TimeUnit.SECONDS)

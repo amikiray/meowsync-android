@@ -76,6 +76,7 @@ class FakeQueuePlayer : QueuePlayer {
     private fun rec(op: String) = threadProbe.record(op)
 
     override var listener: QueuePlayerListener? = null
+    override val currentQueueId: Long? get() = items.getOrNull(currentIndex)?.queueId
     override var currentIndex: Int = -1
     override var positionMs: Long = 0
     override var durationMs: Long = 180_000
@@ -322,8 +323,10 @@ class FakeQueuePlayer : QueuePlayer {
 class FakeQueueSnapshotDao : QueueSnapshotDao {
     var stored: QueueSnapshotEntity? = null
     var saveCount = 0
+    var beforeUpsert: (suspend (QueueSnapshotEntity) -> Unit)? = null
 
     override suspend fun upsert(entity: QueueSnapshotEntity) {
+        beforeUpsert?.invoke(entity)
         stored = entity
         saveCount++
     }

@@ -45,51 +45,39 @@ open class OkHttpDownloader(client: OkHttpClient) {
         authMarked: Boolean = false,
     ) : DownloadHttpException(code, message, authMarked)
 
-    /**
-     * 把 [url] 流式写入 [partFile]。
-     *
-     * - `resumeFrom = partFile.length()`：>0 发 `Range`；206 追加写（先校验
-     *   `Content-Range` 起始偏移==resumeFrom，错位/缺失按不可信处理；
-     *   N-d：未发 Range 却收 206 亦按错位），200 截断重写，416/错位 206
-     *   删档后无 Range 重试一次。
-     * - [onStart]：响应头到达、写文件之前回调 `(预期总长, 尚需写入字节)`——
-     *   206 续传时总长含盘上前缀而余量仅 Content-Length（D4：存储门按
-     *   剩余量判，防大文件续传被全长误毙 INSUFFICIENT_STORAGE）；chunked
-     *   响应两值同 null。manager 在此做存储检查，抛异常即中止
-     *   （response 经 use 关闭）。
-     * - [onProgress]：每缓冲块回调 `(已落盘字节, 预期总长)`；落库节流由调用侧决定。
-     * - 协程取消 → `call.cancel()`，OkHttp 线程以 IOException 收尾。
-     */
     open suspend fun download(
         url: String,
         partFile: File,
         onStart: suspend (totalBytes: Long?, remainingBytes: Long?) -> Unit = { _, _ -> },
         onProgress: suspend (bytes: Long, total: Long?) -> Unit = { _, _ -> },
+    ): DownloadResult = downloadWithLineage(url, partFile, null, onStart, onProgress)
+
+    internal suspend fun downloadWithLineage(
+        url: String,
+        partFile: File,
+        lineage: DownloadLineage?,
+        onStart: suspend (Long?, Long?) -> Unit,
+        onProgress: suspend (Long, Long?) -> Unit,
     ): DownloadResult = withContext(Dispatchers.IO) {
-        var resumeFrom = partFile.length().coerceAtLeast(0)
+        var validator = lineage?.read()
+        var resumeFrom = if (validator != null) partFile.diskLength() ?: 0L else 0L
         var rangeRetried = false
         while (true) {
             try {
-                return@withContext executeOnce(url, partFile, resumeFrom, onStart, onProgress)
-            } catch (e: HttpFailure) {
-                // 服务端不满足 Range（本地残件可能比资源还长）——清档整下
-                if (e.code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0 && !rangeRetried) {
-                    rangeRetried = true
-                    partFile.delete()
-                    resumeFrom = 0
-                    continue
+                return@withContext executeOnce(url, partFile, resumeFrom, validator, lineage, onStart, onProgress)
+            } catch (e: IOException) {
+                if (e is DownloadLengthException) {
+                    lineage?.clear()
+                    partFile.removeDownloadPart()
                 }
-                throw e
-            } catch (e: DownloadRangeMismatchException) {
-                // 错位 206——同 416 语义：清档无 Range 整下；
-                // resumeFrom==0 时同路径重发一次（同请求再发，惯性错响第二次即抛）
-                if (!rangeRetried) {
-                    rangeRetried = true
-                    partFile.delete()
-                    resumeFrom = 0
-                    continue
-                }
-                throw e
+                if (rangeRetried || (e !is DownloadRangeMismatchException &&
+                        !(e is HttpFailure && e.code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0))
+                ) throw e
+                lineage?.clear()
+                partFile.removeDownloadPart()
+                rangeRetried = true
+                resumeFrom = 0L
+                validator = null
             }
         }
         @Suppress("UNREACHABLE_CODE")
@@ -100,11 +88,16 @@ open class OkHttpDownloader(client: OkHttpClient) {
         url: String,
         partFile: File,
         resumeFrom: Long,
+        validator: ResumeValidator?,
+        lineage: DownloadLineage?,
         onStart: suspend (Long?, Long?) -> Unit,
         onProgress: suspend (Long, Long?) -> Unit,
     ): DownloadResult {
-        val request = Request.Builder().url(url).apply {
-            if (resumeFrom > 0) header("Range", "bytes=$resumeFrom-")
+        val request = Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
+            if (resumeFrom > 0) {
+                header("Range", "bytes=$resumeFrom-")
+                header("If-Range", checkNotNull(validator).etag)
+            }
         }.build()
         val call = streamClient.newCall(request)
         // 协程取消桥：取消传播到 OkHttp 线程
@@ -115,47 +108,67 @@ open class OkHttpDownloader(client: OkHttpClient) {
                 if (resp.code == HTTP_RANGE_NOT_SATISFIABLE) {
                     throw HttpFailure(resp.code, "range not satisfiable", resp.isAuthMarked())
                 }
-                if (!resp.isSuccessful) {
-                    throw HttpFailure(resp.code, resp.message, resp.isAuthMarked())
+                if (resp.code != 200 && resp.code != HTTP_PARTIAL) {
+                    throw HttpFailure(resp.code, "unexpected response status", resp.isAuthMarked())
                 }
-                val body = resp.body ?: throw IOException("empty body: $url")
-                if (resp.code == HTTP_PARTIAL) {
-                    // 续传校验：Content-Range 起始偏移必须 == resumeFrom——
-                    // N-d：未发 Range（resumeFrom==0）却回 206 同样按错位处理，
-                    // 该响应体只是资源后缀段，当全量写即产出截断数据；
-                    // 错位/缺失一律抛 RangeMismatch → 清档重下
-                    val start = CONTENT_RANGE_RE
-                        .find(resp.header("Content-Range") ?: "")
-                        ?.groupValues?.get(1)
-                        ?.toLongOrNull()
-                    if (start != resumeFrom) {
-                        throw DownloadRangeMismatchException(start ?: -1L, resumeFrom)
-                    }
+                val body = resp.body
+                val partial = resp.code == HTTP_PARTIAL
+                val etag = resp.headers.values("ETag").singleOrNull()
+                val direct = resp.priorResponse == null && resp.request.url == request.url
+                if (partial && resumeFrom > 0 && (!direct || etag != validator?.etag ||
+                        partFile.diskLength() != resumeFrom)
+                ) throw DownloadRangeMismatchException(-1, resumeFrom)
+                val encoding = resp.header("Content-Encoding")
+                if (encoding != null && !encoding.equals("identity", ignoreCase = true)) {
+                    if (partial) throw DownloadRangeMismatchException(-1, resumeFrom)
+                    throw IOException("unsupported download content encoding")
                 }
-                // 校验通过后 206 的 start 必 == resumeFrom；>0 才续写，=0 全量写
-                val append = resp.code == HTTP_PARTIAL && resumeFrom > 0
-                val prefix = if (append) resumeFrom else 0L
-                val contentLength = body.contentLength().takeIf { it >= 0 }
-                val total = contentLength?.plus(prefix)
-                // D4：onStart 第二参 = 尚需写入字节（=Content-Length——206 续传
-                // 时总长含盘上 prefix，余量仅本次传输部分；200 截断重写时
-                // prefix=0 两者同值）。chunked → 双 null（存储门放行旧语义）。
-                onStart(total, contentLength)
+                val lengths = resp.headers.values("Content-Length")
+                val headerLength = lengths.singleOrNull()?.toLongOrNull()?.takeIf { it >= 0 }
+                val reportedLength = body.contentLength().takeIf { it >= 0 }
+                if (lengths.isNotEmpty() && (headerLength == null ||
+                        (reportedLength != null && reportedLength != headerLength))
+                ) {
+                    if (partial) throw DownloadRangeMismatchException(-1, resumeFrom)
+                    throw DownloadLengthException()
+                }
+                val length = headerLength ?: reportedLength
+                val prefix = if (partial) resumeFrom else 0L
+                val total = if (partial) {
+                    completeRangeTotal(resp.headers.values("Content-Range").singleOrNull(), prefix, length, validator?.total)
+                } else length
+                val remaining = total?.minus(prefix)
+                onStart(total, remaining)
+                if (prefix == 0L) {
+                    // Invalidate the old marker before replacing any bytes.
+                    lineage?.clear()
+                    partFile.removeDownloadPart()
+                    if (direct) lineage?.record(etag, total)
+                }
                 partFile.parentFile?.mkdirs()
                 var written = 0L
-                FileOutputStream(partFile, append).use { out ->
+                FileOutputStream(partFile, prefix > 0).use { out ->
                     val buf = ByteArray(CHUNK)
                     while (true) {
                         val n = body.byteStream().read(buf)
                         if (n < 0) break
+                        if (remaining != null && n > remaining - written) throw DownloadLengthException()
                         out.write(buf, 0, n)
                         written += n
                         onProgress(prefix + written, total)
                     }
                     out.fd.sync()
                 }
+                val bytes = partFile.diskLength() ?: throw DownloadLengthException()
+                if (bytes != prefix + written || (total != null && bytes != total)) {
+                    // A short, validator-bound prefix can still be resumed.
+                    if (bytes == prefix + written && total != null && bytes < total && lineage?.read() != null) {
+                        throw IOException("short download response")
+                    }
+                    throw DownloadLengthException()
+                }
                 return DownloadResult(
-                    bytes = prefix + written,
+                    bytes = bytes,
                     totalBytes = total,
                     contentType = resp.header("Content-Type"),
                     contentDisposition = resp.header("Content-Disposition"),
@@ -175,7 +188,5 @@ open class OkHttpDownloader(client: OkHttpClient) {
         const val CHUNK = 64 * 1024
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
-        // Content-Range 正则收敛 common `DownloadTransport.kt` 顶层
-        // internal CONTENT_RANGE_RE（同包裸名直用，206 校验语义逐字不变）
     }
 }

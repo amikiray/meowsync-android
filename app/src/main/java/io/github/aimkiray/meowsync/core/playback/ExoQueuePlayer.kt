@@ -35,6 +35,12 @@ class ExoQueuePlayer(
             listener?.onItemTransition(player.currentMediaItemIndex)
         }
 
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (refreshDepth == 0 && events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) &&
+                player.playbackState == Player.STATE_READY
+            ) listener?.onStateChanged()
+        }
+
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (refreshDepth > 0) return
             listener?.onStateChanged()
@@ -82,6 +88,7 @@ class ExoQueuePlayer(
         player.addListener(playerListener)
     }
 
+    override val currentQueueId: Long? get() = player.currentMediaItem?.localConfiguration?.tag as? Long
     override val currentIndex: Int get() = player.currentMediaItemIndex
     override val positionMs: Long get() = player.currentPosition.coerceAtLeast(0L)
     override val durationMs: Long get() = player.duration.takeIf { it > 0 } ?: 0L
@@ -101,7 +108,7 @@ class ExoQueuePlayer(
         // 越界上界会抛 IllegalSeekPositionException；空列须传 INDEX_UNSET
         val index = if (items.isEmpty()) C.INDEX_UNSET else startIndex.coerceIn(0, items.size - 1)
         player.setMediaItems(
-            items.map { mapper.toMediaItem(it.track) },
+            items.map { mapper.toMediaItem(it.track, it.queueId) },
             index,
             startPositionMs,
         )
@@ -110,7 +117,7 @@ class ExoQueuePlayer(
     }
 
     override fun insertItems(index: Int, items: List<QueueItem>) {
-        player.addMediaItems(index, items.map { mapper.toMediaItem(it.track) })
+        player.addMediaItems(index, items.map { mapper.toMediaItem(it.track, it.queueId) })
     }
 
     override fun removeItems(fromIndex: Int, count: Int) {

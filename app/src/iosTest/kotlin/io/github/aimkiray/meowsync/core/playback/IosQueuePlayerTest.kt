@@ -10,7 +10,6 @@ import io.github.aimkiray.meowsync.core.model.SongUrlResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MusicRepository
-import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.serialization.encodeToString
@@ -21,7 +20,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -91,6 +92,8 @@ class IosQueuePlayerTest {
         val locator: FakeLocalFileLocator,
         val api: FakeMeowSyncApi,
         val resolver: StreamUrlResolver,
+        val server: FakeServerUrlProvider,
+        val cookies: SessionCookies,
         val transitions: MutableList<Int>,
         val repeatModes: MutableList<Int>,
         var stateChanges: Int,
@@ -108,7 +111,8 @@ class IosQueuePlayerTest {
         }
     }
 
-    private fun newHarness(): Harness {
+    private fun newHarness(base: String = "http://localhost/"): Harness {
+        val server = FakeServerUrlProvider(base)
         val api = FakeMeowSyncApi()
         val locator = FakeLocalFileLocator()
         val defaults = checkNotNull(NSUserDefaults(suiteName = "IosQueuePlayerTest")) {
@@ -120,10 +124,8 @@ class IosQueuePlayerTest {
             settings = SettingsRepository(FakePrefsDataStore(), KeyValueStore(defaults)),
             connectivity = FakeConnectivityObserver(online = true),
             registry = TrackRegistry(),
-            baseUrlStore = object : ServerUrlProvider {
-                override fun currentHttpUrlString(): String = "http://localhost/"
-            },
-            prober = testArtifactProber(api, FakeServerUrlProvider("http://localhost/")),
+            baseUrlStore = server,
+            prober = testArtifactProber(api, server),
         )
         val cookies = SessionCookies(
             store = object : CookieStore {
@@ -135,15 +137,13 @@ class IosQueuePlayerTest {
         val av = AVPlayer()
         val player = IosQueuePlayer(
             resolver = resolver,
-            serverUrlProvider = object : ServerUrlProvider {
-                override fun currentHttpUrlString(): String = "http://localhost/"
-            },
+            serverUrlProvider = server,
             sessionCookies = cookies,
             downloadToken = { null },
             scope = CoroutineScope(Dispatchers.Main),
             player = av,
         )
-        val h = Harness(player, av, locator, api, resolver, mutableListOf(), mutableListOf(), 0)
+        val h = Harness(player, av, locator, api, resolver, server, cookies, mutableListOf(), mutableListOf(), 0)
         player.listener = h.listener()
         return h
     }
@@ -248,6 +248,35 @@ class IosQueuePlayerTest {
         assertTrue(h.av.currentItem == null)
         assertEquals(QueuePlayer.STATE_IDLE, h.player.playbackState)
         h.player.release()
+    }
+
+    @Test
+    fun pauseKeepsNewestSeekTargetUntilItsCompletion() {
+        val h = newHarness()
+        try {
+            val completions = mutableListOf<(Boolean) -> Unit>()
+            h.player.issueLoadedSeek = { _, completion -> completions += completion }
+            h.localWav("file_a", "a")
+            h.player.play()
+            h.player.setQueue(items("file_a"), 0, 60)
+            assertTrue(await { completions.size == 1 })
+            assertEquals(60L, h.player.positionMs)
+
+            h.player.seekToPosition(120)
+            h.player.pause()
+            assertEquals(120L, h.player.positionMs)
+
+            completions[0](false)
+            pump(0.05)
+            assertEquals(120L, h.player.positionMs)
+
+            val events = h.stateChanges
+            completions[1](true)
+            assertTrue(await { h.player.positionMs != 120L })
+            assertTrue(h.stateChanges > events)
+        } finally {
+            h.player.release()
+        }
     }
 
     @Test
@@ -736,7 +765,7 @@ class IosQueuePlayerTest {
         var songUrlCalls = 0
         h.api.neteaseHandler = { _, params ->
             songUrlCalls++
-            songUrlBody(songItem(params["id"] ?: "0", url = "http://localhost/audio/x.mp3"))
+            songUrlBody(songItem(params["id"] ?: "0", url = "http://127.0.0.1:1/audio/x.mp3"))
         }
         h.player.setQueue(items("42"), 0, 0)
         assertTrue(await { h.av.currentItem != null }, "item 未物化")
@@ -747,6 +776,77 @@ class IosQueuePlayerTest {
         // forceRefresh 语义钉：正缓存项被逐出 → 上游重打（命中则计数不涨）
         assertEquals(2, songUrlCalls, "forceRefresh 未逐出正缓存重打")
         h.player.release()
+    }
+
+    @Test
+    fun `in flight resolution cannot land after a same origin deployment change`() = assertStaleResolution { h ->
+        h.server.url = "http://127.0.0.1:1/new/"
+    }
+
+    @Test
+    fun `in flight resolution cannot land after a generation only change`() = assertStaleResolution { h ->
+        h.cookies.beginServerSwitch()
+        h.cookies.finishServerSwitch()
+    }
+
+    private fun assertStaleResolution(change: (Harness) -> Unit) {
+        val h = newHarness("http://127.0.0.1:1/old/")
+        val resume = CompletableDeferred<Unit>()
+        var entered = false
+        h.api.neteaseHandler = { _, params ->
+            entered = true
+            resume.await()
+            songUrlBody(songItem(params.getValue("id"), url = "/downloads/old.mp3"))
+        }
+        try {
+            h.player.setQueue(items("42"), 0, 0)
+            assertTrue(await { entered })
+            change(h)
+            resume.complete(Unit)
+            assertTrue(await { h.player.playbackState != QueuePlayer.STATE_BUFFERING })
+            assertNull(h.av.currentItem)
+            assertEquals(Triple(false, true, false), h.player.debugSlotAccounts(0))
+        } finally {
+            h.player.release()
+        }
+    }
+
+    @Test
+    fun `prewarm cache and late redirect are not reused after credential generation changes`() {
+        val h = newHarness("http://127.0.0.1:1/deployment/")
+        val resolution = h.player.mediaResolution
+        var songUrlCalls = 0
+        h.api.neteaseHandler = { _, params ->
+            val number = ++songUrlCalls
+            songUrlBody(songItem(params.getValue("id"), url = "/downloads/$number.mp3"))
+        }
+        // Exercise the same pinned snapshot/cache-write APIs as neighbor prewarm, with no HTTP client.
+        var outcome: Result<Unit>? = null
+        val job = CoroutineScope(Dispatchers.Main).launch {
+            outcome = runCatching {
+                val oldContext = resolution.capture()
+                val prewarm = resolution.snapshot("42", oldContext)
+                assertTrue(h.resolver.resolve(prewarm).uri.endsWith("/downloads/1.mp3"))
+                h.resolver.notePrefetchedStream("42", "/downloads/redirect-old.mp3", prewarm)
+                assertTrue(resolution.resolve("42", oldContext).uri.endsWith("/downloads/redirect-old.mp3"))
+
+                h.cookies.beginServerSwitch()
+                h.cookies.finishServerSwitch()
+                val current = resolution.capture()
+                assertFalse(resolution.isCurrent(oldContext))
+                assertTrue(resolution.resolve("42", current).uri.endsWith("/downloads/2.mp3"))
+                h.resolver.notePrefetchedStream("42", "/downloads/redirect-late.mp3", prewarm)
+                assertTrue(resolution.resolve("42", current).uri.endsWith("/downloads/2.mp3"))
+                assertEquals(2, songUrlCalls)
+            }
+        }
+        try {
+            assertTrue(await { outcome != null })
+            checkNotNull(outcome).getOrThrow()
+        } finally {
+            job.cancel()
+            h.player.release()
+        }
     }
 
     // ── song_url fake 响应（与 StreamUrlResolverCacheTest 同形）──

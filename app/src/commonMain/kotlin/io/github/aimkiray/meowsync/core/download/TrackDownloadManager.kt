@@ -19,14 +19,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import okio.IOException
 
 /**
  * §11.2 单曲幂等入队结果（F2）——判定与写入在同一 per-id 条纹锁事务内
@@ -105,6 +108,8 @@ class TrackDownloadManager internal constructor(
     private val scope: CoroutineScope,
     private val workerDispatcher: CoroutineDispatcher,
     private val clock: () -> Long,
+    // Null until startup recovery succeeds (and while switching servers).
+    private val readyCredentialGeneration: StateFlow<Long?>,
     private val wakeLock: DownloadWakeLock = DownloadWakeLock.NOOP,
     private val logger: DownloadLogger = DownloadLogger.NOOP,
     /**
@@ -147,6 +152,9 @@ class TrackDownloadManager internal constructor(
     /** worker 槽位簿记（activeJobs/jobsLock/FGS+wakelock 0↔1 仪式） */
     private val slots = DownloadWorkerSlots(serviceController, wakeLock, logger)
 
+    // Admission and the purge snapshot must be mutually exclusive, even across suspending DAO reads.
+    private val workerStartGate = Mutex()
+
     /** §11.3 进度落库节流簿记（lastPersistAt/lastPersistBytes 持有壳） */
     private val progress = DownloadProgressLedger(dao, clock)
 
@@ -170,17 +178,17 @@ class TrackDownloadManager internal constructor(
     private suspend fun bootstrap() {
         // 各步独立兜底：单步异常只记日志，不拖垮整个调度器启动
         runCatching { layout.ensureDirs() }
-            .onFailure { logWarn("ensureDirs 失败", it) }
+            .onFailure { logWarn("ensureDirs 失败") }
         runCatching {
             // 遗留量先读后清（UPDATE 不返行数）——续传取证/排障的关键信号：
             // 杀进程残留 RUNNING 全部回 QUEUED 由 pump 摘头续跑
             val stale = dao.byState(listOf(DownloadState.RUNNING)).size
             dao.recoverStaleRunning(clock())        // §11.4 冷启动 RUNNING→QUEUED
             if (stale > 0) logInfo("冷启动恢复：$stale 行 RUNNING→QUEUED")
-        }.onFailure { logWarn("recoverStaleRunning 失败", it) }
+        }.onFailure { logWarn("recoverStaleRunning 失败") }
         runCatching { sweeper.reapOrphanParts() }
             .onSuccess { if (it > 0) logInfo("孤儿 .part 清理 $it 件") }
-            .onFailure { logWarn("reapOrphanParts 失败", it) }
+            .onFailure { logWarn("reapOrphanParts 失败") }
         watchContinuously("isOnline") { connectivity.isOnline.collect { onOnline(it) } }
         // 网络能力变化（unmetered↔metered 等）→ 唤醒 pump 重估 wifi 门；
         // isOnline 流只覆盖 online 翻转，同网计量性变化要靠这个信号
@@ -191,6 +199,13 @@ class TrackDownloadManager internal constructor(
         // 用户关开关只写 DataStore——必须有人发 wake，否则死等到下个网络事件
         watchContinuously("wifiOnly") {
             settings.wifiOnly.drop(1).collect { wake.trySend(Unit) }
+        }
+        // This flow only wakes the pump; the actual admission check reads the marker under the gate.
+        watchContinuously("pendingServerSwitch") {
+            settings.pendingServerSwitch.distinctUntilChanged().collect { wake.trySend(Unit) }
+        }
+        watchContinuously("readyCredentialGeneration") {
+            readyCredentialGeneration.collect { if (it != null) wake.trySend(Unit) }
         }
         pump()
     }
@@ -204,8 +219,8 @@ class TrackDownloadManager internal constructor(
                     break                   // Flow 正常完成即退出
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Throwable) {
-                    logWarn("$tag watcher 异常，${WATCH_RETRY_MS}ms 后重订阅", e)
+                } catch (_: Throwable) {
+                    logWarn("$tag watcher 异常，${WATCH_RETRY_MS}ms 后重订阅")
                     delay(WATCH_RETRY_MS)
                 }
             }
@@ -241,9 +256,9 @@ class TrackDownloadManager internal constructor(
                 pumpOnce()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (_: Throwable) {
                 // DAO/其他异常不拖死 pump——记日志退避重试，否则全队列卡 QUEUED
-                logWarn("pump 迭代异常", e)
+                logWarn("pump 迭代异常")
                 delay(PUMP_RETRY_MS)
             }
         }
@@ -256,18 +271,19 @@ class TrackDownloadManager internal constructor(
             wake.receive()
             return
         }
-        if (slots.size >= MAX_PARALLEL) {
-            wake.receive()          // 等 worker 完成信号
-            return
+        val started = workerStartGate.withLock {
+            val generation = readyCredentialGeneration.value ?: return@withLock false
+            if (slots.size >= MAX_PARALLEL || settings.pendingServerSwitch.first() != null) {
+                return@withLock false
+            }
+            val next = dao.byState(listOf(DownloadState.QUEUED))
+                .firstOrNull { !slots.contains(it.trackId) } ?: return@withLock false
+            if (readyCredentialGeneration.value != generation) return@withLock false
+            hydrateTrackRef(next)
+            startWorker(next.trackId, generation)
+            true
         }
-        val next = dao.byState(listOf(DownloadState.QUEUED))
-            .firstOrNull { !slots.contains(it.trackId) }
-        if (next == null) {
-            wake.receive()          // 队列空——睡到下个事件
-            return
-        }
-        hydrateTrackRef(next)
-        startWorker(next.trackId)
+        if (!started) wake.receive()
     }
 
     private suspend fun wifiBlocked(): Boolean =
@@ -318,8 +334,8 @@ class TrackDownloadManager internal constructor(
             enqueueInternal(track, playlistId)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
-            logWarn("enqueue(${track.id}) 失败", e)
+        } catch (_: Throwable) {
+            logWarn("enqueue 失败")
             EnqueueResult.FAILED
         } finally {
             wake.trySend(Unit)
@@ -331,8 +347,8 @@ class TrackDownloadManager internal constructor(
                 tracks.forEach { enqueueInternal(it, playlistId) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                logWarn("enqueueAll(${tracks.size}) 中途失败", e)
+            } catch (_: Throwable) {
+                logWarn("enqueueAll(${tracks.size}) 中途失败")
             } finally {
                 // 中途异常也要唤醒 pump——已落库的行不饿死
                 wake.trySend(Unit)
@@ -348,7 +364,7 @@ class TrackDownloadManager internal constructor(
             // filePath/coverPath/lyricsPath 随新行清零、progress/bytes 归零
             val completedArtifactGone =
                 existing?.state == DownloadState.COMPLETED &&
-                    existing.filePath?.let { layout.resolve(it).exists() } != true
+                    existing.filePath?.let { layout.resolve(it)?.exists() } != true
             val keepable = when (existing?.state) {
                 DownloadState.RUNNING, DownloadState.QUEUED,
                 DownloadState.PAUSED,
@@ -402,7 +418,7 @@ class TrackDownloadManager internal constructor(
         existing: DownloadEntity?,
     ): EnqueueResult {
         trackRefs[track.id] = track
-        val hasPart = layout.partFile(track.id).exists()
+        val hasPart = runCatching { layout.partFile(track.id).exists() }.getOrDefault(false)
         dao.upsert(
             DownloadEntity(
                 trackId = track.id,
@@ -451,8 +467,8 @@ class TrackDownloadManager internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                logWarn("pause($trackId) 失败", e)
+            } catch (_: Throwable) {
+                logWarn("pause 失败")
             }
         }
     }
@@ -477,8 +493,8 @@ class TrackDownloadManager internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                logWarn("resume($trackId) 失败", e)
+            } catch (_: Throwable) {
+                logWarn("resume 失败")
                 false
             }
             if (queued) wake.trySend(Unit)
@@ -494,8 +510,8 @@ class TrackDownloadManager internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                logWarn("cancel($trackId) 失败", e)
+            } catch (_: Throwable) {
+                logWarn("cancel 失败")
             } finally {
                 wake.trySend(Unit)
             }
@@ -534,8 +550,8 @@ class TrackDownloadManager internal constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
-            logWarn("redownload(${track.id}) 失败", e)
+        } catch (_: Throwable) {
+            logWarn("redownload 失败")
             EnqueueResult.FAILED
         } finally {
             wake.trySend(Unit)
@@ -568,7 +584,7 @@ class TrackDownloadManager internal constructor(
     /**
      * 锁内删除段（须已在 `opLocks.mutex(trackId)` 内调用）——`cancel` 原
      * 删除体平移，cancel/redownload/removeDownloads 三路径共用：
-     * 在飞 worker cancel+join → 删行 → 删三件+.part/.resume → 摘凭据；
+     * 在飞 worker cancel+join → 删三件+.part/.resume → 删行 → 摘凭据；
      * 返回被删行（`redownload` 用它承 playlistId/totalBytes）。
      */
     private suspend fun deleteLocked(trackId: String): DownloadEntity? {
@@ -577,11 +593,13 @@ class TrackDownloadManager internal constructor(
         // cancel→立即 re-enqueue 双写 .part 损坏数据
         slots.job(trackId)?.let { job ->
             job.cancel()
-            withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { job.join() }
+            if (withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { job.join() } == null) {
+                throw IOException("download worker did not stop")
+            }
         }
         val row = dao.byTrackId(trackId)
-        dao.deleteById(trackId)
         sweeper.deleteFor(trackId, row)
+        dao.deleteById(trackId)
         trackRefs.remove(trackId)
         return row
     }
@@ -600,8 +618,8 @@ class TrackDownloadManager internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                logWarn("cancelAll 失败", e)
+            } catch (_: Throwable) {
+                logWarn("cancelAll 失败")
             } finally {
                 wake.trySend(Unit)
             }
@@ -620,29 +638,43 @@ class TrackDownloadManager internal constructor(
      * 删行+删三件+.part 与 `cancel`/`cancelAll` 同口径；全条纹锁内先取消并
      * join 在飞 worker，尾段条件写不复活已删行。
      */
-    suspend fun purgeForServerSwitch() {
+    suspend fun purgeForServerSwitch() = withServerSwitchBarrier { purge -> purge() }
+
+    /** Close admission before publishing the marker, until the janitor completes or fails. */
+    internal suspend fun withServerSwitchBarrier(migrate: suspend (purge: suspend () -> Unit) -> Unit) {
         try {
-            opLocks.withAllLocked {
-                val jobs = slots.snapshot()
-                jobs.forEach { it.cancel() }
-                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } }
-                dao.all().forEach { row ->
-                    if (row.state != DownloadState.COMPLETED ||
-                        FILE_TRACK_ID_RE.matches(row.trackId)
-                    ) {
-                        dao.deleteById(row.trackId)
-                        sweeper.deleteFor(row.trackId, row)
-                        trackRefs.remove(row.trackId)
-                    }
-                }
-                // 余下即 provider-id COMPLETED 行——批量置空 playlistId；
-                // 计数落日志（换服迁移可观测：多少保留行被摘掉旧服歌单编码）
-                val cleared = dao.clearCompletedPlaylistIds()
-                logInfo("downloads playlistId cleared=$cleared")
-            }
+            workerStartGate.withLock { migrate(::purgeForServerSwitchLocked) }
         } finally {
             wake.trySend(Unit)
         }
+    }
+
+    private suspend fun purgeForServerSwitchLocked() = try {
+        opLocks.withAllLocked {
+            val jobs = slots.snapshot()
+            jobs.forEach { it.cancel() }
+            if (withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } } == null) {
+                throw IOException("download workers did not stop before server switch")
+            }
+            dao.all().forEach { row ->
+                if (row.state != DownloadState.COMPLETED ||
+                    FILE_TRACK_ID_RE.matches(row.trackId)
+                ) {
+                    sweeper.deleteFor(row.trackId, row)
+                    dao.deleteById(row.trackId)
+                    trackRefs.remove(row.trackId)
+                }
+            }
+            // 余下即 provider-id COMPLETED 行——批量置空 playlistId；
+            // 计数落日志（换服迁移可观测：多少保留行被摘掉旧服歌单编码）
+            val cleared = dao.clearCompletedPlaylistIds()
+            logInfo("downloads playlistId cleared=$cleared")
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logWarn("server-switch migrate step failed: downloads.purge")
+        throw e
     }
 
     /**
@@ -688,7 +720,7 @@ class TrackDownloadManager internal constructor(
         dao.completed(trackId)?.lyricsPath?.let(::existingArtifact)
 
     private fun existingArtifact(rel: String): PlatformFile? =
-        layout.resolve(rel).takeIf { it.exists() }
+        layout.resolve(rel)?.takeIf { it.exists() }
 
     override suspend fun entry(trackId: String): DownloadEntity? = dao.byTrackId(trackId)
 
@@ -728,7 +760,7 @@ class TrackDownloadManager internal constructor(
 
     // ── worker ─────────────────────────────────────────────────
 
-    private fun startWorker(trackId: String) {
+    private fun startWorker(trackId: String, generation: Long) {
         // D2/D3 时序收口：LAZY 起跑——先落槽位登记与 completion 回调，
         // 再 start，消掉两个原破口：
         // - wasIdle 预采样 TOCTOU：put 前采样，在飞 worker 的 completion
@@ -742,7 +774,7 @@ class TrackDownloadManager internal constructor(
         //   现回调紧贴 launch 注册、ports 调用 runCatching 隔离
         //   （槽位簿记与 FGS/wakelock 仪式归 `DownloadWorkerSlots`）。
         val job = scope.launch(workerDispatcher, start = CoroutineStart.LAZY) {
-            taskRunner.run(trackId)
+            if (readyCredentialGeneration.value == generation) taskRunner.run(trackId)
         }
         job.invokeOnCompletion {
             slots.unregister(trackId, job) {
@@ -754,7 +786,7 @@ class TrackDownloadManager internal constructor(
         job.start()
     }
 
-    private fun logWarn(msg: String, e: Throwable?) = logger.warn(msg, e)
+    private fun logWarn(msg: String) = logger.warn(msg)
 
     private fun logInfo(msg: String) = logger.info(msg)
 

@@ -63,6 +63,7 @@ class PlayHistoryWriterTest {
             json = json,
             connectivity = FakeConnectivityObserver(),
             appScope = scope,
+            initiallyReady = true,
         )
         repo.clock = { now }
         repo.log = { logs += it }

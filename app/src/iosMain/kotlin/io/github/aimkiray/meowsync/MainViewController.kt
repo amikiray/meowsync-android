@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -37,6 +38,7 @@ import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.di.startIosKoin
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
+import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
@@ -150,30 +152,33 @@ private class IosShellDeps(koin: Koin) {
  */
 @Composable
 private fun IosAppRoot(deps: IosShellDeps) {
-    val themeMode by deps.settings.themeMode
-        .collectAsState(initial = SettingsRepository.DEFAULT_THEME_MODE)
-    // 主题包维度 theme_id（themepack-A §5.3/§5.4；与 theme_mode 三态正交）——
-    // android MainActivity 同缝；iOS 导入通道开后本流驱动 pack 激活
-    val themeId by deps.settings.themeId
-        .collectAsState(initial = SettingsRepository.DEFAULT_THEME_ID)
-    val pixelScanlines by deps.settings.pixelScanlines
-        .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
-    val pixelDither by deps.settings.pixelDither
-        .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
-    val dest by produceState<Any?>(initialValue = null, deps) {
-        // S3 启动期续做（与 OnboardingViewModel.init / android MainActivity
-        // 同一实现）：VC 冷启 = 进程冷启，直达 Home/Login 时不构造 onboarding
-        // VM；标记只能在此消费。线程分段归 resumer 内部：读标记落 IO（不阻塞
-        // Compose 主线程），janitor.migrate 落主队列（AVPlayer 主线程契约）——
-        // 此处不得再包 IO 上下文，否则迁移的 player stop/clear 会在 worker 线程
-        // 触碰 AVPlayer。无标记时仅一次本地 DataStore 读——无网络请求、不改
-        // 起始目的地判定。
-        PendingServerSwitchResumer(
-            settings = deps.settings,
-            janitor = deps.serverSwitchJanitor,
-            cookieJar = deps.cookieJar,
-        ).resumePendingServerSwitch()
-        value = decideStartDestination(deps)
+    // A failed first read can end these flows after emitting defaults. Restart only the subscriptions.
+    var appearanceRevision by remember(deps) { mutableStateOf(0) }
+    val themeMode by key(appearanceRevision) {
+        deps.settings.themeMode.collectAsState(initial = SettingsRepository.DEFAULT_THEME_MODE)
+    }
+    val themeId by key(appearanceRevision) {
+        deps.settings.themeId.collectAsState(initial = SettingsRepository.DEFAULT_THEME_ID)
+    }
+    val pixelScanlines by key(appearanceRevision) {
+        deps.settings.pixelScanlines.collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
+    }
+    val pixelDither by key(appearanceRevision) {
+        deps.settings.pixelDither.collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
+    }
+    var startupAttempt by remember { mutableStateOf(0) }
+    val dest by produceState<Any?>(initialValue = null, deps, startupAttempt) {
+        value = null
+        try {
+            PendingServerSwitchResumer(deps.settings, deps.serverSwitchJanitor, deps.cookieJar)
+                .resumePendingServerSwitch()
+            appearanceRevision++
+            value = decideStartDestination(deps)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            value = StartupSettingsFailure
+        }
     }
     // LocalThemePackSource 的消费者是 MeowSyncTheme 本体——provider 须包到
     // 其外侧（CompositionLocal 只向下游可见；android MainActivity 同位记档）。
@@ -203,6 +208,7 @@ private fun IosAppRoot(deps: IosShellDeps) {
                                 hint = if (showProbeHint) "正在连接服务器…" else null,
                             )
                         }
+                        StartupSettingsFailure -> ErrorState("无法读取或恢复服务器设置", onRetry = { startupAttempt++ })
                         else -> AppScaffold(
                             startDestination = d,
                             sessionManager = deps.sessionManager,
@@ -224,28 +230,20 @@ private fun IosAppRoot(deps: IosShellDeps) {
  * 探针命中即 `applyStatus`（SessionManager.state 是 AppScaffold LOGGED_OUT
  * 收口与 PendingNavigation drain 门槛的真源）。
  *
- * serverUrl 首值读取走 common `StartServerUrlProbe`（5s 上限 + 上游抛错同走
- * null）——裸 `first()` 无超时无 catch 的原缺陷：DataStore 挂住即无界钉死
- * LoadingBox、上游抛错（CorruptionException/IOException）直通 produceState
- * 裸崩。null（探针失败）≠ 空串（未配置）：本地配置读不出时送 onboarding
- * 也写不进新配置，按探针失败同口径跳过 authStatus 直落 home 兜底。
- *
  * iOS 差异：无 `pendingNavigateTo` 起步改写——android 的通知 PI 冷启消费在
  * iOS 由 `PendingNavigation.dispatchTarget` 热路径一体覆盖（无 collector
  * → held 槽挂起，AppScaffold 订阅激活时过 `shouldDeliverPending` 会话门槛
  * drain 叠栈）；起步路由自身不做 PI 改写，无双导航。
  */
+private object StartupSettingsFailure
+
 private suspend fun decideStartDestination(deps: IosShellDeps): Any {
     val configuredUrl = StartServerUrlProbe.read(deps.settings.serverUrl, SERVER_URL_WAIT_MS)
-    if (configuredUrl != null && configuredUrl.isBlank()) return Routes.Onboarding
+        ?: return StartupSettingsFailure
+    if (configuredUrl.isBlank()) return Routes.Onboarding
     val status = try {
-        if (configuredUrl == null) {
-            // 首值超时/上游抛错——跳过 authStatus 直落 home（android 同口径）
-            null
-        } else {
-            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                apiCall(deps.json) { deps.api.authStatus() }.takeIf { it.code == 200 }?.data
-            }
+        withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+            apiCall(deps.json) { deps.api.authStatus() }.takeIf { it.code == 200 }?.data
         }
     } catch (e: CancellationException) {
         throw e    // 协程取消不可吞——produceState 取消须传播

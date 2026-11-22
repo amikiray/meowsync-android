@@ -1,6 +1,9 @@
 package io.github.aimkiray.meowsync.core.playback
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.preferencesOf
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.SongUrlItem
 import io.github.aimkiray.meowsync.core.model.SongUrlResponse
@@ -8,12 +11,15 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -63,25 +69,25 @@ class StreamPrefetcherTest {
         dao = FakeQueueSnapshotDao()
         warmed.clear()
         songUrlIds.clear()
-        resolver = StreamUrlResolver(
-            music = MusicRepository(api, JsonUtil.json),
-            downloads = downloads,
-            settings = testSettingsRepository(
-                preferencesOf(
-                    SettingsRepository.KEY_AUDIO_QUALITY to SettingsRepository.QUALITY_HIGH,
-                ),
-            ),
-            connectivity = connectivity,
-            registry = registry,
-            baseUrlStore = FakeServerUrlStore(base),
-            prober = testArtifactProber(api, FakeServerUrlStore(base)),
-        )
+        resolver = newResolver(testSettingsRepository(
+            preferencesOf(SettingsRepository.KEY_AUDIO_QUALITY to SettingsRepository.QUALITY_HIGH),
+        ))
         api.neteaseHandler = { _, params ->
             val id = params["id"] ?: "0"
             songUrlIds += id
             songUrlBody(SongUrlItem(id = id, url = "https://cdn.x/$id.mp3"))
         }
     }
+
+    private fun newResolver(settings: SettingsRepository) = StreamUrlResolver(
+        music = MusicRepository(api, JsonUtil.json),
+        downloads = downloads,
+        settings = settings,
+        connectivity = connectivity,
+        registry = registry,
+        baseUrlStore = FakeServerUrlStore(base),
+        prober = testArtifactProber(api, FakeServerUrlStore(base)),
+    )
 
     private fun track(id: String) = Track(id = id, name = "t$id")
 
@@ -212,6 +218,41 @@ class StreamPrefetcherTest {
         // 目标 = next("3") + prev("1")；当前曲 "2" 不预热不打网
         assertEquals(listOf("https://cdn.x/3.mp3", "https://cdn.x/1.mp3"), warmed)
         assertEquals(listOf("3", "1"), songUrlIds)
+    }
+
+    @Test
+    fun qualityReadFailuresDoNotEscapePrefetchOrKeepTrackInFlight() = runTest {
+        var readsUntilFailure = 0
+        val prefs = FakePrefsDataStore()
+        val store = object : DataStore<Preferences> by prefs {
+            override val data = flow {
+                if (readsUntilFailure > 0 && --readsUntilFailure == 0) throw IOException("read failed")
+                emitAll(prefs.data)
+            }
+        }
+        resolver = newResolver(SettingsRepository(store, KeyValueStore(MapSharedPreferences())))
+        resolver.resolve("2") // Cache hit keeps the recheck as the second quality read.
+        val qm = newManager()
+        val pf = newPrefetcher(qm)
+        pf.warmFirstByte = { _, url, _ -> warmed += url }
+        pf.start()
+        runCurrent()
+
+        readsUntilFailure = 1 // Snapshot read.
+        qm.playQueue(tracks(3), startIndex = 0, source = src)
+        runCurrent()
+        assertTrue(warmed.isEmpty())
+        assertEquals(0, readsUntilFailure)
+
+        readsUntilFailure = 2 // Pre-GET freshness read.
+        qm.playAt(2)
+        runCurrent()
+        assertTrue(warmed.isEmpty())
+        assertEquals(0, readsUntilFailure)
+
+        qm.playAt(0)
+        runCurrent()
+        assertEquals(listOf("https://cdn.x/2.mp3"), warmed)
     }
 
     @Test
@@ -445,7 +486,7 @@ class StreamPrefetcherTest {
     }
 
     @Test
-    fun `302 终链捕获 - GET 在途 invalidate 世代闸拒写旧终链`() = runTest {
+    fun `302 终链捕获 - GET 在途 invalidate 后世代被逐出仍拒写旧终链`() = runTest {
         val server = MockWebServer()
         val hitLatch = CountDownLatch(1)
         val releaseLatch = CountDownLatch(1)
@@ -468,7 +509,8 @@ class StreamPrefetcherTest {
                 pf.warmFirstByte("42", server.url("/youtube/stream?v=x").toString(), epoch)
             }
             assertTrue(hitLatch.await(5, TimeUnit.SECONDS))   // GET 已进服务端在途
-            resolver.invalidate("42")                          // 绑定变更 bump 世代
+            resolver.invalidate("42")
+            repeat(StreamUrlResolver.CACHE_MAX) { resolver.invalidate("other-$it") }
             releaseLatch.countDown()                           // 放行 302 终链
             job.await()
 

@@ -31,7 +31,7 @@ import kotlinx.serialization.json.jsonObject
  * `prefetchTargets` 纯函数边界 + collect→resolve→warm 链路（真
  * `QueueManager`/`StreamUrlResolver` + common fake api/locator/provider，
  * `warmFirstByte` 注入计数/挂起 fake 断言 GET 面——注入 lambda 三参形
- * `(trackId, url, expectedEpoch)`，第三参为 resolve 前世代快照透传）。
+ * `(trackId, url, snapshot)`，第三参为 resolve 发起快照）。
  *
  * 覆盖：幂等 start、next+prev 目标/当前曲排除、并发上限（≤2 双目标并发）、
  * 同曲在途去重、世代切换取消、三键 distinct 门（loopMode 变化触发）、
@@ -80,6 +80,67 @@ class PrefetcherCoreTest {
             val id = params["id"] ?: "0"
             songUrlIds += id
             songUrlBody(SongUrlItem(id = id, url = "https://cdn.x/$id.mp3"))
+        }
+    }
+
+    @Test
+    fun `delayed redirect cannot populate a switched key or the original key after ABA`() = runTest {
+        val original = "http://test.local/base/"
+        val other = "http://test.local:8080/other/"
+        val high = SettingsRepository.QUALITY_HIGH
+        val standard = SettingsRepository.QUALITY_STANDARD
+        val service = FakeServerUrlProvider(original)
+        val settings = testSettingsRepository(preferencesOf(
+            SettingsRepository.KEY_AUDIO_QUALITY to high,
+        ))
+        settings.setServerUrl(original)
+        val r = StreamUrlResolver(
+            MusicRepository(api, JsonUtil.json), downloads, settings, connectivity, registry, service,
+            testArtifactProber(api, service),
+        )
+        val qm = newManager()
+        val pf = PrefetcherCore(qm, r, backgroundScope)
+        var started = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        pf.warmFirstByte = { id, _, snapshot ->
+            started.complete(Unit)
+            release.await()
+            r.notePrefetchedStream(id, "/audio-proxy/t/late", snapshot)
+        }
+        pf.start()
+        runCurrent()
+
+        for ((id, changeService, switchBack) in listOf(
+            Triple("20", true, false), Triple("30", false, false),
+            Triple("40", true, true), Triple("50", false, true),
+        )) {
+            service.url = original
+            settings.setServerUrl(original)
+            settings.setAudioQuality(high)
+            runCurrent()
+            started = CompletableDeferred()
+            release = CompletableDeferred()
+            // Re-selecting the same current track and source intentionally keeps the old queue.
+            qm.playQueue(listOf(track("1$id"), track(id)), 0, src)
+            runCurrent()
+            assertTrue(started.isCompleted, "prefetch did not start for $id")
+            if (changeService) {
+                service.url = other
+                settings.setServerUrl(other)
+                runCurrent()
+                if (switchBack) {
+                    service.url = original
+                    settings.setServerUrl(original)
+                }
+            } else {
+                settings.setAudioQuality(standard)
+                runCurrent()
+                if (switchBack) settings.setAudioQuality(high)
+            }
+            runCurrent()
+            release.complete(Unit)
+            runCurrent()
+            assertEquals("https://cdn.x/$id.mp3", r.resolve(id).uri)
         }
     }
 
@@ -358,7 +419,7 @@ class PrefetcherCoreTest {
     fun `预热世代透传 - warmFirstByte 收到 resolve 前世代快照`() = runTest {
         val qm = newManager()
         val pf = newPrefetcher(qm)
-        val captured = mutableMapOf<String, Long>()
+        val captured = mutableMapOf<String, StreamUrlResolver.ResolveSnapshot>()
         pf.warmFirstByte = { tid, url, epoch -> captured[tid] = epoch; warmed += url }
         resolver.invalidate("3")                                 // bump "3" 世代 → 1
         pf.start()
@@ -366,9 +427,9 @@ class PrefetcherCoreTest {
         runCurrent()
         // 快照取在 resolver.resolve 紧邻前——"3" 拿到 invalidate 后的新世代
         //（=1，非缺省 0）；"1" 未 invalidate 过→缺省 0。透传链：快照→第三参
-        assertEquals(1L, captured["3"])
+        assertEquals(1L, captured["3"]?.trackEpoch)
         assertEquals(resolver.resolveEpochSnapshot("3"), captured["3"])
-        assertEquals(0L, captured["1"])
+        assertEquals(0L, captured["1"]?.trackEpoch)
         assertEquals(listOf("https://cdn.x/3.mp3", "https://cdn.x/1.mp3"), warmed)
     }
 }

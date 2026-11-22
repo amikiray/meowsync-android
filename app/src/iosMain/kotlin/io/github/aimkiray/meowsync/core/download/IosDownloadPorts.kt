@@ -74,7 +74,7 @@ class IosDownloadLogger : DownloadLogger {
     }
 
     override fun warn(msg: String, e: Throwable?) {
-        iosNsLog("$TAG: $msg: ${e?.message ?: e?.toString() ?: ""}")
+        iosNsLog("$TAG: $msg")
     }
 
     private companion object {

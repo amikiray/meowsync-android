@@ -13,6 +13,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
+import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.Dispatchers
@@ -118,7 +119,7 @@ class HistoryViewModel(
 
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = viewModelScope.launch {
-        downloads.removeDownloads(listOf(track.id))
+        downloads.removeDownloadsWithNotice(listOf(track.id)) { _notice.tryEmit(it) }
     }
 
     /**

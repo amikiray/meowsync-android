@@ -30,7 +30,7 @@ import org.junit.Test
 
 /**
  * §3.1 补 `StreamUrlResolver` 正缓存：`resolve(trackId)` 成功结果 60s TTL 复用，
- * 失败/file:// 不入缓存，键 `trackId|br|host` 随音质档/base host 变化。
+ * 失败/file:// 不入缓存，键 `trackId|br|service` 随音质档/服务实例变化。
  * fake `nowMs` 时钟驱动 TTL。
  */
 class StreamUrlResolverCacheTest {
@@ -203,6 +203,22 @@ class StreamUrlResolverCacheTest {
         resolver.resolveStream(track)
         // resolveStream 每次独立走 song_url（U4 下载器口径，不读不写缓存）
         assertEquals(2, songUrlCalls().size)
+    }
+
+    @Test
+    fun `cache key distinguishes scheme effective port and deployment path`() = runTest {
+        resolver.resolve("42")
+        urlStore.url = "http://TEST.local:80/base/".toHttpUrl()
+        resolver.resolve("42")
+        assertEquals(1, songUrlCalls().size)
+
+        listOf("http://test.local:8080/base/", "https://test.local:80/base/", "http://test.local/other/")
+            .forEachIndexed { index, url ->
+                urlStore.url = url.toHttpUrl()
+                resolver.resolve("42")
+                resolver.resolve("42")
+                assertEquals(index + 2, songUrlCalls().size)
+            }
     }
 
     // ── §3.2 notePrefetchedStream（302 终链捕获回写口）──

@@ -100,6 +100,7 @@ actual class PlaybackController(
                         releaseController(controller)
                         break
                     }
+                    queueManager.onPositionHeartbeat()
                     delay(POSITION_POLL_MS)
                 }
                 if (controllerLost) {

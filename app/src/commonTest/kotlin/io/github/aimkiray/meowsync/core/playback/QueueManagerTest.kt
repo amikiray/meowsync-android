@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.preferencesOf
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.JsonUtil
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
@@ -47,6 +48,153 @@ class QueueManagerTest {
             .also { it.attachPlayer(player) }
 
     private fun QueueState.ids() = items.map { it.track.id }
+
+    private fun storedSnapshot() = JsonUtil.json.decodeFromString<QueueSnapshot>(checkNotNull(dao.stored).json)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.flushSnapshot() {
+        advanceTimeBy(QueueManager.SNAPSHOT_DEBOUNCE_MS)
+        runCurrent()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.positionPolls(count: Int) {
+        repeat(count) {
+            advanceTimeBy(PlaybackControllerCore.POSITION_POLL_MS)
+            if (player.isPlaying) player.positionMs += PlaybackControllerCore.POSITION_POLL_MS
+            qm.onPositionHeartbeat()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `active position writes once per interval and resumes after a failed upsert`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 1), 0, src)
+        runCurrent()
+        flushSnapshot()
+        val initialWrites = dao.saveCount
+        val polls = (QueueManager.POSITION_SNAPSHOT_MS / PlaybackControllerCore.POSITION_POLL_MS).toInt()
+        positionPolls(polls - 1)
+        assertEquals(initialWrites, dao.saveCount)
+        positionPolls(1)
+        flushSnapshot()
+        assertEquals(initialWrites + 1, dao.saveCount)
+        assertEquals(10_000L, storedSnapshot().positionMs)
+
+        dao.beforeUpsert = { error("disk unavailable") }
+        positionPolls(polls)
+        flushSnapshot()
+        assertEquals(initialWrites + 1, dao.saveCount)
+        dao.beforeUpsert = null
+        positionPolls(polls)
+        flushSnapshot()
+        assertEquals(initialWrites + 2, dao.saveCount)
+        assertEquals(30_000L, storedSnapshot().positionMs)
+
+        qm.pause()
+        qm.seekTo(4_200L)
+        runCurrent()
+        flushSnapshot()
+        assertEquals(4_200L, storedSnapshot().positionMs)
+        val pausedWrites = dao.saveCount
+        positionPolls(polls * 2)
+        assertEquals(pausedWrites, dao.saveCount)
+        player.positionMs = 5_000L
+        qm.detachPlayer()
+        runCurrent()
+        assertEquals(5_000L, storedSnapshot().positionMs)
+    }
+
+    @Test
+    fun `slow checkpoint cannot overwrite the next item or undo clear`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        qm = newManager()
+        qm.playQueue(tracks("n", 2), 0, src)
+        runCurrent()
+        flushSnapshot()
+        dao.beforeUpsert = {
+            started.complete(Unit)
+            release.await()
+        }
+        val polls = (QueueManager.POSITION_SNAPSHOT_MS / PlaybackControllerCore.POSITION_POLL_MS).toInt()
+        try {
+            positionPolls(polls)
+            flushSnapshot()
+            assertTrue(started.isCompleted)
+            qm.playAt(1, 123L)
+            runCurrent()
+            flushSnapshot()
+        } finally {
+            dao.beforeUpsert = null
+            release.complete(Unit)
+        }
+        runCurrent()
+        val next = storedSnapshot()
+        assertEquals("n2", next.items[next.currentIndex].track.id)
+        assertEquals(123L, next.positionMs)
+
+        positionPolls(polls) // a new checkpoint is pending when clear takes over
+        qm.clearAll()
+        runCurrent()
+        flushSnapshot()
+        assertTrue(storedSnapshot().items.isEmpty())
+        assertEquals(0L, storedSnapshot().positionMs)
+    }
+
+    @Test
+    fun `clear resets source and order in memory and on restart without resetting loop preference`() = runTest {
+        val settings = testSettingsRepository()
+        qm = newManager(settings)
+        qm.playQueue(tracks("n", 2), 0, src, order = PlaybackOrder.SHUFFLED)
+        qm.setLoopMode(LoopMode.ONE)
+        runCurrent()
+        qm.clearAll()
+        qm.writeSnapshot()
+        val stored = storedSnapshot()
+        assertNull(stored.source)
+        assertEquals(PlaybackOrder.LINEAR, stored.order)
+        assertEquals(LoopMode.ONE, stored.loopMode)
+        assertEquals(LoopMode.ONE, qm.queueState.value.loopMode)
+
+        val restored = QueueManager(dao, JsonUtil.json, TrackRegistry(), settings, backgroundScope)
+        assertFalse(restored.restoreSnapshot())
+        assertEquals(LoopMode.ONE, restored.queueState.value.loopMode)
+        for (manager in listOf(qm, restored)) {
+            manager.addToQueue(listOf(track("new")))
+            assertNull(manager.queueState.value.source)
+            assertEquals(PlaybackOrder.LINEAR, manager.queueState.value.order)
+            assertEquals(QueueItemSourceType.QUEUE, manager.queueState.value.current?.source?.type)
+        }
+    }
+
+    @Test
+    fun `only READY for the retried queue instance clears its failure reason`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 3), 0, src)
+        qm.noteFailureAndSkip("first-item failure")
+        qm.noteFailureAndSkip("first attempt")
+        qm.playAt(1)
+
+        // An old item's READY must not clear the current item's error.
+        player.currentIndex = 0
+        player.playbackState = QueuePlayer.STATE_READY
+        player.listener?.onStateChanged()
+        assertEquals("first attempt", qm.queueState.value.current?.failedReason)
+        player.currentIndex = 1
+        player.playbackState = QueuePlayer.STATE_BUFFERING
+        player.listener?.onStateChanged()
+        assertEquals("first attempt", qm.queueState.value.current?.failedReason)
+        qm.noteFailureAndSkip("retry failed")
+        assertEquals("retry failed", qm.queueState.value.items[1].failedReason)
+
+        qm.playAt(1)
+        player.playbackState = QueuePlayer.STATE_READY
+        player.listener?.onStateChanged()
+        assertNull(qm.queueState.value.current?.failedReason)
+        assertEquals("first-item failure", qm.queueState.value.items[0].failedReason)
+    }
 
     @Test
     fun `playQueue - 建立线性队列并开播`() = runTest {

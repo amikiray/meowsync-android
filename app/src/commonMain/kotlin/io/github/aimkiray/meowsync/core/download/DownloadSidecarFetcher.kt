@@ -20,7 +20,6 @@ internal class DownloadSidecarFetcher(
         track: Track?,
         ext: String,
         notes: MutableList<String>,
-        resumeGate: DownloadResumeGate? = null,
     ): String? {
         val artifact = try {
             planResolver.coverArtifact(track)
@@ -31,10 +30,11 @@ internal class DownloadSidecarFetcher(
             return null
         } ?: return null
         if (artifact !is RemoteArtifact.Url) return null
-        val tmp = layout.coverPartFile(trackId)
         return try {
-            // N8：.cover.resume 与音频 .resume 同工件域——同门消费/落盘
-            transport.download(artifact.url, tmp, resumeGate, { _, _ -> }, { _, _ -> })
+            val tmp = layout.coverPartFile(trackId)
+            tmp.removeDownloadPart()
+            layout.coverResumePartFile(trackId).removeDownloadPart()
+            transport.download(artifact.url, tmp, { _, _ -> }, { _, _ -> }).requireComplete(tmp)
             placePart(tmp, layout.coverFile(trackId, ext))
                 ?: run { notes += "cover:rename"; null }
         } catch (e: CancellationException) {
@@ -51,7 +51,6 @@ internal class DownloadSidecarFetcher(
         track: Track?,
         ext: String,
         notes: MutableList<String>,
-        resumeGate: DownloadResumeGate? = null,
     ): String? {
         val artifact = try {
             planResolver.lyricsArtifact(trackId, track)
@@ -61,12 +60,13 @@ internal class DownloadSidecarFetcher(
             notes += "lrc:resolve:${e.brief()}"
             return null
         } ?: return null
-        val tmp = layout.lyricsPartFile(trackId)
         return try {
+            val tmp = layout.lyricsPartFile(trackId)
+            tmp.removeDownloadPart()
+            layout.lyricsResumePartFile(trackId).removeDownloadPart()
             when (artifact) {
-                // N8：.lrc.resume 同门消费/落盘
                 is RemoteArtifact.Url ->
-                    transport.download(artifact.url, tmp, resumeGate, { _, _ -> }, { _, _ -> })
+                    transport.download(artifact.url, tmp, { _, _ -> }, { _, _ -> }).requireComplete(tmp)
                 is RemoteArtifact.Text -> {
                     tmp.getParentFile()?.mkdirs()
                     platformWriteText(tmp, artifact.content)
@@ -83,8 +83,8 @@ internal class DownloadSidecarFetcher(
     }
 
     private fun placePart(part: PlatformFile, target: PlatformFile): String? {
-        target.getParentFile()?.mkdirs()
-        if (target.exists()) target.delete()
-        return if (part.renameTo(target)) layout.relative(target) else null
+        layout.relative(part)
+        val path = layout.relative(target)
+        return if (part.renameTo(target)) path else null
     }
 }

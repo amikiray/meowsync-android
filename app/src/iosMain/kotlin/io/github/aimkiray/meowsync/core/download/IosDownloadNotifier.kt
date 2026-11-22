@@ -108,9 +108,9 @@ class IosDownloadNotifier(
                     break                       // Flow 正常完成即退出
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Throwable) {
+                } catch (_: Throwable) {
                     iosNsLog(
-                        "DLNotifier: 行流观察异常，${WATCH_RETRY_MS}ms 后重订阅：${e.message}",
+                        "DLNotifier: 行流观察异常，${WATCH_RETRY_MS}ms 后重订阅",
                     )
                     delay(WATCH_RETRY_MS)
                 }
@@ -134,7 +134,7 @@ class IosDownloadNotifier(
         center.requestAuthorizationWithOptions(UNAuthorizationOptionAlert) { granted, error ->
             authorized.store(granted)
             if (error != null) {
-                iosNsLog("DLNotifier: 通知权限申请失败 ${error.localizedDescription}")
+                iosNsLog("DLNotifier: 通知权限申请失败 code=${error.code}")
             } else {
                 iosNsLog("DLNotifier: 通知权限 granted=$granted")
             }
@@ -160,7 +160,7 @@ class IosDownloadNotifier(
             ),
         ) { error: NSError? ->
             if (error != null) {
-                iosNsLog("DLNotifier: 通知投递失败 ${error.localizedDescription}")
+                iosNsLog("DLNotifier: 通知投递失败 code=${error.code}")
             } else {
                 iosNsLog("DLNotifier: 下载完成通知已发 done=$done")
             }

@@ -1,8 +1,12 @@
 package io.github.aimkiray.meowsync.feature.player
 
 import android.app.Application
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.media3.session.MediaController
+import app.cash.turbine.test
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
 import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
@@ -32,7 +36,8 @@ import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.playback.testArtifactProber
 import io.github.aimkiray.meowsync.core.util.JsonUtil
-import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
+import io.github.aimkiray.meowsync.feature.MapDataStore
+import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import com.google.common.util.concurrent.Futures
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +95,7 @@ class LyricsViewModelPickerTest {
     private lateinit var qm: QueueManager
     private lateinit var repo: LyricsRepository
     private lateinit var vm: LyricsViewModel
+    private var settingWriteFailure: Exception? = null
 
     private val candA = LyricCandidate(
         extId = "lrclib_1", source = "lrclib", title = "晴天",
@@ -111,7 +117,14 @@ class LyricsViewModelPickerTest {
         api = FakeMeowSyncApi()
         api.externalLyricHandler = { _, _, _, _ -> ExternalLyricResponse(404) }
         api.manualLyricHandler = { throw ApiException(404, "no bind", 404) }
-        val settings = fakeSettingsRepository()
+        val backing = MapDataStore()
+        val failing = object : DataStore<Preferences> by backing {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                settingWriteFailure?.let { throw it }
+                return backing.updateData(transform)
+            }
+        }
+        val settings = SettingsRepository(failing, MapSharedPreferences())
         val registry = TrackRegistry()
         val connectivity = FakeConnectivityObserver()
         qm = QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, scope)
@@ -199,6 +212,34 @@ class LyricsViewModelPickerTest {
     private suspend fun playTrack(id: String) = playTrack(track(id))
 
     // ── openPicker 装载流 ──
+
+    @Test
+    fun `lyrics mode and size remain unchanged on write failure and retry normally`() = runVmTest {
+        settingWriteFailure = java.io.IOException("settings write failed")
+        vm.notice.test {
+            vm.cycleDisplayMode()
+            vm.adjustFontScale(0.1f)
+            assertEquals("保存歌词设置失败，请重试", awaitItem())
+            assertEquals("保存歌词设置失败，请重试", awaitItem())
+            assertEquals("dual", vm.ui.value.displayMode)
+            assertEquals(1.0f, vm.ui.value.fontScale)
+
+            settingWriteFailure = kotlinx.coroutines.CancellationException("cancel setting write")
+            vm.cycleDisplayMode()
+            vm.adjustFontScale(0.1f)
+            scheduler.runCurrent()
+            expectNoEvents()
+            assertEquals("dual", vm.ui.value.displayMode)
+            assertEquals(1.0f, vm.ui.value.fontScale)
+
+            settingWriteFailure = null
+            vm.cycleDisplayMode()
+            vm.adjustFontScale(0.1f)
+            scheduler.runCurrent()
+            assertEquals("original", vm.ui.value.displayMode)
+            assertEquals(1.1f, vm.ui.value.fontScale)
+        }
+    }
 
     @Test
     fun `openPicker loads candidates and current binding`() = runVmTest {

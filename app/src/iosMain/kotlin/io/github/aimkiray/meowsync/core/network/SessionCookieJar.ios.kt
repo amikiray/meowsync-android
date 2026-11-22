@@ -6,4 +6,6 @@ package io.github.aimkiray.meowsync.core.network
  */
 actual class SessionCookieJar(private val sessionCookies: SessionCookies) {
     actual fun clear() = sessionCookies.clear()
+    internal actual fun beginServerSwitch() = sessionCookies.beginServerSwitch()
+    internal actual fun finishServerSwitch() = sessionCookies.finishServerSwitch()
 }

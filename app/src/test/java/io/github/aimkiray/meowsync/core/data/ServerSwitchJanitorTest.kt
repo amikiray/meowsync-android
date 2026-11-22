@@ -61,6 +61,7 @@ class ServerSwitchJanitorTest {
     private lateinit var registry: TrackRegistry
     private lateinit var queueManager: QueueManager
     private lateinit var downloadDao: FakeDownloadDao
+    private var purgeReadFailure: Exception? = null
     private lateinit var layout: DownloadLayout
     private lateinit var downloadManager: TrackDownloadManager
     private lateinit var api: FakeMeowSyncApi
@@ -97,6 +98,7 @@ class ServerSwitchJanitorTest {
             json = JsonUtil.json,
             connectivity = FakeConnectivityObserver(),
             appScope = TestScope(),
+            initiallyReady = true,
         )
         playlistDao = FakeSyncedPlaylistDao()
         kvDao = FakeSyncedKvDao()
@@ -108,7 +110,12 @@ class ServerSwitchJanitorTest {
         downloadDao = FakeDownloadDao()
         layout = DownloadLayout(tmp.newFolder("files")) { Long.MAX_VALUE }
         downloadManager = testTrackDownloadManager(
-            dao = downloadDao,
+            dao = object : DownloadDao by downloadDao {
+                override suspend fun all(): List<DownloadEntity> {
+                    purgeReadFailure?.let { throw it }
+                    return downloadDao.all()
+                }
+            },
             layout = layout,
             settings = settings,
             connectivity = FakeConnectivityObserver().apply { unmetered = false },
@@ -313,27 +320,69 @@ class ServerSwitchJanitorTest {
     }
 
     @Test
-    fun `单项失败不阻断其余迁移步`() = runTest {
+    fun `failed download purge after marker prevents address flip`() = runTest {
+        val old = "https://old.example/"
+        val target = "https://new.example/"
+        settings.setServerUrl(old)
+        purgeReadFailure = IOException("downloads DB unavailable")
+        try {
+            janitor.migrate(mark = { settings.setPendingServerSwitch(target) }) {
+                settings.setServerUrl(target)
+            }
+            fail("failed purge must prevent the address flip")
+        } catch (e: IOException) {
+            assertEquals("downloads DB unavailable", e.message)
+        }
+        assertEquals(target, settings.pendingServerSwitch.first())
+        assertEquals(old, settings.serverUrl.first())
+        assertEquals(0, kvDao.clearCalls)
+    }
+
+    @Test
+    fun `critical cleanup failure keeps marker and blocks manual sync until replay`() = runTest {
+        val target = "https://new.example/deploy"
+        settings.setServerUrl("https://new.example/old-deploy")
         settings.setDownloadToken("tok")
-        kvDao.upsert(kv("doc:x"))
+        kvDao.upsert(kv(PlaylistCacheRepository.KEY_LIB_INDEX, dirty = true))
         kvDao.clearError = IOException("kv boom")
         tombDao.upsert(PlaylistTombstoneEntity("p1", deletedAt = 1, pushed = false))
-        metaDao.put(SyncMetaEntity(SyncMetaDao.KEY_SINCE, "42"))
-        sessionManager.applyStatus(
-            AuthStatus(
-                authEnabled = true, setupRequired = false,
-                authenticated = true, username = "u",
-            ),
-        )
 
-        janitor.migrate {}                                 // 不抛——best-effort 推进
-
-        assertEquals(1, kvDao.clearCalls)                  // 被调但抛错
-        assertTrue(kvDao.kvFlow.value.isNotEmpty())        // 残留留待下轮/自愈
+        try {
+            janitor.migrate(
+                mark = { settings.setPendingServerSwitch(target) },
+                complete = { settings.setPendingServerSwitch(null) },
+            ) { settings.setServerUrl(target) }
+            fail("critical clear failure must propagate")
+        } catch (e: IOException) {
+            assertEquals("kv boom", e.message)
+        }
+        assertEquals(target, settings.serverUrl.first())
+        assertEquals(target, settings.pendingServerSwitch.first())
+        assertTrue(kvDao.kvFlow.value.isNotEmpty())
         assertTrue(warnings.any { it.contains("synced_kv") })
-        assertNull(settings.downloadToken.first())         // 前序步已生效
-        assertTrue(tombDao.rows.isEmpty())                 // 后序步照常推进
-        assertEquals(1, metaDao.clearCalls)
-        assertEquals(SessionManager.SessionState.UNKNOWN, sessionManager.state.value)
+        assertNull(settings.downloadToken.first())
+        assertTrue(tombDao.rows.isNotEmpty())
+        for (run in listOf<suspend () -> Unit>(
+            { syncRepo.syncNow() },
+            { syncRepo.pushPending() },
+            { syncRepo.pullAll() },
+        )) {
+            try {
+                run()
+                fail("sync must be blocked until the marker is cleared")
+            } catch (_: kotlinx.io.IOException) {
+                assertTrue(syncApi.pullSinceLog.isEmpty())
+                assertTrue(syncApi.pushedBodies.isEmpty())
+            }
+        }
+
+        kvDao.clearError = null
+        janitor.migrate(complete = { settings.setPendingServerSwitch(null) }) { settings.setServerUrl(target) }
+        assertNull(settings.pendingServerSwitch.first())
+        assertTrue(kvDao.kvFlow.value.isEmpty())
+        assertTrue(tombDao.rows.isEmpty())
+        syncRepo.syncNow()
+        assertEquals(listOf(0L), syncApi.pullSinceLog)
+        assertTrue(syncApi.pushedBodies.isEmpty())
     }
 }

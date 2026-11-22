@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,6 +33,7 @@ import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
+import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
@@ -87,6 +89,8 @@ class MainActivity : ComponentActivity() {
 
     /** null = 决策中（闪屏态 LoadingBox） */
     private val startDestination = MutableStateFlow<Any?>(null)
+    private var navigationGeneration = 0
+    private object StartupSettingsFailure
 
     /** 通知 intent extra（`navigate_to=downloads|player`），启动决策时消费 */
     private var pendingNavigateTo: String? = null
@@ -104,27 +108,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         consumeNavigateExtra(intent)
 
-        // S3 启动期续做（与 OnboardingViewModel.init 同一实现）：换服迁移在
-        // [flip→清域] 被进程死亡/返回键截断时，重启后 serverUrl 已非空 →
-        // 直达 Home/Login，不会构造 onboarding VM。线程分段归 resumer 内部：
-        // 读标记落 IO（不阻塞 UI 主线程），janitor.migrate 落主线程
-        // （QueuePlayer/ExoPlayer 应用 looper 契约）——此处**不得**再包 IO
-        // 上下文，否则迁移的播放器 stop/clear 会在 worker 线程被 ExoPlayer 拒绝。
-        // 无标记时仅一次本地 DataStore 读（IO 后直接返回，不多切主线程）——
-        // 无网络请求、不改起始目的地判定。
-        val resumeServerSwitch = lifecycleScope.launch {
-            pendingServerSwitchResumer.resumePendingServerSwitch()
-        }
-
         val restoredDest = savedInstanceState
             ?.getString(KEY_START_DESTINATION)
             ?.let(StartDestinationCodec::decode)
-        if (restoredDest != null) {
+        navigationGeneration = savedInstanceState?.getInt(KEY_NAVIGATION_GENERATION) ?: 0
+
+        fun resolveStart() {
+            startDestination.value = null
             lifecycleScope.launch {
-                // 有标记须先续做（flip 写新址 + 清域 + 会话复位）再落恢复路由：
-                // 否则 Home 首趟同步会在清域前把旧域数据推往新服（icicle 恢复
-                // 也是「进程被杀后重启」的一种，不能绕过启动钩子）。
-                resumeServerSwitch.join()
+                val recovered = try {
+                    pendingServerSwitchResumer.resumePendingServerSwitch()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    startDestination.value = StartupSettingsFailure
+                    return@launch
+                }
+                if (recovered) navigationGeneration++ // Do not restore the previous server's nav stack.
+                if (recovered || restoredDest == null) {
+                    startDestination.value = decideStartDestination()
+                    return@launch
+                }
                 // config change/回收重建：复用已决路由，不重复 authStatus 探针。
                 // icicle 残留而进程已杀（HyperOS 后台回收）时通知 tap 亦走此分支。
                 // 注意：改写 startDestination 为 PI 目标无效——rememberNavController
@@ -153,14 +157,8 @@ class MainActivity : ComponentActivity() {
                     PendingNavigation.routeFor(pending)?.let(PendingNavigation::holdForRestore)
                 }
             }
-        } else {
-            lifecycleScope.launch {
-                // 有标记须先续做（flip 写新址 + 清域 + 会话复位）再做启动决策，
-                // 否则 authStatus 会探到旧服、起始目的地与会话态错配。
-                resumeServerSwitch.join()
-                startDestination.value = decideStartDestination()
-            }
         }
+        resolveStart()
 
         // ≈「home 首达」申请通知权限：onboarding/login 完成后的 home 落地必经
         // OPEN/LOGGED_IN——此时申请覆盖决策直达之外的全部入 home 路径；
@@ -223,12 +221,15 @@ class MainActivity : ComponentActivity() {
                                     hint = if (showProbeHint) "正在连接服务器…" else null,
                                 )
                             }
-                            else -> AppScaffold(
-                                startDestination = d,
-                                sessionManager = sessionManager,
-                                playbackController = playbackController,
-                                serverReachability = serverReachability,
-                            )
+                            StartupSettingsFailure -> ErrorState("无法读取或恢复服务器设置", onRetry = ::resolveStart)
+                            else -> key(navigationGeneration) {
+                                AppScaffold(
+                                    startDestination = d,
+                                    sessionManager = sessionManager,
+                                    playbackController = playbackController,
+                                    serverReachability = serverReachability,
+                                )
+                            }
                         }
                     }
                 }
@@ -255,7 +256,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        startDestination.value?.let {
+        outState.putInt(KEY_NAVIGATION_GENERATION, navigationGeneration)
+        startDestination.value?.takeUnless { it === StartupSettingsFailure }?.let {
             outState.putString(KEY_START_DESTINATION, StartDestinationCodec.encode(it))
         }
     }
@@ -288,21 +290,12 @@ class MainActivity : ComponentActivity() {
      * 离线态本地已下载内容可用，各屏 ScreenState.Error 自带重试。
      */
     private suspend fun decideStartDestination(): Any {
-        // serverUrl 首值读取包 5s 上限 + 上游抛错兜底（StartServerUrlProbe，
-        // 同走 null）：DataStore 上游故障（无界等待钉死 LoadingBox /
-        // CorruptionException·IOException 直通 main 线程裸崩）统一降级——
-        // 超时·抛错（null）≠ 未配置（空串）：本地存储读不出时送 onboarding
-        // 也写不进配置，按探针失败同口径直落 home 兜底（离线已下载内容可用，
-        // 各屏 Error 自带重试），pending 消费走原 home 分支。
         val configuredUrl = StartServerUrlProbe.read(settings.serverUrl, SERVER_URL_WAIT_MS)
-        if (configuredUrl != null && configuredUrl.isBlank()) return Routes.Onboarding
+            ?: return StartupSettingsFailure
+        if (configuredUrl.isBlank()) return Routes.Onboarding
         val status = try {
-            if (configuredUrl == null) {
-                null
-            } else {
-                withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                    apiCall(json) { api.authStatus() }.takeIf { it.code == 200 }?.data
-                }
+            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                apiCall(json) { api.authStatus() }.takeIf { it.code == 200 }?.data
             }
         } catch (e: CancellationException) {
             throw e    // 协程取消不可吞——withTimeoutOrNull 之外的 scope 取消须传播
@@ -345,6 +338,7 @@ class MainActivity : ComponentActivity() {
     // （internal object，JVM 可测；decode 未知串兜底 Home——Q6）
 
     private companion object {
+        private const val KEY_NAVIGATION_GENERATION = "startup_navigation_generation"
         const val KEY_START_DESTINATION = "meowsync_start_destination"
         const val PROBE_TIMEOUT_MS = 8_000L
         const val PROBE_HINT_DELAY_MS = 2_500L

@@ -193,6 +193,8 @@ class HomeViewModel(
     // ── library tab 动作 ──
 
     /** 下拉刷新：SyncRepository pull+push（§13.4 library tab 契约） */
+    internal val localPushBlocks = sync.localPushBlocks
+
     fun syncNow() {
         // CAS 原子入场——launch 块内置位的 check-then-set 有重入窗口
         if (!_syncing.compareAndSet(false, true)) return

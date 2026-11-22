@@ -3,69 +3,27 @@
 package io.github.aimkiray.meowsync.core.network
 
 import io.ktor.http.Url
-import io.ktor.http.isSecure
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
 import platform.Foundation.setValue
 
-/**
- * iOS 会话凭据请求头清单——Cookie（ms_session）+ x-download-token +
- * Authorization（本仓当前不发 Authorization，列内是防御性收口：防未来
- * Bearer 注入面加入后凭据随 302 跟跳外泄）。跨源剥除点共享本表：
- * 下载传输 delegate 重定向闸、Ktor Darwin `configureRequest` 出站闸
- *（IosMeowSyncNetwork）与净荷轨出站摘帽。
- */
-internal val SESSION_CREDENTIAL_HEADERS = listOf("Cookie", "x-download-token", "Authorization")
-
-/**
- * NSURL 生效端口：显式 `:port` 缺省时按 scheme 回落默认（http=80 /
- * https=443，其余 null）——`https://h` 与 `https://h:443` 必须同判。
- */
-private fun NSURL.effectivePort(): Int? =
-    port?.intValue ?: when (scheme?.lowercase()) {
-        "http" -> 80
-        "https" -> 443
-        else -> null
-    }
-
-/**
- * scheme+host+port 三元组同源判据（=「可携会话凭据」域边界）：
- * - host 大小写不敏感；port 按生效端口对齐（隐式默认≡显式默认）；
- * - scheme **必须相等**——任何 scheme 变化都判跨源：https→http 降级使
- *   会话凭据不过明文信道（比 OkHttp `canReuseConnectionFor`（仅
- *   host+port，放行 https→http 凭据跟跳）更严）；
- * - **已知行为：http→https 升级同样判跨源、凭据被剥**。Ktor `HttpRedirect`
- *   自身只拦 `allowHttpsDowngrade=false` 的降级、**放行 http→https 升级**
- *   跟跳，故升级后的请求仍经本判据（scheme 不等）剥 Cookie/
- *   x-download-token/Authorization。表现面是该次 gated GET（downloads/
- *   stream/img-proxy/受护 API）因缺凭据 401 或失败，**不是**会话被删
- *  （会话失效只由 401 + `x-ms-auth: required` 钩子触发）。部署建议：
- *   服务端配置的 base URL 必须是**最终 scheme**，不要依赖升级跳转把
- *   http 入口纠正到 https——这是安全性优先的取舍，不为此放宽闸。
- * - 成员缺失一律跨源（保守收口：判不了的请求不携凭据）。
- * 消费方：下载传输 `willPerformHTTPRedirection` 闸、Ktor 出站闸。
- */
-internal fun sameOrigin(a: NSURL?, b: NSURL?): Boolean {
-    val schemeA = a?.scheme ?: return false
-    val schemeB = b?.scheme ?: return false
-    val hostA = a.host ?: return false
-    val hostB = b.host ?: return false
-    return schemeA.equals(schemeB, ignoreCase = true) &&
-        hostA.equals(hostB, ignoreCase = true) &&
-        a.effectivePort() == b.effectivePort()
+internal fun NSURL.httpOrigin(): HttpOrigin? {
+    val scheme = scheme?.lowercase() ?: return null
+    val host = host ?: return null
+    val port = port?.intValue ?: if (scheme == "https") 443 else 80
+    return HttpOrigin.of(scheme, host, port)
 }
 
-/**
- * [sameOrigin] 的 ktor `Url` 基址版（Ktor 出站闸——base 来自服务端配置，
- * `Url.port` 已是含 scheme 默认回落的生效端口）。
- */
-internal fun sameOrigin(url: NSURL?, base: Url): Boolean {
-    val scheme = url?.scheme ?: return false
-    val host = url.host ?: return false
-    return scheme.equals(base.protocol.name, ignoreCase = true) &&
-        host.equals(base.host, ignoreCase = true) &&
-        url.effectivePort() == base.port
+internal fun sameOrigin(a: NSURL?, b: NSURL?): Boolean = a?.httpOrigin()?.let { it == b?.httpOrigin() } == true
+
+internal fun sameOrigin(url: NSURL?, base: Url): Boolean = url?.httpOrigin()?.let { it == base.httpOrigin() } == true
+
+// The native download redirect gate needs the matched Cookie's Path, not only its rendered header.
+internal class ScopedCookieHeaders(val cookiePath: String) : AbstractMutableMap<String, String>() {
+    private val headers = LinkedHashMap<String, String>()
+    override val entries get() = headers.entries
+    override fun put(key: String, value: String): String? = headers.put(key, value)
 }
 
 /**
@@ -113,8 +71,7 @@ internal fun mergeTerminalHeaders(
  * S2 定案③ 终链凭据注入的共享实现（自 `IosQueuePlayer.credentialHeaders`
  * 提取，`Phase-4 D1` 起供两条裸 AVFoundation/NSURLSession 路径共用）：
  *
- * 终链 host == 本仓服务端（`ServerUrlProvider.currentHttpUrlString()` 的
- * host，host-only 口径与 `DownloadTokenInterceptor` 一致）且路径命中媒体/
+ * 终链与配置的服务端同源，且路径命中媒体/
  * 受护段（`/downloads/`、`*​/img-proxy`（S5 烟测逮缺：下载
  * 封面侧车经 img-proxy 代取须带 ms_session，服务端裸访 401——路径即
  * `/img-proxy` 尾段、无下级子段，故按 `endsWith` 判）、`*​/stream`
@@ -123,7 +80,7 @@ internal fun mergeTerminalHeaders(
  * `Cookie: ms_session=…`（`SessionCookies` 同步读，secure/path 匹配口径
  * 不变）+ `x-download-token`（`downloadToken` 读口——iOS 即
  * `KeyValueStore.getString("download_token")`，与 `DownloadTokenStore`
- * 同键载体）。host 不匹配（外部 provider 直链）/未命中门控/非 http(s)
+ * 同键载体）。非同源（外部 provider 直链）/未命中门控/非 http(s)
  * → 空表不注入。
  *
  * **`/audio-proxy/` 不入注入门（M2/S2② 定案）**：vault 终链
@@ -139,28 +96,23 @@ internal fun serverCredentialHeaders(
     downloadToken: () -> String?,
     uri: String,
 ): Map<String, String> {
-    if (!uri.startsWith("http://") && !uri.startsWith("https://")) return emptyMap()
+    if (!uri.startsWith("http://", ignoreCase = true) && !uri.startsWith("https://", ignoreCase = true)) return emptyMap()
+    val generation = sessionCookies.generation() ?: return emptyMap()
     val base = serverUrlProvider.currentHttpUrlString()
         ?.let { runCatching { Url(it) }.getOrNull() }
         ?: return emptyMap()
     val url = runCatching { Url(uri) }.getOrNull() ?: return emptyMap()
-    if (!url.host.equals(base.host, ignoreCase = true)) return emptyMap()
+    val origin = url.httpOrigin() ?: return emptyMap()
+    if (origin != base.httpOrigin() || origin != NSURL.URLWithString(uri)?.httpOrigin()) return emptyMap()
     val path = url.encodedPath
-    val segments = path.split('/').filter { it.isNotEmpty() }
-    val gated = path.contains("/downloads/") ||
-        path.endsWith("/img-proxy") ||
-        path.endsWith("/stream") ||
-        RequestPolicies.needsToken("GET", segments)
-    if (!gated) return emptyMap()
-    val headers = LinkedHashMap<String, String>(2)
-    val cookies = sessionCookies.cookiesForRequest(
-        host = url.host,
-        requestPath = path,
-        secureScheme = url.protocol.isSecure(),
-    )
-    if (cookies.isNotEmpty()) {
-        headers["Cookie"] = cookies.joinToString("; ") { "${it.name}=${it.value}" }
-    }
-    downloadToken()?.takeIf { it.isNotBlank() }?.let { headers["x-download-token"] = it }
-    return headers
+    if (!isGatedMediaPath(path)) return emptyMap()
+    val cookie = sessionCookies.cookiesForRequest(origin, path).singleOrNull()
+    val headers: MutableMap<String, String> = if (cookie != null) ScopedCookieHeaders(cookie.path) else LinkedHashMap(1)
+    if (cookie != null) headers["Cookie"] = "${cookie.name}=${cookie.value}"
+    downloadToken()?.takeIf { it.isNotBlank() }?.let { headers[DOWNLOAD_TOKEN_HEADER] = it }
+    return if (sessionCookies.generation() == generation) headers else emptyMap()
 }
+
+internal fun isGatedMediaPath(path: String): Boolean =
+    path.contains("/downloads/") || path.endsWith("/img-proxy") || path.endsWith("/stream") ||
+        RequestPolicies.needsToken("GET", path.split('/').filter { it.isNotEmpty() })

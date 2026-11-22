@@ -4,6 +4,7 @@ import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -24,6 +25,39 @@ class DownloadLayoutTest {
     fun setUp() {
         filesDir = tmp.newFolder("files")
         layout = DownloadLayout(filesDir) { Long.MAX_VALUE }
+    }
+
+    @Test
+    fun `database paths must be strict descendants while legacy names still round trip`() {
+        layout.ensureDirs()
+        val legacy = File(layout.rootDir, "song.mp3").apply { writeText("legacy") }
+        assertEquals(legacy, layout.resolve("downloads/song.mp3"))
+        assertEquals(legacy, layout.resolve(layout.relative(legacy)))
+        val outside = File(filesDir, "outside.mp3").apply { writeText("keep") }
+        val invalid = listOf("", "downloads", "downloads/../outside.mp3", "downloads-other/song.mp3", outside.absolutePath)
+        invalid.forEach { assertNull(layout.resolve(it)) }
+        assertEquals("keep", outside.readText())
+    }
+
+    @Test
+    fun `symlink and missing target under symlink may not leave download root`() {
+        layout.ensureDirs()
+        val outside = tmp.newFolder("external")
+        val sentinel = File(outside, "sentinel").apply { writeText("keep") }
+        val link = File(layout.rootDir, "linked").toPath()
+        try {
+            java.nio.file.Files.createSymbolicLink(link, outside.toPath())
+        } catch (e: java.io.IOException) {
+            org.junit.Assume.assumeNoException(e)
+        }
+        try {
+            assertNull(layout.resolve("downloads/linked/sentinel"))
+            assertNull(layout.resolve("downloads/linked/missing"))
+            assertTrue(runCatching { layout.relative(File(link.toFile(), "sentinel")) }.isFailure)
+            assertEquals("keep", sentinel.readText())
+        } finally {
+            java.nio.file.Files.deleteIfExists(link)
+        }
     }
 
     // ── 命名（§11.3 布局） ──────────────────────────────────────
@@ -262,38 +296,14 @@ class DownloadLayoutTest {
     // ── N8 `.epoch` 行代际戳生命周期 ──────────────────────────
 
     @Test
-    fun `markResumeEpochIfAbsent 缺件立戳 同代际复调不推进`() {
-        layout.ensureDirs()
-        // 缺件首写立戳——返回本 claim 戳并落盘
-        assertEquals(100L, layout.markResumeEpochIfAbsent("e1", 100L))
-        assertTrue(layout.resumeEpochFile("e1").exists())
-        // 同代际续跑 claim 不推进（absent 语义）：复调返回旧戳、盘面戳值不变
-        assertEquals(100L, layout.markResumeEpochIfAbsent("e1", 200L))
-        assertEquals(100L, layout.resumeEpochStamp("e1"))
-    }
-
-    @Test
-    fun `resumeEpochStamp 读回戳值（缺件坏件归 0）`() {
-        layout.ensureDirs()
-        // 缺件 → 0（无戳按无门处理由调用点定）
-        assertEquals(0L, layout.resumeEpochStamp("none"))
-        layout.markResumeEpochIfAbsent("e2", 12345L)
-        assertEquals(12345L, layout.resumeEpochStamp("e2"))
-        // 坏件（非数字内容）→ 0——下次 mark 按缺件重立
-        layout.resumeEpochFile("e2").writeText("not-a-number")
-        assertEquals(0L, layout.resumeEpochStamp("e2"))
-        assertEquals(777L, layout.markResumeEpochIfAbsent("e2", 777L))
-    }
-
-    @Test
     fun `deleteFor 删行连 epoch 戳同清（part resume 一并删）`() {
         layout.ensureDirs()
         val sweeper = DownloadArtifactSweeper(FakeDownloadDao(), layout) { 0L }
-        layout.markResumeEpochIfAbsent("d1", 100L)
+        val epoch = File(layout.tmpDir, "${layout.safeName("d1")}.epoch").apply { writeText("100") }
         layout.partFile("d1").writeBytes(byteArrayOf(1))
         layout.resumePartFile("d1").writeBytes(byteArrayOf(1))
         sweeper.deleteFor("d1", null)
-        assertFalse(layout.resumeEpochFile("d1").exists())
+        assertFalse(epoch.exists())
         assertFalse(layout.partFile("d1").exists())
         assertFalse(layout.resumePartFile("d1").exists())
     }

@@ -1,7 +1,9 @@
 package io.github.aimkiray.meowsync.core.download
 
 import android.content.SharedPreferences
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
@@ -11,11 +13,16 @@ import io.github.aimkiray.meowsync.core.model.QqMeta
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
+import io.github.aimkiray.meowsync.core.network.SessionCookies
+import io.github.aimkiray.meowsync.core.network.SessionCookiesStorage
 import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
 import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.playback.testArtifactProber
 import io.github.aimkiray.meowsync.core.util.JsonUtil
+import io.ktor.http.Cookie
+import io.ktor.http.Url
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,9 +33,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,6 +50,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -65,6 +76,7 @@ private class FakeDownloadDao : DownloadDao {
      * 「pump 摘头与 worker 起跑间 pause/cancel 抢先落库」的竞态窗。
      */
     var markRunningHook: (suspend (trackId: String) -> Unit)? = null
+    var queuedReadHook: (suspend () -> Unit)? = null
 
     /**
      * completeIfRunning 收口钩子（suspend）：行翻 COMPLETED 后、返回前
@@ -104,8 +116,11 @@ private class FakeDownloadDao : DownloadDao {
         rows[trackId]?.takeIf { it.state == DownloadState.COMPLETED }
 
     // ORDER BY updatedAt ASC（FIFO——与 DAO 契约一致）
-    override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> =
-        rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
+    override suspend fun byState(states: List<DownloadState>): List<DownloadEntity> {
+        val snapshot = rows.values.filter { it.state in states }.sortedBy { it.updatedAt }
+        if (DownloadState.QUEUED in states) queuedReadHook?.invoke()
+        return snapshot
+    }
 
     override fun observeAll(): Flow<List<DownloadEntity>> = flow
 
@@ -455,9 +470,14 @@ class DownloadStateMachineTest {
     private lateinit var settings: SettingsRepository
     private lateinit var manager: TrackDownloadManager
 
+    private val readyGeneration = MutableStateFlow(0L)
     private var nowMs = 1_000_000L
 
-    private fun newManager(artifactProber: ServerArtifactProber? = null) {
+    private fun newManager(
+        artifactProber: ServerArtifactProber? = null,
+        logger: DownloadLogger = DownloadLogger.NOOP,
+        credentialGeneration: StateFlow<Long?> = readyGeneration,
+    ) {
         manager = TrackDownloadManager(
             dao = dao,
             transport = transport,
@@ -470,7 +490,9 @@ class DownloadStateMachineTest {
             scope = scope,
             workerDispatcher = dispatcher,
             clock = { nowMs },
+            readyCredentialGeneration = credentialGeneration,
             artifactProber = artifactProber,
+            logger = logger,
         )
     }
 
@@ -532,7 +554,7 @@ class DownloadStateMachineTest {
         assertTrue(audio.exists())
         assertEquals("downloads${File.separator}${audio.name}.cover", r.coverPath)
         assertEquals("downloads${File.separator}${audio.name}.lrc", r.lyricsPath)
-        assertTrue(layout.resolve(r.lyricsPath!!).readText().contains("hi"))
+        assertTrue(checkNotNull(layout.resolve(r.lyricsPath!!)).readText().contains("hi"))
         // .part 已清
         assertTrue(!layout.partFile("33894312").exists())
         // FGS 启停各一次
@@ -909,7 +931,7 @@ class DownloadStateMachineTest {
             } else {
                 part.writeBytes(byteArrayOf(7))     // 重下 1 字节
             }
-            DownloadResult(1, 10, "audio/mpeg", null, "http://fake")
+            DownloadResult(1, 1, "audio/mpeg", null, "http://fake")
         }
         manager.enqueue(track("re"), null)
         scope.advanceUntilIdle()
@@ -986,6 +1008,193 @@ class DownloadStateMachineTest {
     }
 
     @Test
+    fun `purge waits for queue selection and holds admission through migration tail`() = runTest(scheduler) {
+        val selection = CompletableDeferred<Unit>()
+        val finishSelection = CompletableDeferred<Unit>()
+        dao.queuedReadHook = {
+            dao.queuedReadHook = null
+            selection.complete(Unit)
+            finishSelection.await()
+        }
+        dao.markRunningHook = { id -> if (id == "old") awaitCancellation() }
+        manager.enqueue(track("old"), null)
+        runCurrent()
+        assertTrue(selection.isCompleted)
+
+        val entered = CompletableDeferred<Unit>()
+        val purged = CompletableDeferred<Unit>()
+        val finishMigration = CompletableDeferred<Unit>()
+        val migration = async {
+            manager.withServerSwitchBarrier { purge ->
+                entered.complete(Unit)
+                purge()
+                purged.complete(Unit)
+                finishMigration.await()
+            }
+        }
+        runCurrent()
+        assertFalse(entered.isCompleted)
+        finishSelection.complete(Unit)
+        runCurrent()
+        assertTrue(purged.isCompleted)
+        assertNull(row("old"))
+        assertEquals(1, controller.starts.get())
+        assertEquals(1, controller.stops.get())
+
+        manager.enqueue(track("after"), null)
+        runCurrent()
+        assertEquals(DownloadState.QUEUED, row("after")?.state)
+        assertEquals(0, transport.calls.get())
+        finishMigration.complete(Unit)
+        migration.await()
+        runCurrent()
+        assertEquals(DownloadState.COMPLETED, row("after")?.state)
+    }
+
+    @Test
+    fun `purge joins worker before deleting a late part`() = runTest(scheduler) {
+        val workerRunning = CompletableDeferred<Unit>()
+        val workerCancelled = CompletableDeferred<Unit>()
+        val finishWorker = CompletableDeferred<Unit>()
+        val part = layout.partFile("in-flight")
+        transport.handler = { _, _, _, _ ->
+            try {
+                workerRunning.complete(Unit)
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) {
+                    workerCancelled.complete(Unit)
+                    finishWorker.await()
+                    part.writeText("late bytes")
+                }
+            }
+        }
+        manager.enqueue(track("in-flight"), null)
+        runCurrent()
+        assertTrue(workerRunning.isCompleted)
+
+        val purge = async { manager.purgeForServerSwitch() }
+        runCurrent()
+        assertTrue(workerCancelled.isCompleted)
+        assertFalse(purge.isCompleted)
+        assertEquals(DownloadState.RUNNING, row("in-flight")?.state)
+        finishWorker.complete(Unit)
+        purge.await()
+        assertNull(row("in-flight"))
+        assertFalse(part.exists())
+    }
+
+    @Test
+    fun `cold queued and stale downloads wait for persisted session before waking without enqueue`() = runTest(scheduler) {
+        scope.cancel()
+        scope = TestScope(scheduler)
+        val base = "https://configured.test/"
+        val audio = Url("${base}downloads/songs/example/file")
+        settings.setServerUrl(base)
+        assertNull(settings.pendingServerSwitch.first())
+        val store = InMemoryCookieStore()
+        SessionCookiesStorage(SessionCookies(store) { nowMs })
+            .addCookie(audio, Cookie("ms_session", "persisted", path = "/"))
+        val cookies = SessionCookies(store, { nowMs }, initiallyReady = false)
+        val storage = SessionCookiesStorage(cookies)
+        val sentCookies = mutableListOf<String?>()
+        resolver.audioUrlHandler = { _, _ -> audio.toString() }
+        val download = transport.handler
+        transport.handler = { url, part, onStart, onProgress ->
+            sentCookies += storage.get(Url(url)).singleOrNull()?.value
+            download(url, part, onStart, onProgress)
+        }
+        dao.upsert(dlRow("queued", DownloadState.QUEUED))
+        dao.upsert(dlRow("stale", DownloadState.RUNNING))
+        newManager(credentialGeneration = cookies.readyCredentialGeneration)
+        runCurrent()
+        assertEquals(DownloadState.QUEUED, row("queued")?.state)
+        assertEquals(DownloadState.QUEUED, row("stale")?.state)
+        assertEquals(0, controller.starts.get())
+        assertEquals(0, transport.calls.get())
+
+        // The marker is still null: only the same gate the transport uses can wake the pump.
+        cookies.finishServerSwitch()
+        runCurrent()
+        assertEquals(DownloadState.COMPLETED, row("queued")?.state)
+        assertEquals(DownloadState.COMPLETED, row("stale")?.state)
+        assertEquals(listOf("persisted", "persisted"), sentCookies)
+    }
+
+    @Test
+    fun `closing credentials during a suspended queue read prevents stale admission`() = runTest(scheduler) {
+        scope.cancel()
+        scope = TestScope(scheduler)
+        val cookies = SessionCookies(InMemoryCookieStore()) { nowMs }
+        dao.upsert(dlRow("queued", DownloadState.QUEUED))
+        val selected = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        dao.queuedReadHook = {
+            dao.queuedReadHook = null
+            selected.complete(Unit)
+            release.await()
+        }
+        newManager(credentialGeneration = cookies.readyCredentialGeneration)
+        runCurrent()
+        assertTrue(selected.isCompleted)
+        cookies.beginServerSwitch()
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(DownloadState.QUEUED, row("queued")?.state)
+        assertEquals(0, controller.starts.get())
+        assertEquals(0, transport.calls.get())
+    }
+
+    @Test
+    fun `cold pending blocks queued and recovered rows after purge failure until replay`() = runTest(scheduler) {
+        scope.cancel()
+        scope = TestScope(scheduler)
+        val target = "https://next.example/"
+        val markerPath = File(tmp.newFolder("pending-ds"), "settings.preferences_pb").toOkioPath()
+        // The Android FileStorage fallback uses File.renameTo, which can fail replacing a file on Windows.
+        val ds = PreferenceDataStoreFactory.create(
+            storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { markerPath },
+            scope = storeScope,
+        )
+        settings = SettingsRepository(ds, MapSharedPreferences())
+        try {
+            settings.setPendingServerSwitch(target)
+            dao.upsert(dlRow("old-queued", DownloadState.QUEUED))
+            dao.upsert(dlRow("old-running", DownloadState.RUNNING))
+            val blocked = layout.resumePartFile("old-queued").apply { assertTrue(mkdir()) }
+            val cookies = SessionCookies(InMemoryCookieStore(), { nowMs }, initiallyReady = false)
+            newManager(credentialGeneration = cookies.readyCredentialGeneration)
+            runCurrent()
+            assertEquals(DownloadState.QUEUED, row("old-running")?.state)
+            assertEquals(0, controller.starts.get())
+
+            // Even if credentials are ready, the durable marker independently vetoes admission.
+            cookies.finishServerSwitch()
+            runCurrent()
+            assertEquals(0, controller.starts.get())
+            assertTrue(runCatching { manager.purgeForServerSwitch() }.exceptionOrNull() is IOException)
+            runCurrent()
+            assertEquals(target, settings.pendingServerSwitch.first())
+            assertEquals(DownloadState.QUEUED, row("old-queued")?.state)
+            assertEquals(0, controller.starts.get())
+            assertTrue(blocked.delete())
+            manager.purgeForServerSwitch()
+            assertNull(row("old-queued"))
+            assertNull(row("old-running"))
+
+            // No enqueue wake: clearing the durable marker must wake the idle pump by itself.
+            runCurrent()
+            dao.upsert(dlRow("new", DownloadState.QUEUED))
+            settings.setPendingServerSwitch(null)
+            runCurrent()
+            assertEquals(DownloadState.COMPLETED, row("new")?.state)
+            assertEquals(1, transport.calls.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `retryFailed 只复活 FAILED`() = runTest(scheduler) {
         dao.upsert(dlRow("f1", DownloadState.FAILED))
         dao.upsert(dlRow("f2", DownloadState.FAILED))
@@ -998,6 +1207,51 @@ class DownloadStateMachineTest {
     }
 
     // ── 失败归因 ────────────────────────────────────────────────
+
+    @Test
+    fun `download start replan and failure logs never receive raw credentials or causes`() = runTest(scheduler) {
+        scope.cancel()
+        scope = TestScope(scheduler)
+        val logs = mutableListOf<String>()
+        val causes = mutableListOf<Throwable?>()
+        newManager(logger = object : DownloadLogger {
+            override fun info(msg: String) { logs += msg }
+            override fun warn(msg: String, e: Throwable?) {
+                logs += msg
+                causes += e
+            }
+        })
+        val signed = "https://USER_MARK@example.org/PATH_MARK?signature=QUERY_MARK#FRAGMENT_MARK"
+        val malformed = "not a URL / MALFORMED_MARK"
+        resolver.audioPlanHandler = { id, _ ->
+            when {
+                id == "http" -> AudioPlan(signed, AudioPlan.TAG_NET)
+                transport.calls.get() == 0 -> AudioPlan(signed, "art:a")
+                else -> AudioPlan(malformed, AudioPlan.TAG_NET)
+            }
+        }
+        transport.handler = { url, _, _, _ ->
+            when (transport.calls.get()) {
+                1 -> throw DownloadHttpException(404, "HTTP_REASON_MARK $url")
+                2 -> throw IOException("IO_MESSAGE_MARK $url", IOException("CAUSE_MARK"))
+                else -> throw DownloadHttpException(503, "HTTP_REASON_MARK $url")
+            }
+        }
+        manager.enqueue(track("fallback"), null)
+        runCurrent()
+        manager.enqueue(track("http"), null)
+        runCurrent()
+
+        assertEquals(3, transport.calls.get())
+        assertEquals(DownloadState.FAILED, row("fallback")?.state)
+        assertEquals("HTTP_503", row("http")?.error)
+        assertTrue(logs.any { it.contains("https://[redacted]") })
+        assertTrue(logs.any { it.contains("404") && it.contains("[redacted URL]") })
+        assertTrue(logs.any { it.endsWith("error=IO") })
+        assertTrue(logs.any { it.endsWith("error=HTTP_503") })
+        assertFalse(logs.any { "_MARK" in it })
+        assertEquals(listOf<Throwable?>(null, null), causes)
+    }
 
     @Test
     fun `IO 失败 → FAILED（error）`() = runTest(scheduler) {
@@ -1046,7 +1300,7 @@ class DownloadStateMachineTest {
         val tight = DownloadLayout(filesDir) { 0L }
         val m = TrackDownloadManager(
             dao, transport, resolver, tight, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         m.enqueue(track("s"), null)
         scope.advanceUntilIdle()
@@ -1163,7 +1417,7 @@ class DownloadStateMachineTest {
         dao.upsert(dlRow("stale", DownloadState.RUNNING, error = null))
         val m = TrackDownloadManager(
             dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         scope.advanceUntilIdle()
         assertEquals(DownloadState.COMPLETED, row("stale")!!.state)
@@ -1211,7 +1465,7 @@ class DownloadStateMachineTest {
         // 新实例 = 进程重启等价物（trackRefs 空）；原 manager 泵睡空队列不摘行
         TrackDownloadManager(
             dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         scope.advanceUntilIdle()
         assertEquals(DownloadState.COMPLETED, row("qq_m1")!!.state)
@@ -1229,7 +1483,7 @@ class DownloadStateMachineTest {
         resolver.audioUrlHandler = { id, t -> seenTrack = t; "http://fake/$id" }
         TrackDownloadManager(
             dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         scope.advanceUntilIdle()
         assertNull(seenTrack)   // 无凭据 → 仍按 id 前缀解析（行为零回退）
@@ -1256,7 +1510,7 @@ class DownloadStateMachineTest {
         resolver.audioUrlHandler = { id, t -> seen += id to t; "http://fake/$id" }
         TrackDownloadManager(
             dao, transport, resolver, layout, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         scope.advanceUntilIdle()
         assertEquals(2, seen.size)
@@ -1328,7 +1582,7 @@ class DownloadStateMachineTest {
             onStart(100)
             if (i < 2) gates[i].await()
             part.writeBytes(byteArrayOf(1))
-            DownloadResult(1, 100, null, null, "http://fake")
+            DownloadResult(1, 1, null, null, "http://fake")
         }
         manager.enqueueAll(listOf(track("j0"), track("j1"), track("j2")), null)
         scope.advanceUntilIdle()
@@ -1361,7 +1615,7 @@ class DownloadStateMachineTest {
                 throw IOException("stale-fail")
             }
             part.writeBytes(byteArrayOf(7))
-            DownloadResult(1, 10, "audio/mpeg", null, "http://fake")
+            DownloadResult(1, 1, "audio/mpeg", null, "http://fake")
         }
         manager.enqueue(track("d1"), null)
         scope.advanceUntilIdle()
@@ -1404,12 +1658,12 @@ class DownloadStateMachineTest {
         val tight = DownloadLayout(filesDir) { 100L + DownloadLayout.MIN_FREE_MARGIN }
         val m = TrackDownloadManager(
             dao, transport, resolver, tight, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         transport.handler2 = { _, part, onStart, onProgress ->
             // 模拟 206：盘上 prefix 900（含进 total）+ 本次余量 100
             part.parentFile?.mkdirs()
-            part.writeBytes(ByteArray(100) { 2 })
+            part.writeBytes(ByteArray(1000) { 2 })
             onStart(1000, 100)
             onProgress(1000, 1000)
             DownloadResult(1000, 1000, "audio/mpeg", null, "http://fake")
@@ -1427,7 +1681,7 @@ class DownloadStateMachineTest {
         val tight = DownloadLayout(filesDir) { DownloadLayout.MIN_FREE_MARGIN - 1 }
         val m = TrackDownloadManager(
             dao, transport, resolver, tight, settings, ConnectivityPortAdapter(connectivity),
-            controller, networkSignal, scope, dispatcher, { nowMs },
+            controller, networkSignal, scope, dispatcher, { nowMs }, readyGeneration,
         )
         transport.handler2 = { _, _, onStart, _ ->
             onStart(1000, 100)
@@ -1556,7 +1810,7 @@ class DownloadStateMachineTest {
             onStart(10)
             gate.await()
             part.writeBytes(byteArrayOf(1))
-            DownloadResult(1, 10, null, null, "http://fake")
+            DownloadResult(1, 1, null, null, "http://fake")
         }
         manager.enqueue(track("s19r"), null)            // 单曲先入队
         scope.advanceUntilIdle()
@@ -1701,7 +1955,7 @@ class DownloadStateMachineTest {
             onProgress(64, 0)                // total=0：旧算 64/0=+Inf→coerce 假满
             part.writeBytes(byteArrayOf(1))
             gate.await()
-            DownloadResult(1, 10, null, null, "http://fake")
+            DownloadResult(1, 1, null, null, "http://fake")
         }
         manager.enqueue(track("ne"), null)
         scope.advanceUntilIdle()
@@ -1780,13 +2034,14 @@ class DownloadStateMachineTest {
             scope = pumpScope,
             workerDispatcher = Dispatchers.Default,
             clock = { nowMs },
+            readyCredentialGeneration = readyGeneration,
             wakeLock = wl,
         )
         try {
             transport.handler = { _, part, onStart, _ ->
                 onStart(10)
                 part.writeBytes(byteArrayOf(1))
-                DownloadResult(1, 10, null, null, "http://fake")
+                DownloadResult(1, 1, null, null, "http://fake")
             }
             raceManager.enqueue(track("w1"), null)
             // W1 完成 → completion 收尾段停在 requestStop（remove+isEmpty 已过）
@@ -1795,7 +2050,7 @@ class DownloadStateMachineTest {
                 onStart(10)
                 w2Gate.await()
                 part.writeBytes(byteArrayOf(1))
-                DownloadResult(1, 10, null, null, "http://fake")
+                DownloadResult(1, 1, null, null, "http://fake")
             }
             raceManager.enqueue(track("w2"), null)
             Thread.sleep(300)    // 给泵线程到达锁的时间——P 段必须被挡在 C 段之后
@@ -1824,103 +2079,121 @@ class DownloadStateMachineTest {
 
     // ── local-file-shortcut：.src 血缘 + 工件 404 重 plan ────────────
 
-    /** 传输 handler 截获 `partFile` 进场长度——`.src` 血缘门后前缀存活观测口 */
-    private fun capturePrefix(seen: LongArray) {
-        transport.handler = { _, part, onStart, onProgress ->
-            seen[0] = part.length()
-            onStart(FakeTransport.FAKE_BYTES)
-            part.writeBytes(ByteArray(FakeTransport.FAKE_BYTES.toInt()) { 1 })
-            onProgress(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES)
-            DownloadResult(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES, "audio/mpeg", null, "http://fake")
+    private fun seedPart(id: String, marker: String? = null) {
+        layout.ensureDirs()
+        layout.partFile(id).writeBytes(byteArrayOf(1, 2, 3))
+        layout.resumePartFile(id).writeBytes(byteArrayOf(9))
+        if (marker != null) layout.srcFile(id).writeText(marker)
+    }
+
+    @Test
+    fun `part survives only for verified matching plan identity and opaque resume never survives`() = runTest(scheduler) {
+        val ids = listOf("same", "quality", "deployment", "source", "legacy", "missing", "invalid")
+        for (id in ids) {
+            val old = AudioPlan("http://fake/audio?sig=fixture", "net", "http://deployment-a/|320000")
+            seedPart(id, when (id) {
+                "legacy" -> "net"
+                "missing" -> null
+                "invalid" -> "${old.lineageKey()}\nW/\"v1\"\n5"
+                else -> "${old.lineageKey()}\n\"v1\"\n5"
+            })
+            val new = when (id) {
+                "quality" -> old.copy(resumeScope = "http://deployment-a/|192000")
+                "deployment" -> old.copy(resumeScope = "http://deployment-b/|320000")
+                "source" -> old.copy(url = "http://fake/alternate?sig=fixture")
+                else -> old
+            }
+            resolver.audioPlanHandler = { _, _ -> new }
+            transport.handler = { url, part, _, _ ->
+                assertFalse(layout.resumePartFile(id).exists())
+                assertEquals(if (id == "same") 3L else 0L, part.length())
+                if (id == "same") part.appendBytes(byteArrayOf(4, 5))
+                else part.writeBytes(byteArrayOf(1, 2, 3, 4, 5))
+                DownloadResult(5L, 5L, "audio/mpeg", null, url)
+            }
+            manager.enqueue(track(id), null)
+            scope.advanceUntilIdle()
+            assertEquals(DownloadState.COMPLETED, row(id)?.state)
+            assertTrue(byteArrayOf(1, 2, 3, 4, 5).contentEquals(manager.audioFile(id)!!.readBytes()))
         }
     }
 
-    private fun seedPart(id: String, srcTag: String?, bytes: ByteArray = byteArrayOf(1, 2, 3)) {
-        layout.tmpDir.mkdirs()
-        layout.partFile(id).writeBytes(bytes)
-        if (srcTag != null) platformWriteText(layout.srcFile(id), srcTag)
+    @Test
+    fun `blocked residue deletion fails before transport starts`() = runTest(scheduler) {
+        seedPart("blocked")
+        val residue = layout.resumePartFile("blocked")
+        assertTrue(residue.delete())
+        assertTrue(residue.mkdir())
+        File(residue, "sentinel").writeText("keep")
+        manager.enqueue(track("blocked"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.FAILED, row("blocked")?.state)
+        assertEquals(0, transport.calls.get())
+        assertEquals("keep", File(residue, "sentinel").readText())
     }
 
     @Test
-    fun `src 同桶 - part 前缀存活续传不清档`() = runTest(scheduler) {
-        seedPart("ln", "art:AAA")
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
-        val seen = longArrayOf(-1)
-        capturePrefix(seen)
-        manager.enqueue(track("ln"), null)
-        scope.advanceUntilIdle()
-        assertEquals(3L, seen[0])                        // 同桶续传——前缀原样进场
-        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
-        assertEquals("art:AAA", platformReadText(layout.srcFile("ln")))
+    fun `invalid length cannot replace a final file or publish a sidecar`() = runTest(scheduler) {
+        for ((id, bytes, total) in listOf(Triple("short", 3L, 4L), Triple("lie", 4L, 4L), Triple("long", 3L, 2L))) {
+            val old = layout.audioFile(id, "mp3").apply { writeText("existing") }
+            transport.handler = { url, part, _, _ ->
+                part.writeBytes(byteArrayOf(1, 2, 3))
+                DownloadResult(bytes, total, "audio/mpeg", null, url)
+            }
+            manager.enqueue(track(id), null)
+            scope.advanceUntilIdle()
+            assertEquals(DownloadState.FAILED, row(id)?.state)
+            assertNull(row(id)?.filePath)
+            assertFalse(layout.partFile(id).exists())
+            assertFalse(layout.coverFile(id, "mp3").exists())
+            assertEquals("existing", old.readText())
+        }
+        assertEquals(3, transport.calls.get())
     }
 
     @Test
-    fun `src 异桶 - part 清档重下且写本次桶凭据`() = runTest(scheduler) {
-        seedPart("ln", "art:AAA")
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:BBB") }
-        val seen = longArrayOf(-1)
-        capturePrefix(seen)
-        manager.enqueue(track("ln"), null)
-        scope.advanceUntilIdle()
-        assertEquals(0L, seen[0])                        // 异桶清档——跨工件不拼档
-        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
-        assertEquals("art:BBB", platformReadText(layout.srcFile("ln")))
+    fun `local reader and purge ignore poisoned DB entries and still clean legal legacy media`() = runTest(scheduler) {
+        layout.ensureDirs()
+        val legacy = File(layout.rootDir, "legacy.mp3").apply { writeText("audio") }
+        val outside = File(filesDir, "outside.mp3").apply { writeText("keep") }
+        dao.upsert(dlRow("file_legacy", DownloadState.COMPLETED, error = null).copy(filePath = "downloads/legacy.mp3"))
+        dao.upsert(dlRow("file_poisoned", DownloadState.COMPLETED, error = null).copy(
+            filePath = outside.absolutePath, coverPath = "downloads/../outside.mp3", lyricsPath = "downloads-other/outside.mp3",
+        ))
+        assertEquals(legacy, manager.audioFile("file_legacy"))
+        assertNull(manager.audioFile("file_poisoned"))
+        assertNull(manager.coverFile("file_poisoned"))
+        assertNull(manager.lyricsFile("file_poisoned"))
+        assertEquals(1, manager.removeDownloads(listOf("file_poisoned")))
+        assertEquals("keep", outside.readText())
+        // Reinsert a malformed nonterminal row to cover mixed valid/invalid migration cleanup.
+        dao.upsert(dlRow("bad", DownloadState.FAILED, error = null).copy(filePath = "downloads/../outside.mp3"))
+        manager.purgeForServerSwitch()
+        assertNull(row("bad"))
+        assertNull(row("file_legacy"))
+        assertFalse(legacy.exists())
+        assertEquals("keep", outside.readText())
     }
 
     @Test
-    fun `src 缺件按 net 计 - net 计划续传 art 计划清档`() = runTest(scheduler) {
-        // 升级前落下的 .part 无 .src——net 计划维持旧续传语义（不回归）
-        seedPart("ln", null)
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", AudioPlan.TAG_NET) }
-        val seen = longArrayOf(-1)
-        capturePrefix(seen)
-        manager.enqueue(track("ln"), null)
+    fun `remove and server purge surface invalid owned artifact and leave row retryable`() = runTest(scheduler) {
+        seedPart("broken")
+        manager.enqueue(track("broken"), null)
         scope.advanceUntilIdle()
-        assertEquals(3L, seen[0])
-        assertEquals(DownloadState.COMPLETED, row("ln")!!.state)
-        // 同残件再跑 art: 计划——记录 "net" 与本次桶不符 → 清档
-        seedPart("ln2", null)
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
-        val seen2 = longArrayOf(-1)
-        capturePrefix(seen2)
-        manager.enqueue(track("ln2"), null)
-        scope.advanceUntilIdle()
-        assertEquals(0L, seen2[0])
-    }
-
-    @Test
-    fun `src 读败 - 存在但不可读按恒不匹配清档（不可读≠缺席）`() = runTest(scheduler) {
-        // `.src` 成目录 → exists 成立而 readText 必败：读败不回落 "net" 缺件
-        // 口径——恒不匹配清档（含 net 计划；方向保守：宁重下不赌他桶前缀混档）
-        layout.tmpDir.mkdirs()
-        layout.partFile("lnr").writeBytes(byteArrayOf(1, 2, 3))
-        layout.resumePartFile("lnr").writeBytes(byteArrayOf(9))
-        layout.srcFile("lnr").mkdirs()                 // 目录占位——读/写双败注入
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", AudioPlan.TAG_NET) }
-        val seen = longArrayOf(-1)
-        capturePrefix(seen)
-        manager.enqueue(track("lnr"), null)
-        scope.advanceUntilIdle()
-        assertEquals(0L, seen[0])                      // 读败→清 .part——旧前缀未进场
-        assertFalse(layout.resumePartFile("lnr").exists())   // .resume 同桶域连带清
-        // net 计划写败仍宽容静默——下载照完（与工件计划 FAILED 径对照）
-        assertEquals(DownloadState.COMPLETED, row("lnr")!!.state)
-    }
-
-    @Test
-    fun `src 写败 - 工件计划清 part 抛 IOException 归 FAILED`() = runTest(scheduler) {
-        // `.src` 成目录使凭据写必败：工件桶血缘立不住时留 .part 即混档窗——
-        // 清档 + FAILED（传输不发起）；net 计划写败宽容径对照见上例
-        seedPart("lnw", null)                          // 无凭据残件
-        layout.srcFile("lnw").mkdirs()                 // 目录占位——写必败
-        resolver.audioPlanHandler = { id, _ -> AudioPlan("http://fake/$id", "art:AAA") }
-        manager.enqueue(track("lnw"), null)
-        scope.advanceUntilIdle()
-        assertEquals(DownloadState.FAILED, row("lnw")!!.state)
-        assertTrue(row("lnw")!!.error!!.startsWith("IO:"))
-        assertEquals(0, transport.calls.get())         // 血缘门内抛——传输未发起
-        assertFalse(layout.partFile("lnw").exists())
-        assertFalse(layout.resumePartFile("lnw").exists())
+        assertEquals(DownloadState.COMPLETED, row("broken")?.state)
+        val blocked = layout.resumePartFile("broken").apply { assertTrue(mkdir()) }
+        File(blocked, "sentinel").writeText("keep")
+        // Purge clears non-completed rows and uploaded files, not completed provider rows.
+        dao.upsert(checkNotNull(row("broken")).copy(state = DownloadState.FAILED))
+        assertTrue(runCatching { manager.removeDownloads(listOf("broken")) }.exceptionOrNull() is IOException)
+        assertNotNull(row("broken"))
+        assertTrue(runCatching { manager.purgeForServerSwitch() }.exceptionOrNull() is IOException)
+        assertNotNull(row("broken"))
+        assertEquals("keep", File(blocked, "sentinel").readText())
+        assertTrue(File(blocked, "sentinel").delete())
+        assertTrue(blocked.delete())
+        manager.purgeForServerSwitch()
+        assertNull(row("broken"))
     }
 
     @Test
@@ -1935,7 +2208,13 @@ class DownloadStateMachineTest {
             }
         }
         transport.handler = { url, part, onStart, onProgress ->
-            if (url.contains("/art/")) throw DownloadHttpException(404, "gone")
+            if (url.contains("/art/")) {
+                part.writeText("stale")
+                layout.resumePartFile("art1").writeText("opaque")
+                throw DownloadHttpException(404, "gone")
+            }
+            assertFalse(part.exists())
+            assertFalse(layout.resumePartFile("art1").exists())
             onStart(FakeTransport.FAKE_BYTES)
             part.writeBytes(ByteArray(FakeTransport.FAKE_BYTES.toInt()) { 1 })
             onProgress(FakeTransport.FAKE_BYTES, FakeTransport.FAKE_BYTES)
@@ -1946,7 +2225,7 @@ class DownloadStateMachineTest {
         assertEquals(2, plans.size)                       // 恰一次重 plan
         assertEquals(2, transport.calls.get())
         assertEquals(DownloadState.COMPLETED, row("art1")!!.state)
-        assertEquals(AudioPlan.TAG_NET, platformReadText(layout.srcFile("art1")))
+        assertFalse(layout.srcFile("art1").exists())
     }
 
     @Test

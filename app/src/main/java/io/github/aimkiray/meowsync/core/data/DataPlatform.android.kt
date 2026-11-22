@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import java.io.IOException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okio.Path
 import okio.Path.Companion.toPath
@@ -14,13 +15,21 @@ import okio.Path.Companion.toPath
  * 键位不变，拦截器同步读口口径不动。
  */
 actual class KeyValueStore(private val prefs: SharedPreferences) {
-    actual fun getString(key: String): String? = prefs.getString(key, null)
+    actual fun getString(key: String): String? = synchronized(prefs) { prefs.getString(key, null) }
 
-    actual fun setString(key: String, value: String?) {
-        prefs.edit().apply {
-            if (value == null) remove(key) else putString(key, value)
-        }.apply()
+    actual fun setString(key: String, value: String?): Unit = synchronized(prefs) {
+        val previous = prefs.getString(key, null)
+        if (!commit(key, value)) {
+            // SharedPreferences mutates memory before writing disk. Restore it before releasing readers.
+            val failure = IOException("Could not persist app settings")
+            if (!commit(key, previous)) failure.addSuppressed(IOException("Could not persist rollback"))
+            throw failure
+        }
     }
+
+    private fun commit(key: String, value: String?): Boolean = prefs.edit().apply {
+        if (value == null) remove(key) else putString(key, value)
+    }.commit()
 }
 
 internal actual fun settingsDataStorePath(context: Any?): Path {

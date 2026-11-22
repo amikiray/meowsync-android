@@ -78,7 +78,8 @@ interface DownloadWakeLock {
  */
 interface DownloadLogger {
     fun info(msg: String)
-    fun warn(msg: String, e: Throwable?)
+    /** Legacy callers may supply a cause; platform sinks must not log it. */
+    fun warn(msg: String, e: Throwable? = null)
 
     companion object {
         /** 单测/兜底默认实现：不落盘 */

@@ -8,18 +8,13 @@ import io.github.aimkiray.meowsync.core.network.SessionCookies
 import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
+import kotlin.test.assertIs
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.readBytes
-import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -30,11 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
-import okio.FileSystem
 import okio.IOException
-import okio.Path
-import okio.Path.Companion.toPath
-import platform.Foundation.NSData
 import platform.Foundation.NSLock
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSTemporaryDirectory
@@ -52,56 +43,29 @@ import platform.Foundation.NSURLErrorCannotMoveFile
 import platform.Foundation.NSURLErrorCannotWriteToFile
 import platform.Foundation.NSURLErrorDomain
 import platform.Foundation.NSURLErrorTimedOut
-import platform.Foundation.data
-import platform.Foundation.dataWithBytes
 
-/**
- * `IosUrlSessionDownloadTransport` 判定面微切口钉测（private→internal 逐字
- * 提取的第一刀安全网——判定逻辑未改，只移可见性/位置）：
- *
- * - [contentRangeStart]：classify 的 206 校验输入件——`Content-Range` 起始
- *   偏移解析，缺失/畸形 → null（调用点按不可信 RangeMismatch 清档整下）；
- * - [shouldRetryRangeNotSatisfiable]/[shouldRetryRangeMismatch]：`download()`
- *   的 416/错位 206 清档重试门矩阵（一次性预算、resumeFrom>0 前置）；
- * - [wrapResumeDataEnvelope]/[unwrapResumeDataEnvelope]：S1b `.resume` 信封
- *   编解码——round-trip 无损、无信封/空壳旧版凭据态残件死信拒收；
- * - [NSError.isDiskFullError]：file-op 错误码 + `NSUnderlyingErrorKey` 链
- *   任一级 POSIX `ENOSPC`(28) 判满；
- * - [NSHTTPURLResponse.isAuthMarked]：`x-ms-auth: required` 值大小写不敏感
- *   （头判独立于状态码——401 门归 classify/引擎侧组合）；
- * - [serverHostPortMatch]：server host:port 精确匹配 + `/ping` 豁免 +
- *   base/req 非法或缺位 → null（`noteContact`/`noteFailure` 记账门）；
- * - [stagedSiblingFileName]/[resumeSiblingFileName]：`.staged.part`/`.resume`
- *   派生命名——`.part` 尾段精确剥除，非 `.part` 名原样加缀；
- * - [sameTaskIdentity]/`IosUrlSessionDownloadTransport.lookupTransferForTask`/
- *   `claimTransferForCompletion`：T-GEN 同轨跨代撞键守卫——task 本体
- *   `isEqual:` 对拍；同号异代 task 事件不误并不误摘在册新代 transfer
- *   （daemon 回放判据钉测，见下方 T-GEN 段）。
- *
- * NSError/NSHTTPURLResponse/NSData 均为可公开构造的 ObjC 类型，本件不依赖
- * 真会话/真网络。
- */
+/** Local response classification and URLSession task ownership tests; no live transfers. */
 class IosUrlSessionDownloadTransportLogicTest {
 
-    // ── classify 206 校验：Content-Range 起始偏移解析 ──
-
     @Test
-    fun `contentRangeStart - 合法头解析起始偏移`() {
-        assertEquals(0L, contentRangeStart("bytes 0-99/200"))
-        assertEquals(100L, contentRangeStart("bytes 100-199/200"))
-        assertEquals(5L, contentRangeStart("BYTES 5-9/10"))        // (?i) 大小写不敏感
-        assertEquals(3L, contentRangeStart("bytes 3-9/*"))         // 未知总长
-        assertEquals(7L, contentRangeStart("  bytes  7-8/100"))    // find 非锚定+多空格
-    }
-
-    @Test
-    fun `contentRangeStart - 缺失与畸形头判不可信`() {
-        assertNull(contentRangeStart(null))                        // 头缺位=不可信
-        assertNull(contentRangeStart(""))
-        assertNull(contentRangeStart("items 0-9/10"))              // 非 bytes 单位
-        assertNull(contentRangeStart("bytes 3-9"))                 // 缺 /total
-        assertNull(contentRangeStart("bytes 3-/10"))               // 缺 end
-        assertNull(contentRangeStart("bytes -1-9/10"))             // 负号不入 \d+
+    fun `206 requires a matching validator and the complete tail for either task type`() {
+        for (background in listOf(false, true)) {
+            val transfer = newTransfer(null, background, resumeFrom = 100, validator = ResumeValidator("\"v1\"", 150))
+            fun response(range: String, size: String, etag: String = "\"v1\"") =
+                NSHTTPURLResponse(
+                    checkNotNull(NSURL.URLWithString(transfer.requestUrl)), 206,
+                    "HTTP/1.1", mapOf<Any?, Any>(
+                        "Content-Range" to range, "Content-Length" to size, "ETag" to etag,
+                    ),
+                )
+            assertIs<DownloadRangeMismatchException>(classifyDownloadResponse(transfer, response("bytes 100-149/200", "50")))
+            assertIs<DownloadRangeMismatchException>(classifyDownloadResponse(transfer, response("bytes 99-149/150", "51")))
+            assertIs<DownloadRangeMismatchException>(classifyDownloadResponse(transfer, response("bytes 100-149/150", "49")))
+            assertIs<DownloadRangeMismatchException>(classifyDownloadResponse(transfer, response("bytes 100-149/150", "50", "\"v2\"")))
+            assertNull(classifyDownloadResponse(transfer, response("bytes 100-149/150", "50")))
+            assertEquals(150L, transfer.expectedTotal)
+            assertEquals(50L, transfer.remainingBytes)
+        }
     }
 
     // ── download() 清档重试门矩阵 ──
@@ -123,148 +87,6 @@ class IosUrlSessionDownloadTransportLogicTest {
     fun `retry门 - 非416错误码不放行`() {
         assertFalse(shouldRetryRangeNotSatisfiable(404, resumeFrom = 100, rangeRetried = false))
         assertFalse(shouldRetryRangeNotSatisfiable(503, resumeFrom = 100, rangeRetried = false))
-    }
-
-    @Test
-    fun `retry门 - RangeMismatch 一次性预算`() {
-        assertTrue(shouldRetryRangeMismatch(rangeRetried = false))
-        assertFalse(shouldRetryRangeMismatch(rangeRetried = true))
-    }
-
-    // ── S1b/N8 .resume 信封：round-trip + 死信门 ──
-
-    /** "N8\u0002" v2 魔数逐字钉值——magic(3B) + claimStamp(8B) + 载荷 */
-    private val envelopeMagic = byteArrayOf(0x4E, 0x38, 0x02)
-
-    /** "S1b\u0001" v1 魔数逐字钉值——旧版件解码兼容面（无内嵌戳→claimStamp=0） */
-    private val envelopeMagicV1 = byteArrayOf(0x53, 0x31, 0x62, 0x01)
-
-    @Test
-    fun `envelope - wrap unwrap round-trip 逐字还原`() {
-        val raw = byteArrayOf(1, 2, 3, 0, -1, 42)
-        val env = unwrapResumeDataEnvelope(wrapResumeDataEnvelope(raw))
-        assertContentEquals(raw, env?.payload)
-        assertEquals(0L, env?.claimStamp)   // 缺省 claimStamp=0
-        // 载荷仅 1 字节同样成立
-        assertContentEquals(
-            byteArrayOf(9),
-            unwrapResumeDataEnvelope(wrapResumeDataEnvelope(byteArrayOf(9)))?.payload,
-        )
-        // N8 内嵌产出代际 claim 戳随包往返（大端 8B 定长位）
-        val stamped = unwrapResumeDataEnvelope(
-            wrapResumeDataEnvelope(raw, claimStamp = 1_700_000_000_000L),
-        )
-        assertEquals(1_700_000_000_000L, stamped?.claimStamp)
-        assertContentEquals(raw, stamped?.payload)
-    }
-
-    @Test
-    fun `envelope - 魔数前缀逐字钉值且剥壳口径正确`() {
-        val wrapped = wrapResumeDataEnvelope(byteArrayOf(7, 8), claimStamp = 42L)
-        assertContentEquals(envelopeMagic, wrapped.copyOf(envelopeMagic.size))
-        // magic + 戳 + 载荷 → 剥壳回载荷、戳位还原
-        val env = unwrapResumeDataEnvelope(wrapped)
-        assertEquals(42L, env?.claimStamp)
-        assertContentEquals(byteArrayOf(7, 8), env?.payload)
-        // v1 旧版件（S1b magic + 裸载荷）仍解——无内嵌戳按 claimStamp=0
-        //（行代际门检下自然判死信整下）
-        val legacy = unwrapResumeDataEnvelope(envelopeMagicV1 + byteArrayOf(7, 8))
-        assertEquals(0L, legacy?.claimStamp)
-        assertContentEquals(byteArrayOf(7, 8), legacy?.payload)
-    }
-
-    @Test
-    fun `envelope - 无信封与空壳件死信拒收`() {
-        assertNull(unwrapResumeDataEnvelope(byteArrayOf(1, 2, 3)))          // 裸字节无信封
-        assertNull(unwrapResumeDataEnvelope(ByteArray(0)))                  // 空件
-        assertNull(unwrapResumeDataEnvelope(envelopeMagic.copyOf()))        // 仅 v2 魔数（缺戳缺载荷）
-        assertNull(unwrapResumeDataEnvelope(envelopeMagic + ByteArray(8)))  // v2 魔数+戳、零载荷
-        assertNull(unwrapResumeDataEnvelope(envelopeMagicV1.copyOf()))      // 仅 v1 魔数无载荷
-        val nearMiss = envelopeMagic.copyOf().also { it[0] = 0x00 }         // 魔数近形≠信封
-        assertNull(unwrapResumeDataEnvelope(nearMiss + ByteArray(8) + byteArrayOf(7)))
-    }
-
-    @Test
-    fun `envelope - NSData 桥字节级无损`() {
-        val raw = "resumeData-blob-01".encodeToByteArray()
-        // persist 径：NSData → ByteArray → wrap；consume 径：unwrap → NSData → ByteArray
-        val nsRaw = raw.toNSData()
-        assertContentEquals(raw, nsRaw.toByteArray())
-        val revived = unwrapResumeDataEnvelope(wrapResumeDataEnvelope(nsRaw.toByteArray()))?.payload
-        assertContentEquals(raw, revived)
-        assertContentEquals(raw, checkNotNull(revived).toNSData().toByteArray())
-    }
-
-    // ── N8 .resume 血缘门：行代际戳界标两向钉测（真件落盘） ──
-
-    /** NSTemporaryDirectory 一次性目录——FileSystem.SYSTEM 真件落盘 */
-    private fun tempResumePath(name: String): Path {
-        val dir = "${NSTemporaryDirectory()}resume-gate-${Random.nextInt(Int.MAX_VALUE)}".toPath()
-        FileSystem.SYSTEM.createDirectories(dir)
-        return dir / name
-    }
-
-    /** 信封包裹写盘，返回落盘 mtime（epoch ms） */
-    private fun writeResumeFile(path: Path, rawPayload: ByteArray, claimStamp: Long): Long {
-        FileSystem.SYSTEM.write(path) { write(wrapResumeDataEnvelope(rawPayload, claimStamp)) }
-        return checkNotNull(FileSystem.SYSTEM.metadataOrNull(path)?.lastModifiedAtMillis)
-    }
-
-    @Test
-    fun `resume门 - 陈旧 resume（mtime 早于行代际戳）死信清除走整下`() {
-        val path = tempResumePath("stale.resume")
-        val raw = "zombie-blob".encodeToByteArray()
-        // 内嵌戳给足（>界标）——门①（fs mtime）独立生效：mtime<界标即死
-        val mtime = writeResumeFile(path, raw, claimStamp = Long.MAX_VALUE)
-        // 删后重建方向：新代际戳恒晚于旧代际残件落盘 → barrier=mtime+1
-        assertNull(consumeResumeData(path, consumeBarrier = mtime + 1))
-        assertFalse(FileSystem.SYSTEM.exists(path))   // 死信清除
-    }
-
-    @Test
-    fun `resume门 - 陈旧 resume（内嵌戳早于行代际戳）死信清除走整下`() {
-        val path = tempResumePath("stale-stamp.resume")
-        val raw = "zombie-blob".encodeToByteArray()
-        // 门②独立钉测：落盘 mtime（≈now）恒 ≥ 界标，唯内嵌代际戳旧
-        //（mtime 竞窗漏放向——迟到回调在行重立戳后才落盘的残件同型）
-        writeResumeFile(path, raw, claimStamp = 500L)
-        assertNull(consumeResumeData(path, consumeBarrier = 1_000L))
-        assertFalse(FileSystem.SYSTEM.exists(path))
-    }
-
-    @Test
-    fun `resume门 - 合法 resume（mtime 等于行代际戳边界）消费放行`() {
-        val path = tempResumePath("ok-boundary.resume")
-        val raw = "legit-blob".encodeToByteArray()
-        // ≥ 边界钉测：界标=落盘 mtime（同戳=同代际即时窗产物——放行）
-        val mtime = writeResumeFile(path, raw, claimStamp = Long.MAX_VALUE)
-        val data = consumeResumeData(path, consumeBarrier = mtime)
-        assertNotNull(data)
-        assertContentEquals(raw, data.toByteArray())
-        assertFalse(FileSystem.SYSTEM.exists(path))   // 消费即删不变
-    }
-
-    @Test
-    fun `resume门 - 合法 resume（mtime与内嵌戳均晚于行代际戳）消费放行`() {
-        val path = tempResumePath("ok.resume")
-        val raw = "legit-blob-02".encodeToByteArray()
-        // 现实形态：产件 claim=界标、落盘在其后（mtime>界标）——双门同放
-        val mtime = writeResumeFile(path, raw, claimStamp = 1_000L)
-        assertTrue(mtime > 1_000L)
-        val data = consumeResumeData(path, consumeBarrier = 1_000L)
-        assertNotNull(data)
-        assertContentEquals(raw, data.toByteArray())
-        assertFalse(FileSystem.SYSTEM.exists(path))
-    }
-
-    @Test
-    fun `resume门 - 无门（barrier=0）按旧口消费回归`() {
-        val path = tempResumePath("nogate.resume")
-        val raw = "nogate-blob".encodeToByteArray()
-        writeResumeFile(path, raw, claimStamp = 0L)
-        val data = consumeResumeData(path)   // 缺省 barrier=0——门不介入
-        assertNotNull(data)
-        assertContentEquals(raw, data.toByteArray())
     }
 
     // ── NSError.isDiskFullError ──
@@ -383,23 +205,10 @@ class IosUrlSessionDownloadTransportLogicTest {
         assertNull(serverHostPortMatch("http://srv.local:8080/", ":::not a url"))
     }
 
-    // ── .staged.part / .resume 命名件 ──
-
     @Test
-    fun `命名 - staged 与 resume 同根派生名`() {
-        assertEquals("file_ab.staged.part", stagedSiblingFileName("file_ab.part"))
-        assertEquals("file_ab.resume", resumeSiblingFileName("file_ab.part"))
-        assertEquals("a.b.staged.part", stagedSiblingFileName("a.b.part"))
-        assertEquals("a.b.resume", resumeSiblingFileName("a.b.part"))
-    }
-
-    @Test
-    fun `命名 - 非 part 后缀名原样加缀`() {
-        assertEquals("raw.staged.part", stagedSiblingFileName("raw"))
-        assertEquals("file.partx.resume", resumeSiblingFileName("file.partx"))
-        // 边界：名即 ".part" → 剥空后加缀（removeSuffix 精确尾段语义）
-        assertEquals(".staged.part", stagedSiblingFileName(".part"))
-        assertEquals(".resume", resumeSiblingFileName(".part"))
+    fun `staged path stays a sibling and remains eligible for part cleanup`() {
+        assertEquals("song.staged.part", stagedSiblingFileName("song.part"))
+        assertEquals("song.cover.staged.part", stagedSiblingFileName("song.cover.part"))
     }
 
     // ── S1b 分轨路由 transfersFor（session 判等值语义——异实例/异包装不误杀）──
@@ -522,6 +331,8 @@ class IosUrlSessionDownloadTransportLogicTest {
     private fun newTransfer(
         task: NSURLSessionTask?,
         isDownloadTask: Boolean,
+        resumeFrom: Long = 0L,
+        validator: ResumeValidator? = null,
     ): IosDownloadTransfer {
         val gate = CompletableDeferred<CancellableContinuation<DownloadResult>>()
         CoroutineScope(Job() + Dispatchers.Default).launch {
@@ -529,7 +340,7 @@ class IosUrlSessionDownloadTransportLogicTest {
         }
         val cont = runBlocking { gate.await() }
         cont.resume(DownloadResult(0L, null, null, null, ""))
-        return contBoundTransfer(task, isDownloadTask, cont)
+        return contBoundTransfer(task, isDownloadTask, cont, resumeFrom, validator)
     }
 
     /** cont 入参化 transfer 工厂——钉测自供 cont（悬停/预终态/取消态三形态） */
@@ -537,12 +348,14 @@ class IosUrlSessionDownloadTransportLogicTest {
         task: NSURLSessionTask?,
         isDownloadTask: Boolean,
         cont: CancellableContinuation<DownloadResult>,
+        resumeFrom: Long = 0L,
+        validator: ResumeValidator? = null,
     ): IosDownloadTransfer = IosDownloadTransfer(
         partFile = PlatformFile(
             "${NSTemporaryDirectory()}tgen-${Random.nextInt(Int.MAX_VALUE)}.part",
         ),
         requestUrl = "http://srv.local/tgen",
-        resumeFrom = 0L,
+        resumeFrom = resumeFrom,
         isDownloadTask = isDownloadTask,
         onStart = { _, _ -> },
         scope = CoroutineScope(Job() + Dispatchers.Default),
@@ -550,6 +363,7 @@ class IosUrlSessionDownloadTransportLogicTest {
         cont = cont,
         stateLock = NSLock(),
         noteServerContact = {},
+        validator = validator,
     ).also { it.task = task }
 
     @Test
@@ -756,17 +570,4 @@ class IosUrlSessionDownloadTransportLogicTest {
         assertTrue(outcome.isSuccess || outcome.exceptionOrNull() is IOException)
     }
 
-    // ── NSData ⇄ ByteArray 桥（与 transport persist/consume 同手法）──
-
-    private fun ByteArray.toNSData(): NSData =
-        if (isEmpty()) {
-            NSData.data()
-        } else {
-            usePinned { pinned ->
-                NSData.dataWithBytes(bytes = pinned.addressOf(0), length = size.toULong())
-            }
-        }
-
-    private fun NSData.toByteArray(): ByteArray =
-        bytes!!.reinterpret<ByteVar>().readBytes(length.toInt())
 }

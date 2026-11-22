@@ -1,5 +1,17 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
 package io.github.aimkiray.meowsync.core.network
 
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
+import io.github.aimkiray.meowsync.di.iosNetworkModule
+import io.ktor.http.Url
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import org.koin.dsl.koinApplication
+import org.koin.dsl.module
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
+import platform.Foundation.NSUserDefaults
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,7 +62,7 @@ class ServerCredentialHeadersTest {
         val h = Harness(cookies = SessionCookies(MemCookieStore(), nowMs = { 1_000L }))
         if (withSession) {
             h.cookies.saveResponseCookies(
-                "srv.local",
+                checkNotNull(Url(h.base!!).httpOrigin()),
                 listOf(SessionCookie("ms_session", "sess-1", expiresAtMs = Long.MAX_VALUE)),
             )
         }
@@ -61,6 +73,38 @@ class ServerCredentialHeadersTest {
         "Cookie" to "ms_session=sess-1",
         "x-download-token" to "dl-token-1",
     )
+
+    @Test
+    fun `production iOS binding gates persisted credentials before Compose recovery`() {
+        val uri = "https://srv.local/qq/stream"
+        val origin = checkNotNull(Url(uri).httpOrigin())
+        val suite = "cold-cookie-${NSUUID().UUIDString}"
+        val defaults = checkNotNull(NSUserDefaults(suiteName = suite))
+        val file = NSTemporaryDirectory().toPath() / "$suite.json"
+        val kv = KeyValueStore(defaults, file)
+        kv.setString("server_url", "https://srv.local/")
+        kv.verifyServerCredentials()
+        val store = KeyValueCookieStore(kv)
+        SessionCookies(store) { 0L }.saveResponseCookies(
+            origin, listOf(SessionCookie("ms_session", "sess-1", Long.MAX_VALUE, secure = true)),
+        )
+        val persisted = checkNotNull(store.load())
+        val app = koinApplication { modules(iosNetworkModule, module { single { kv } }) }
+        try {
+            val jar = app.koin.get<SessionCookieJar>()
+            val sessions = app.koin.get<SessionCookies>()
+            val h = Harness(sessions, base = "https://srv.local/")
+            assertTrue(h.headers(uri).isEmpty())
+            sessions.saveResponseCookies(origin, listOf(SessionCookie("ms_session", "early", Long.MAX_VALUE)))
+            assertEquals(persisted, store.load())
+
+            jar.finishServerSwitch()
+            assertEquals(fullHeaders, h.headers(uri))
+        } finally {
+            app.close()
+            FileSystem.SYSTEM.delete(file)
+        }
+    }
 
     // ── img-proxy 尾段门（S5 逮缺回归钉）──
 
@@ -107,6 +151,14 @@ class ServerCredentialHeadersTest {
         // host 比较 ignoreCase——同 host 大小写异写仍命中（至少 token 注入；
         // cookie 分桶键是否归一交给 ktor Url.host 实现，不额外钉死）
         assertTrue(h.headers("http://SRV.LOCAL/img-proxy").isNotEmpty())
+    }
+
+    @Test
+    fun `有效端口等价但异端口异协议不注入`() {
+        val h = newHarness()
+        assertEquals(fullHeaders, h.headers("http://srv.local:80/img-proxy"))
+        assertEquals(emptyMap(), h.headers("http://srv.local:8080/img-proxy"))
+        assertEquals(emptyMap(), h.headers("https://srv.local:80/img-proxy"))
     }
 
     // ── 既有门不回归 ──

@@ -2,8 +2,10 @@ package io.github.aimkiray.meowsync.feature.downloads
 
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.download.EnqueueResult
+import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
+import kotlinx.coroutines.CancellationException
 
 /**
  * 下载域共享纯函数（S5/S18 修复落地；JVM 可测）。
@@ -63,4 +65,17 @@ internal fun downloadSourcePlaylistId(source: QueueSource?): String? = when (sou
     QueueItemSourceType.ARTIST,
     -> source.id?.takeIf { it.isNotBlank() }
     else -> null
+}
+
+/** A missing download is a no-op; storage failures must not look like successful deletion. */
+internal suspend fun TrackDownloadManager.removeDownloadsWithNotice(
+    trackIds: Collection<String>,
+    notice: (String) -> Unit,
+): Int? = try {
+    removeDownloads(trackIds)
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    notice("删除下载失败，请重试")
+    null
 }

@@ -58,6 +58,7 @@ class SyncRepositoryTest {
             json = json,
             connectivity = connectivity,
             appScope = scope,
+            initiallyReady = true,
         )
         repo.clock = { now }
         repo.log = { logs += it }
@@ -418,6 +419,81 @@ class SyncRepositoryTest {
         scope.testScheduler.runCurrent()
         assertEquals(3, api.pullSinceLog.size)
         assertEquals(1L, store.since())
+    }
+
+    @Test
+    fun `oversized UTF-8 value stays dirty without spinning and recovers after edits`() = runTest {
+        val keys = PlaylistCacheRepository.PUSHABLE_DOC_KEYS.toList()
+        val large = keys[0]
+        val valid = keys[1]
+        val atLimit = "界".repeat((SyncRepository.MAX_VALUE_BYTES - 2) / 3) +
+            "a".repeat((SyncRepository.MAX_VALUE_BYTES - 2) % 3)
+        repo.pushBatchSize = 1
+        repo.updatePushableDoc(large) { atLimit + "a" }
+        scope.testScheduler.advanceTimeBy(SyncRepository.DEBOUNCE_MS * 10)
+        scope.testScheduler.runCurrent()
+        assertTrue(api.pushedBodies.isEmpty())
+        assertTrue(store.kv(large)!!.localDirty)
+        assertNull(store.metas[SyncMetaDao.KEY_LAST_PUSH_AT])
+        assertEquals(SyncRepository.LocalPushBlock.TOO_LARGE, repo.localPushBlocks.value[large])
+        assertEquals(1, logs.count { it.contains(large) })
+
+        repo.updatePushableDoc(valid) { atLimit }
+        scope.testScheduler.advanceTimeBy(SyncRepository.DEBOUNCE_MS * 10)
+        scope.testScheduler.runCurrent()
+        assertEquals(listOf(valid), api.pushedBodies.flatMap { it.changes.map { change -> change.key } })
+        assertTrue(store.kv(large)!!.localDirty)
+        assertFalse(store.kv(valid)!!.localDirty)
+        assertEquals(1, logs.count { it.contains(large) })
+
+        repo.updatePushableDoc(large) { "[]" }
+        scope.testScheduler.advanceTimeBy(SyncRepository.DEBOUNCE_MS * 10)
+        scope.testScheduler.runCurrent()
+        assertEquals(large, api.pushedBodies.last().changes.single().key)
+        assertFalse(store.kv(large)!!.localDirty)
+        assertTrue(repo.localPushBlocks.value.isEmpty())
+    }
+
+    @Test
+    fun `startup gate suppresses automatic work until recovery opens it`() = runTest {
+        val gated = SyncRepository(api, store, SyncApplier(), json, connectivity, scope)
+        gated.start()
+        gated.updatePushableDoc(PlaylistCacheRepository.PUSHABLE_DOC_KEYS.first()) { "[]" }
+        scope.testScheduler.advanceTimeBy(SyncRepository.DEBOUNCE_MS * 10)
+        scope.testScheduler.runCurrent()
+        assertTrue(api.pullSinceLog.isEmpty())
+        assertTrue(api.pushedBodies.isEmpty())
+        gated.withSyncLock { gated.setServerReadyLocked(true) }
+        scope.testScheduler.runCurrent()
+        assertEquals(listOf(0L), api.pullSinceLog)
+        assertEquals(1, api.pushedBodies.size)
+    }
+
+    @Test
+    fun `history sampled on the previous deployment cannot be persisted after cutover`() = runTest {
+        val previous = repo.localWriteDeployment
+        repo.withSyncLock {
+            repo.setServerReadyLocked(false)
+            repo.setServerReadyLocked(true)
+        }
+        val key = PlaylistCacheRepository.PUSHABLE_DOC_KEYS.first()
+        try {
+            repo.updatePushableDoc(key, previous) { "[]" }
+            org.junit.Assert.fail("expected stale deployment write to be rejected")
+        } catch (_: IOException) {
+            assertNull(store.kv(key))
+        }
+    }
+
+    @Test
+    fun `background rejected tombstone stays pending without immediate resends`() = runTest {
+        store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 100, pushed = false))
+        api.pushResponder = { SyncPushResponse(code = 200, rejected = listOf(RejectedItem("playlist:a", "future"))) }
+        repo.requestPush()
+        scope.testScheduler.advanceTimeBy(SyncRepository.DEBOUNCE_MS * 10)
+        scope.testScheduler.runCurrent()
+        assertEquals(1, api.pushedBodies.size)
+        assertFalse(store.tombs.getValue("a").pushed)
     }
 
     @Test

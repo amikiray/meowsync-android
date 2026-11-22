@@ -43,29 +43,7 @@ fun iosMeowSyncHttpClient(config: MeowSyncClientConfig): HttpClient =
                 // 出站闸只看得见头表、剥不到自动附加的头。
                 HTTPShouldSetCookies = false
             }
-            // M1 出站凭据闸（NSURLSession wire 前最后一道）：Darwin 原生
-            // 302 跟跳已被 Ktor 会话 delegate 关闭（KtorNSURLSessionDelegate
-            // `willPerformHTTPRedirection` → completionHandler(nil)），重定向
-            // 由 common `HttpRedirect` 插件重放——其 `takeFrom` 整体复制原
-            // 请求头。真实泄漏面有二：
-            // ① `x-download-token`：由 request pipeline 的 `onRequest` 注入，
-            //   而 Ktor 明说 `onRequest` 只对**原始请求**执行、跟跳走 send
-            //   pipeline——复制后 token 原样带到任何外域（img-proxy/stream
-            //   302 跳 CDN 即泄）。
-            // ② Cookie（ms_session）：`HttpCookies` 每跳重算 `sendCookiesWith`，
-            //   但本仓 `SessionCookiesStorage.get` 只按 host 精确匹配（不看
-            //   port/scheme），Ktor 的 Authorization 剥除又只看 authority
-            //   （host:port）——故**同 host 异 port/异 scheme** 的跟跳仍会重
-            //   新带上 Cookie；**异 host** 的 Cookie 会被 Ktor 自身 remove，
-            //   不是本闸在此面的泄漏面。
-            // 自建 NSURLSession 可经 `usePreconfiguredSession(session,
-            // delegate)` 挂自定义 delegate，但会绕过 `configureSession`
-            //（含 660s resource timeout）且需自行转发全部 delegate 回调，
-            // 成本高于引擎出口闸，故闸落在引擎请求出口：URL 与本仓服务端
-            // scheme+host+port 不同源即剥 SESSION_CREDENTIAL_HEADERS——
-            // redirect 跟进、任何直发外域请求同受闸；同源请求（含跨域跳回
-            // 服务端）原样放行。base 每请求重读——server 切换后生效口径
-            // 随 `ServerUrlProvider` 走，不缓存。
+            // The common gate runs on every logical hop. Keep a final check in Darwin as well.
             configureRequest {
                 val base = config.baseUrl()
                     ?.let { runCatching { Url(it) }.getOrNull() }

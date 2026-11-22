@@ -71,12 +71,35 @@ class SessionCookieJarTest {
     }
 
     @Test
-    fun `path 不匹配的请求不回带`() {
+    fun `Path 和完整 origin 在冷启动后仍生效`() {
         val apiUrl = "http://192.168.1.5:3101/api/x".toHttpUrl()
-        val jar = SessionCookieJar(InMemoryCookieStore())
-        jar.saveFromResponse(apiUrl, listOf(Cookie.parse(apiUrl, "ms_session=p; Path=/api")!!))
+        val store = InMemoryCookieStore()
+        SessionCookieJar(store).saveFromResponse(apiUrl, listOf(Cookie.parse(apiUrl, "ms_session=p; Path=/api")!!))
+        val jar = SessionCookieJar(store)
         assertEquals("p", jar.loadForRequest(apiUrl).single().value)
-        assertTrue(jar.loadForRequest(url).isEmpty())          // "/" 不在 /api 之下
+        assertTrue(jar.loadForRequest(url).isEmpty())
+        assertTrue(jar.loadForRequest(apiUrl.newBuilder().port(3102).build()).isEmpty())
+        assertTrue(jar.loadForRequest(apiUrl.newBuilder().scheme("https").build()).isEmpty())
+        assertTrue(jar.loadForRequest(apiUrl.newBuilder().encodedPath("/api-other/a").build()).isEmpty())
+    }
+
+    @Test
+    fun `legacy host-only cookie is discarded and cleared`() {
+        val store = InMemoryCookieStore()
+        store.save("""[{"host":"192.168.1.5","name":"ms_session","value":"old-fixture","expiresAt":9223372036854775807}]""")
+        assertTrue(SessionCookieJar(store).loadForRequest(url).isEmpty())
+        assertTrue(store.raw == null)
+    }
+
+    @Test
+    fun `Set-Cookie from a pre-clear call cannot restore the session`() {
+        val store = InMemoryCookieStore()
+        val jar = SessionCookieJar(store)
+        val generation = jar.generation()
+        jar.clear()
+        jar.saveFromResponse(url, listOf(msSession("stale-fixture")), generation)
+        assertTrue(jar.loadForRequest(url).isEmpty())
+        assertTrue(store.raw == null)
     }
 
     @Test

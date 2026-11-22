@@ -49,14 +49,17 @@ class QueueManager(
         const val MAX_QUEUE_SIZE = 5000
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val SNAPSHOT_DEBOUNCE_MS = 500L
+        internal const val POSITION_SNAPSHOT_MS = 10_000L
     }
 
     private val mutex = Mutex()
 
     private var player: QueuePlayer? = null
     private var consecutiveFailures = 0
+    private var lastReadyQueueId: Long? = null
     private var shouldBePlaying = false
     private var lastPositionMs = 0L
+    private var activePositionPollMs = 0L
 
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
 
@@ -69,12 +72,7 @@ class QueueManager(
     /** `queueId`/`seq` 水位簿记（分配点全在 mutex 内） */
     private val ids = QueueIdAllocator()
 
-    /** `persistJob` 防抖泵——state/positionMs 读口回采 QM 字段（无第二事实源） */
-    private val snapshotter = QueueSnapshotter(
-        snapshotDao, json, scope, SNAPSHOT_DEBOUNCE_MS,
-        state = { store.state },
-        positionMs = { lastPositionMs },
-    )
+    private val snapshotter = QueueSnapshotter(snapshotDao, json, scope, SNAPSHOT_DEBOUNCE_MS)
 
     /**
      * P2：未挂接期（service 未起/已亡）播放命令的拉起钩——`player==null` 时
@@ -144,6 +142,7 @@ class QueueManager(
             //（hydrator 在 Dispatchers.Default 调用）——两侧皆 CAS 才双向不丢写
             //（盲写 read-modify-write 会把对方已提交的增量回退掉，revision 亦撞值）
             store.update { it.afterAdvanceTo(newIndex) }
+            if (lastReadyQueueId != store.state.current?.queueId) lastReadyQueueId = null
             refreshPlayback()
             schedulePersist()
         }
@@ -151,7 +150,19 @@ class QueueManager(
         override fun onStateChanged() {
             val p = player ?: return
             // §8.8 连续失败计数：成功进入 READY（媒体实际加载完成）才归零
-            if (p.playbackState == QueuePlayer.STATE_READY) consecutiveFailures = 0
+            val readyId = p.currentQueueId.takeIf { p.playbackState == QueuePlayer.STATE_READY }
+            if (readyId == null) lastReadyQueueId = null
+            if (readyId != null && readyId != lastReadyQueueId && readyId == store.state.current?.queueId) {
+                lastReadyQueueId = readyId
+                consecutiveFailures = 0
+                store.update { s ->
+                    val current = s.current ?: return@update s
+                    if (current.queueId != readyId || current.failedReason == null) return@update s
+                    val items = s.items.toMutableList()
+                    items[s.currentIndex] = current.copy(failedReason = null)
+                    s.copy(items = items, revision = s.revision + 1)
+                }
+            }
             // ENDED 检出即清播放意图——播完留 pWR=true 是平台事实而非意图，
             // 防 detach→attach 对播完队列回放陈旧意图。例外：失败派生 ENDED
             //（`QueuePlayer.endedIsFailure`——iOS `IosQueuePlayer` 由失败槽面
@@ -207,7 +218,9 @@ class QueueManager(
      *（UI 先行 `playQueue`），挂接时把现有状态推给播放器并按原意续播/保持暂停。
      */
     fun attachPlayer(player: QueuePlayer) {
+        this.player?.listener = null
         this.player = player
+        lastReadyQueueId = null
         player.listener = playerListener
         player.repeatMode = repeatModeFor(store.state.loopMode)
         val s = store.state
@@ -220,12 +233,13 @@ class QueueManager(
 
     /** service onDestroy：解挂前采样一次位置（快照留住最后的 positionMs），再立即落盘 */
     fun detachPlayer() {
-        lastPositionMs = player?.positionMs ?: lastPositionMs
+        val s = store.state
+        lastPositionMs = snapshotPosition(s)
+        activePositionPollMs = 0
         player?.listener = null
         player = null
         refreshPlayback()                    // 归零 playback 镜像（isPlaying/进度/倍速）
-        snapshotter.cancelScheduled()
-        snapshotter.writeDeferred()
+        snapshotter.schedule(s, lastPositionMs, immediate = true)
     }
 
     // ── 队列建立/替换 ──
@@ -381,6 +395,7 @@ class QueueManager(
         shouldBePlaying = true
         player?.play()
         refreshPlayback()
+        schedulePersist()
     }
 
     /** §9.3 不走 player.seekToNext（loop ONE 下原生 next 语义漂移） */
@@ -400,10 +415,9 @@ class QueueManager(
     }
 
     suspend fun seekTo(positionMs: Long) = mutex.withLock {
-        lastPositionMs = positionMs
         player?.seekToPosition(positionMs)
         refreshPlayback()
-        schedulePersist()
+        schedulePersist(positionMs)
     }
 
     /**
@@ -687,6 +701,11 @@ class QueueManager(
         val s = store.state
         val cur = s.current ?: return@withLock false
         consecutiveFailures++
+        // An unrelated player event carrying the old READY level is not a successful retry.
+        val p = player
+        if (p != null && p.currentQueueId == cur.queueId && p.playbackState == QueuePlayer.STATE_READY) {
+            lastReadyQueueId = cur.queueId
+        }
         val items = s.items.toMutableList()
         items[s.currentIndex] = cur.copy(failedReason = reason)
         store.state = s.copy(items = items, revision = s.revision + 1)
@@ -746,6 +765,21 @@ class QueueManager(
     }
 
     // ── 快照 ──
+
+    /** The controller heartbeat runs on the player thread; only active playback needs checkpoints. */
+    internal fun onPositionHeartbeat() {
+        val p = player
+        val current = store.state.current
+        if (p == null || !p.isPlaying || current == null || current.queueId != p.currentQueueId) {
+            activePositionPollMs = 0
+            return
+        }
+        activePositionPollMs += PlaybackControllerCore.POSITION_POLL_MS
+        if (activePositionPollMs >= POSITION_SNAPSHOT_MS) {
+            if (p.positionMs != lastPositionMs) schedulePersist()
+            activePositionPollMs = 0
+        }
+    }
 
     /** §9.6 防抖 500ms 汇聚为一次 `queue_snapshot` upsert */
     suspend fun persistSnapshot() {
@@ -904,6 +938,8 @@ class QueueManager(
             items = emptyList(),
             currentIndex = -1,
             nextUpIds = emptySet(),
+            order = PlaybackOrder.LINEAR,
+            source = null,
             revision = store.state.revision + 1,
         )
         shouldBePlaying = false
@@ -930,16 +966,26 @@ class QueueManager(
         // 吸收「attach 先于偏好落地」窗口残留漂移（同值写幂等零成本）
         val wantRepeat = repeatModeFor(store.state.loopMode)
         if (p.repeatMode != wantRepeat) p.repeatMode = wantRepeat
-        lastPositionMs = p.positionMs
         projection.refreshAttached(p)
     }
 
-    private fun schedulePersist() {
-        // 位置采样须在调度时（主线程）——player getter 受应用 looper 约束，防抖任务跑在 Default
-        lastPositionMs = player?.positionMs ?: lastPositionMs
-        snapshotter.schedule()
+    private fun snapshotPosition(s: QueueState): Long {
+        val id = s.current?.queueId ?: return 0L
+        val p = player ?: return lastPositionMs
+        return if (p.currentQueueId == id) p.positionMs else 0L
     }
 
-    /** 立即写快照（防抖任务与 detach 路径共用；internal 供单测等待-free roundtrip） */
-    internal suspend fun writeSnapshot() = snapshotter.write()
+    private fun schedulePersist(seekPositionMs: Long? = null) {
+        // Capture the item and its position together on the player thread, before the debounce.
+        val s = store.state
+        lastPositionMs = if (s.current == null) 0L else seekPositionMs ?: snapshotPosition(s)
+        activePositionPollMs = 0
+        snapshotter.schedule(s, lastPositionMs)
+    }
+
+    /** 立即写快照（internal 供单测等待-free roundtrip） */
+    internal suspend fun writeSnapshot() {
+        val s = store.state
+        snapshotter.write(s, snapshotPosition(s))
+    }
 }

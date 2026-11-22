@@ -1,8 +1,7 @@
 package io.github.aimkiray.meowsync.feature.settings
 
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
+import android.content.SharedPreferences
+import androidx.lifecycle.viewModelScope
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
 import io.github.aimkiray.meowsync.core.network.PingRepository
@@ -13,22 +12,22 @@ import io.github.aimkiray.meowsync.core.themepack.TestZipBuilder
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.FakeMeowSyncApi
+import io.github.aimkiray.meowsync.feature.MapDataStore
 import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import io.github.aimkiray.meowsync.feature.awaitRealCondition
 import io.github.aimkiray.meowsync.feature.fakeSettingsRepository
 import io.github.aimkiray.meowsync.feature.onboarding.pingErrorMessage
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -72,6 +71,7 @@ class SettingsViewModelTest {
     private lateinit var settings: SettingsRepository
     private lateinit var packStore: ThemePackStore
     private lateinit var vm: SettingsViewModel
+    private val fixtureJobs = mutableListOf<Job>()
 
     private val fixtureConfig = TestZipBuilder.configTxt(
         "back_color" to "#000000",
@@ -87,27 +87,25 @@ class SettingsViewModelTest {
         scheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        fixtureJobs += scope.coroutineContext.job
         settings = fakeSettingsRepository()
         packStore = ThemePackStore(
             FileSystem.SYSTEM,
             tmp.newFolder("themes").toOkioPath(),
             tmp.newFolder("scratch").toOkioPath(),
         )
-        vm = SettingsViewModel(
-            settings = settings,
-            api = FakeMeowSyncApi(),
-            sessionManager = SessionManager(SessionCookieJar(InMemoryCookieStore())),
-            pingRepository = PingRepository(OkHttpClient(), JsonUtil.json),
-            json = JsonUtil.json,
-            appScope = scope,
-            themePackStore = packStore,
-        )
+        vm = newVm(settings, packStore)
     }
 
     @After
     fun tearDown() {
-        scope.cancel()
-        Dispatchers.resetMain()
+        try {
+            fixtureJobs.forEach { it.cancel() }
+            // Real IO can still resume on Main after cancellation; wait with Main installed.
+            runTest(scheduler, timeout = 5.seconds) { fixtureJobs.joinAll() }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -249,19 +247,19 @@ class SettingsViewModelTest {
         assertEquals(SettingsRepository.THEME_ID_PIXEL, settings.themeId.first())
     }
 
-    // ── §14 测试连接：DataStore 读失败收口（S1 评审缺陷回归） ──────────
+    // ── §14 测试连接：KV 读失败收口（S1 评审缺陷回归） ──────────
 
     @Test
-    fun `testConnection dataStore read failure maps to failure copy without crash`() =
+    fun `testConnection server URL KV read failure maps to failure copy without crash`() =
         runTest(scheduler) {
-            val store = ThrowingReadDataStore()
-            val localVm = newVm(SettingsRepository(store, MapSharedPreferences()))
+            val prefs = ThrowingServerUrlPreferences()
+            val localVm = newVm(SettingsRepository(MapDataStore(), prefs))
             val states = mutableListOf<SettingsViewModel.UiState>()
             val job = launch { localVm.uiState.collect { states += it } }
             advanceUntilIdle()
 
-            // DataStore 读盘失败（仅新收集失败——既有 uiState 收集器保留最后值）
-            store.readFailure = IOException("datastore read boom")
+            // 只有实际 server_url 读口失败，不触发既有 UI 收集器重新读取。
+            prefs.readFailure = IOException("server URL KV read boom")
             localVm.testConnection()
             advanceUntilIdle()
 
@@ -271,7 +269,7 @@ class SettingsViewModelTest {
             assertFalse(last.pingInFlight)
 
             // 读恢复后再次点击能重新认领（非永久禁用）→ 空白地址走既有文案
-            store.readFailure = null
+            prefs.readFailure = null
             localVm.testConnection()
             advanceUntilIdle()
             assertEquals("未配置服务器地址", states.last().pingResult)
@@ -281,13 +279,13 @@ class SettingsViewModelTest {
     @Test
     fun `testConnection rethrows CancellationException instead of mapping failure`() =
         runTest(scheduler) {
-            val store = ThrowingReadDataStore()
-            val localVm = newVm(SettingsRepository(store, MapSharedPreferences()))
+            val prefs = ThrowingServerUrlPreferences()
+            val localVm = newVm(SettingsRepository(MapDataStore(), prefs))
             val states = mutableListOf<SettingsViewModel.UiState>()
             val job = launch { localVm.uiState.collect { states += it } }
             advanceUntilIdle()
 
-            store.readFailure = CancellationException("datastore read cancelled")
+            prefs.readFailure = CancellationException("server URL KV read cancelled")
             localVm.testConnection()
             advanceUntilIdle()
 
@@ -299,15 +297,18 @@ class SettingsViewModelTest {
         }
 
     /** 复用同一 appScope / 真实 PingRepository，仅替换 settings 源（S1 故障注入用） */
-    private fun newVm(settings: SettingsRepository): SettingsViewModel = SettingsViewModel(
+    private fun newVm(
+        settings: SettingsRepository,
+        themePackStore: ThemePackStore? = null,
+    ): SettingsViewModel = SettingsViewModel(
         settings = settings,
         api = FakeMeowSyncApi(),
         sessionManager = SessionManager(SessionCookieJar(InMemoryCookieStore())),
         pingRepository = PingRepository(OkHttpClient(), JsonUtil.json),
         json = JsonUtil.json,
         appScope = scope,
-        themePackStore = null,
-    )
+        themePackStore = themePackStore,
+    ).also { fixtureJobs += it.viewModelScope.coroutineContext.job }
 
     private fun writeFixturePack(name: String) =
         tmp.newFile(name).toOkioPath().also {
@@ -315,24 +316,13 @@ class SettingsViewModelTest {
         }
 }
 
-/**
- * 可编程「读失败」的 `DataStore<Preferences>`（S1 缺陷注入）：模拟 DataStore 读盘
- * IO 异常。失败只作用于**新**收集——已订阅的 uiState 收集器保留最后值，贴近
- * 真实场景「读口异常但界面仍有旧值可归因」。
- */
-private class ThrowingReadDataStore(
-    initial: Preferences = emptyPreferences(),
-) : DataStore<Preferences> {
-    private val state = MutableStateFlow(initial)
-    var readFailure: Throwable? = null
+private class ThrowingServerUrlPreferences(
+    private val delegate: SharedPreferences = MapSharedPreferences(),
+) : SharedPreferences by delegate {
+    @Volatile var readFailure: Throwable? = null
 
-    override val data: Flow<Preferences> = flow {
-        readFailure?.let { throw it }
-        emitAll(state)
-    }
-
-    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
-        readFailure?.let { throw it }
-        return transform(state.value).also { state.value = it }
+    override fun getString(key: String, defValue: String?): String? {
+        if (key == "server_url") readFailure?.let { throw it }
+        return delegate.getString(key, defValue)
     }
 }

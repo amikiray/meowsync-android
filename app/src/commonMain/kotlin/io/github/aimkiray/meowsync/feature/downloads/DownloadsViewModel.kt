@@ -273,14 +273,19 @@ class DownloadsViewModel(
      * 失败经 [AppNotices] 全局 snackbar 上报——不再静默只留日志。
      */
     private fun tryOp(op: () -> Unit) {
-        runCatching(op).onFailure { AppNotices.post("操作失败，请重试") }
+        runCatching(op).onFailure {
+            if (it is CancellationException) throw it
+            AppNotices.post("操作失败，请重试")
+        }
     }
 
     fun pause(trackId: String) = tryOp { downloadsManager.pause(trackId) }
 
     fun resume(trackId: String) = tryOp { downloadsManager.resume(trackId) }
 
-    fun cancel(trackId: String) = tryOp { downloadsManager.cancel(trackId) }
+    fun cancel(trackId: String) {
+        viewModelScope.launch { downloadsManager.removeDownloadsWithNotice(listOf(trackId), AppNotices::post) }
+    }
 
     // ── 顶部操作 ──
 
@@ -306,7 +311,10 @@ class DownloadsViewModel(
         }
     }
 
-    fun cancelAll() = tryOp { downloadsManager.cancelAll() }
+    fun cancelAll() {
+        val trackIds = uiState.value.rows.map { it.trackId }
+        viewModelScope.launch { downloadsManager.removeDownloadsWithNotice(trackIds, AppNotices::post) }
+    }
 
     /**
      * §11.5 COMPLETED 行 → 单曲队列播放（离线优先解析本地工件）。

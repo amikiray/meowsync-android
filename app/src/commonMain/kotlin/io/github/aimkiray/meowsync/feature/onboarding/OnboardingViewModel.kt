@@ -6,15 +6,12 @@ import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.normalizeHttpUrlOrNull
-import io.github.aimkiray.meowsync.core.data.serverSwitchKey
-import io.github.aimkiray.meowsync.core.data.serverSwitchMigrationMutex
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.network.PingResult
-import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -25,7 +22,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 /**
@@ -100,7 +96,7 @@ internal fun normalizeServerUrl(raw: String): UrlNormalization {
 
 /**
  * §13.1 onboarding：server URL 输入 → `PingRepository` 根级探活 →
- * `SettingsRepository.setServerUrl`（内部双写 `SharedPrefsServerUrlStore`，
+ * `PendingServerSwitchResumer.saveServer`（持久化有效地址，
  * 拦截器即刻可见）→ 复用启动路由决策（authStatus 三态）导航。
  *
  * §14「改地址」语义并入此处：前后地址不同 → `ServerSwitchJanitor.migrate`
@@ -137,49 +133,23 @@ class OnboardingViewModel(
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
-    /**
-     * S3 迁移临界区（进程级，与壳层启动钩子共用）：`submit` 换服与续做互斥——
-     * 两者都写同一枚标记并重放 janitor 清域；无此锁时「续做读标记→submit
-     * 完成新迁移→续做按旧标记重放」会把地址翻回旧目标。锁对象归
-     * [PendingServerSwitchResumer] 所在文件，启动钩子与 VM 共享同一把。
-     */
-    private val switchMutex = serverSwitchMigrationMutex
-
-    /** S3 截断续做唯一实现（与 `MainActivity`/`MainViewController` 启动钩子共用） */
-    private val pendingSwitchResumer =
-        PendingServerSwitchResumer(settings, janitor, cookieJar)
+    private val pendingSwitchResumer = PendingServerSwitchResumer(settings, janitor, cookieJar)
 
     init {
-        // S3 先续做被截断的迁移（若有），再回填——回填的必须是恢复后的地址。
-        // §14 改地址再入回填：已配置地址时预填输入框（登录页/设置页跳来皆
-        // "编辑"而非重填）；首装 serverUrl 为空串则不动——placeholder 提示保持原样
         viewModelScope.launch {
-            pendingSwitchResumer.resumePendingServerSwitch()
-            val cur = settings.serverUrl.first()
-            if (cur.isNotBlank()) {
-                _uiState.update { if (it.input.isBlank()) it.copy(input = cur) else it }
+            try {
+                pendingSwitchResumer.resumePendingServerSwitch()
+                val current = settings.serverUrl.first()
+                if (current.isNotBlank()) {
+                    _uiState.update { if (it.input.isBlank()) it.copy(input = current) else it }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(error = "无法读取或恢复服务器设置，请重试") }
             }
         }
     }
-
-    /** S3 标记写：失败只告警不阻断迁移（最坏退回旧行为：截断后无恢复线索） */
-    private suspend fun markPendingServerSwitch(target: String) {
-        try {
-            settings.setPendingServerSwitch(target)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            platformLogWarn(TAG, "write pending server switch marker failed", e)
-        }
-    }
-
-    /**
-     * S3 标记清：委托续做器的唯一实现（resumer 侧 internal）——失败只告警，
-     * 下次启动幂等重放一遍迁移（无害，仅多清一次域）。调用点在下文
-     * `switchMutex.withLock` 临界区内，满足其持锁约定。
-     */
-    private suspend fun clearPendingServerSwitch() =
-        pendingSwitchResumer.clearPendingServerSwitch()
 
     fun onInputChange(value: String) {
         _uiState.update { it.copy(input = value, error = null) }
@@ -199,129 +169,45 @@ class OnboardingViewModel(
         val url = normalized.url
         _uiState.update { it.copy(checking = true, error = null) }
         viewModelScope.launch {
-          // G3-诊断：本协程体内任一漏网异常在 K/N 即 terminate（无 JVM
-          // 默认 handler）——日志留证后原样重抛，iOS 侧 NSLog 可捞。
-          try {
-            // §4.3 /ping 根级豁免：剥离用户 base-path 探测可达性
-            val ping = runCatching { pingRepository.ping(url) }
-                .getOrElse { PingResult.Fail.Unreachable }
-            // 判成功用 `=== Ok` 恒等判而非 `is Fail` 反向判——G3 实跑取证：
-            // K/N 下 `PingResult.Ok is PingResult.Fail` 误判 true（嵌套 sealed
-            // interface 的 is 塌缩到根接口表，`log show` 实证 fail class=Ok），
-            // 原写法 Ok 落进 Fail 分支经 pingErrorMessage 抛
-            // NoWhenBranchMatchedException 杀进程（ips 142554）。
-            if (ping !== PingResult.Ok) {
-                val msg = if (ping is PingResult.Fail) {
-                    pingErrorMessage(ping)
-                } else {
-                    "连接失败——请确认该地址是 MeowSync 服务"
-                }
-                _uiState.update { it.copy(checking = false, error = msg) }
-                return@launch
-            }
-            val previous = settings.serverUrl.first()
-            // §14 改地址判等用请求口径归一键（S1：非序列化串逐字比较）——
-            // `http://h:8080`、`http://h:8080/`、`HTTP://H:8080` 及
-            // `/meowsync/` vs `/meowsync` 均判同址，不误清 cookie/域；
-            // 存量无法归一（非法串）时键为 null，与有效目标键不等 → 照常清
-            //
-            // S3 滞留标记消费：判等前先读 pending_server_switch——非空即
-            // 上次迁移在 [mark→flip→清域] 途中被截断、或上次续做失败留痕，
-            // 此时无论本次判等结果如何都走下方 migrate 路径（flip 到用户
-            // 本次选择的目标 + 重放清域 + 清标记）。缺此消费时同址/首配提交
-            // 走裸 setServerUrl 不清标记，下次冷启续做会把 serverUrl 静默
-            // 翻回标记里的旧目标（用户已原样重存确认过的地址被改写）。
-            val strandedPending = settings.pendingServerSwitch.first()
-            val targetKey = serverSwitchKey(url)
-            if (!strandedPending.isNullOrBlank() ||
-                (previous.isNotBlank() && serverSwitchKey(previous) != targetKey)) {
-                // S1 换服迁移：flip 与清域同锁（获锁→翻址→清域→释锁）——
-                // setServerUrl 的 SP 提交即刻对拦截器可见，锁外先翻址会在
-                // [翻址→获锁] 窗口放进在途 sync，携旧墓碑/dirty lib:index/旧
-                // token 打向新服；会话凭据（旧 host 残留 cookie）同窗口清
-                //
-                // S3 原子性：flip 前先落「迁移未完成」标记（flip 内第一步），
-                // 清域全部跑完才清标记——[flip→清域] 被返回键/进程死亡截断时，
-                // 下次 OnboardingViewModel 构造按标记幂等续做（含重放 flip）。
-                val switchError = try {
-                    switchMutex.withLock {
-                        janitor.migrate {
-                            markPendingServerSwitch(url)
-                            settings.setServerUrl(url)
-                            cookieJar.clear()
-                        }
-                        clearPendingServerSwitch()
-                    }
-                    null
+            try {
+                val ping = try {
+                    pingRepository.ping(url)
                 } catch (e: CancellationException) {
-                    throw e    // 协程取消不可吞
-                } catch (e: Throwable) {
-                    e
+                    throw e
+                } catch (_: Exception) {
+                    PingResult.Fail.Unreachable
                 }
-                if (switchError != null) {
-                    _uiState.update {
-                        it.copy(
-                            checking = false,
-                            error = "保存地址失败：${switchError.message ?: "未知错误"}",
-                        )
-                    }
+                // Identity comparison avoids the Kotlin/Native nested sealed-interface is-check bug.
+                if (ping !== PingResult.Ok) {
+                    val message = if (ping is PingResult.Fail) pingErrorMessage(ping)
+                    else "连接失败——请确认该地址是 MeowSync 服务"
+                    _uiState.update { it.copy(error = message) }
                     return@launch
                 }
-            } else {
-                // 同址/首配且无滞留标记：归一化值回写（trim/补 scheme/尾斜杠形态归一）
-                runCatching { settings.setServerUrl(url) }
-                    .onFailure { e ->
-                        _uiState.update {
-                            it.copy(checking = false, error = "保存地址失败：${e.message ?: "未知错误"}")
-                        }
-                        return@launch
-                    }
+                pendingSwitchResumer.saveServer(url)
+                val status = try {
+                    apiCall(json) { api.authStatus() }.data
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (status != null) sessionManager.applyStatus(status)
+                else sessionManager.resetToUnknown()
+                val route = when {
+                    status?.setupRequired == true -> "login?setup=true"
+                    status != null && status.authEnabled && !status.authenticated -> "login"
+                    sessionManager.state.value == SessionManager.SessionState.LOGGED_OUT -> "login"
+                    else -> "home"
+                }
+                _navEvents.send(NavTarget(route, clearBackStack = route == "home"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(error = "保存地址或恢复换服失败，请重试") }
+            } finally {
+                _uiState.update { it.copy(checking = false) }
             }
-            // §13.1 启动路由决策复用（与 SessionManager.applyStatus 三态同序：
-            // 服务端 `setupRequired = !authEnabled` 互反，setupRequired 必须先判）
-            val statusResp = runCatching { apiCall(json) { api.authStatus() } }
-            statusResp.exceptionOrNull()?.let {
-                platformLogWarn("G3", "authStatus probe failed", it)
-            }
-            val status = statusResp.getOrNull()?.data
-            if (status != null) {
-                sessionManager.applyStatus(status)
-            } else {
-                // 状态拉取失败但已换址——旧会话信息属上一部署，复位 UNKNOWN
-                //（诚实态，后续探针/401 自然接管）：logout 会向新服发无谓 POST，
-                // 且落 LOGGED_OUT 会被 AppScaffold 的 state 派生门槛当「过期
-                // 踢出」踢回 login 并误弹过期提示
-                sessionManager.resetToUnknown()
-            }
-            val route = when {
-                // ping 已过但 status 拉取失败——保守进 home，鉴权拦截器会在需要时兜底踢回
-                status == null -> "home"
-                status.setupRequired -> "login?setup=true"
-                !status.authEnabled -> "home"
-                !status.authenticated -> "login"
-                else -> "home"
-            }
-            _uiState.update { it.copy(checking = false) }
-            // A-③ SessionExpired×submit 竞态收口：探活/状态拉取在途被踢
-            // LOGGED_OUT 时压制 home 路由改发 login——不回 home 撞鉴权墙；
-            // route 本就指向 login/setup 或会话未失效时原样透传
-            val finalRoute = if (route == "home" &&
-                sessionManager.state.value == SessionManager.SessionState.LOGGED_OUT
-            ) {
-                "login"
-            } else {
-                route
-            }
-            _navEvents.send(NavTarget(finalRoute, clearBackStack = finalRoute == "home"))
-          } catch (e: CancellationException) {
-            throw e    // 协程取消不可吞
-          } catch (e: Throwable) {
-            platformLogWarn("G3", "onboarding submit coroutine failed", e)
-            platformLogWarn("G3", "stack: ${e.stackTraceToString().take(4000)}", e)
-            throw e
-          }
         }
     }
-
-    private companion object { const val TAG = "OnboardingViewModel" }
 }

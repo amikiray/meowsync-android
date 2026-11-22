@@ -53,9 +53,9 @@ internal class DownloadWorkerSlots(
                 // 末位 worker 退出时 release（下方 completion 分支）；
                 // put+判定+拉起同锁内，与 completion 收尾段互斥（F1）
                 runCatching { serviceController.ensureForeground() }
-                    .onFailure { logger.warn("ensureForeground 失败", it) }
+                    .onFailure { logger.warn("ensureForeground 失败") }
                 runCatching { wakeLock.acquire() }
-                    .onFailure { logger.warn("wakeLock.acquire 失败", it) }
+                    .onFailure { logger.warn("wakeLock.acquire 失败") }
             }
         }
     }
@@ -75,9 +75,9 @@ internal class DownloadWorkerSlots(
             onEvicted()
             if (activeJobs.isEmpty()) {
                 runCatching { serviceController.requestStop() }
-                    .onFailure { logger.warn("requestStop 失败", it) }
+                    .onFailure { logger.warn("requestStop 失败") }
                 runCatching { wakeLock.release() }
-                    .onFailure { logger.warn("wakeLock.release 失败", it) }
+                    .onFailure { logger.warn("wakeLock.release 失败") }
             }
         }
     }

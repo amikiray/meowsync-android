@@ -19,6 +19,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -56,8 +59,28 @@ class SyncRepository(
     private val json: Json,
     private val connectivity: ConnectivityObserver,
     private val appScope: CoroutineScope,
+    initiallyReady: Boolean = false,
 ) {
     private val syncMutex = Mutex()
+    private val readyDeployment = MutableStateFlow(if (initiallyReady) Any() else null)
+    internal val localWriteDeployment: Any? get() = readyDeployment.value
+
+    private fun requireSameDeployment(expected: Any?) {
+        if (expected !== localWriteDeployment) throw IOException("server changed before local sync write")
+    }
+
+    internal fun setServerReadyLocked(ready: Boolean) {
+        if (!ready) {
+            readyDeployment.value = null
+        } else if (readyDeployment.value == null) {
+            _localPushBlocks.value = emptyMap()
+            readyDeployment.value = Any()
+        }
+    }
+
+    private fun requireServerReady() {
+        if (readyDeployment.value == null) throw IOException("server switch recovery incomplete")
+    }
     // kotlin.concurrent.atomics —— java.util.concurrent.AtomicBoolean/@Volatile
     // 的公共对等型（CAS/load/store 同语义；JVM 即同源实现）
     private val started = AtomicBoolean(false)
@@ -68,6 +91,10 @@ class SyncRepository(
     private val pushJob = AtomicReference<Job?>(null)
     private val pullRetryJob = AtomicReference<Job?>(null)
     private val lastPullTry = AtomicLong(0L)
+
+    internal enum class LocalPushBlock { TOO_LARGE, INVALID_VALUE_OR_KEY }
+    private val _localPushBlocks = MutableStateFlow<Map<String, LocalPushBlock>>(emptyMap())
+    internal val localPushBlocks = _localPushBlocks.asStateFlow()
 
     /** 测试钩子：时钟 / 防抖窗 / 退避底数可替换；日志收集可断言 */
     @OptIn(ExperimentalTime::class)
@@ -93,15 +120,16 @@ class SyncRepository(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         appScope.launch {
-            connectivity.isOnline.distinctUntilChanged().collect { online ->
-                if (online) launch { syncSafely() }
-            }
+            connectivity.isOnline.combine(readyDeployment) { online, deployment -> deployment.takeIf { online } }
+                .distinctUntilChanged().collect { deployment ->
+                    if (deployment != null) launch { syncSafely() }
+                }
         }
     }
 
     /** §12.3 回前台补拉（距上次 pull 发起 >60s 才发——事件不刷请求） */
     fun onForeground() {
-        if (clock() - lastPullTry.load() >= foregroundPullMs) requestSync()
+        if (readyDeployment.value != null && clock() - lastPullTry.load() >= foregroundPullMs) requestSync()
     }
 
     /**
@@ -116,7 +144,9 @@ class SyncRepository(
      * 防抖 job 自取锁，不占临界区。
      */
     suspend fun deleteSyncedPlaylist(playlistId: String) {
+        val deployment = localWriteDeployment
         syncMutex.withLock {
+            requireSameDeployment(deployment)
             store.inTransaction {
                 store.deletePlaylistRow(playlistId)
                 store.putTombstone(PlaylistTombstoneEntity(playlistId, clock(), pushed = false))
@@ -128,9 +158,12 @@ class SyncRepository(
     }
 
     /** 手动同步口（下拉刷新等）：先拉后推，异常抛给调用方 */
-    suspend fun syncNow() = syncMutex.withLock {
-        pullAllLocked()
-        pushPendingLocked()
+    suspend fun syncNow() {
+        syncMutex.withLock {
+            requireServerReady()
+            pullAllLocked()
+            pushPendingLocked()
+        }
     }
 
     /**
@@ -149,11 +182,16 @@ class SyncRepository(
      * transform 结果与现值相同 → 不 upsert/不标脏/不 requestPush
      *（Web `knownContent` 回声判据同口径：同值覆写不产生推送）。
      */
-    internal suspend fun updatePushableDoc(key: String, transform: (current: String?) -> String) {
+    internal suspend fun updatePushableDoc(
+        key: String,
+        deployment: Any? = localWriteDeployment,
+        transform: (current: String?) -> String,
+    ) {
         require(key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS) {
             "doc 推送白名单外键: $key"
         }
         val changed = syncMutex.withLock {
+            requireSameDeployment(deployment)
             val current = store.kv(key)?.takeUnless { it.deleted }?.valueJson
             val next = transform(current)
             if (next == current) {
@@ -175,10 +213,18 @@ class SyncRepository(
     }
 
     /** §12.2 拉取流程——seq 水位分页循环 */
-    suspend fun pullAll() = syncMutex.withLock { pullAllLocked() }
+    suspend fun pullAll() = syncMutex.withLock {
+        requireServerReady()
+        pullAllLocked()
+    }
 
     /** §12.3 推送流程——最小集：playlist 墓碑 + lib:index + 白名单 doc:* */
-    suspend fun pushPending() = syncMutex.withLock { pushPendingLocked() }
+    suspend fun pushPending() {
+        syncMutex.withLock {
+            requireServerReady()
+            pushPendingLocked()
+        }
+    }
 
     // ── 内部实现（锁内变体）──
 
@@ -227,34 +273,35 @@ class SyncRepository(
         if (hasPendingPush()) requestPush()
     }
 
-    private suspend fun pushPendingLocked() {
-        val tombs = store.unpushedTombstones()
-        // localDirty 行一份查询（§12.3）：lib:index 与白名单 doc:* 共用取数面
-        val dirtyKvs = store.dirtyKvs()
-        val changes = ArrayList<SyncChange>(tombs.size + dirtyKvs.size)
-        for (t in tombs) {
-            changes += SyncChange(
+    private suspend fun sendableChanges(): List<SyncChange> {
+        val changes = store.unpushedTombstones().mapTo(mutableListOf()) { t ->
+            SyncChange(
                 key = "${PlaylistCacheRepository.PLAYLIST_PREFIX}${t.playlistId}",
                 value = null,
                 updatedAt = t.deletedAt,
                 deleted = true,
             )
         }
-        for (kv in dirtyKvs) {
-            kvPushChange(kv)?.let { changes += it }
-        }
-        // 单条 value >256KB 会让服务端整批 400——剔出超限项保批次（留在表里下趟照剔）
-        val sendable = changes.filter { ch ->
-            // encodeToByteArray()=UTF-8 默认编码（Charsets.UTF_8 的公共对等）
-            val bytes = (ch.value?.toString() ?: "null").encodeToByteArray().size
-            if (bytes > MAX_VALUE_BYTES) {
-                log("[sync] 单条 value 超 256KB 上限，跳过推送: ${ch.key}")
-                false
-            } else {
-                true
+        val blocked = mutableMapOf<String, LocalPushBlock>()
+        for (kv in store.dirtyKvs()) {
+            val change = kvPushChange(kv)
+            when {
+                change == null -> blocked[kv.key] = LocalPushBlock.INVALID_VALUE_OR_KEY
+                (change.value?.toString() ?: "null").encodeToByteArray().size > MAX_VALUE_BYTES ->
+                    blocked[kv.key] = LocalPushBlock.TOO_LARGE
+                else -> changes += change
             }
         }
-        if (sendable.isEmpty()) return
+        for ((key, reason) in blocked) {
+            if (_localPushBlocks.value[key] != reason) log("[sync] local change not sent: key=$key reason=$reason")
+        }
+        _localPushBlocks.value = blocked
+        return changes
+    }
+
+    private suspend fun pushPendingLocked(): Set<SyncChange> {
+        val sendable = sendableChanges()
+        if (sendable.isEmpty()) return emptySet()
         // 服务端 MAX_CHANGES=500 整批硬顶：按 ≤450/批切块续推——墓碑洪峰
         // （如整库清歌单）不撞确定性 400 永败；批内 applied/conflicts 独立收口，
         // 中途失败时未走到的块留着下趟续推
@@ -284,6 +331,7 @@ class SyncRepository(
             }
         }
         store.putMeta(SyncMetaDao.KEY_LAST_PUSH_AT, clock().toString())
+        return sendable.toSet()
     }
 
     /**
@@ -302,7 +350,6 @@ class SyncRepository(
                 kv.valueJson?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
             }
             if (!kv.deleted && value == null) {
-                log("[sync] lib:index 本地值解析失败，跳过本趟推送")
                 null
             } else {
                 SyncChange(
@@ -315,7 +362,6 @@ class SyncRepository(
         }
         kv.key in PlaylistCacheRepository.PUSHABLE_DOC_KEYS -> {
             if (!kv.deleted && kv.valueJson == null) {
-                log("[sync] ${kv.key} 本地值缺失，跳过本趟推送")
                 null
             } else {
                 SyncChange(
@@ -327,17 +373,10 @@ class SyncRepository(
                 )
             }
         }
-        else -> {
-            // 白名单外 doc:* 不该有脏行（写面只进 updatePushableDoc）——防御性剔出
-            log("[sync] 非推送白名单的脏 kv 行，跳过: ${kv.key}")
-            null
-        }
+        else -> null
     }
 
-    private suspend fun hasPendingPush(): Boolean =
-        store.unpushedTombstones().isNotEmpty() ||
-            // 只数「可推」键——非白名单脏行不致 requestPush 收尾复查空转
-            store.dirtyKvs().any { PlaylistCacheRepository.isPushableKvKey(it.key) }
+    private suspend fun hasPendingPush(): Boolean = sendableChanges().isNotEmpty()
 
     /** lib:index 读改写（§12.3）：保留未知字段，覆写 order/playlists/updatedAt，标脏待推 */
     private suspend fun rebuildLibIndexLocked() {
@@ -378,6 +417,7 @@ class SyncRepository(
 
     private suspend fun syncSafely() {
         syncMutex.withLock {
+            if (readyDeployment.value == null) return
             try {
                 pullAllLocked()
             } catch (e: CancellationException) {
@@ -406,7 +446,16 @@ class SyncRepository(
                 var fails = 0
                 while (true) {
                     try {
-                        pushPending()
+                        val hasNewWork = syncMutex.withLock {
+                            if (readyDeployment.value == null) return@withLock false
+                            val attempted = pushPendingLocked()
+                            // A successful request may reject a row. Leave it dirty without
+                            // requeuing that same change; only newly sendable work needs a job.
+                            sendableChanges().any { it !in attempted }.also {
+                                pushJob.compareAndSet(coroutineContext.job, null)
+                            }
+                        }
+                        if (hasNewWork) requestPush()
                         break
                     } catch (e: CancellationException) {
                         throw e
@@ -416,12 +465,9 @@ class SyncRepository(
                     }
                 }
             } finally {
-                // 自摘后才收尾复查：本 job 在途窗内写入的 pending 无人续排——
-                // 占位不先清会自己把自己压住成死锁式漏推，先清引用再查再排
-                //（coroutineContext.job 即本协程 Job——与 launch 返回值同实例）
+                // Failure/cancellation must not hold the slot forever.
                 pushJob.compareAndSet(coroutineContext.job, null)
             }
-            if (hasPendingPush()) requestPush()
         }
         if (!pushJob.compareAndSet(null, job)) {
             job.cancel()

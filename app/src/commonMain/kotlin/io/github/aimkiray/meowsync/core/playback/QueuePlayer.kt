@@ -11,6 +11,7 @@ package io.github.aimkiray.meowsync.core.playback
 interface QueuePlayer {
     var listener: QueuePlayerListener?
 
+    val currentQueueId: Long?      // position/state belong to this queue instance, not just this index
     val currentIndex: Int          // == QueueState.currentIndex（单一索引空间 §9.2）
     val positionMs: Long           // 当前播放位置（负值/未知归一为 0）
     val durationMs: Long           // 当前曲长（TIME_UNSET 归一为 0）
