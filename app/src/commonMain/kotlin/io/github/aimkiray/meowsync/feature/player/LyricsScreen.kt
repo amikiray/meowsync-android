@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -233,6 +234,7 @@ fun LyricsScreen(
                             height = 3.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Spacer(Modifier.height(8.dp))
                         // 迷你运输行：prev/play/next 三钮居中 + 右侧 mono「位置 / 总长」。
                         // 右格等权镜像槽兜住时间标签预算——标签超宽椭圆化截断而非叠压
                         // SkipNext（360dp+≥1h 时长场景）
