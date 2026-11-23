@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import androidx.datastore.preferences.core.preferencesOf
+import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.BilibiliMeta
 import io.github.aimkiray.meowsync.core.model.QqMeta
@@ -52,21 +53,23 @@ class StreamUrlResolverTest {
     private var audioDecodable: (String) -> Boolean = ::platformAudioArtifactDecodable
 
     private val resolver: StreamUrlResolver
-        get() = StreamUrlResolver(
-            music = music,
-            downloads = downloads,
-            settings = testSettingsRepository(
-                preferencesOf(
-                    SettingsRepository.KEY_AUDIO_QUALITY to quality,
-                    SettingsRepository.KEY_QQ_LOGGED_IN to qqLoggedIn,
-                ),
+        get() = newResolver()
+
+    private fun newResolver(locator: LocalFileLocator = downloads) = StreamUrlResolver(
+        music = music,
+        downloads = locator,
+        settings = testSettingsRepository(
+            preferencesOf(
+                SettingsRepository.KEY_AUDIO_QUALITY to quality,
+                SettingsRepository.KEY_QQ_LOGGED_IN to qqLoggedIn,
             ),
-            connectivity = connectivity,
-            registry = registry,
-            baseUrlStore = urlStore,
-            prober = prober,
-            audioDecodable = audioDecodable,
-        )
+        ),
+        connectivity = connectivity,
+        registry = registry,
+        baseUrlStore = urlStore,
+        prober = prober,
+        audioDecodable = audioDecodable,
+    )
 
     private fun songUrlBody(vararg items: SongUrlItem): JsonObject =
         JsonUtil.json.parseToJsonElement(
@@ -443,6 +446,49 @@ class StreamUrlResolverTest {
         downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
         api.songDownloadStatusHandler = { error("本地件在不应探测") }
         assertTrue(resolver.resolve("33894312").uri.startsWith("file:"))
+    }
+
+    // ── source-switch CTO-1：源迁中标记——本地件短路判负让位 ──
+
+    @Test
+    fun `源迁中标记置位 - 本地件短路让位落穿provider链,清除后file短路恢复`() = runTest {
+        var transitioning = true
+        // locator 窄口承载查询面（接口默认 false 缺省实现）——委派 fake
+        // 叠编程标记，等价 TDM 置位/清位两态
+        val gated = object : LocalFileLocator by downloads {
+            override fun isSourceTransitioning(trackId: String) = transitioning
+        }
+        downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, data = null) }
+        api.neteaseHandler = { _, _ -> songUrlBody(item("33894312", url = "https://cdn.x/a.mp3")) }
+        val r = newResolver(gated)
+        // 置位期：本地件在案仍不喂 file://——落穿探测+provider 链；
+        // 有网语境 NO_NETWORK_LOCAL_ONLY 不误发（联动重下端到端 T16 半侧）
+        assertEquals("https://cdn.x/a.mp3", r.resolve("33894312").uri)
+        assertEquals(1, api.calls.count { it.startsWith("songDownloadStatus") })
+        // 清除后同一 resolver 本地短路恢复（locator 件仍在案）
+        transitioning = false
+        val restored = r.resolve("33894312").uri
+        assertTrue(restored.startsWith("file:"))
+        assertTrue(restored.endsWith("/x.mp3"))
+    }
+
+    @Test
+    fun `源迁中标记置位且离线 - 让位撞 NO_NETWORK_LOCAL_ONLY 瞬态语义`() = runTest {
+        var transitioning = true
+        val gated = object : LocalFileLocator by downloads {
+            override fun isSourceTransitioning(trackId: String) = transitioning
+        }
+        downloads.audioFiles["33894312"] = File("/tmp/x.mp3")
+        connectivity.online = false
+        val r = newResolver(gated)
+        // 绑→断网且重下未完的瞬态窗（§8-1）：让位后撞连通性闸——
+        // 离线不再喂旧源件（与「件已删」同口径降级，非稳态错误）
+        val e = runCatching { r.resolve("33894312") }.exceptionOrNull()
+        assertTrue(e is UnplayableException)
+        assertEquals(UnplayableReason.NO_NETWORK_LOCAL_ONLY, (e as UnplayableException).reason)
+        transitioning = false
+        assertTrue(r.resolve("33894312").uri.startsWith("file:"))
     }
 
     // ── 本地完成件格式闸（artifact-format-gate 存量件对拍）──

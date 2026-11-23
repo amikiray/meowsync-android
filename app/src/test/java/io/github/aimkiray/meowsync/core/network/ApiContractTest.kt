@@ -570,6 +570,59 @@ class ApiContractTest {
         assertEquals(200, resp.code)
     }
 
+    // ⑬ 直绑远端解析读口（D7——unlock-manual.js /unlock/resolve-media 契约）
+    @Test
+    fun `unlock resolve-media GET 参数与字段解析-错误归一 ApiException`() = runTest {
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"source":"bilibili","mediaId":"BV1xx411c7mD","title":"T","owner":"O","durationSec":241}""",
+            ),
+        )
+        val resp = api.unlockResolveMedia("av170001")
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("/unlock/resolve-media", req.requestUrl!!.encodedPath)
+        assertEquals("av170001", req.requestUrl!!.queryParameter("input"))
+        assertEquals(200, resp.code)
+        assertEquals("bilibili", resp.source)
+        assertEquals("BV1xx411c7mD", resp.mediaId)
+        assertEquals("T", resp.title)
+        assertEquals("O", resp.owner)
+        assertEquals(241, resp.durationSec)
+
+        // degraded 变体只携 mediaId——快照键缺席容忍（view 瞬态失败降级放行）
+        server.enqueue(
+            jsonResponse(
+                200,
+                """{"code":200,"source":"bilibili","mediaId":"BV1yy411c7nE","degraded":true}""",
+            ),
+        )
+        val deg = api.unlockResolveMedia("https://b23.tv/abc")
+        server.takeRequest()
+        assertEquals("BV1yy411c7nE", deg.mediaId)
+        assertNull(deg.title)
+        assertEquals(true, deg.degraded)
+
+        // kind 分诊错误体——HTTP 非 2xx 归一 ApiException（kind 不载异常面，
+        // 服务端 message 即按 kind 定死的分诊文案透传给内联提示）
+        server.enqueue(
+            jsonResponse(
+                404,
+                """{"code":404,"kind":"unresolved","message":"无法解析该链接（短链失效或内容不可读）"}""",
+            ),
+        )
+        try {
+            api.unlockResolveMedia("b23.tv/abc")
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals(404, e.code)
+            assertEquals(404, e.httpStatus)
+            assertEquals("无法解析该链接（短链失效或内容不可读）", e.message)
+        }
+        server.takeRequest()
+    }
+
     @Test
     fun `占位 host 经 BaseUrlInterceptor 重写后命中同 host 规则`() {
         token = "tok-secret"

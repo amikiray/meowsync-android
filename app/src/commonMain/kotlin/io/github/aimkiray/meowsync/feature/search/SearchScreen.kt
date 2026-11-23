@@ -54,6 +54,8 @@ import io.github.aimkiray.meowsync.core.model.NeteasePlaylistBrief
 import io.github.aimkiray.meowsync.core.model.SuggestItem
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.feature.player.SourcePickerSheet
+import io.github.aimkiray.meowsync.feature.player.SourcePickerViewModel
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
@@ -112,6 +114,10 @@ fun SearchScreen(
     // 候选规格 B §E：行 ⋮「添加到歌单」picker 候选 + 目标曲暂存（deleteTrackCandidate 态范式同款）
     val addablePlaylists by viewModel.addablePlaylists.collectAsStateWithLifecycle()
     var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
+    // unlock-manual §6.4/换源矩阵 D6：search 屏自持 SourcePickerViewModel——
+    // 行 ⋮ 可对任意结果曲开面板（绑/解绑是曲级写，player/queue 宿主同形态）
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -120,6 +126,10 @@ fun SearchScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+    // 换源面板成败提示走本屏 snackbar 管线（与 viewModel.notice 同槽共栈）
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
     // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
@@ -199,6 +209,7 @@ fun SearchScreen(
                         onDownload = viewModel::downloadTrack,
                         onDeleteDownload = { deleteTrackCandidate = it },
                         onAddToPlaylist = { addToPlaylistTarget = it },
+                        onSwitchSource = { sourceVm.openPicker(it) },
                         onOpenPlaylist = onOpenPlaylist,
                     )
                 }
@@ -231,6 +242,22 @@ fun SearchScreen(
             playlists = addablePlaylists,
             onPick = { viewModel.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+        )
+    }
+
+    // 换源面板挂载点（player/queue 宿主同款——非 Closed 即挂，busy 关窗闸在 sheet 内）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
         )
     }
 }
@@ -434,6 +461,8 @@ private fun SearchResults(
     onDownload: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
     onDeleteDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    // 换源矩阵 D6：行 ⋮「换源」入口回调透传（宿主置 sourceVm 开屏态）
+    onSwitchSource: (Track) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -471,6 +500,7 @@ private fun SearchResults(
                                             downloadState = downloadStates[track.id],
                                             onDeleteDownload = { onDeleteDownload(track) },
                                             onAddToPlaylist = { onAddToPlaylist(track) },
+                                            onSwitchSource = { onSwitchSource(track) },
                                         )
                                     },
                                 )

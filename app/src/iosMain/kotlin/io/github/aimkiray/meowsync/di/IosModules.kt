@@ -503,6 +503,10 @@ val iosDownloadModule: Module =
                 // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
                 // iosPlaybackModule 注册的同一单例）
                 artifactProber = get(),
+                // source-switch §3.2：手选绑定/解绑写事件 → COMPLETED/RUNNING
+                // 行联动重下（iosPlaybackModule 注册的同一 UnlockRepository
+                // 单例；android downloadModule 同条目）
+                bindingEvents = get<UnlockRepository>().bindingEvents,
             )
         } bind LocalFileLocator::class
 
@@ -726,6 +730,7 @@ val iosViewModelModule: Module =
                 resolver = get(),
                 controller = get(),
                 serverUrlStore = get(),
+                api = get(),   // D7 直绑远端解析只读口（/unlock/resolve-media）
             )
         }
         viewModel {

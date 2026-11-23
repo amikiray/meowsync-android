@@ -34,6 +34,7 @@ import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import kotlinx.coroutines.Dispatchers
@@ -227,6 +228,8 @@ class FakeMeowSyncApi : MeowSyncApi {
         bindManualUnlockHandler(body)
     override suspend fun unbindManualUnlock(id: String): OkResponse =
         unbindManualUnlockHandler(id)
+    override suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse =
+        error("unused")
 
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =

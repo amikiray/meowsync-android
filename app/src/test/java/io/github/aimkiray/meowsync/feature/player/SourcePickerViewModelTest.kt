@@ -9,6 +9,8 @@ import io.github.aimkiray.meowsync.core.model.UnlockCandidate
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
+import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.model.UnlockSourceError
 import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MusicRepository
@@ -37,6 +39,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
@@ -160,6 +163,7 @@ class SourcePickerViewModelTest {
             resolver = resolver,
             controller = controller,
             serverUrlStore = FakeServerUrlStore(base),
+            api = api,
         )
     }
 
@@ -198,13 +202,34 @@ class SourcePickerViewModelTest {
     // ── 出场闸 ──
 
     @Test
-    fun `openPicker non-numeric id stays closed with no calls`() = runVmTest {
-        vm.openPicker(Track(id = "yt_dQw4w9WgXcQ", name = "油管曲"))
-        vm.openPicker(Track(id = "bv_BV1xx411c7mD", name = "B站曲"))
+    fun `openPicker non-manual id stays closed with no calls`() = runVmTest {
+        // D5 闸换口 isUnlockManualTrackId：file_/mix_/ext_/21 位数值同服务端拒收
+        vm.openPicker(Track(id = "file_abc12345", name = "上传曲"))
+        vm.openPicker(Track(id = "mix_9", name = "壳"))
+        vm.openPicker(Track(id = "ext_x", name = "词源命名空间"))
         vm.openPicker(Track(id = "123456789012345678901", name = "21位"))   // >20 位不过闸
+        vm.openPicker(Track(id = "yt_tooshort01", name = "yt 非 11 位"))    // {11} 严卡
         scheduler.runCurrent()
         assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
         assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun `openPicker accepts numeric and qq-bv-yt prefixed ids`() = runVmTest {
+        // D5：qq_/bv_/yt_ 自有源曲服务端同集收单（manualStreamOverride 消费）——
+        // 出场闸换 isUnlockManualTrackId 后前缀形同放行
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = emptyList())
+        }
+        for (id in listOf("bv_BV1xx411c7mD", "yt_dQw4w9WgXcQ", "qq_0022a1Xb3f4g5h", "100")) {
+            vm.openPicker(track(id))
+            scheduler.runCurrent()
+            assertTrue(
+                "$id 应开面板",
+                vm.pickerState.value is SourcePickerViewModel.SourcePickerState.Ready,
+            )
+            vm.dismiss()
+        }
     }
 
     // ── openPicker 装载流 ──
@@ -645,16 +670,115 @@ class SourcePickerViewModelTest {
         assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
     }
 
+    @Test
+    fun `pick blank mediaId sets inline pickError without post`() = runVmTest {
+        // T4/C1：落地过滤之外的防御支——行可点即须反馈，null/空白同归内联
+        openReady()
+        vm.pick(UnlockCandidate(source = "bilibili", mediaId = "   ", title = "空白id"))
+        scheduler.runCurrent()
+        assertEquals("该媒体源信息缺失", readyOf().pickError)
+        assertFalse(readyOf().busy)
+        assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
+
+        vm.pick(UnlockCandidate(source = "bilibili", mediaId = null, title = "缺id"))
+        scheduler.runCurrent()
+        assertEquals("该媒体源信息缺失", readyOf().pickError)
+        assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
+    }
+
+    @Test
+    fun `openPicker and reload filter blank mediaId candidates`() = runVmTest {
+        // C1 落地过滤：空白 mediaId 行不可绑不渲染（首载+改词重检双口）
+        val blank = UnlockCandidate(source = "bilibili", mediaId = "  ", title = "空白行")
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = listOf(blank, candBv, candYt))
+        }
+        vm.openPicker(track("100"))
+        scheduler.runCurrent()
+        // 按时长差排序后空白行不在列（|241-240|=1 前、|250-240|=10 后→bv 前 yt 后）
+        assertEquals(listOf("BV1xx411c7mD", "dQw4w9WgXcQ"), readyOf().candidates.map { it.mediaId })
+
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = listOf(blank, candBv))
+        }
+        vm.updateQuery("手动词")
+        vm.submitKeyword()
+        scheduler.runCurrent()
+        assertEquals(listOf("BV1xx411c7mD"), readyOf().candidates.map { it.mediaId })
+    }
+
+    @Test
+    fun `pick durationSec rounds into 1-7200 else drops key`() = runVmTest {
+        // T5/C2：舍入后域闸——(0,0.5) 舍出 0 不挂键（zod positive 拒 0 注定 400），
+        // >7200 上限同弃；[0.5,7200] 区间按 roundToInt 归一上行
+        openReady()
+        val posted = mutableListOf<UnlockManualPickBody>()
+        api.bindManualUnlockHandler = { body ->
+            posted += body
+            UnlockManualHitResponse(200, hit = UnlockManualHit(body.source, body.mediaId))
+        }
+        fun pickWith(d: Double?) {
+            vm.openPicker(track("100"))      // 写成功 Closed——重开复位重挑
+            scheduler.runCurrent()
+            vm.pick(UnlockCandidate(source = "bilibili", mediaId = "BV1xx411c7mD", durationSec = d))
+            scheduler.runCurrent()
+        }
+        pickWith(0.4);   assertNull(posted.last().durationSec)
+        pickWith(0.5);   assertEquals(1, posted.last().durationSec)
+        pickWith(0.6);   assertEquals(1, posted.last().durationSec)
+        pickWith(241.4); assertEquals(241, posted.last().durationSec)
+        pickWith(7200.4); assertEquals(7200, posted.last().durationSec)
+        pickWith(7200.6); assertNull(posted.last().durationSec)
+        pickWith(-1.0);  assertNull(posted.last().durationSec)
+        pickWith(null);  assertNull(posted.last().durationSec)
+    }
+
+    @Test
+    fun `pick bound landing after dismiss still notifies manual change`() = runVmTest {
+        // T1/C4：写在途关窗——服务端已落账的 Bound 迟到落地时，曲级副作用
+        //（invalidate+refreshItem）出闸兑现换源；notice/Closed 属主效果丢弃
+        playTrack(track("100"))
+        openReady()
+        val gate = CompletableDeferred<Unit>()
+        api.bindManualUnlockHandler = { body ->
+            gate.await()
+            UnlockManualHitResponse(200, hit = UnlockManualHit(body.source, body.mediaId))
+        }
+        resolver.notePrefetchedStream(
+            "100", "http://test.local/audio-proxy/t/old", resolver.resolveEpochSnapshot("100"),
+        )
+        assertNotNull(resolver.cacheEntryAgeMs("100"))
+        val notices = mutableListOf<String>()
+        val collect = backgroundScope.launch { vm.notice.collect { notices += it } }
+        scheduler.runCurrent()
+        val opsBefore = player.ops.size
+
+        vm.pick(candBv)
+        scheduler.runCurrent()
+        assertTrue(readyOf().busy)
+        vm.dismiss()                               // 写在途关窗——面板属主效果竞关丢弃
+        gate.complete(Unit)                        // 服务端已落账的写迟到落地
+        scheduler.runCurrent()
+
+        assertNull(resolver.cacheEntryAgeMs("100"))
+        assertEquals(listOf("refreshItem(0)"), player.ops.drop(opsBefore))
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
+        assertTrue(notices.isEmpty())
+        collect.cancel()
+    }
+
     // ── bindDirect ──
 
     @Test
     fun `bindDirect unparseable text sets inline error without post`() = runVmTest {
         openReady()
-        vm.bindDirect("https://b23.tv/abc")    // 短链不解析
         vm.bindDirect("随便一段文字")
+        vm.bindDirect("example.com/av123")       // 'av数字' 只在裸锚形收——URL 段不误送远端
+        vm.bindDirect("https://notbilibili.com/video/notabvid")      // 域支边界类挡 xbilibili
         scheduler.runCurrent()
         assertEquals("无法识别的链接或 ID", readyOf().pickError)
         assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
+        assertTrue(api.calls.none { it.startsWith("unlockResolveMedia") })
     }
 
     @Test
@@ -700,6 +824,171 @@ class SourcePickerViewModelTest {
         vm.bindDirect("https://www.bilibili.com/video/BV1xx411c7mD")   // 同步连点——busy 闸已立
         scheduler.runCurrent()
         assertEquals(1, api.calls.count { it.startsWith("bindManualUnlock") })
+    }
+
+    // ── D7 直绑远端解析支（resolve-media 二级流）──
+
+    @Test
+    fun `bindDirect local hit skips remote resolve entirely`() = runVmTest {
+        // T19：本地正则命中路径零远端读——resolve-media 调用记账恒空
+        openReady()
+        api.bindManualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit("bilibili", it.mediaId))
+        }
+        vm.bindDirect("https://www.bilibili.com/video/BV1xx411c7mD?t=3")
+        scheduler.runCurrent()
+        assertTrue(api.calls.none { it.startsWith("unlockResolveMedia") })
+        assertTrue(api.calls.any { it == "bindManualUnlock(100,bilibili,BV1xx411c7mD)" })
+    }
+
+    @Test
+    fun `bindDirect av id resolves remotely then posts snapshot`() = runVmTest {
+        // T20：av 裸号本地 miss → resolve-media 归一净 BV + 快照原样上 POST
+        playTrack(track("100"))
+        openReady()
+        api.unlockResolveMediaHandler = { input ->
+            assertEquals("av170001", input)
+            UnlockResolveMediaResponse(
+                code = 200, source = "bilibili", mediaId = "BV1xx411c7mD",
+                title = "投稿标题", owner = "UP主", durationSec = 241,
+            )
+        }
+        api.bindManualUnlockHandler = { body ->
+            assertEquals("bilibili", body.source)
+            assertEquals("BV1xx411c7mD", body.mediaId)   // av 串/URL 永不上行——只喂净 id
+            assertEquals("投稿标题", body.title)
+            assertEquals("UP主", body.owner)
+            assertEquals(241, body.durationSec)          // 远端快照随 POST 上带
+            UnlockManualHitResponse(200, hit = UnlockManualHit(body.source, body.mediaId))
+        }
+        val opsBefore = player.ops.size
+
+        vm.bindDirect("av170001")
+        vm.bindDirect("av170001")                        // busy 闸全包 resolve+POST——连点拒
+        scheduler.runCurrent()
+
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
+        assertTrue(api.calls.any { it == "unlockResolveMedia(av170001)" })
+        assertEquals(1, api.calls.count { it.startsWith("bindManualUnlock") })
+        assertEquals(1, api.calls.count { it.startsWith("unlockResolveMedia") })
+        assertEquals("已绑定 B站 媒体源", vm.notice.first())
+        assertEquals(listOf("refreshItem(0)"), player.ops.drop(opsBefore))
+    }
+
+    @Test
+    fun `bindDirect b23 short link resolves remotely`() = runVmTest {
+        // T20：b23.tv 短链同支——谓词收单 → 远端逐跳归一 → 同一条 POST
+        openReady()
+        api.unlockResolveMediaHandler = {
+            UnlockResolveMediaResponse(200, source = "bilibili", mediaId = "BV1yy411c7nE")
+        }
+        api.bindManualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit("bilibili", it.mediaId))
+        }
+        vm.bindDirect("【标题】 https://b23.tv/abc123 复制打开")   // 包裹分享文本支同收
+        scheduler.runCurrent()
+        assertTrue(
+            api.calls.any { it == "unlockResolveMedia(【标题】 https://b23.tv/abc123 复制打开)" },
+        )
+        assertTrue(api.calls.any { it == "bindManualUnlock(100,bilibili,BV1yy411c7nE)" })
+    }
+
+    @Test
+    fun `bindDirect remote resolve error kinds map to inline pickError`() = runVmTest {
+        // T21：kind 分诊七值——HTTP 200 裹业务错误体的契约漂移防御支钉表
+        openReady()
+        val cases = linkedMapOf(
+            "invalid" to "无法识别的链接或 ID",
+            "favlist" to "这是收藏夹链接，请到顶部搜索框粘贴导入",
+            "live" to "直播间链接不支持绑定媒体源",
+            "bangumi" to "番剧链接不支持绑定媒体源",
+            "other" to "链接指向的内容不支持绑定为媒体源",
+            "unresolved" to "无法解析该链接（短链失效或内容不可读）",
+            "gone" to "该视频不存在或已失效",
+        )
+        for ((kind, expect) in cases) {
+            api.unlockResolveMediaHandler = {
+                UnlockResolveMediaResponse(code = 400, kind = kind)
+            }
+            vm.bindDirect("av170001")
+            scheduler.runCurrent()
+            val st = readyOf()
+            assertEquals("$kind 分诊文案", expect, st.pickError)
+            assertFalse("$kind 释 busy 留窗", st.busy)
+            assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
+        }
+    }
+
+    @Test
+    fun `bindDirect remote resolve api errors pass through to ui`() = runVmTest {
+        // T21：HTTP 错误体经传输层归一 ApiException——kind 不过边界，
+        // 服务端 message 即按 kind 定死的分诊文案原样透传内联；429 走 notice
+        openReady()
+        api.unlockResolveMediaHandler = { throw ApiException(404, "该视频不存在或已失效", 404) }
+        vm.bindDirect("https://b23.tv/abc")
+        scheduler.runCurrent()
+        assertEquals("该视频不存在或已失效", readyOf().pickError)
+        assertFalse(readyOf().busy)
+
+        api.unlockResolveMediaHandler = { throw ApiException(429, "请求太频繁", 429) }
+        vm.bindDirect("https://b23.tv/abc")
+        scheduler.runCurrent()
+        assertEquals("请求过于频繁，请稍后再试", vm.notice.first())
+        assertNull(readyOf().pickError)
+        assertFalse(readyOf().busy)
+
+        api.unlockResolveMediaHandler = { throw ApiException(502, "B 站解析失败：跳解超时", 502) }
+        vm.bindDirect("https://b23.tv/abc")
+        scheduler.runCurrent()
+        assertEquals("B 站解析失败：跳解超时", readyOf().pickError)
+
+        // 传输层超时/断网等无文案异常——明确失败兜底非「无法识别」误报
+        api.unlockResolveMediaHandler = { throw java.net.SocketTimeoutException("timeout") }
+        vm.bindDirect("https://b23.tv/abc")
+        scheduler.runCurrent()
+        assertEquals("解析失败，请重试", readyOf().pickError)
+    }
+
+    @Test
+    fun `bindDirect degraded resolve still posts mediaId`() = runVmTest {
+        // T22：degraded 200——view 瞬态失败降级放行，只携 mediaId 无快照键；
+        // POST schema 三键 optional 照常提交（服务端 resolveById 再验存在性）
+        openReady()
+        api.unlockResolveMediaHandler = {
+            UnlockResolveMediaResponse(
+                200, source = "bilibili", mediaId = "BV1xx411c7mD", degraded = true,
+            )
+        }
+        api.bindManualUnlockHandler = { body ->
+            assertEquals("BV1xx411c7mD", body.mediaId)
+            assertNull(body.title)
+            assertNull(body.owner)
+            assertNull(body.durationSec)
+            UnlockManualHitResponse(200, hit = UnlockManualHit("bilibili", body.mediaId))
+        }
+        vm.bindDirect("av170001")
+        scheduler.runCurrent()
+        assertTrue(api.calls.any { it == "bindManualUnlock(100,bilibili,BV1xx411c7mD)" })
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
+    }
+
+    @Test
+    fun `bindDirect resolve landing after dismiss does not post`() = runVmTest {
+        // 解析在途关窗——POST 未发即无曲级副作用可兑现，产物不喂写口
+        //（web signal.aborted 判同口径；resolve 读口只读不写无回冲义务）
+        openReady()
+        val gate = CompletableDeferred<Unit>()
+        api.unlockResolveMediaHandler = {
+            gate.await()
+            UnlockResolveMediaResponse(200, source = "bilibili", mediaId = "BV1xx411c7mD")
+        }
+        vm.bindDirect("av170001")
+        scheduler.runCurrent()
+        vm.dismiss()
+        gate.complete(Unit)
+        scheduler.runCurrent()
+        assertTrue(api.calls.none { it.startsWith("bindManualUnlock") })
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
     }
 
     // ── unbind ──
@@ -774,6 +1063,82 @@ class SourcePickerViewModelTest {
         assertEquals("BV1xx411c7mD", readyOf().bound?.mediaId)
     }
 
+    @Test
+    fun `unbind cleared landing after dismiss still notifies manual change`() = runVmTest {
+        // T3/C4：解绑写在途关窗——Cleared 迟到落地同样兑现曲级副作用；
+        // 数值曲的「已恢复自动匹配」notice 属主效果随闸丢弃
+        playTrack(track("100"))
+        api.manualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit("bilibili", "BV1xx411c7mD"))
+        }
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = listOf(candBv))
+        }
+        val gate = CompletableDeferred<Unit>()
+        api.unbindManualUnlockHandler = { gate.await(); OkResponse(200) }
+        resolver.notePrefetchedStream(
+            "100", "http://test.local/audio-proxy/t/old", resolver.resolveEpochSnapshot("100"),
+        )
+        vm.openPicker(track("100"))
+        scheduler.runCurrent()
+        val opsBefore = player.ops.size
+
+        vm.unbind()
+        scheduler.runCurrent()
+        vm.dismiss()
+        gate.complete(Unit)
+        scheduler.runCurrent()
+
+        assertNull(resolver.cacheEntryAgeMs("100"))
+        assertEquals(listOf("refreshItem(0)"), player.ops.drop(opsBefore))
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
+    }
+
+    @Test
+    fun `unbind on external-source track notices manual-unbind text`() = runVmTest {
+        // CTO-2：外源曲（qq_/bv_/yt_）无「自动匹配」可恢复——解绑回落自有源腿，
+        // 文案分岔不谎报回落面（web clearManual isExtTrack 分岔同义）
+        api.manualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit("bilibili", "BV1xx411c7mD"))
+        }
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = listOf(candBv))
+        }
+        api.unbindManualUnlockHandler = { OkResponse(200) }
+        vm.openPicker(Track(id = "bv_BV1xx411c7mD", name = "B站曲"))
+        scheduler.runCurrent()
+        assertEquals("BV1xx411c7mD", readyOf().bound?.mediaId)
+
+        vm.unbind()
+        scheduler.runCurrent()
+
+        assertEquals("已解除手动绑定", vm.notice.first())
+        assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
+    }
+
+    @Test
+    fun `unbind on yt and qq tracks also uses manual-unbind text`() = runVmTest {
+        // CTO-2 外源三形并钉：yt_/qq_ 同归「已解除手动绑定」
+        api.manualUnlockHandler = {
+            UnlockManualHitResponse(200, hit = UnlockManualHit("youtube", "dQw4w9WgXcQ"))
+        }
+        api.unlockCandidatesHandler = { _, kw ->
+            UnlockCandidatesResponse(200, keyword = kw, candidates = listOf(candYt))
+        }
+        api.unbindManualUnlockHandler = { OkResponse(200) }
+        vm.openPicker(Track(id = "yt_dQw4w9WgXcQ", name = "油管曲"))
+        scheduler.runCurrent()
+        vm.unbind()
+        scheduler.runCurrent()
+        assertEquals("已解除手动绑定", vm.notice.first())
+
+        vm.openPicker(Track(id = "qq_0022a1Xb3f4g5h", name = "鹅厂曲"))
+        scheduler.runCurrent()
+        vm.unbind()
+        scheduler.runCurrent()
+        assertEquals("已解除手动绑定", vm.notice.first())
+    }
+
     // ── dismiss / 竞关 ──
 
     @Test
@@ -788,7 +1153,8 @@ class SourcePickerViewModelTest {
         vm.dismiss()                           // VM 层无条件硬复位（UI 层另有 !busy 闸）
         assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
         scheduler.runCurrent()
-        // 迟到写结果按「track0 已清」丢弃——不复活面板、不发 notice
+        // 迟到写结果按「track0 已清」丢弃属主效果——不复活面板、不发 notice；
+        // C4 曲级副作用（notifyManualChange）仍落——本测非正播曲由 QM 闸 no-op
         assertEquals(SourcePickerViewModel.SourcePickerState.Closed, vm.pickerState.value)
     }
 

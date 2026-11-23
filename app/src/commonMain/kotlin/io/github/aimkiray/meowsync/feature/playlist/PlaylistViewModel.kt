@@ -28,7 +28,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
-import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
@@ -523,8 +523,8 @@ class PlaylistViewModel(
 
     /**
      * 「检查音源更新」点击：双闸防重——Running 快查先给文案，`start` 返
-     * false（并发竞到单飞位）报同文案；可检集空（无 COMPLETED+数值 id
-     * 成员行）直接报空；起跑成功不报（进度横幅自显，终态经 init collector）。
+     * false（并发竞到单飞位）报同文案；可检集空（无 COMPLETED+换源收单集
+     * id 成员行）直接报空；起跑成功不报（进度横幅自显，终态经 init collector）。
      */
     fun checkDownloadUpdates() {
         if (refresher.state.value is DownloadRefreshScanner.ScanState.Running) {
@@ -735,8 +735,9 @@ class PlaylistViewModel(
 
 /**
  * ⋮ 菜单下载域 gating 事实（download-refresh §5.1）：
- * - `updatable` = COMPLETED 且数值 id 的成员行数（「检查音源更新」挂载闸——
- *   file_/bv_/yt_/qq_ 自有源无绑定概念，天然滤除）；
+ * - `updatable` = COMPLETED 且 id 在服务端换源收单集的成员行数（「检查
+ *   音源更新」挂载闸走 [isUnlockManualTrackId]——数值 + qq_/bv_/yt_ 可
+ *   手动绑定、陈旧工件同该重下；file_/mix_/ext_ 服务端同拒天然滤除）；
  * - `downloaded` = 任意状态成员行数（「删除已下载（N）」挂载闸+计数文案）；
  * - `hasAnyItem` = 下载域是否有任一可挂项（分隔线闸与 ⋮ 菜单空态判定复用，
  *   派生值不入 equals——既有构造点双参签名不变）。
@@ -749,7 +750,7 @@ internal data class DownloadMenuFacts(val updatable: Int, val downloaded: Int) {
 internal fun downloadMenuFacts(rows: Map<String, DownloadEntity>): DownloadMenuFacts =
     DownloadMenuFacts(
         updatable = rows.values.count {
-            it.state == DownloadState.COMPLETED && isNeteaseManualUnlockableId(it.trackId)
+            it.state == DownloadState.COMPLETED && isUnlockManualTrackId(it.trackId)
         },
         downloaded = rows.size,
     )

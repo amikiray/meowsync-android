@@ -37,11 +37,34 @@ class DownloadRefreshScannerTest {
     // ── scanCandidates ──
 
     @Test
-    fun `候选过滤 - 数值闸排除自有源前缀`() {
-        val ids = listOf("123", "qq_0034abc", "bv_BV1xx411c7mD", "yt_dQw4w9WgXcQ", "file_a/b.mp3")
+    fun `候选过滤 - bv_ yt_ qq_ COMPLETED 行入候选 收单集外仍滤除`() {
+        // T17：换源闸换口 isUnlockManualTrackId（服务端 UNLOCK_MANUAL_TRACK_RES
+        // 镜像）——qq_/bv_/yt_ 自有源曲可手动绑定，陈旧工件同该重下，故入
+        // 「检查音源更新」候选；形不达收单集的前缀串与 file_/mix_/ext_ 仍滤除
+        val ids = listOf(
+            "123",
+            "qq_004b3F0m0YgHhD",
+            "bv_BV1xx411c7mD",
+            "bv_BV1xx411c7mD_p2",
+            "yt_dQw4w9WgXcQ",
+            "qq_0034abc",            // songmid 不足 10 位——收单集拒
+            "yt_dQw4w9WgXc",         // videoId 非 11 位——拒
+            "file_a/b.mp3",          // 自有源无绑定概念——服务端同拒
+            "mix_9",
+            "ext_9",
+        )
         val rows = ids.associate { it to row(it, DownloadState.COMPLETED) }
         val out = scanCandidates(ids.map(::track), rows)
-        assertEquals(listOf("123"), out.map { it.id })
+        assertEquals(
+            listOf(
+                "123",
+                "qq_004b3F0m0YgHhD",
+                "bv_BV1xx411c7mD",
+                "bv_BV1xx411c7mD_p2",
+                "yt_dQw4w9WgXcQ",
+            ),
+            out.map { it.id },
+        )
     }
 
     @Test

@@ -26,7 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
-import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -44,9 +44,12 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
  *   非队列上下文/不可移方向传 null 则不展示
  * @param onRemove null 则不展示移除项（MiniPlayer/player 屏的非队列上下文）
  * @param onSwitchSource 「换源」（手选媒体源绑定面板入口，unlock-manual.js）：
- *   callback 未接 **或** `isNeteaseManualUnlockableId(track.id)` 数值闸不过
- *  （`qq_`/`bv_`/`yt_`/`file_`/`>20 位数字` 天然不过——自有源曲收下=存了
- *   永不消费的僵尸绑定）都不渲染；位次在「删除已下载」后、move/remove 前
+ *   callback 未接 **或** `isUnlockManualTrackId(track.id)` 收单闸不过都不渲染
+ *  （[switchSourceMenuVisible] 纯函数下沉，钉测在 SourcePickerSheetTest）——
+ *   闸镜像服务端 `UNLOCK_MANUAL_TRACK_RES`：数值 + `qq_`/`bv_`/`yt_` 自有源曲
+ *   出项（自有源败亡时 `manualStreamOverride` 顶替，绑定真消费），
+ *   `file_`/`srv_`/`mix_`/`ext_`/`>20 位数字` 天然不过（收下=存了永不消费的
+ *   僵尸绑定）；位次在「删除已下载」后、move/remove 前
  *  （与 web more 菜单「换源」位次同向）。
  * @param downloadState 本曲 downloads 行状态（任意状态行均可删——进行中的
  *   下载一并取消）；与 [onDeleteDownload] **双闸缺一不可显行**——两者
@@ -135,13 +138,15 @@ fun TrackMenuSheet(
                     onClick = { onDeleteDownload(); onDismiss() },
                 )
             }
-            // 「换源」行出场闸：callback 未接与数值闸不过都不渲染
+            // 「换源」行出场闸（纯函数下沉）：callback 未接或 id 不在服务端
+            // 收单集都不渲染
             //（图标库无 Broadcast 件——SortHorizontal 取「切换来源」语义最近形）
-            if (onSwitchSource != null && isNeteaseManualUnlockableId(track.id)) {
+            if (switchSourceMenuVisible(onSwitchSource, track.id)) {
                 MenuActionRow(
                     icon = PixelIcons.SortHorizontal,
                     label = "换源",
-                    onClick = { onSwitchSource(); onDismiss() },
+                    // 闸内非空已证（helper 无 contract——smart-cast 不透出）走安全调
+                    onClick = { onSwitchSource?.invoke(); onDismiss() },
                 )
             }
             if (onMoveUp != null) {
@@ -173,6 +178,18 @@ fun TrackMenuSheet(
 }
 
 private const val MENU_COVER_PX = 96
+
+/**
+ * 「换源」行出场闸（规格 D5 换口落点 + T9/T10 钉测锚——闸本体即两子句
+ * 合取）：callback 已接 **且** `isUnlockManualTrackId(trackId)`——服务端
+ * `UNLOCK_MANUAL_TRACK_RES` 收单集镜像（数值/`qq_`/`bv_`/`yt_` 出项，
+ * `file_`/`srv_` 等拒收）。宿主接线（callback null→非 null）与 id 形态
+ * 变更是同一条渲染闸的两半，合一钉测不拆。
+ */
+internal fun switchSourceMenuVisible(
+    onSwitchSource: (() -> Unit)?,
+    trackId: String,
+): Boolean = onSwitchSource != null && isUnlockManualTrackId(trackId)
 
 /**
  * §6.13 菜单动作行：leading 20dp 像素图标 + `body` 标签，`48dp` 触控高。

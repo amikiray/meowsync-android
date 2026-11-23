@@ -70,7 +70,7 @@ import org.robolectric.annotation.Config
 /**
  * `PlaylistViewModel` 下载域回归（download-refresh §5.1/§5.2；Robolectric——
  * `PlaybackController` 惰性 MediaController 需真 Context）：
- * - ⋮ 菜单 gating 事实源 `downloadMenu`（成员行过滤 + COMPLETED/数值双闸）；
+ * - ⋮ 菜单 gating 事实源 `downloadMenu`（成员行过滤 + COMPLETED/换源收单集双闸）；
  * - 「检查音源更新」：空候选报「没有可检查的已下载曲目」、在飞报「已有检查
  *   任务进行中」、Done 终态经 ownerKey 过滤发总结 notice（他屏轮不报）；
  * - 「删除已下载」批量 `removeDownloads` 实报计数 notice，成员域外行不动；
@@ -239,6 +239,35 @@ class PlaylistViewModelTest {
             scheduler.advanceUntilIdle()
 
             assertEquals(DownloadMenuFacts(updatable = 1, downloaded = 3), vm.downloadMenu.value)
+            scope.cancel()
+        }
+
+    @Test
+    fun `downloadMenu facts - qq_ bv_ yt_ 前缀曲计入 updatable`() =
+        runTest(scheduler) {
+            // T18：L752 闸换口 isUnlockManualTrackId——外源曲 COMPLETED 行同挂
+            // 「检查音源更新」（可手动绑定，陈旧工件同该重下）；file_/形不达
+            // 收单集的前缀串仍滤除
+            val vm = newViewModel(
+                tracks = listOf(
+                    track("111"),
+                    track("qq_004b3F0m0YgHhD"),
+                    track("bv_BV1xx411c7mD"),
+                    track("yt_dQw4w9WgXcQ"),
+                    track("qq_0034abc"),          // songmid <10 位——收单集拒
+                    track("file_x"),
+                ),
+            )
+            dao.upsert(row("111", DownloadState.COMPLETED))
+            dao.upsert(row("qq_004b3F0m0YgHhD", DownloadState.COMPLETED))
+            dao.upsert(row("bv_BV1xx411c7mD", DownloadState.COMPLETED))
+            dao.upsert(row("yt_dQw4w9WgXcQ", DownloadState.COMPLETED))
+            dao.upsert(row("qq_0034abc", DownloadState.COMPLETED))
+            dao.upsert(row("file_x", DownloadState.COMPLETED))
+            advanceUntilIdle()
+            scheduler.advanceUntilIdle()
+
+            assertEquals(DownloadMenuFacts(updatable = 4, downloaded = 6), vm.downloadMenu.value)
             scope.cancel()
         }
 

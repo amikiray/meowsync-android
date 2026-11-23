@@ -183,6 +183,9 @@ fun TrackMenuButton(
     // 「添加到歌单」picker 入口透传（候选规格 B §E——非 null 行才渲染；
     // 宿主回调置 AddToPlaylistSheet 候选态，sheet 行点击即关惯例同形）
     onAddToPlaylist: (() -> Unit)? = null,
+    // 「换源」面板入口透传（android-source-switch D6——非 null 且曲 id 过
+    // 服务端收单闸行才渲染；宿主回调置 SourcePickerSheet 开屏态）
+    onSwitchSource: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -202,6 +205,7 @@ fun TrackMenuButton(
             onDownload = onDownload,
             onRemove = null,
             onDismiss = { expanded = false },
+            onSwitchSource = onSwitchSource,
             downloadState = downloadState,
             onDeleteDownload = onDeleteDownload,
             onAddToPlaylist = onAddToPlaylist,

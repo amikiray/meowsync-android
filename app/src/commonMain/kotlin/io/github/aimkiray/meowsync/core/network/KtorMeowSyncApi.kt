@@ -28,8 +28,10 @@ import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -152,6 +154,18 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
 
     override suspend fun unbindManualUnlock(id: String): OkResponse =
         client.delete(placeholder("/unlock/manual")) { parameter("id", id) }.body()
+
+    // web resolveUnlockMedia timeout 35s——必须盖过端级 30s 预算（resolveBiliLink
+    // 跳解+view 级联）让服务端 kind 分诊体优先到达，客户端不先掐断。本路径
+    // 在 RequestPolicies 两矩阵均不命中（socket 档 else→null 无覆写、非 UI
+    // 直等无 requestTimeout 硬顶），故在请求侧自挂 35s socket 档（矩阵
+    // timeout{} 覆写跳过本路径，builder 值不被整组替换）；读口照耗服务端
+    // unlock-resolve 限流桶（12/min——VM 侧 busy 闸覆盖不另设防抖）
+    override suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse =
+        client.get(placeholder("/unlock/resolve-media")) {
+            parameter("input", input)
+            timeout { socketTimeoutMillis = 35_000 }
+        }.body()
 
     // ── AI 歌词翻译 ──
     override suspend fun aiStatus(): AiStatusResponse =
