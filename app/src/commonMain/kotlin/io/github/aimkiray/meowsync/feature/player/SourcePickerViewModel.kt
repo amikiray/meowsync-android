@@ -5,19 +5,26 @@ import androidx.lifecycle.viewModelScope
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.UnlockCandidate
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
+import io.github.aimkiray.meowsync.core.model.UnlockResolveKind
 import io.github.aimkiray.meowsync.core.model.UnlockSource
 import io.github.aimkiray.meowsync.core.model.UnlockSourceError
+import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.unlock.UnlockPickFeed
 import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
 import io.github.aimkiray.meowsync.core.unlock.UnlockWriteResult
 import io.github.aimkiray.meowsync.core.unlock.unlockKeywordOf
+import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.mediaLinkParse
 import io.github.aimkiray.meowsync.core.util.proxiedCoverUrl
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -56,6 +63,9 @@ class SourcePickerViewModel(
     private val resolver: StreamUrlResolver,
     private val controller: PlaybackController,
     private val serverUrlStore: ServerUrlProvider,
+    // 直绑远端解析只读口（/unlock/resolve-media——D7 二级流；PlaylistViewModel
+    // 等持裸 api 同口径，不经 repo 转发——UnlockRepository 只载写口四件）
+    private val api: MeowSyncApi,
 ) : ViewModel() {
 
     sealed interface SourcePickerState {
@@ -106,13 +116,14 @@ class SourcePickerViewModel(
     // ── §4.1 开屏装载 ──
 
     /**
-     * 开换源面板：非网易云数值 id（`isNeteaseManualUnlockableId`）直接 return
-     *（UI 菜单行同闸——本闸兜底直接调用）。重入整重置：`track0` 快照换绑、
-     * `loadJob` 取消、`Loading` 重立——换曲重开/同曲重开候选池不跨曲挂载
-     *（loading 期在途结果被「态仍 Loading 且 track0 未易」双闸丢弃）。
+     * 开换源面板：不在服务端「换源收单集」（`isUnlockManualTrackId`——网易数值
+     * + qq_/bv_/yt_ 自有源形，D5 闸换口）直接 return（UI 菜单行同闸——本闸兜底
+     * 直接调用）。重入整重置：`track0` 快照换绑、`loadJob` 取消、`Loading`
+     * 重立——换曲重开/同曲重开候选池不跨曲挂载（loading 期在途结果被
+     * 「态仍 Loading 且 track0 未易」双闸丢弃）。
      */
     fun openPicker(track: Track) {
-        if (!isNeteaseManualUnlockableId(track.id)) return
+        if (!isUnlockManualTrackId(track.id)) return
         track0 = track
         loadJob?.cancel()
         _pickerState.value = SourcePickerState.Loading
@@ -144,8 +155,10 @@ class SourcePickerViewModel(
                         defaultKeyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
                         keyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
                         manualFeed = false,
+                        // C1 落地过滤：空白 mediaId 行不可绑不渲染（契约内服务端
+                        // 恒发 mediaId，空白=契约漂移——渲染出来必死点）
                         candidates = sortUnlockCandidates(
-                            pool?.candidates ?: emptyList(),
+                            (pool?.candidates ?: emptyList()).filter { !it.mediaId.isNullOrBlank() },
                             track.durationMs,
                         ),
                         bound = bound,
@@ -236,7 +249,11 @@ class SourcePickerViewModel(
                     if (pool != null) {
                         val echo = pool.keyword.takeIf { it.isNotBlank() }
                         st.copy(
-                            candidates = sortUnlockCandidates(pool.candidates, st.trackDurationMs),
+                            // C1 落地过滤同 openPicker——空白 mediaId 行不渲染
+                            candidates = sortUnlockCandidates(
+                                pool.candidates.filter { !it.mediaId.isNullOrBlank() },
+                                st.trackDurationMs,
+                            ),
                             errors = pool.errors,
                             keyword = echo ?: keyword,
                             // manual=false 口径的回显一并校正默认锚
@@ -263,14 +280,23 @@ class SourcePickerViewModel(
     // ── §4.3 写口（pick/bindDirect/unbind——共用 submitPick 分诊通道）──
 
     /**
-     * 点名候选绑定：Ready+busy 闸 → 源枚举收窄（`UnlockSource.fromWire`——
-     * 读侧 String 容忍新增源，写侧严枚举，未知源前置拦截 pickError）→
-     * `durationSec` Double→Int 归一（`>0 && ≤7200` 双闸，zod `int()` 严校）。
+     * 点名候选绑定：Ready+busy 闸 → 空白 `mediaId` 内联 pickError（C1——
+     * 落地过滤之外的防御支，行可点即须反馈不静默）→ 源枚举收窄
+     *（`UnlockSource.fromWire`——读侧 String 容忍新增源，写侧严枚举，未知
+     * 源前置拦截 pickError）→ `durationSec` Double→Int 归一（舍入后
+     * `1..7200` 域闸，C2——(0,0.5) 舍入出 0 不挂键：zod `positive()` 拒 0，
+     * 发出去注定 400）。
      */
     fun pick(candidate: UnlockCandidate) {
         val st = _pickerState.value as? SourcePickerState.Ready ?: return
         if (st.busy) return
-        val mediaId = candidate.mediaId?.takeIf { it.isNotBlank() } ?: return
+        val mediaId = candidate.mediaId?.takeIf { it.isNotBlank() }
+        if (mediaId == null) {
+            _pickerState.update { s ->
+                (s as? SourcePickerState.Ready)?.copy(pickError = "该媒体源信息缺失") ?: s
+            }
+            return
+        }
         val source = UnlockSource.fromWire(candidate.source)
         if (source == null) {
             _pickerState.update { s ->
@@ -285,35 +311,134 @@ class SourcePickerViewModel(
                 title = candidate.title,
                 owner = candidate.owner,
                 durationSec = candidate.durationSec
-                    ?.takeIf { it > 0 }
                     ?.roundToInt()
-                    ?.takeIf { it <= 7200 },
+                    ?.takeIf { it in 1..7200 },
             ),
         )
     }
 
     /**
-     * 直绑：`mediaLinkParse(text)` 解出 `{source, mediaId}` 才喂 POST——
-     * URL 串永不上行（服务端严校源私有 id）；解不出给内联提示。
-     * 直绑不带 title/owner/durationSec 快照键（服务端存空串/null，
-     * 读口 UI 回落显示 mediaId）。
+     * 直绑：本地纯正则零出站先解（`mediaLinkParse` 命中 BV/YT 形态→同一条
+     * POST，URL 串永不上行）；本地 miss 的 B 站形态（`isBiliDirectBindInput`
+     * ——av 号/b23·bili2233 短链/包裹分享文本）交 `GET /unlock/resolve-media`
+     * 远端归一成净形 mediaId+展示快照再走同一 POST（D7 二级流，web
+     * `resolveAndBind` 同构）；谓词不收的输入照旧内联提示零出站。
+     * 本地直绑不带 title/owner/durationSec 快照键（服务端存空串/null，
+     * 读口 UI 回落显示 mediaId）；远端解析回包快照原样透传。
      */
     fun bindDirect(text: String) {
         val st = _pickerState.value as? SourcePickerState.Ready ?: return
         if (st.busy) return
-        val ref = mediaLinkParse(text)
-        if (ref == null) {
-            _pickerState.update { s ->
-                (s as? SourcePickerState.Ready)?.copy(pickError = "无法识别的链接或 ID") ?: s
-            }
+        val input = text.trim()
+        if (input.isEmpty()) return
+        val ref = mediaLinkParse(input)
+        if (ref != null) {
+            submitPick(UnlockPickFeed(source = ref.source, mediaId = ref.mediaId))
             return
         }
-        submitPick(UnlockPickFeed(source = ref.source, mediaId = ref.mediaId))
+        if (isBiliDirectBindInput(input)) {
+            resolveAndBind(input)
+            return
+        }
+        _pickerState.update { s ->
+            (s as? SourcePickerState.Ready)?.copy(pickError = "无法识别的链接或 ID") ?: s
+        }
     }
 
     /**
-     * 解绑恢复自动匹配（服务端幂等——没绑过也达成目标态）。成功关面板 +
-     * 重物化（媒体源面板语义是「恢复自动」终态——非词选面板的留窗续挑口径）。
+     * 直绑远端支（web `resolveAndBind` 同构）：resolve+提交视作一次绑定——
+     * busy 闸全包（resolve 端级预算 30s 的静默期关窗/输入/按钮全熄，UI 层
+     * `!busy` 关窗闸同律）；只读 GET 出净形 mediaId，URL 串永不进写口。
+     * 回包 mediaId+快照原样喂 [submitPick]（degraded 回包快照键缺席可容忍——
+     * POST schema 三键 optional，resolveById 再验存在性）；失败按服务端
+     * kind/message 分诊出内联文案（kind 不过 ApiException 边界——服务端
+     * message 即按 kind 定死的分诊文案，原样透传），429 走 notice 同写口
+     * 口径；窗已拆/属主已易时产物不喂 POST（web aborted 判同口径）。
+     */
+    private fun resolveAndBind(input: String) {
+        val track = track0 ?: return
+        _pickerState.update { st ->
+            (st as? SourcePickerState.Ready)?.copy(busy = true, pickError = null) ?: st
+        }
+        viewModelScope.launch {
+            val resp = try {
+                apiCall(JsonUtil.json) { api.unlockResolveMedia(input) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 429 → notice（读桶限流同写口 toast 口径）；其余异常内联——
+                // ApiException.message 载服务端分诊文案（kind 各自定死），
+                // 网络/超时等无文案异常给通用兜底，均不谎报「无法识别」。
+                // 失败支无服务端落账——notice/内联同为属主效果随闸丢弃（与
+                // submitPick 失败分支同口径，竞关不再场外弹 toast）
+                if (e is ApiException && (e.httpStatus == 429 || e.code == 429)) {
+                    if (isOwner(track.id)) _notice.trySend("请求过于频繁，请稍后再试")
+                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                } else {
+                    val msg = (e as? ApiException)?.message?.takeIf { it.isNotBlank() }
+                        ?: "解析失败，请重试"
+                    updateReadyIfOwner(track.id) { it.copy(busy = false, pickError = msg) }
+                }
+                return@launch
+            }
+            val mediaId = resp.mediaId?.takeIf { it.isNotBlank() }
+            when {
+                resp.code == 200 && mediaId != null -> {
+                    // 解析落地时窗已拆/属主已易——产物不喂 POST（web signal
+                    // aborted 判同口径；POST 未发即无曲级副作用可兑现）
+                    if (!isOwner(track.id)) return@launch
+                    submitPick(
+                        UnlockPickFeed(
+                            // 契约恒 bilibili——漂移源形仍走严枚举兜底（web 同 `|| 'bilibili'`）
+                            source = UnlockSource.fromWire(resp.source) ?: UnlockSource.BILIBILI,
+                            mediaId = mediaId,
+                            title = resp.title,
+                            owner = resp.owner,
+                            durationSec = resp.durationSec?.takeIf { it in 1..7200 },
+                        ),
+                    )
+                }
+                // 契约漂移 fail-fast：200 回包缺 mediaId 时照常 POST 只换回
+                // 400 通用提示——按解析失败内联留窗，不发空 mediaId（web 同判）
+                resp.code == 200 -> updateReadyIfOwner(track.id) {
+                    it.copy(busy = false, pickError = "解析结果异常，请重试")
+                }
+                resp.code == 429 -> {
+                    if (isOwner(track.id)) _notice.trySend("请求过于频繁，请稍后再试")
+                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                }
+                // 200 体裹业务错误（契约漂移防御）：kind 表优先、message 兜底
+                else -> updateReadyIfOwner(track.id) {
+                    it.copy(
+                        busy = false,
+                        pickError = resolveKindMessage(resp.kind)
+                            ?: resp.message?.takeIf { m -> m.isNotBlank() }
+                            ?: "解析失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 远端解析收单谓词——服务端 `isBiliDirectBindInput`（predicates.js L185-191）
+     * 逐字镜像，比顶栏 `isBilibiliInput` 更紧：qq 系前置排除（'qq:av1' 不误送）；
+     * av 只收裸锚形 `^av\d+$`（'example.com/av123' 非 B 站语境不误送——错绑比
+     * 拒绑代价大）；域支带边界类防 'notbilibili.com'/'xb23.tv' 误捕；裸 BVID
+     * 支收入（本流程内不可达——`mediaLinkParse` 文本内捕先行拦截，保留为与
+     * 服务端谓词同集完备性）。
+     */
+    private fun isBiliDirectBindInput(s: String): Boolean {
+        if (s.isEmpty()) return false
+        if (RESOLVE_MEDIA_QQ_RE.containsMatchIn(s)) return false
+        return RESOLVE_MEDIA_BVID_RE.matches(s) || RESOLVE_MEDIA_AV_RE.matches(s) ||
+            RESOLVE_MEDIA_SHORT_RE.containsMatchIn(s) || RESOLVE_MEDIA_DOMAIN_RE.containsMatchIn(s)
+    }
+
+    /**
+     * 解绑回落原链（服务端幂等——没绑过也达成目标态）：数值曲恢复自动匹配、
+     * 外源曲恢复自有源（CTO-2 文案分岔）。成功关面板 + 重物化（媒体源面板
+     * 语义是「恢复自动」终态——非词选面板的留窗续挑口径）。
      */
     fun unbind() {
         val st = _pickerState.value as? SourcePickerState.Ready ?: return
@@ -325,9 +450,18 @@ class SourcePickerViewModel(
         viewModelScope.launch {
             when (unlock.unbindManualUnlock(track.id)) {
                 is UnlockWriteResult.Cleared -> {
-                    if (!isOwner(track.id)) return@launch     // 竞关丢弃
-                    _notice.trySend("已恢复自动匹配")
-                    _pickerState.value = SourcePickerState.Closed
+                    // C4：UI 效果（notice/Closed）仍闸内——竞关丢弃合理；
+                    // 曲级副作用 notifyManualChange 出闸——服务端已落账的
+                    // 解绑必须兑现换源，不论面板归属（Bound 支同构）
+                    if (isOwner(track.id)) {
+                        // CTO-2：数值网易 id 解绑回落自动匹配链；qq_/bv_/yt_
+                        // 外源曲回落自有源腿——无「自动匹配」可恢复，文案不
+                        // 谎报回落面（web clearManual 的 isExtTrack 分岔同义）
+                        _notice.trySend(
+                            if (isExtManualTrack(track.id)) "已解除手动绑定" else "已恢复自动匹配",
+                        )
+                        _pickerState.value = SourcePickerState.Closed
+                    }
                     notifyManualChange(track.id)
                 }
                 is UnlockWriteResult.RateLimited -> {
@@ -347,14 +481,12 @@ class SourcePickerViewModel(
     }
 
     /**
-     * pick/bindDirect 共用写通道（对齐 web `submitPick`）：busy 置位 →
-     * `POST /unlock/manual` → 分诊——Bound→notice+Closed+notifyManualChange
-     *（§4.3 bullet 字序即实际序：notice 先置、`Closed` 次之、重物化链
-     * 殿后——web `emit(applied)→emit(close)` 是事件先广播后收面板，KMP
-     * 直调触发点等价物在 `Closed` 后置，差异是 §4.4「事件 vs 直调」决策
-     * 的落形不是失序）；MediaDead→唯 404 走内联留窗重挑；RateLimited/
-     * Failed→notice + 解除 busy。各分支落地时校验 `track0` 未易
-     *（竞关丢弃）。
+     * pick/bindDirect/resolveAndBind 共用写通道（对齐 web `submitPick`）：
+     * busy 置位 → `POST /unlock/manual` → 分诊——Bound→属主闸内 notice+
+     * Closed，闸外 notifyManualChange（C4——重物化链是曲级事实不是面板
+     * 效果，写已上服务端必须兑现，dismiss 竞窗内不可弃）；MediaDead→唯
+     * 404 走内联留窗重挑；RateLimited/Failed→notice + 解除 busy。各分支
+     * 落地时校验 `track0` 未易（竞关丢弃面板效果）。
      */
     private fun submitPick(feed: UnlockPickFeed) {
         val track = track0 ?: return
@@ -364,9 +496,14 @@ class SourcePickerViewModel(
         viewModelScope.launch {
             when (val res = unlock.pickManualUnlock(track.id, feed)) {
                 is UnlockWriteResult.Bound -> {
-                    if (!isOwner(track.id)) return@launch
-                    _notice.trySend("已绑定 ${unlockSourceBadge(feed.source.wire)} 媒体源")
-                    _pickerState.value = SourcePickerState.Closed
+                    // C4：UI 效果仍闸内（notice/Closed 是面板属主效果，竞关
+                    // 丢弃合理）；曲级副作用 notifyManualChange 出闸——服务端
+                    // 已落账的绑定必须兑现换源，不论面板归属。失败支（MediaDead/
+                    // RateLimited/Failed/防御支）无绑定变更不需要 notify，闸内原样
+                    if (isOwner(track.id)) {
+                        _notice.trySend("已绑定 ${unlockSourceBadge(feed.source.wire)} 媒体源")
+                        _pickerState.value = SourcePickerState.Closed
+                    }
                     notifyManualChange(track.id)
                 }
                 is UnlockWriteResult.MediaDead -> {
@@ -397,6 +534,10 @@ class SourcePickerViewModel(
 
     /** 写口落地属主闸：`track0` 未易（竞关/换曲重开丢弃在途结果） */
     private fun isOwner(trackId: String): Boolean = track0?.id == trackId
+
+    /** qq_/bv_/yt_ 外源轨道形：在换源收单集内且非网易数值形（unbind 文案分岔用） */
+    private fun isExtManualTrack(id: String): Boolean =
+        isUnlockManualTrackId(id) && !isNeteaseManualUnlockableId(id)
 
     private fun updateReadyIfOwner(
         trackId: String,
@@ -439,4 +580,42 @@ class SourcePickerViewModel(
      */
     fun candidateCoverUrl(cover: String?): String? =
         cover?.takeIf { it.isNotBlank() }?.let { proxiedCoverUrl(it, serverUrlStore) }
+}
+
+// ── D7 直绑远端解析：isBiliDirectBindInput 谓词与 kind 分诊文案表 ──
+//（服务端 predicates.js L185-191 / unlock-manual.js:206-312 逐字镜像锚）
+
+/** 服务端 `^https?://[^/]*qq\.com | ^qqmusic:// | ^qq:` 三支合一（各支均锚定头） */
+private val RESOLVE_MEDIA_QQ_RE =
+    Regex("^https?://[^/]*qq\\.com|^qqmusic://|^qq:", RegexOption.IGNORE_CASE)
+
+/** 服务端 BVID_RE 同形（/^BV1[0-9A-Za-z]{9}$/i） */
+private val RESOLVE_MEDIA_BVID_RE = Regex("^BV1[0-9A-Za-z]{9}$", RegexOption.IGNORE_CASE)
+
+/** 服务端 `/^av\d+$/i` 同形——只收裸锚形 */
+private val RESOLVE_MEDIA_AV_RE = Regex("^av\\d+$", RegexOption.IGNORE_CASE)
+
+/** 服务端 `/(?:^|[^a-zA-Z0-9-])(?:b23\.tv|bili2233\.cn)\//i` 同形——短链域支带边界类 */
+private val RESOLVE_MEDIA_SHORT_RE =
+    Regex("(?:^|[^a-zA-Z0-9-])(?:b23\\.tv|bili2233\\.cn)/", RegexOption.IGNORE_CASE)
+
+/** 服务端 `/(?:^|[^a-zA-Z0-9-])bilibili\.com\//i` 同形 */
+private val RESOLVE_MEDIA_DOMAIN_RE =
+    Regex("(?:^|[^a-zA-Z0-9-])bilibili\\.com/", RegexOption.IGNORE_CASE)
+
+/**
+ * 远端解析 kind → 内联文案表（web `RESOLVE_KIND_MSG` 逐字镜像）。消费面：
+ * HTTP 200 裹业务错误体的契约漂移防御支——HTTP 层错误走 ApiException 时
+ * kind 不过边界（ApiErrorBody 只载 code/message），服务端 message 即按
+ * kind 定死的文案原样透传，两路归宿同一语义。
+ */
+private fun resolveKindMessage(kind: String?): String? = when (UnlockResolveKind.fromWire(kind)) {
+    UnlockResolveKind.INVALID -> "无法识别的链接或 ID"
+    UnlockResolveKind.FAVLIST -> "这是收藏夹链接，请到顶部搜索框粘贴导入"
+    UnlockResolveKind.LIVE -> "直播间链接不支持绑定媒体源"
+    UnlockResolveKind.BANGUMI -> "番剧链接不支持绑定媒体源"
+    UnlockResolveKind.OTHER -> "链接指向的内容不支持绑定为媒体源"
+    UnlockResolveKind.UNRESOLVED -> "无法解析该链接（短链失效或内容不可读）"
+    UnlockResolveKind.GONE -> "该视频不存在或已失效"
+    null -> null
 }

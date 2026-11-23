@@ -51,6 +51,8 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.coverThumbUrlCandidates
+import io.github.aimkiray.meowsync.feature.player.SourcePickerSheet
+import io.github.aimkiray.meowsync.feature.player.SourcePickerViewModel
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.LocalWindowWidthClass
 import io.github.aimkiray.meowsync.ui.adaptive.WindowWidthClass
@@ -196,6 +198,14 @@ fun PlaylistScreen(
     // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 候选 + 目标曲暂存
     val addablePlaylists by viewModel.addablePlaylists.collectAsStateWithLifecycle()
     var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
+    // unlock-manual §6.4/换源矩阵 D6：playlist 屏自持 SourcePickerViewModel——
+    // 行 ⋮ 可对任意曲目开面板（绑/解绑是曲级写，player/queue 宿主同形态）
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
+    // 换源面板成败提示走本屏 snackbar 管线（与 viewModel.notice 同槽共栈）
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
 
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
@@ -431,6 +441,7 @@ fun PlaylistScreen(
                                         downloadStates,
                                         { track -> deleteTrackCandidate = track },
                                         { track -> addToPlaylistTarget = track },
+                                        { track -> sourceVm.openPicker(track) },
                                         viewModel,
                                     )
                                 }
@@ -460,6 +471,7 @@ fun PlaylistScreen(
                                     downloadStates,
                                     { track -> deleteTrackCandidate = track },
                                     { track -> addToPlaylistTarget = track },
+                                    { track -> sourceVm.openPicker(track) },
                                     viewModel,
                                 )
                             }
@@ -561,6 +573,22 @@ fun PlaylistScreen(
             playlists = addablePlaylists,
             onPick = { viewModel.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+        )
+    }
+
+    // 换源面板挂载点（player/queue 宿主同款——非 Closed 即挂，busy 关窗闸在 sheet 内）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
         )
     }
 }
@@ -766,6 +794,8 @@ private fun LazyListScope.playlistTrackItems(
     downloadStates: Map<String, DownloadState>,
     onDeleteDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    // 换源矩阵 D6：行 ⋮「换源」入口回调透传（宿主置 sourceVm 开屏态）
+    onSwitchSource: (Track) -> Unit,
     viewModel: PlaylistViewModel,
 ) {
     if (detail.tracks.isEmpty()) {
@@ -797,6 +827,7 @@ private fun LazyListScope.playlistTrackItems(
                         downloadState = downloadStates[track.id],
                         onDeleteDownload = { onDeleteDownload(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
+                        onSwitchSource = { onSwitchSource(track) },
                     )
                 },
             )

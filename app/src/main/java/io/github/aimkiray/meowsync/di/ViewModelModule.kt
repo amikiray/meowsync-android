@@ -116,6 +116,7 @@ val viewModelModule =
                 resolver = get(),
                 controller = get(),
                 serverUrlStore = get(),
+                api = get(),   // D7 直绑远端解析只读口（/unlock/resolve-media）
             )
         }
         viewModel {

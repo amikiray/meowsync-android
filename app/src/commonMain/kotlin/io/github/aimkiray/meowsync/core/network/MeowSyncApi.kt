@@ -28,6 +28,7 @@ import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -87,6 +88,11 @@ interface MeowSyncApi {
     suspend fun manualUnlock(id: String): UnlockManualHitResponse
     suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse
     suspend fun unbindManualUnlock(id: String): OkResponse
+    // 直绑行远端解析读口：`GET /unlock/resolve-media?input=`——本地正则解不出的
+    // B 站形态（av 号/b23·bili2233 短链/包裹分享文本）归一成净形 mediaId+快照；
+    // 非 2xx（kind 分诊体/429/502）归一 ApiException——kind 不载异常面，
+    // 服务端 message 即按 kind 定死的分诊文案，调用侧透传
+    suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse
 
     // ── AI 歌词翻译（§10.3 后处理；id = 网易云数字 / qq_<mid> / ytm|lrclib|kugou_<x>）──
     suspend fun aiStatus(): AiStatusResponse

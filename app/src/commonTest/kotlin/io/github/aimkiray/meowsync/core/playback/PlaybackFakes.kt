@@ -39,6 +39,7 @@ import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionManager
@@ -455,6 +456,10 @@ class FakeMeowSyncApi : MeowSyncApi {
         { error("unexpected bindManualUnlock call") }
     var unbindManualUnlockHandler: suspend (String) -> OkResponse =
         { error("unexpected unbindManualUnlock call") }
+    // 直绑远端解析读口（D7）：默认 error——未显式编程时远端支调用即炸，
+    // 防「本地 miss 静默打远端」漏钉；suspend 类型留挂起/异常模拟面
+    var unlockResolveMediaHandler: suspend (String) -> UnlockResolveMediaResponse =
+        { error("unexpected unlockResolveMedia call") }
     // 服务端工件探测两口（local-file-shortcut）：status 默认 error——探测闸吞非 CE
     // 归「无工件」落原链，未编程测例走默认安全态；head 默认 null 同口径（无 ETag
     // 元数据 → Absent）。suspend 类型留挂起模拟面（CE 传播钉测）
@@ -553,6 +558,11 @@ class FakeMeowSyncApi : MeowSyncApi {
     override suspend fun unbindManualUnlock(id: String): OkResponse {
         calls += "unbindManualUnlock($id)"
         return unbindManualUnlockHandler(id)
+    }
+
+    override suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse {
+        calls += "unlockResolveMedia($input)"
+        return unlockResolveMediaHandler(input)
     }
 
     override suspend fun retryMatch(body: RetryMatchBody): RetryMatchResponse {
