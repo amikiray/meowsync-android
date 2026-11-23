@@ -83,14 +83,13 @@ class PlaybackControllerCoreTest {
             events += "post@${queueManager.queueState.value.items.size}"
         }
 
-        /** `_poll` 位覆写探针（平台壳 init 轮询环喂值的等价物） */
-        fun pumpPoll(positionMs: Long, bufferedMs: Long) {
-            _poll.value = _poll.value.copy(positionMs = positionMs, bufferedMs = bufferedMs)
-        }
+        /** `_poll` 位覆写探针——走唯一写口 `emitPoll`（`_poll` private 后直写不可达） */
+        fun pumpPoll(positionMs: Long, bufferedMs: Long, owned: Boolean = true) =
+            emitPoll(positionMs, bufferedMs, owned)
 
         /** `pollPositionHeartbeat` 探针（protected → 测试直调口） */
-        suspend fun runHeartbeat(readPosition: () -> Pair<Long, Long>) =
-            pollPositionHeartbeat(readPosition)
+        suspend fun runHeartbeat(isOwned: () -> Boolean, readPosition: () -> Pair<Long, Long>) =
+            pollPositionHeartbeat(isOwned, readPosition)
     }
 
     private fun TestScope.newManager() =
@@ -134,7 +133,7 @@ class PlaybackControllerCoreTest {
         val ctl = newController(qm)
         var pos = 1_000L
         var buf = 500L
-        val job = launch { ctl.runHeartbeat { pos to buf } }
+        val job = launch { ctl.runHeartbeat({ true }) { pos to buf } }
         runCurrent()
         assertEquals(1_000, ctl.playback.value.positionMs)
         assertEquals(500, ctl.playback.value.bufferedMs)
@@ -147,6 +146,54 @@ class PlaybackControllerCoreTest {
         runCurrent()
         assertEquals(2_000, ctl.playback.value.positionMs)
         job.cancel()
+    }
+
+    @Test
+    fun `pollPositionHeartbeat - 属主闸 owned→misowned→owned 翻转序 real→0→real`() = runTest {
+        val qm = newManager()
+        val ctl = newController(qm)
+        var owned = true
+        var pos = 1_000L
+        var buf = 500L
+        val job = launch { ctl.runHeartbeat({ owned }) { pos to buf } }
+        runCurrent()
+        assertEquals(1_000, ctl.playback.value.positionMs)
+        assertEquals(500, ctl.playback.value.bufferedMs)
+        // 切歌窗：镜像样本陈旧 → misowned → 双字段钳 (0,0)（旧曲位置不得盖
+        // 到新曲名下；冻结/残留即病灶）
+        owned = false
+        pos = 9_999; buf = 8_888
+        advanceTimeBy(PlaybackControllerCore.POSITION_POLL_MS)
+        runCurrent()
+        assertEquals(0, ctl.playback.value.positionMs)
+        assertEquals(0, ctl.playback.value.bufferedMs)
+        // 镜像追平 → owned 恢复 → 读值透传
+        owned = true
+        pos = 2_000; buf = 600
+        advanceTimeBy(PlaybackControllerCore.POSITION_POLL_MS)
+        runCurrent()
+        assertEquals(2_000, ctl.playback.value.positionMs)
+        assertEquals(600, ctl.playback.value.bufferedMs)
+        job.cancel()
+    }
+
+    @Test
+    fun `emitPoll - misowned 写双字段零 owned 透传钳零`() = runTest {
+        val qm = newManager()
+        val ctl = newController(qm)
+        runCurrent()
+        ctl.pumpPoll(3_000, 1_500, owned = false)            // misowned → (0,0)
+        runCurrent()
+        assertEquals(0, ctl.playback.value.positionMs)
+        assertEquals(0, ctl.playback.value.bufferedMs)
+        ctl.pumpPoll(-7, -9, owned = true)                   // owned 负值 → 钳 0（原语义）
+        runCurrent()
+        assertEquals(0, ctl.playback.value.positionMs)
+        assertEquals(0, ctl.playback.value.bufferedMs)
+        ctl.pumpPoll(4_000, 2_000, owned = true)             // owned → 透传
+        runCurrent()
+        assertEquals(4_000, ctl.playback.value.positionMs)
+        assertEquals(2_000, ctl.playback.value.bufferedMs)
     }
 
     // ── 命令门面：收口→拉起→委派 ──

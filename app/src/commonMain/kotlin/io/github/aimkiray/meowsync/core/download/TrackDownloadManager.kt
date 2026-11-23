@@ -17,6 +17,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -50,8 +51,9 @@ enum class EnqueueResult {
     PAUSED,
 
     /**
-     * `redownload(requireState=)` 锁内前置态守卫未满足——行缺席或已被
-     * 并发转移（删除方先赢条纹锁），未重排队；`enqueue` 路径不可达。
+     * `redownload(requireStates=)` 锁内前置态守卫未满足——行缺席或已被
+     * 并发转移到守卫集外（删除方先赢条纹锁），未重排队；
+     * `enqueue` 路径不可达。
      */
     SKIPPED,
 
@@ -125,6 +127,12 @@ class TrackDownloadManager internal constructor(
      * forget 仍重 plan）。
      */
     private val artifactProber: ServerArtifactProber? = null,
+    /**
+     * source-switch §3.2：手选绑定/解绑写事件流（`UnlockRepository.bindingEvents`
+     * 窄口直传）——事件联动 COMPLETED/RUNNING 行 `redownload` 换源重下；
+     * 默认 null 保测试装配旧口径（同 `artifactProber` 先例，缺席不挂 watcher）。
+     */
+    private val bindingEvents: SharedFlow<String>? = null,
 ) : LocalFileLocator {
 
     /**
@@ -142,6 +150,17 @@ class TrackDownloadManager internal constructor(
      * id 前缀解析兜底。
      */
     private val trackRefs = PlatformConcurrentMap<String, Track>()
+
+    /**
+     * CTO-1「源迁中」标记集（会话级，`PlatformConcurrentMap` 充 concurrent
+     * set——`PrefetcherCore.inflight` 同型惯用）：`bindingEvents` collect
+     * 体每事件 `putIfAbsent` 即时置位（R4-SF-1——置位在 collect 非处理
+     * 协程内，前事件条纹锁等待不滞留后事件标记），各派工协程 finally
+     * 全出路径清位；`StreamUrlResolver` 本地件短路经
+     * `LocalFileLocator.isSourceTransitioning` 判负让位，封「绑定写→
+     * notifyManualChange 重物化先于 TDM 删件落地」窗的旧源喂回。
+     */
+    private val sourceTransitioning = PlatformConcurrentMap<String, Unit>()
 
     /**
      * per-id 操作条纹锁簿记（语义与原内联同——见 `DownloadOpLocks`）：
@@ -206,6 +225,37 @@ class TrackDownloadManager internal constructor(
         }
         watchContinuously("readyCredentialGeneration") {
             readyCredentialGeneration.collect { if (it != null) wake.trySend(Unit) }
+        }
+        // source-switch §3.2/U4：手选绑定写事件 → 旧源工件联动重下。
+        // Bound 与 Cleared 同发射（UnlockRepository 双写口）——解绑后
+        // 绑定期产物同样该回归自动链，消费集合同一不分流。
+        // extraBuffer=16 非 sticky：collector 在 watcher 序列内早挂上，
+        // 事件与写同在会话内，无冷启丢失语义（§8-4）。
+        bindingEvents?.let { events ->
+            watchContinuously("bindingEvents") {
+                // R4-SF-1：collect 体只「即时置位 + 派工」、本身不挂起——
+                // 串行 collect 形态下 onBindingChanged 在飞（条纹锁等待/
+                // join≤3s）会滞留后续事件，标记不置位（多 picker VM 并发
+                // 写可达）；每事件独立协程处理，置位/清位挂在派工协程
+                // 首末两端（不移出会双清——见 onBindingChanged KDoc）。
+                events.collect { trackId ->
+                    sourceTransitioning.putIfAbsent(trackId, Unit)
+                    scope.launch {
+                        try {
+                            onBindingChanged(trackId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // 吞掉不上抛——scope 根无 CoroutineExceptionHandler，
+                            // rethrow 在 Android 即进程崩（同 watcher 兜底口径）；
+                            // 事件已消费，失败留日志由下次写/扫描兜底
+                            logWarn("onBindingChanged($trackId) 失败")
+                        } finally {
+                            sourceTransitioning.remove(trackId)
+                        }
+                    }
+                }
+            }
         }
         pump()
     }
@@ -526,23 +576,28 @@ class TrackDownloadManager internal constructor(
      * trackJson/凭据随新行重写；playlistId 缺省承被删行；.part 已删 →
      * progress/bytes 归零重下（totalBytes 承旧行作预期提示）。
      *
-     * [requireState] 在场时启用锁内前置态守卫：落锁后先复检 `dao.byTrackId`
-     * 行存在且 `state == requireState`，不满足返回 [EnqueueResult.SKIPPED]
+     * [requireStates] 在场时启用锁内前置态守卫：落锁后先复检 `dao.byTrackId`
+     * 行存在且 `state ∈ requireStates`，不满足返回 [EnqueueResult.SKIPPED]
      * ——调用方的锁外现值复检（`downloads.downloads.value`）与本次落锁之间
      * 留有跨锁窗，并发删除方（removeDownloads/cancel/cancelAll/
      * purgeForServerSwitch）先赢锁删行后，守卫挡下「已删曲复活重排」。
+     * 守卫取「可动集」语义而非单值相等（R4-SF-2）：`onBindingChanged`
+     * 传 {COMPLETED,RUNNING}——快照 RUNNING 后锁等待期内 worker 正常
+     * 收口翻 COMPLETED 属同集放行（单值相等会误判 SKIPPED，旧源工件
+     * 永久喂回且 `isSourceTransitioning` 已清位无从补救）；删除方产物
+     * （行缺席/QUEUED/PAUSED/FAILED）仍恒 SKIPPED。
      * 缺省 null 不设防——既有裸调契约「无行→纯入队」不变。
      */
     suspend fun redownload(
         track: Track,
         playlistId: String?,
-        requireState: DownloadState? = null,
+        requireStates: Set<DownloadState>? = null,
     ): EnqueueResult =
         try {
             opLocks.mutex(track.id).withLock {
-                if (requireState != null &&
-                    dao.byTrackId(track.id)?.state != requireState
-                ) {
+                // 行缺席（null）∉ 任何守卫集 → SKIPPED（已删曲不复活，与原契约同）
+                val current = dao.byTrackId(track.id)?.state
+                if (requireStates != null && (current == null || current !in requireStates)) {
                     return@withLock EnqueueResult.SKIPPED
                 }
                 val prior = deleteLocked(track.id)
@@ -556,6 +611,44 @@ class TrackDownloadManager internal constructor(
         } finally {
             wake.trySend(Unit)
         }
+
+    /**
+     * source-switch §3.2（B 裁决选项 c）：`bindingEvents` 消费点——手选
+     * 绑定/解绑写成功 → 旧源工件即时作废、按新绑定语境重下。
+     *
+     * 只动 COMPLETED/RUNNING 行：QUEUED 行 plan 在 worker 摘头时懒解析
+     * 天然吃新绑定；PAUSED/FAILED 行 `.part` 血缘（`lineageKey` 含 URL）
+     * 在 resume 时自动失配清件重下——皆不动。行缺席（无下载过）同不动。
+     *
+     * Track 取得：`trackRefs` → `hydrateTrackRef(row)`（trackJson v4 快照）
+     * 回填后重取 → 仍缺 → 桩 `Track(id, name=row.title)`（v4 前列可缺；
+     * 数值 id 走 song_url、前缀 id 走内嵌凭据，plan 均可解）。
+     *
+     * `requireStates={COMPLETED,RUNNING}` 守跨锁窗（R4-SF-2 可动集语义）：
+     * 快照至落锁之间并发删除方（removeDownloads/cancel/cancelAll/
+     * purgeForServerSwitch）先赢锁删行、或行被移到集外 → SKIPPED 不复活；
+     * 锁等待期内 worker 正常收口 RUNNING→COMPLETED 属同集放行——
+     * 旧单值相等守卫会把该正常转移误判 SKIPPED，旧源工件永久喂回。
+     * `playlistId=null` 承被删行。
+     *
+     * CTO-1 时序收口：`sourceTransitioning` 置位/清位在 collect 派工
+     * 两端（R4-SF-1——collect 体不挂起即时置位，本函数收口后由派工
+     * 协程 finally 清位）——`StreamUrlResolver` 本地件短路经
+     * `LocalFileLocator.isSourceTransitioning` 判负让位；redownload
+     * 收口（ENQUEUED/SKIPPED/FAILED）与行缺席等全出路径 finally 清位，
+     * 标记绝无滞留（滞留只会让短路永久让位——净损不增益）。
+     */
+    private suspend fun onBindingChanged(trackId: String) {
+        val row = dao.byTrackId(trackId) ?: return
+        if (row.state != DownloadState.COMPLETED && row.state != DownloadState.RUNNING) return
+        hydrateTrackRef(row)
+        val track = trackRefs[trackId] ?: Track(id = trackId, name = row.title)
+        redownload(
+            track,
+            playlistId = null /* 承前行 */,
+            requireStates = setOf(DownloadState.COMPLETED, DownloadState.RUNNING),
+        )
+    }
 
     /**
      * 批量删除（歌单「删除已下载」）：逐 id 条纹锁内删行删件（与 cancel
@@ -726,6 +819,15 @@ class TrackDownloadManager internal constructor(
 
     // F4：复用共享 StateFlow——契约面 Flow 不变，订阅方不再各拉一份 DAO 上游
     override fun observeDownloads(): Flow<List<DownloadEntity>> = downloads
+
+    /**
+     * CTO-1 源迁中查询面：`bindingEvents` 联动重下收敛期间为 true——
+     * `StreamUrlResolver` 本地件短路判负让位（旧源工件不喂回「换了但
+     * 没换」竞态窗）。会话级标记：进程死随会话消失，只挡瞬态窗不损
+     * 正确性；缺席实现默认 false 见 `LocalFileLocator` 契约注。
+     */
+    override fun isSourceTransitioning(trackId: String): Boolean =
+        sourceTransitioning.containsKey(trackId)
 
     /**
      * §7.3 `markComplete`：当前无生产调用方（迁移归 `DownloadState`

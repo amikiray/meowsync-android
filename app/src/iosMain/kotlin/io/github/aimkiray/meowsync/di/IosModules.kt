@@ -503,6 +503,10 @@ val iosDownloadModule: Module =
                 // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
                 // iosPlaybackModule 注册的同一单例）
                 artifactProber = get(),
+                // source-switch §3.2：手选绑定/解绑写事件 → COMPLETED/RUNNING
+                // 行联动重下（iosPlaybackModule 注册的同一 UnlockRepository
+                // 单例；android downloadModule 同条目）
+                bindingEvents = get<UnlockRepository>().bindingEvents,
             )
         } bind LocalFileLocator::class
 
@@ -647,6 +651,8 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 settings = get(),
                 json = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」写口
+                sync = get(),
             )
         }
         viewModel {
@@ -690,6 +696,9 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E：菜单「添加到歌单」picker 数据源 + 写口（android viewModelModule 同条目）
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -698,6 +707,9 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 数据源 + 写口
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -718,6 +730,7 @@ val iosViewModelModule: Module =
                 resolver = get(),
                 controller = get(),
                 serverUrlStore = get(),
+                api = get(),   // D7 直绑远端解析只读口（/unlock/resolve-media）
             )
         }
         viewModel {
@@ -744,6 +757,9 @@ val iosViewModelModule: Module =
                 queueManager = get(),
                 downloads = get(),
                 settings = get(),
+                // 候选规格 B §E：行 ⋮「添加到歌单」picker 数据源 + 写口（android viewModelModule 同条目）
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {

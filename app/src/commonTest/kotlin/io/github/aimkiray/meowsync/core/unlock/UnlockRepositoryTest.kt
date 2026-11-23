@@ -32,6 +32,7 @@ import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.model.UnlockSource
 import io.github.aimkiray.meowsync.core.model.UnlockSourceError
 import io.github.aimkiray.meowsync.core.network.ApiException
@@ -578,6 +579,9 @@ private class UnlockFakeApi : MeowSyncApi {
 
     override suspend fun unbindManualUnlock(id: String): OkResponse =
         unbindManualUnlockHandler(id)
+
+    override suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse =
+        error("unused")
 
     // 其余接口面本单元不测——error("unused") 防误用（FakeMeowSyncApi 同口径）
     override suspend fun authStatus(): AuthStatusResponse = error("unused")

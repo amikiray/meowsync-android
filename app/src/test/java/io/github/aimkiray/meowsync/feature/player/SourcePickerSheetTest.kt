@@ -1,8 +1,11 @@
 package io.github.aimkiray.meowsync.feature.player
 
 import io.github.aimkiray.meowsync.core.model.UnlockCandidate
+import io.github.aimkiray.meowsync.ui.components.switchSourceMenuVisible
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -163,5 +166,49 @@ class SourcePickerSheetTest {
         // 短路支也走 deduped——重复行折叠与时长缺席无关
         assertEquals(listOf("x", "y"), sorted.map { it.mediaId })
         assertEquals(100.0, sorted[0].durationSec)
+    }
+
+    // ── T9/T10：TrackMenuSheet「换源」行出场闸 switchSourceMenuVisible ──
+    // 闸本体两子句合取：callback 已接 && id 过服务端收单集 isUnlockManualTrackId
+    //（D5 换口——id 真值表全集在 IdPrefixesTest T7，此处钉「闸用了新谓词」
+    // 与「callback 半闸」两轴）
+
+    @Test
+    fun `switchSourceMenuVisible - 网易数值 id 出项`() {
+        assertTrue(switchSourceMenuVisible({}, "33894312"))
+        assertTrue(switchSourceMenuVisible({}, "0"))
+        assertTrue(switchSourceMenuVisible({}, "12345678901234567890"))
+    }
+
+    @Test
+    fun `switchSourceMenuVisible - qq_ bv_ yt_ 自有源曲出项（D5 换口钉）`() {
+        // 旧 isNeteaseManualUnlockableId 闸下这四条全拒——本表即「换口已落地」钉
+        listOf(
+            "qq_004b3F0m0YgHhD",
+            "bv_BV1xx411c7mD",
+            "bv_BV1xx411c7mD_p2",
+            "yt_dQw4w9WgXcQ",
+        ).forEach { assertTrue("$it 应出「换源」行", switchSourceMenuVisible({}, it)) }
+    }
+
+    @Test
+    fun `switchSourceMenuVisible - file_ srv_ 等非收单 id 不出项`() {
+        listOf(
+            "file_uploads/a.mp3",       // file_ 自有源不收（僵尸绑定）
+            "srv_42",                   // 歌单/服务端命名空间
+            "mix_xxx", "ext_xxx", "local_pl_123",
+            "123456789012345678901",    // 21 位数字超 bounded
+            "qq_0034abc",               // 7 位短 mid——路由宽集收但收单集拒
+            "yt_-aBc_09",               // 9 位短 vid 同上
+            "",
+        ).forEach { assertFalse("$it 不应出「换源」行", switchSourceMenuVisible({}, it)) }
+    }
+
+    @Test
+    fun `switchSourceMenuVisible - callback 未接任何 id 不出项（T10 半闸）`() {
+        // 透传半闸：宿主不接 onSwitchSource 时收单集内 id 也不渲染
+        assertFalse(switchSourceMenuVisible(null, "33894312"))
+        assertFalse(switchSourceMenuVisible(null, "qq_004b3F0m0YgHhD"))
+        assertFalse(switchSourceMenuVisible(null, "file_x"))
     }
 }

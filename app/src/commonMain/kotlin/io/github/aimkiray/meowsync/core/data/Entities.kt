@@ -17,6 +17,10 @@ data class SyncedPlaylistEntity(
     // 表承载，行一删即物理移除；本列仅为与规格表形对齐，勿以它为删判据
     val deleted: Boolean,
     val rawJson: String,                       // value 原文——渲染层再展开 tracks
+    // v5 新增（MIGRATION_4_5）：本地改过待推——`playlist:<id>` put 回推面脏位，
+    // 与 synced_kv.localDirty 完全同构语义（appendTrackToPlaylist/本地赢标脏置位，
+    // 推送 applied/远端赢清位）
+    @ColumnInfo(defaultValue = "0") val localDirty: Boolean = false,
 )
 
 @Entity(tableName = "synced_kv")

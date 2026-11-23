@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
+import io.github.aimkiray.meowsync.core.data.PlaylistAppendOutcome
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncRepository
@@ -26,7 +28,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
-import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
@@ -521,8 +523,8 @@ class PlaylistViewModel(
 
     /**
      * 「检查音源更新」点击：双闸防重——Running 快查先给文案，`start` 返
-     * false（并发竞到单飞位）报同文案；可检集空（无 COMPLETED+数值 id
-     * 成员行）直接报空；起跑成功不报（进度横幅自显，终态经 init collector）。
+     * false（并发竞到单飞位）报同文案；可检集空（无 COMPLETED+换源收单集
+     * id 成员行）直接报空；起跑成功不报（进度横幅自显，终态经 init collector）。
      */
     fun checkDownloadUpdates() {
         if (refresher.state.value is DownloadRefreshScanner.ScanState.Running) {
@@ -568,6 +570,25 @@ class PlaylistViewModel(
      */
     fun deleteTrackDownload(track: Track) = launch {
         downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
+    }
+
+    // ── 「添加到歌单」（候选规格 B §D/§E：行 ⋮ picker + SyncRepository 写口）──
+
+    /** picker 候选数据源（synced_playlist 存活集按 lib:index 序——上游已滤 index-only/single_song_） */
+    val addablePlaylists: StateFlow<List<LibraryPlaylistBrief>> =
+        playlistCache.addablePlaylists
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * 「添加到歌单」写口（picker 行选落点）：`appendTrackToPlaylist` 锁内
+     * 读改写 + `localDirty` 标脏 + lib:index 重建 + 防抖回推由 SyncRepository
+     * 收口；成败 notice 按 [playlistAppendNotice] 文案口径（异常路径
+     * `userMessage` 兜底——web useAddToPlaylist 同款）。
+     */
+    fun addToPlaylist(track: Track, playlistId: String) = launch {
+        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+            .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──
@@ -714,8 +735,9 @@ class PlaylistViewModel(
 
 /**
  * ⋮ 菜单下载域 gating 事实（download-refresh §5.1）：
- * - `updatable` = COMPLETED 且数值 id 的成员行数（「检查音源更新」挂载闸——
- *   file_/bv_/yt_/qq_ 自有源无绑定概念，天然滤除）；
+ * - `updatable` = COMPLETED 且 id 在服务端换源收单集的成员行数（「检查
+ *   音源更新」挂载闸走 [isUnlockManualTrackId]——数值 + qq_/bv_/yt_ 可
+ *   手动绑定、陈旧工件同该重下；file_/mix_/ext_ 服务端同拒天然滤除）；
  * - `downloaded` = 任意状态成员行数（「删除已下载（N）」挂载闸+计数文案）；
  * - `hasAnyItem` = 下载域是否有任一可挂项（分隔线闸与 ⋮ 菜单空态判定复用，
  *   派生值不入 equals——既有构造点双参签名不变）。
@@ -728,7 +750,7 @@ internal data class DownloadMenuFacts(val updatable: Int, val downloaded: Int) {
 internal fun downloadMenuFacts(rows: Map<String, DownloadEntity>): DownloadMenuFacts =
     DownloadMenuFacts(
         updatable = rows.values.count {
-            it.state == DownloadState.COMPLETED && isNeteaseManualUnlockableId(it.trackId)
+            it.state == DownloadState.COMPLETED && isUnlockManualTrackId(it.trackId)
         },
         downloaded = rows.size,
     )
@@ -750,6 +772,21 @@ internal fun hasManagementMenuItems(
     Scope.NC -> ncNeteaseId != null
     null -> false
 }
+
+/**
+ * 「添加到歌单」回执 → notice 文案（候选规格 B §D，web useAddToPlaylist 口径；
+ * Search/Player/Queue/History 四宿主 VM 与本 VM 共用同一份映射，防跨屏文案漂移）：
+ * ADDED/RESTORED →「已加入《歌单名》」；EXISTS →「「曲名」已在《歌单名》里」；
+ * NOT_FOUND/INVALID →「加入歌单失败」（异常路径由各 VM `userMessage()` 兜底）。
+ */
+internal fun playlistAppendNotice(outcome: PlaylistAppendOutcome, trackName: String): String =
+    when (outcome.result) {
+        PlaylistAppendResult.ADDED, PlaylistAppendResult.RESTORED ->
+            "已加入《${outcome.playlistName}》"
+        PlaylistAppendResult.EXISTS ->
+            "「$trackName」已在《${outcome.playlistName}》里"
+        else -> "加入歌单失败"
+    }
 
 /** 音源更新扫描终态 → notice 文案（download-refresh §5.1 四态映射） */
 internal fun scanSummaryText(s: DownloadRefreshScanner.ScanState.Done): String = when {

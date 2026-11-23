@@ -306,8 +306,10 @@ private fun ColumnScope.SourcePickerReadyBody(
     }
     PixelDivider(thickness = 1.dp)
 
-    // 直绑行：纯本地解析（mediaLinkParse）——URL 串永不上行，只喂
-    // {source, mediaId}；输入文本是 UI 局部态（不进 VM——重启即弃的瞬态料）
+    // 直绑行：本地解析（mediaLinkParse）先行——命中则零出站直 POST
+    // {source, mediaId}；本地不识的 B 站形态（av/b23.tv/包裹文本）交
+    // 服务端 /unlock/resolve-media 远端归一（U1 D7 二级流程）。
+    // 输入文本是 UI 局部态（不落 VM state——重启即弃的瞬态料）
     var directText by remember { mutableStateOf("") }
     Row(
         modifier = Modifier
@@ -338,7 +340,7 @@ private fun ColumnScope.SourcePickerReadyBody(
     }
     PixelText(
         text = "支持 BV 号、bilibili.com 视频链接、youtube.com/youtu.be 链接、" +
-            "11 位 YouTube 视频 ID；av 号与 b23.tv 短链暂不解析",
+            "11 位 YouTube 视频 ID；av 号与 b23.tv 短链经服务端解析",
         style = PixelTypography.caption,
         color = PixelColors.pxTextDim,
         modifier = Modifier.padding(horizontal = 16.dp),

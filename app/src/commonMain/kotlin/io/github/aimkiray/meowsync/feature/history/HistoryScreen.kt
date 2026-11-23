@@ -28,8 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.feature.player.SourcePickerSheet
+import io.github.aimkiray.meowsync.feature.player.SourcePickerViewModel
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
+import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
@@ -69,6 +72,13 @@ fun HistoryScreen(
     // download-refresh §5.4：行 ⋮「删除已下载」双闸查表 + 确认候选
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
+    // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 候选 + 目标曲暂存
+    val addablePlaylists by viewModel.addablePlaylists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
+    // unlock-manual §6.4/换源矩阵 D6：history 屏自持 SourcePickerViewModel——
+    // 行 ⋮ 可对任意历史曲开面板（绑/解绑是曲级写，player/queue 宿主同形态）
+    val sourceVm: SourcePickerViewModel = koinViewModel()
+    val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val currentId = queueState.current?.track?.id
 
@@ -77,6 +87,10 @@ fun HistoryScreen(
     }
     LaunchedEffect(viewModel) {
         viewModel.openPlaylist.collect { onOpenPlaylist(it) }
+    }
+    // 换源面板成败提示走本屏 snackbar 管线（与 viewModel.notice 同槽共栈）
+    LaunchedEffect(sourceVm) {
+        sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
     Scaffold(
@@ -141,6 +155,12 @@ fun HistoryScreen(
                                         onDeleteDownload = {
                                             deleteTrackCandidate = track
                                         },
+                                        onAddToPlaylist = {
+                                            addToPlaylistTarget = track
+                                        },
+                                        onSwitchSource = {
+                                            sourceVm.openPicker(track)
+                                        },
                                     )
                                 },
                             )
@@ -167,6 +187,32 @@ fun HistoryScreen(
             confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { deleteTrackCandidate = null },
+        )
+    }
+
+    // 「添加到歌单」picker：行 ⋮ 菜单点击已置本态 + dismiss TrackMenuSheet；
+    // 行选 = viewModel.addToPlaylist 写路径（notice 经本屏 snackbar），sheet 行点即关惯例
+    addToPlaylistTarget?.let { t ->
+        AddToPlaylistSheet(
+            playlists = addablePlaylists,
+            onPick = { viewModel.addToPlaylist(t, it.playlistId) },
+            onDismiss = { addToPlaylistTarget = null },
+        )
+    }
+
+    // 换源面板挂载点（player/queue 宿主同款——非 Closed 即挂，busy 关窗闸在 sheet 内）
+    if (sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed) {
+        SourcePickerSheet(
+            state = sourcePickerState,
+            coverUrl = sourceVm::candidateCoverUrl,
+            onQueryChange = sourceVm::updateQuery,
+            onSearch = sourceVm::submitKeyword,
+            onRestoreDefault = sourceVm::restoreDefault,
+            onPick = sourceVm::pick,
+            onBindDirect = sourceVm::bindDirect,
+            onUnbind = sourceVm::unbind,
+            onRetry = sourceVm::retry,
+            onDismiss = sourceVm::dismiss,
         )
     }
 }

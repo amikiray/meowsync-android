@@ -314,6 +314,30 @@ class SyncRepositoryTest {
     }
 
     @Test
+    fun `⑥c reset 保留 localDirty playlist 行、clean 行清除`() = runTest {
+        // clearSyncTables→clearPristine 语义变更点：未推 playlist 变更跨 reset 留存，
+        // 否则水位越顶自愈会把本地 put 知识清掉（kv/墓碑跨 reset 留存同口径）
+        store.upsertPlaylist(
+            SyncedPlaylistEntity(
+                "dirty", "脏", null, 1,
+                updatedAt = 10, deleted = false, rawJson = "{}", localDirty = true,
+            ),
+        )
+        store.upsertPlaylist(
+            SyncedPlaylistEntity("clean", "净", null, 1, updatedAt = 10, deleted = false, rawJson = "{}"),
+        )
+        api.pullPages += SyncPullResponse(
+            code = 200,
+            items = listOf(playlistItem("fresh", 10, seq = 1)),
+            reset = true,
+        )
+        repo.pullAll()
+        assertEquals(setOf("dirty", "fresh"), store.playlists.keys)
+        assertTrue(store.playlists["dirty"]!!.localDirty)   // 待推行未丢
+        assertNull(store.playlists["clean"])                // 干净行被清
+    }
+
+    @Test
     fun `⑦ 墓碑拒收滞后复活：远端旧值不进库且墓碑重标回推`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("a", deletedAt = 200, pushed = true))
         api.pullPages += SyncPullResponse(

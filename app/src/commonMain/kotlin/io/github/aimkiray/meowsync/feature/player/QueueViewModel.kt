@@ -2,6 +2,9 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
+import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
+import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Track
@@ -12,6 +15,8 @@ import io.github.aimkiray.meowsync.core.util.coverUrl
 import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +36,8 @@ class QueueViewModel(
     private val downloads: TrackDownloadManager,
     private val serverUrlStore: ServerUrlProvider,
     private val localCovers: DownloadedCoverIndex,
+    private val playlistCache: PlaylistCacheRepository,
+    private val sync: SyncRepository,
 ) : ViewModel() {
 
     val queueState: StateFlow<QueueState> = queueManager.queueState
@@ -142,6 +149,20 @@ class QueueViewModel(
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = launch {
         downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
+    }
+
+    // ── 「添加到歌单」（候选规格 B §E 一致性扩展：行 ⋮ picker + SyncRepository 写口）──
+
+    /** picker 候选数据源（synced_playlist 存活集按 lib:index 序——上游已滤 index-only/single_song_） */
+    val addablePlaylists: StateFlow<List<LibraryPlaylistBrief>> =
+        playlistCache.addablePlaylists
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 「添加到歌单」写口（picker 行选落点；写路径与文案口径与 PlayerViewModel 同——`playlistAppendNotice`） */
+    fun addToPlaylist(track: Track, playlistId: String) = launch {
+        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+            .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
     }
 
     private fun notify(message: String) {

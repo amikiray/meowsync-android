@@ -64,6 +64,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
@@ -125,6 +126,9 @@ fun QueueScreen(
     // download-refresh §5.4：sheet「删除已下载」双闸查表 + 确认候选
     val downloadStates by vm.downloadStates.collectAsStateWithLifecycle()
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
+    // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 候选 + 目标曲暂存
+    val addablePlaylists by vm.addablePlaylists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -301,6 +305,7 @@ fun QueueScreen(
             onSwitchSource = { sourceVm.openPicker(track) },
             downloadState = downloadStates[track.id],
             onDeleteDownload = { deleteTrackCandidate = track },
+            onAddToPlaylist = { addToPlaylistTarget = track },
         )
     }
 
@@ -319,6 +324,16 @@ fun QueueScreen(
             confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { deleteTrackCandidate = null },
+        )
+    }
+
+    // 「添加到歌单」picker：行 ⋮ 菜单点击已置本态 + dismiss TrackMenuSheet；
+    // 行选 = vm.addToPlaylist 写路径（notice 经本屏 snackbar），sheet 行点即关惯例
+    addToPlaylistTarget?.let { t ->
+        AddToPlaylistSheet(
+            playlists = addablePlaylists,
+            onPick = { vm.addToPlaylist(t, it.playlistId) },
+            onDismiss = { addToPlaylistTarget = null },
         )
     }
 

@@ -33,6 +33,20 @@ interface SyncedPlaylistDao {
     @Query("SELECT * FROM synced_playlist WHERE deleted = 0 ORDER BY updatedAt DESC")
     suspend fun alive(): List<SyncedPlaylistEntity>
 
+    @Query("UPDATE synced_playlist SET localDirty = :dirty WHERE playlistId = :id")
+    suspend fun setLocalDirty(id: String, dirty: Boolean)
+
+    /** §12.3 推送面：全部 localDirty=1 待推歌单行（`playlist:<id>` put 回推通道） */
+    @Query("SELECT * FROM synced_playlist WHERE localDirty = 1")
+    suspend fun dirty(): List<SyncedPlaylistEntity>
+
+    /**
+     * §12.2 reset 自愈清表用：只清干净行——localDirty=1 的待推歌单
+     * （本地未推 playlist 变更）跨 reset 留存，与 synced_kv.clearPristine 同口径
+     */
+    @Query("DELETE FROM synced_playlist WHERE localDirty = 0")
+    suspend fun clearPristine()
+
     @Query("DELETE FROM synced_playlist WHERE playlistId = :id")
     suspend fun deleteById(id: String)
 
@@ -316,6 +330,9 @@ interface SyncStore {
     suspend fun upsertPlaylist(entity: SyncedPlaylistEntity)
     suspend fun deletePlaylistRow(playlistId: String)
     suspend fun alivePlaylists(): List<SyncedPlaylistEntity>
+    /** localDirty=1 全部待推歌单行（`playlist:<id>` put 回推面） */
+    suspend fun dirtyPlaylists(): List<SyncedPlaylistEntity>
+    suspend fun setPlaylistDirty(playlistId: String, dirty: Boolean)
 
     suspend fun kv(key: String): SyncedKvEntity?
     suspend fun upsertKv(entity: SyncedKvEntity)
@@ -337,8 +354,9 @@ interface SyncStore {
 
     /**
      * §12.2 reset=true 自愈：清 synced_playlist + synced_kv 干净行 + 水位归零。
-     * **保留** `playlist_tombstone` 整表与 `localDirty=1` 行（Web plTomb 跨 reset
-     * 留存同口径）——本端未推删除/变更不丢，防已删歌单借全量页复活。
+     * **保留** `playlist_tombstone` 整表与两表 `localDirty=1` 行（Web plTomb/
+     * 脏 playlist 跨 reset 留存同口径）——本端未推删除/变更不丢，
+     * 防已删歌单借全量页复活、未推 put 知识被水位越顶清掉。
      */
     suspend fun clearSyncTables()
 }
@@ -361,6 +379,12 @@ class RoomSyncStore(private val db: AppDatabase) : SyncStore {
 
     override suspend fun alivePlaylists(): List<SyncedPlaylistEntity> =
         db.syncedPlaylistDao().alive()
+
+    override suspend fun dirtyPlaylists(): List<SyncedPlaylistEntity> =
+        db.syncedPlaylistDao().dirty()
+
+    override suspend fun setPlaylistDirty(playlistId: String, dirty: Boolean) =
+        db.syncedPlaylistDao().setLocalDirty(playlistId, dirty)
 
     override suspend fun kv(key: String): SyncedKvEntity? =
         db.syncedKvDao().get(key)
@@ -402,7 +426,8 @@ class RoomSyncStore(private val db: AppDatabase) : SyncStore {
     override suspend fun putSince(value: Long) = db.syncMetaDao().setSince(value)
 
     override suspend fun clearSyncTables() {
-        db.syncedPlaylistDao().clear()
+        // 只清干净行：localDirty=1 的未推 playlist 变更跨 reset 留存（kv 同口径）
+        db.syncedPlaylistDao().clearPristine()
         db.syncedKvDao().clearPristine()
         // playlist_tombstone 不清：本端删除知识跨 reset 续推/防复活
         db.syncMetaDao().delete(SyncMetaDao.KEY_SINCE)

@@ -56,6 +56,10 @@ val downloadModule =
                 // 工件 404 自愈重 plan 的探测逐出钩（local-file-shortcut；
                 // playbackModule 注册的同一单例）
                 artifactProber = get(),
+                // source-switch §3.2：手选绑定/解绑写事件 → COMPLETED/RUNNING
+                // 行联动重下（playbackModule 注册的同一 UnlockRepository 单例；
+                // Bound/Cleared 双写成功才发射）
+                bindingEvents = get<UnlockRepository>().bindingEvents,
             )
         } bind LocalFileLocator::class
 

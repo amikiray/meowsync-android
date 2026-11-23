@@ -4,8 +4,13 @@ import io.github.aimkiray.meowsync.core.model.SyncChange
 import io.github.aimkiray.meowsync.core.model.SyncPullResponse
 import io.github.aimkiray.meowsync.core.model.SyncPushRequest
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistAppendResult
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistDoc
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistDocEdit
+import io.github.aimkiray.meowsync.feature.playlist.isEphemeralPlaylistId
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
@@ -42,15 +47,29 @@ import kotlinx.serialization.json.JsonPrimitive
  * 以页内最大 seq 续拉；`reset=true`（水位越顶自愈）清同步表后按全量应用——
  * 清表与本页应用同一事务收口，墓碑表/localDirty 行跨 reset 留存；
  * 零进展页断连防空转；`serverTime` 不回喂。
- * 推送（§12.3）：未推墓碑 + dirty kv 行（`lib:index` 对象值 / 白名单 `doc:*`
+ * 推送（§12.3）：未推墓碑 + dirty playlist 行（put）+ dirty kv 行（`lib:index` 对象值 / 白名单 `doc:*`
  * 原文串——doc wire 形是 JSON 字符串原语，打包走 `JsonPrimitive(valueJson)`；
  * 推送戳=行存 `updatedAt` 写时刻，非发送时刻），
  * 按 ≤450/批切块（服务端 MAX_CHANGES=500 硬顶）；`conflicts` 采纳服务端现值
  * （外层 key 权威）；`applied` 标墓碑已推/清 kv 脏；`rejected` 记日志不静默重试。
  * 触发（§12.3）：`start()` 由 connectivity 首值驱动首拉 + 网络恢复补拉；
  * `onForeground()` >60s 补拉（`MeowSyncApp` started 计数 0→1 调用）；
- * `deleteSyncedPlaylist`/`updatePushableDoc` 后防抖 1.5s 汇聚；失败指数退避 2s→60s。
+ * `deleteSyncedPlaylist`/`updatePushableDoc`/`appendTrackToPlaylist` 后防抖
+ * 1.5s 汇聚；失败指数退避 2s→60s。
+ *
+ * 推送面 playlist 段（本单元起 `playlist:<id>` put 回推通道）：dirty 歌单行
+ * → put（ephemeral id——single_song_/saved_queue_——跳过不发；坏 rawJson/超
+ * 256KB 按 blocked 留痕保脏）；`applied` 同 key 墓碑/put 两态各自收口
+ *（markTombstonePushed + setPlaylistDirty 双 UPDATE，缺位方空操作幂等）；
+ * `conflicts` 采纳服务端现值由 applier 落行且清脏——收敛无回环。
  */
+
+/** [SyncRepository.appendTrackToPlaylist] 回执：append 结果 + 目标歌单名（notice 文案用） */
+data class PlaylistAppendOutcome(
+    val result: PlaylistAppendResult,
+    val playlistName: String,
+)
+
 @OptIn(ExperimentalAtomicApi::class)
 class SyncRepository(
     private val api: MeowSyncApi,
@@ -157,6 +176,71 @@ class SyncRepository(
         requestPush()
     }
 
+    /**
+     * 「添加到歌单」写口（§12.3 playlist put 回推面配套）：锁内 RMW——
+     * `syncMutex` 内 `PlaylistDoc.rawObject` 读档 → `PlaylistDocEdit.appendTrackToDoc`
+     * 纯变换 → 写分支（ADDED/RESTORED）单事务 upsert `localDirty=true` +
+     * `dropTombstone`（行活即删知作废，防同批 tombstone+put 双发）+
+     * `rebuildLibIndexLocked`（trackCount 进 briefs 随批推送）；EXISTS/INVALID
+     * 不落盘（web `exists` 不 `savePlaylistsToStorage` 同口径）。锁外防抖推送。
+     *
+     * 锁纪律与 `deleteSyncedPlaylist`/`updatePushableDoc` 同一（S3）：读-改-写
+     * 全在锁内，`requireSameDeployment` 防换服窗落笔。
+     */
+    suspend fun appendTrackToPlaylist(
+        playlistId: String,
+        track: Track,
+    ): PlaylistAppendOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val row = store.playlist(playlistId)
+                if (row == null || row.deleted) {
+                    PlaylistAppendOutcome(PlaylistAppendResult.NOT_FOUND, "")
+                } else {
+                    val doc = PlaylistDoc.rawObject(row.rawJson, json)
+                    if (doc == null) {
+                        PlaylistAppendOutcome(PlaylistAppendResult.INVALID, row.name)
+                    } else {
+                        val now = clock()
+                        val r = PlaylistDocEdit.appendTrackToDoc(
+                            doc = doc,
+                            playlistId = playlistId,
+                            entry = PlaylistDocEdit.slimTrackJson(track, json),
+                            now = now,
+                            json = json,
+                        )
+                        when (r.result) {
+                            PlaylistAppendResult.ADDED, PlaylistAppendResult.RESTORED -> {
+                                // entity 列只动写侧四件——name/coverImgUrl 不因 append 变
+                                store.upsertPlaylist(
+                                    row.copy(
+                                        rawJson = r.doc.toString(),
+                                        trackCount = r.trackCount,
+                                        updatedAt = now,
+                                        localDirty = true,
+                                    ),
+                                )
+                                store.dropTombstone(playlistId)
+                                rebuildLibIndexLocked()
+                            }
+                            // EXISTS/INVALID 不落盘（web exists 不 save 同口径）
+                            else -> Unit
+                        }
+                        PlaylistAppendOutcome(r.result, row.name)
+                    }
+                }
+            }
+        }
+        if (outcome.result == PlaylistAppendResult.ADDED ||
+            outcome.result == PlaylistAppendResult.RESTORED
+        ) {
+            requestPush()
+        }
+        return outcome
+    }
+
     /** 手动同步口（下拉刷新等）：先拉后推，异常抛给调用方 */
     suspend fun syncNow() {
         syncMutex.withLock {
@@ -218,7 +302,7 @@ class SyncRepository(
         pullAllLocked()
     }
 
-    /** §12.3 推送流程——最小集：playlist 墓碑 + lib:index + 白名单 doc:* */
+    /** §12.3 推送流程——最小集：playlist 墓碑 + playlist put + lib:index + 白名单 doc:* */
     suspend fun pushPending() {
         syncMutex.withLock {
             requireServerReady()
@@ -283,6 +367,30 @@ class SyncRepository(
             )
         }
         val blocked = mutableMapOf<String, LocalPushBlock>()
+        // dirty playlist → `playlist:<id>` put（次序声明：墓碑→put→kv——
+        // 同批内 lib:index freshest 收尾）
+        for (row in store.dirtyPlaylists()) {
+            // 播放上下文产物（single_song_/saved_queue_）不推——
+            // web `buildChanges` `isEphemeralPlaylistId→continue` 同口径；
+            // 不算 blocked、脏位留存无害（合法不可推形）
+            if (isEphemeralPlaylistId(row.playlistId)) continue
+            val key = "${PlaylistCacheRepository.PLAYLIST_PREFIX}${row.playlistId}"
+            val value = runCatching { json.parseToJsonElement(row.rawJson) }.getOrNull()
+                as? JsonObject
+            when {
+                // 解析失败/非对象 → blocked 留痕保脏（kv 段同款）
+                value == null -> blocked[key] = LocalPushBlock.INVALID_VALUE_OR_KEY
+                value.toString().encodeToByteArray().size > MAX_VALUE_BYTES ->
+                    blocked[key] = LocalPushBlock.TOO_LARGE
+                // 推送戳=行存戳（写时刻）——kvPushChange 同纪律，离线长退避不冒新戳
+                else -> changes += SyncChange(
+                    key = key,
+                    value = value,
+                    updatedAt = row.updatedAt,
+                    deleted = false,
+                )
+            }
+        }
         for (kv in store.dirtyKvs()) {
             val change = kvPushChange(kv)
             when {
@@ -315,9 +423,10 @@ class SyncRepository(
                 }
                 for (key in resp.applied) {
                     if (key.startsWith(PlaylistCacheRepository.PLAYLIST_PREFIX)) {
-                        store.markTombstonePushed(
-                            key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX),
-                        )
+                        val id = key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX)
+                        // 同 key 墓碑/put 两态各自收口——缺位方的 UPDATE 空操作幂等
+                        store.markTombstonePushed(id)
+                        store.setPlaylistDirty(id, false)
                     } else {
                         // kv applied（lib:index / 白名单 doc:*）统一清脏——
                         // 未知键的 setKvDirty 是无害空 UPDATE
