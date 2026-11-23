@@ -39,7 +39,12 @@ actual class PlaybackController(
         scope.launch(Dispatchers.Main) {
             ensurePlayerAttached()
             prefetcher.start(player.mediaResolution)
-            pollPositionHeartbeat { player.positionMs to player.bufferedPositionMs }
+            // 属主证据：iOS 原生口径即 queueId（无索引换形必要）——
+            // positionMs getter 已含归属口径（pendingSeek 供给期 queueId
+            // 已翻 → owned → 值透传；loadedSeek 于 unloadCurrentItem 清）
+            pollPositionHeartbeat(
+                isOwned = { player.currentQueueId == queueManager.queueState.value.current?.queueId },
+            ) { player.positionMs to player.bufferedPositionMs }
         }
     }
 

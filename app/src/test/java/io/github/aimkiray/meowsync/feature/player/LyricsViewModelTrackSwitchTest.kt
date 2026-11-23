@@ -65,10 +65,11 @@ import org.robolectric.annotation.Config
  * 1. controller scope 用**活** `scope`（非 Picker 的已取消独占 scope）——
  *    `playback` 是 `combine(qm.playback, _poll).stateIn(scope)`，取消 scope
  *    会把它冻在 IDLE，`_poll` 注位永不传播；
- * 2. `_poll` 是 `PlaybackControllerCore` 的 protected 字段且 android actual
- *    类 final——无法像 commonTest `TestControllerCore.pumpPoll` 那样以子类
- *    暴露，[pumpPoll] 用反射同语义直写（`playback` 合流的 positionMs 唯一
- *    事实源即 `_poll`；`qm.playback` 镜像的 positionMs 位被合流覆写）；
+ * 2. `_poll` 是 `PlaybackControllerCore` 的 private 字段（`emitPoll` 唯一
+ *    写口）且 android actual 类 final——无法像 commonTest
+ *    `TestControllerCore.pumpPoll` 那样以子类暴露，[pumpPoll] 用反射同语义
+ *    直写（`playback` 合流的 positionMs 唯一事实源即 `_poll`；
+ *    `qm.playback` 镜像的 positionMs 位被合流覆写）；
  * 3. VM 注入 [fakeMark] 假钟——闸窗 `POSITION_STALE_GUARD_MS` 走
  *    `TimeSource.Monotonic` **真实**单调钟，与虚拟 scheduler 无关；测试推
  *    `fakeMark` 即确定性钉「到期放行/窗内重武装」，免 Thread.sleep。
@@ -202,7 +203,7 @@ class LyricsViewModelTrackSwitchTest {
 
     /**
      * 经 `_poll` 心跳往 `playback` 合流注 `positionMs`（commonTest
-     * `TestControllerCore.pumpPoll` 同语义——`_poll` protected、android
+     * `TestControllerCore.pumpPoll` 同语义——`_poll` private、android
      * actual final，反射是唯一注位缝）。bufferedMs 随序号变保证发射异值。
      */
     @Suppress("UNCHECKED_CAST")
