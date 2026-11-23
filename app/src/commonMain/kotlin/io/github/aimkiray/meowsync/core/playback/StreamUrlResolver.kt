@@ -158,16 +158,23 @@ class StreamUrlResolver(
     ): ResolvedStream {
         // §3.1 补：本地完成件短路在缓存之前——file:// 结果不入缓存（走盘不走网，
         // 且下载中→完成的迁移不能被缓存钉死）
-        downloads.audioFile(trackId)?.let { file ->
-            // 格式闸对拍（artifact-format-gate）：闸上线前落盘的不可解件不
-            // 短路——iOS AVPlayer 不吃 webm/ogg/opus/mkv，短路供 file:// 会
-            // cannot open 死面（重激活恒回同一死链）。扩展名在场且本平台不
-            // 可解 → 不短路，落穿下方连通性/探测/live 链；本地件不删——用户
-            // 可经下载管理清除。ext 为空（无扩展名）按可解放行——同 prober
-            // 「域缺=无证据不降级」口径。
-            val ext = file.getName().substringAfterLast('.', "")
-            if (ext.isEmpty() || audioDecodable(ext)) {
-                return ResolvedStream(platformFileUri(file))
+        // source-switch CTO-1：源迁中判负让位——绑定写事件经 bindingEvents
+        // 触发的 TDM 联动删件与 notifyManualChange 重物化是两条独立协程，
+        // 置位期旧源件若短路喂回即成「换了但没换」竞态回归；让位落穿在线链，
+        // redownload 收敛清位后 file:// 短路语义自动恢复（TDM 实现；非 TDM
+        // locator 默认 false 不降级）。
+        if (!downloads.isSourceTransitioning(trackId)) {
+            downloads.audioFile(trackId)?.let { file ->
+                // 格式闸对拍（artifact-format-gate）：闸上线前落盘的不可解件不
+                // 短路——iOS AVPlayer 不吃 webm/ogg/opus/mkv，短路供 file:// 会
+                // cannot open 死面（重激活恒回同一死链）。扩展名在场且本平台不
+                // 可解 → 不短路，落穿下方连通性/探测/live 链；本地件不删——用户
+                // 可经下载管理清除。ext 为空（无扩展名）按可解放行——同 prober
+                // 「域缺=无证据不降级」口径。
+                val ext = file.getName().substringAfterLast('.', "")
+                if (ext.isEmpty() || audioDecodable(ext)) {
+                    return ResolvedStream(platformFileUri(file))
+                }
             }
         }
         if (!connectivity.isOnlineNow()) {

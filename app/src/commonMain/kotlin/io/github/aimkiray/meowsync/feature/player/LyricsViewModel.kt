@@ -20,6 +20,7 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.util.coverUrl
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,14 @@ class LyricsViewModel(
     private val settings: SettingsRepository,
     private val appScope: CoroutineScope,
     private val localCovers: DownloadedCoverIndex,
+    /**
+     * 切歌接收闸的时钟缝——测试注入假钟钉「到期放行/窗内重武装」时序
+     * （`TransientRetryTracker.nowMs`/`StreamUrlResolver.nowMs` 同款注入口径）；
+     * 默认 `TimeSource.Monotonic` 单调钟，不随校时跳变。
+     */
+    private val markNow: () -> TimeSource.Monotonic.ValueTimeMark = {
+        TimeSource.Monotonic.markNow()
+    },
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
@@ -132,18 +141,36 @@ class LyricsViewModel(
      */
     private val lastEmitAt = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
+    /**
+     * 切歌陈旧位置样本接收闸的到期戳（null=未武装）：
+     * `load()` 检出 `track.id` 变更时把 `_lyricPositionMs` 钉 0 并武装到
+     * `now + POSITION_STALE_GUARD_MS`——`playback` 合流的 `positionMs` 由
+     * 500ms `_poll` 心跳缓存供值，换项提交窗内仍喂旧曲位置；闸窗内两写口
+     * （collect 透传支/tick 内插支）一律丢弃样本，SyncedLyrics mount 见
+     * position=0 天然停顶。仅 trackId 变更才武装——`prevId==null`（中歌
+     * 开页）与同曲热重载（pick/unbind/rematch→bindingEvents）不冻锚。
+     */
+    private val positionHoldUntil = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
+
     private val settingsWriteMutex = Mutex()
 
     init {
         viewModelScope.launch {
             playback.collect { p ->
+                // 闸内仍更新 lastEmitAt 基线——否则闸过期后首个 tick 会
+                // 按「闸前最后一次发射」外推，内插凭空跳变
                 lastEmitAt.store(TimeSource.Monotonic.markNow())
-                _lyricPositionMs.value = p.positionMs
+                // 切歌闸窗内丢弃陈旧位置样本（_poll 缓存的换项前位置）
+                if (!positionHoldActive()) {
+                    _lyricPositionMs.value = p.positionMs
+                }
             }
         }
         viewModelScope.launch {
             while (true) {
                 delay(LYRIC_TICK_MS)
+                // 闸内整个跳过——连内插也不推进（陈旧样本外推正是跳底元凶）
+                if (positionHoldActive()) continue
                 val p = playback.value
                 // 首个 emission 前 lastEmitAt=null：退化透传（守卫防天文偏移）；
                 // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
@@ -190,7 +217,25 @@ class LyricsViewModel(
         }
     }
 
+    /**
+     * 切歌接收闸——武装窗内（`markNow() < 到期戳`）为 true。到期自动放行；
+     * 窗内再次切歌由 `load()` 按新事件重武装。
+     */
+    private fun positionHoldActive(): Boolean {
+        val until = positionHoldUntil.load() ?: return false
+        return markNow() < until
+    }
+
     private suspend fun load(track: Track?) {
+        // track.id 变更检出须在 `_ui` 覆写前捕（写后 prevId 已失真）；
+        // `prevId==null`（冷启/队列清空后首曲）与同曲热重载不武装不钉 0
+        val prevId = _ui.value.trackId
+        if (prevId != null && prevId != track?.id) {
+            // 切歌（含队列清空 track==null——归 0 无害，空态分支拦截）：
+            // 位置钉 0 + 武装接收闸，窗内陈旧样本/内插一律丢弃
+            _lyricPositionMs.value = 0L
+            positionHoldUntil.store(markNow() + POSITION_STALE_GUARD_MS.milliseconds)
+        }
         if (track == null) {
             _ui.value = LyricsUiState(
                 displayMode = _ui.value.displayMode,
@@ -477,6 +522,12 @@ class LyricsViewModel(
 
         /** 歌词位置内插节拍（高亮延迟 <200ms 达标余量） */
         const val LYRIC_TICK_MS = 120L
+
+        /**
+         * 切歌位置接收闸窗宽：`POSITION_POLL_MS`(500) 心跳周期 + 播放器换项
+         * 提交余量(200)——窗内 `_poll` 缓存的换项前位置样本一律视为陈旧。
+         */
+        const val POSITION_STALE_GUARD_MS = 700L
 
         /** 内插上限：发射间隔 500ms，超界视为发射异常不外推 */
         private const val MAX_INTERP_MS = 1_500L

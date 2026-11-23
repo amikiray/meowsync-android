@@ -125,6 +125,66 @@ class SyncApplierTest {
     }
 
     @Test
+    fun `远端墓碑本地赢：行留存并标脏（墓碑形态 put 回推复活）`() = runTest {
+        store.upsertPlaylist(
+            SyncedPlaylistEntity("p1", "新", null, 0, updatedAt = 300, deleted = false, rawJson = "{}"),
+        )
+        applier.applyItem(store, playlistItem("p1", updatedAt = 150, deleted = true))
+        assertNotNull(store.playlists["p1"])
+        assertTrue(store.playlists["p1"]!!.localDirty)   // 本地赢标脏——put 回推收敛
+        assertTrue(store.tombs["p1"]!!.pushed)
+    }
+
+    @Test
+    fun `远端墓碑真赢：脏行仍删行`() = runTest {
+        store.upsertPlaylist(
+            SyncedPlaylistEntity(
+                "p1", "x", null, 0,
+                updatedAt = 100, deleted = false, rawJson = "{}", localDirty = true,
+            ),
+        )
+        applier.applyItem(store, playlistItem("p1", updatedAt = 200, deleted = true))
+        assertNull(store.playlists["p1"])
+        assertTrue(store.tombs["p1"]!!.pushed)
+    }
+
+    @Test
+    fun `远端赢 playlist：采纳现值且 localDirty 清位`() = runTest {
+        store.upsertPlaylist(
+            SyncedPlaylistEntity(
+                "p1", "本地脏", null, 3,
+                updatedAt = 100, deleted = false, rawJson = "{}", localDirty = true,
+            ),
+        )
+        applier.applyItem(store, playlistItem("p1", name = "远端", updatedAt = 200))
+        assertEquals("远端", store.playlists["p1"]!!.name)
+        assertFalse(store.playlists["p1"]!!.localDirty)
+    }
+
+    @Test
+    fun `远端旧值本地赢：行留存并标脏回推（值形态）`() = runTest {
+        store.upsertPlaylist(
+            SyncedPlaylistEntity("p1", "本地", null, 3, updatedAt = 300, deleted = false, rawJson = "{}"),
+        )
+        applier.applyItem(store, playlistItem("p1", name = "远端旧", updatedAt = 100))
+        assertEquals("本地", store.playlists["p1"]!!.name)
+        assertTrue(store.playlists["p1"]!!.localDirty)   // localWon→dirty
+    }
+
+    @Test
+    fun `本地赢已脏 playlist 行不重复标脏（幂等）`() = runTest {
+        store.upsertPlaylist(
+            SyncedPlaylistEntity(
+                "p1", "本地", null, 3,
+                updatedAt = 300, deleted = false, rawJson = "{}", localDirty = true,
+            ),
+        )
+        applier.applyItem(store, playlistItem("p1", name = "远端旧", updatedAt = 100))
+        assertTrue(store.playlists["p1"]!!.localDirty)
+        assertEquals("本地", store.playlists["p1"]!!.name)
+    }
+
+    @Test
     fun `墓碑防复活：本地删过且远端值滞后 → 拒收 + 标回推`() = runTest {
         store.putTombstone(PlaylistTombstoneEntity("p1", deletedAt = 200, pushed = true))
         applier.applyItem(store, playlistItem("p1", updatedAt = 100))

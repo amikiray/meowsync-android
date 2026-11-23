@@ -151,15 +151,30 @@ class DownloadRefreshScannerLoopTest {
 
     @Test
     fun `候选空集 → Done total 0`() = runTest(scheduler) {
-        dao.upsert(row("qq_x", DownloadState.COMPLETED))    // 数值闸排除
+        dao.upsert(row("file_x", DownloadState.COMPLETED))  // 收单集闸排除（file_ 服务端同拒）
         dao.upsert(row("111", DownloadState.QUEUED))        // 非 COMPLETED 排除
         val sc = scannerOf { error("不应被调用") }
-        sc.start("k", listOf(track("qq_x"), track("111"), track("999")), null)
+        sc.start("k", listOf(track("file_x"), track("111"), track("999")), null)
         scheduler.advanceUntilIdle()
         val d = sc.state.value as DownloadRefreshScanner.ScanState.Done
         assertEquals(0, d.total)
         assertEquals(0, d.requeued)
         assertEquals(0, d.failed)
+    }
+
+    @Test
+    fun `Bound+过期 qq_ bv_ yt_ 前缀曲 → redownload 入队`() = runTest(scheduler) {
+        // T17：换源闸换口 isUnlockManualTrackId——服务端收单集形 qq_/bv_/yt_
+        // 自有源曲可手动绑定，陈旧工件同该重下；全链钉 入候选→Bound→过期→重排
+        val ids = listOf("qq_004b3F0m0YgHhD", "bv_BV1xx411c7mD", "yt_dQw4w9WgXcQ")
+        ids.forEach { dao.upsert(row(it, DownloadState.COMPLETED, downloadedAt = 1_000L)) }
+        val sc = scannerOf { ManualProbe.Bound(hit("2026-03-01 00:00:00")) }
+        sc.start("pl1", ids.map(::track), "pl1")
+        scheduler.advanceUntilIdle()
+        val d = sc.state.value as DownloadRefreshScanner.ScanState.Done
+        assertEquals(3, d.total)
+        assertEquals(3, d.requeued)
+        ids.forEach { assertEquals(DownloadState.QUEUED, dao.byTrackId(it)!!.state) }
     }
 
     @Test

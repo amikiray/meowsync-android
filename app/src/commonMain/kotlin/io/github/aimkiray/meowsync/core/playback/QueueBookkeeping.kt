@@ -82,6 +82,31 @@ internal fun QueueState.afterAdvanceTo(newIndex: Int): QueueState {
     }
 }
 
+// ── `_poll` 心跳样本属主簿记 ──
+
+/**
+ * `_poll` 心跳样本的属主判据（属主闸纯函——android 内环 `emitPoll` 写口
+ * 的 `owned` 证据件）：**双件证**——
+ * - `items[playerIndex]` 判「镜像样本落在哪一格」：`currentMediaItemIndex`
+ *   与 `items` 一一对应（单一索引空间 §9.2，shuffle 恒 false）；
+ * - `items[playerIndex].track.id == playerMediaId` 兜「整列重建同下标异曲」
+ *   窗——`items` 已覆写而新 `queueId` 会误放行旧曲位置；同 `track.id` 双份
+ *   入队则由 index+queueId 联合区分（mediaId 不可独任——`QueueItem.kt:6`
+ *   的 queueId 实例唯一语义先例）。
+ *
+ * `INDEX_UNSET(-1)`/越界、`current` 为 null、`playerMediaId` 为 null 一律
+ * `getOrNull`→null → false（安全向：无 owned 误放路径，双件证全过才放行）。
+ */
+internal fun pollSampleOwned(
+    state: QueueState,
+    playerIndex: Int,
+    playerMediaId: String?,
+): Boolean {
+    val current = state.current ?: return false
+    val sampled = state.items.getOrNull(playerIndex) ?: return false
+    return sampled.queueId == current.queueId && sampled.track.id == playerMediaId
+}
+
 /**
  * `insertAtLocked` 的 NextUp 成员簿记（`countsAsNextUp` 语义）：
  * - 非 NextUp 插入 → 集合原样沿用；

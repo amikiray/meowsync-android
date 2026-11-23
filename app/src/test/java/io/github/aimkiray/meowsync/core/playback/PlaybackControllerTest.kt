@@ -384,6 +384,48 @@ class PlaybackControllerTest {
         }
     }
 
+    /**
+     * `_poll` 属主闸钉测（候选 B）：借 `pollSampler` 缝注伪样本——Unsafe 壳
+     * controller 字段不可读（默认缝的四读会 NPE），注缝后在**真写点**
+     * `emitPoll` 钉：misowned 样本 → (0,0)（陈旧样本不落新曲名下）、
+     * owned → 透传。时序同 `断连三件套`：worker set 留「已完成未泵」窗口，
+     * `runCurrent` 泵 resume → 内环首拍。
+     */
+    @Test
+    fun `poll 属主闸 - pollSampler 伪样本 misowned 写00 owned 透传`() = runTest(scheduler) {
+        try {
+            val ctrl = shellController()
+            val f = SettableFuture.create<MediaController>()
+            controller.futureFactory = {
+                builds++
+                f
+            }
+            var sample = Triple(12_345L, 6_789L, true)
+            controller.pollSampler = { sample }
+            // 构造期首尝耗默认工厂即败——退避 1s 后重试吃上 f
+            advanceTimeBy(PlaybackController.RECONNECT_INITIAL_MS + 1)
+            assertEquals(1, builds)
+            f.setOffThread(ctrl)                          // resume 回派 scheduler
+            runCurrent()                                  // 内环首拍：owned → 透传
+            assertEquals(12_345L, controller.playback.value.positionMs)
+            assertEquals(6_789L, controller.playback.value.bufferedMs)
+            // misowned → (0,0) 双字段钳（旧曲位置/缓冲不落新曲名下）
+            sample = Triple(99_999L, 88_888L, false)
+            advanceTimeBy(PlaybackController.POSITION_POLL_MS)
+            runCurrent()
+            assertEquals(0L, controller.playback.value.positionMs)
+            assertEquals(0L, controller.playback.value.bufferedMs)
+            // owned 恢复 → 透传
+            sample = Triple(3_000L, 1_000L, true)
+            advanceTimeBy(PlaybackController.POSITION_POLL_MS)
+            runCurrent()
+            assertEquals(3_000L, controller.playback.value.positionMs)
+            assertEquals(1_000L, controller.playback.value.bufferedMs)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     // ── T-CONT：cont 单次 resume 收口（iOS resumeOnce 的 JVM 镜像面）──
     //
     // `cont.resume` 非幂等——`resumeImpl` 在终态上第二发抛

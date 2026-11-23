@@ -152,7 +152,9 @@ class MediaLinkParseTest {
 
     @Test
     fun `av 号与 b23 短链与纯数字 11 位拒收`() {
-        // av 号/b23.tv 短链不解析（跳解需出站不在本批——§3.3/§12.1）
+        // av 号/b23.tv 短链本地不解析（D7 远端解析支接管——VM 侧
+        // isBiliDirectBindInput 谓词收单后交 GET /unlock/resolve-media；
+        // 本解析器维持纯正则零出站不变）
         assertNull(mediaLinkParse("av170001"))
         assertNull(mediaLinkParse("b23.tv/abc123"))
         assertNull(mediaLinkParse("https://b23.tv/abc123"))
@@ -161,6 +163,19 @@ class MediaLinkParseTest {
         // 12 位以上纯形态更不收（YT_ID_RE 恒 11 位整串匹配）
         assertNull(mediaLinkParse("abcdefghijkl"))
         assertNull(mediaLinkParse("dQw4w9WgXcQx"))
+    }
+
+    @Test
+    fun `远端解析支接管形态同钉本地拒收`() {
+        // D7 二级流前置闸：以下服务端 isBiliDirectBindInput 收单形态在本地
+        // mediaLinkParse 恒 miss——交远端归一，本地解析器语义不动
+        assertNull(mediaLinkParse("AV170001"))
+        assertNull(mediaLinkParse("bili2233.cn/xYz9"))
+        assertNull(mediaLinkParse("https://bili2233.cn/xYz9"))
+        // 包裹分享文本——短链域名内嵌于文本，本地无短链支仍 null
+        assertNull(mediaLinkParse("【视频标题】 https://b23.tv/abc123 复制打开"))
+        // bilibili.com 非 BV 路径（medialist 收藏夹等）——本地拒收远端按 kind 分诊
+        assertNull(mediaLinkParse("bilibili.com/medialist/play/ml123456"))
     }
 
     @Test

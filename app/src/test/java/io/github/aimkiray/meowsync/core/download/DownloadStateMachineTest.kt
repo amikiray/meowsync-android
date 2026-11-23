@@ -14,12 +14,16 @@ import io.github.aimkiray.meowsync.core.model.SongDownloadStatus
 import io.github.aimkiray.meowsync.core.model.SongDownloadStatusResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
+import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookies
 import io.github.aimkiray.meowsync.core.network.SessionCookiesStorage
 import io.github.aimkiray.meowsync.core.playback.FakeMeowSyncApi
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
 import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
+import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
+import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.playback.testArtifactProber
+import io.github.aimkiray.meowsync.core.playback.testSettingsRepository
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.ktor.http.Cookie
 import io.ktor.http.Url
@@ -36,7 +40,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -477,6 +483,7 @@ class DownloadStateMachineTest {
         artifactProber: ServerArtifactProber? = null,
         logger: DownloadLogger = DownloadLogger.NOOP,
         credentialGeneration: StateFlow<Long?> = readyGeneration,
+        bindingEvents: SharedFlow<String>? = null,
     ) {
         manager = TrackDownloadManager(
             dao = dao,
@@ -493,6 +500,7 @@ class DownloadStateMachineTest {
             readyCredentialGeneration = credentialGeneration,
             artifactProber = artifactProber,
             logger = logger,
+            bindingEvents = bindingEvents,
         )
     }
 
@@ -789,14 +797,14 @@ class DownloadStateMachineTest {
     }
 
     @Test
-    fun `redownload requireState 守卫 - 删除方先赢条纹锁不重排队`() = runTest(scheduler) {
+    fun `redownload requireStates 守卫 - 删除方先赢条纹锁不重排队`() = runTest(scheduler) {
         connectivity.unmetered = false
         dao.upsert(dlRow("gd", DownloadState.COMPLETED, error = null))
         val inLock = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         // removeDownloads 的锁内 byTrackId 挂起 → 条纹锁被删除方占住；
         // redownload 排在其后落锁时行已删——锁外 flow 复检（scanner 侧）
-        // 到落锁之间的跨锁窗由 requireState 守卫收口，已删曲不复活重排
+        // 到落锁之间的跨锁窗由 requireStates 守卫收口，已删曲不复活重排
         dao.byTrackIdHook = { id ->
             if (id == "gd" && !inLock.isCompleted) {
                 inLock.complete(Unit)
@@ -806,7 +814,9 @@ class DownloadStateMachineTest {
         val rm = async { manager.removeDownloads(listOf("gd")) }
         inLock.await()
         val rd = async {
-            manager.redownload(track("gd"), "pl", requireState = DownloadState.COMPLETED)
+            manager.redownload(
+                track("gd"), "pl", requireStates = setOf(DownloadState.COMPLETED),
+            )
         }
         scope.runCurrent()
         assertFalse(rd.isCompleted)                     // 等锁中——不插队
@@ -818,15 +828,328 @@ class DownloadStateMachineTest {
     }
 
     @Test
-    fun `redownload requireState 守卫 - 行在但态已转移不重排`() = runTest(scheduler) {
+    fun `redownload requireStates 守卫 - 行在但态已转移不重排`() = runTest(scheduler) {
         connectivity.unmetered = false
         dao.upsert(dlRow("gs", DownloadState.QUEUED, error = null))
         assertEquals(
             EnqueueResult.SKIPPED,
-            manager.redownload(track("gs"), "pl", requireState = DownloadState.COMPLETED),
+            manager.redownload(
+                track("gs"), "pl", requireStates = setOf(DownloadState.COMPLETED),
+            ),
         )
         scope.runCurrent()
         assertEquals(DownloadState.QUEUED, row("gs")!!.state)  // 原行原态不动
+    }
+
+    // ── source-switch U4：bindingEvents 联动重下（§3.2 B 裁决 + CTO-1 标记）──
+
+    /** 绑事件版 manager 装配：watcher 挂在 bootstrap 序列内，须先跑起来再发射 */
+    private fun bindableManager(): MutableSharedFlow<String> {
+        val events = MutableSharedFlow<String>(extraBufferCapacity = 16)
+        newManager(bindingEvents = events)
+        scope.advanceUntilIdle()
+        return events
+    }
+
+    @Test
+    fun `bindingEvents 发射 - COMPLETED 行联动重下 删件+新 QUEUED`() = runTest(scheduler) {
+        val events = bindableManager()
+        manager.enqueue(track("be"), "pl-old")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("be")!!.state)
+        val audio = layout.audioFile("be", "mp3")
+        assertTrue(audio.exists())
+        connectivity.unmetered = false                     // 挡 pump——新 QUEUED 行定格检视
+        events.tryEmit("be")
+        scope.advanceUntilIdle()
+        val r = row("be")!!
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl-old", r.playlistId)               // playlistId=null 承被删行
+        assertNull(r.filePath)
+        assertNull(r.downloadedAt)
+        assertNotNull(r.trackJson)                         // 凭据随新行重写（Track 取自 trackRefs）
+        assertFalse(audio.exists())                        // 旧源工件已删
+        assertFalse(manager.isSourceTransitioning("be"))   // 收口清位
+    }
+
+    @Test
+    fun `bindingEvents 发射 - RUNNING 行 cancel+join 后重排`() = runTest(scheduler) {
+        val events = bindableManager()
+        val gate = CompletableDeferred<Unit>()
+        transport.handler = { _, part, onStart, _ ->
+            onStart(10_000)
+            part.writeBytes(byteArrayOf(9))                // 半截 .part
+            gate.await()                                   // 挂起直到 cancel
+            DownloadResult(1, 10_000, null, null, "http://fake")
+        }
+        manager.enqueue(track("br"), "pl-r")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.RUNNING, row("br")!!.state)
+        connectivity.unmetered = false                     // 新 QUEUED 行定格
+        events.tryEmit("br")
+        scope.advanceUntilIdle()
+        val r = row("br")!!
+        // join 先于删行：worker 尾段条件写未复活已删行，新 QUEUED 行在案
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl-r", r.playlistId)
+        assertFalse(layout.partFile("br").exists())
+        assertEquals(1, transport.calls.get())             // 旧 worker 已取消，无第二发
+        assertFalse(manager.isSourceTransitioning("br"))
+    }
+
+    @Test
+    fun `bindingEvents 发射 - QUEUED_PAUSED_FAILED_无行 不动+标记即清`() = runTest(scheduler) {
+        val events = bindableManager()
+        connectivity.unmetered = false                     // 挡 pump——行定格原态
+        dao.upsert(dlRow("q", DownloadState.QUEUED, error = null))
+        dao.upsert(dlRow("p", DownloadState.PAUSED, error = null))
+        dao.upsert(dlRow("f", DownloadState.FAILED, error = "HTTP_500"))
+        events.tryEmit("q")
+        events.tryEmit("p")
+        events.tryEmit("f")
+        events.tryEmit("ghost")
+        scope.advanceUntilIdle()
+        // QUEUED 摘头懒解析天然吃新绑定；PAUSED/FAILED 靠 .part 血缘自愈——皆不动
+        assertEquals(DownloadState.QUEUED, row("q")!!.state)
+        assertEquals(DownloadState.PAUSED, row("p")!!.state)
+        assertEquals(DownloadState.FAILED, row("f")!!.state)
+        assertNull(row("ghost"))
+        listOf("q", "p", "f", "ghost").forEach {
+            assertFalse("标记须全出路径清位: $it", manager.isSourceTransitioning(it))
+        }
+    }
+
+    @Test
+    fun `bindingEvents - PAUSED 行不动 resume 后 part 血缘失配自清`() = runTest(scheduler) {
+        val events = bindableManager()
+        connectivity.unmetered = false
+        // 旧源语境半截 .part + lineageKey(old url) 标记件
+        val oldPlan = AudioPlan("http://fake/old-src", AudioPlan.TAG_NET)
+        seedPart("sp", "${oldPlan.lineageKey()}\n\"v1\"\n3")
+        dao.upsert(dlRow("sp", DownloadState.PAUSED, error = null))
+        events.tryEmit("sp")                               // PAUSED 行不在集——不动
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.PAUSED, row("sp")!!.state)
+        // 绑定已换：worker 摘头解析出新 URL → lineageKey 失配 → .part/.resume 清件重下
+        resolver.audioPlanHandler = { _, _ -> AudioPlan("http://fake/new-src", AudioPlan.TAG_NET) }
+        var sawPartLen = -1L
+        transport.handler = { _, part, onStart, _ ->
+            sawPartLen = part.length()                     // 失配清件后应 0 长重下
+            onStart(10)
+            part.writeBytes(byteArrayOf(1, 2, 3))
+            DownloadResult(3, 3, "audio/mpeg", null, "http://fake/new-src")
+        }
+        connectivity.unmetered = true
+        manager.resume("sp")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("sp")!!.state)
+        assertEquals(0L, sawPartLen)                       // 旧源残件未续传
+    }
+
+    @Test
+    fun `bindingEvents - 不区分 Bound_Cleared 重复发射同径重下`() = runTest(scheduler) {
+        val events = bindableManager()
+        manager.enqueue(track("u1"), null)
+        manager.enqueue(track("u2"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("u1")!!.state)
+        assertEquals(DownloadState.COMPLETED, row("u2")!!.state)
+        connectivity.unmetered = false
+        // 写口双发射（pick Bound / unbind Cleared）事件只载 trackId——同径消费
+        events.tryEmit("u1")
+        events.tryEmit("u2")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.QUEUED, row("u1")!!.state)
+        assertEquals(DownloadState.QUEUED, row("u2")!!.state)
+        // 收敛后再发（如下一次写事件）仍同径——通道可复用
+        connectivity.unmetered = true
+        networkSignal.fire()                               // 计量翻转唤醒 pump（wifi 门重估）
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("u1")!!.state)
+        connectivity.unmetered = false
+        events.tryEmit("u1")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.QUEUED, row("u1")!!.state)
+    }
+
+    @Test
+    fun `bindingEvents requireStates 守卫 - 删除方先赢条纹锁不复活+清位`() = runTest(scheduler) {
+        val events = bindableManager()
+        connectivity.unmetered = false
+        dao.upsert(dlRow("gd2", DownloadState.COMPLETED, error = null))
+        val inLock = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // removeDownloads 锁内 byTrackId 挂起 → 条纹锁被删除方占住；
+        // 事件消费读行（快照 COMPLETED）后 redownload 排在其后落锁——
+        // 行已删 → requireStates 守卫 SKIPPED，已删曲不复活
+        dao.byTrackIdHook = { id ->
+            if (id == "gd2" && !inLock.isCompleted) {
+                inLock.complete(Unit)
+                release.await()
+            }
+        }
+        val rm = async { manager.removeDownloads(listOf("gd2")) }
+        inLock.await()
+        events.tryEmit("gd2")
+        scope.runCurrent()                                 // onBindingChanged 停在条纹锁上
+        assertTrue(manager.isSourceTransitioning("gd2"))   // 锁等待期标记持位
+        release.complete(Unit)
+        dao.byTrackIdHook = null
+        assertEquals(1, rm.await())                        // 删除方先赢锁删行
+        scope.advanceUntilIdle()
+        assertNull(row("gd2"))                             // SKIPPED 不复活
+        assertFalse(manager.isSourceTransitioning("gd2"))  // SKIPPED 出路径同清位
+    }
+
+    @Test
+    fun `bindingEvents 背压 - A 锁等待期 B 事件标记即时置位+独立重下`() = runTest(scheduler) {
+        // R4-SF-1 钉：串行 collect 形态下 A 事件处理在飞（停在条纹锁上）
+        // 会滞留 B 事件——标记不置位、重下不发起；派工形态下 B 独立推进
+        val events = bindableManager()
+        connectivity.unmetered = false
+        dao.upsert(dlRow("a1", DownloadState.COMPLETED, error = null))
+        dao.upsert(dlRow("b1", DownloadState.COMPLETED, error = null))
+        // removeDownloads 锁内 byTrackId 挂起 → a1 条纹锁被删除方占住，
+        // A 事件派工后停在其上；B 事件的行读另挂一门——可断言「B 已派工」
+        val aInLock = CompletableDeferred<Unit>()
+        val aRelease = CompletableDeferred<Unit>()
+        val bRead = CompletableDeferred<Unit>()
+        val bRelease = CompletableDeferred<Unit>()
+        dao.byTrackIdHook = { id ->
+            when {
+                id == "a1" && !aInLock.isCompleted -> {
+                    aInLock.complete(Unit)
+                    aRelease.await()
+                }
+                id == "b1" && !bRead.isCompleted -> {
+                    bRead.complete(Unit)
+                    bRelease.await()
+                }
+            }
+        }
+        val rm = async { manager.removeDownloads(listOf("a1")) }
+        aInLock.await()
+        events.tryEmit("a1")
+        events.tryEmit("b1")
+        scope.runCurrent()
+        // B 未被 A 滞留：collect 侧即时置位 + 处理协程已到行读
+        //（串行 collect 形态下此两断言皆败——B 事件排在 A 处理完之后）
+        assertTrue(manager.isSourceTransitioning("a1"))
+        assertTrue(manager.isSourceTransitioning("b1"))
+        assertTrue(bRead.isCompleted)
+        bRelease.complete(Unit)
+        scope.advanceUntilIdle()
+        // B 走独立重下——a1 条纹锁不放行也已完成收敛
+        assertEquals(DownloadState.QUEUED, row("b1")!!.state)
+        assertFalse(manager.isSourceTransitioning("b1"))
+        aRelease.complete(Unit)
+        dao.byTrackIdHook = null
+        assertEquals(1, rm.await())                        // 删除方先赢锁删行
+        scope.advanceUntilIdle()
+        // A 锁内复检行已删 → SKIPPED 不复活（requireStates 守卫同口径）
+        assertNull(row("a1"))
+        assertFalse(manager.isSourceTransitioning("a1"))
+    }
+
+    @Test
+    fun `bindingEvents - 锁窗内 RUNNING→COMPLETED 转移仍重下 不 SKIPPED`() = runTest(scheduler) {
+        // R4-SF-2 钉：事件快照 RUNNING → redownload 锁等待期 worker 正常
+        // 收口翻 COMPLETED → 落锁守卫见 COMPLETED ∈ {COMPLETED,RUNNING}
+        // 放行重下；旧单值相等守卫（requireState=RUNNING）会误判 SKIPPED，
+        // 旧源工件永久喂回
+        val events = bindableManager()
+        val dlGate = CompletableDeferred<Unit>()
+        transport.handler = { _, part, onStart, _ ->
+            onStart(512)
+            dlGate.await()                                 // 停 RUNNING 待放行
+            part.writeBytes(ByteArray(512) { 1 })
+            DownloadResult(512L, 512L, "audio/mpeg", null, "http://fake/rc")
+        }
+        manager.enqueue(track("rc"), "pl-rc")
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.RUNNING, row("rc")!!.state)
+        connectivity.unmetered = false                     // 挡 pump——新 QUEUED 行定格
+        // enqueue 幂等检查把 rc 条纹锁占住（锁内 byTrackId 挂起）——
+        // redownload 排在其后等锁，构造「快照 RUNNING → 锁等待期 worker
+        // 完成翻 COMPLETED → 落锁」的跨锁窗
+        val inLock = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var gateArmed = true
+        dao.byTrackIdHook = { id ->
+            if (id == "rc" && gateArmed) {
+                gateArmed = false
+                inLock.complete(Unit)
+                release.await()
+            }
+        }
+        val enq = async { manager.enqueue(track("rc"), "pl2") }
+        inLock.await()
+        events.tryEmit("rc")
+        scope.runCurrent()
+        assertTrue(manager.isSourceTransitioning("rc"))    // 置位先于删件
+        dlGate.complete(Unit)                              // worker 收口 RUNNING→COMPLETED
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("rc")!!.state)
+        release.complete(Unit)
+        dao.byTrackIdHook = null
+        assertEquals(EnqueueResult.ALREADY_DOWNLOADED, enq.await())
+        scope.advanceUntilIdle()
+        // 可动集放行 → 重下已发生（行转 QUEUED、旧工件已删）；SKIPPED
+        // 形态下行滞留 COMPLETED + filePath 在案
+        val r = row("rc")!!
+        assertEquals(DownloadState.QUEUED, r.state)
+        assertEquals("pl-rc", r.playlistId)                // playlistId=null 承被删行
+        assertNull(r.filePath)
+        assertFalse(manager.isSourceTransitioning("rc"))
+    }
+
+    @Test
+    fun `CTO-1 源迁中标记 - 置位期 resolve 让位不落 file,收敛后短路恢复`() = runTest(scheduler) {
+        val events = bindableManager()
+        // 播放侧真 resolver——downloads 直持本 manager（LocalFileLocator
+        // 承载 isSourceTransitioning 查询面）；bv_ id 端点直连不烧 song_url
+        val api = FakeMeowSyncApi()
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, null) }
+        val urlResolver = StreamUrlResolver(
+            music = MusicRepository(api, JsonUtil.json),
+            downloads = manager,
+            settings = testSettingsRepository(),
+            connectivity = connectivity,
+            registry = TrackRegistry(),
+            baseUrlStore = FakeServerUrlProvider("http://srv.local/"),
+            prober = testArtifactProber(api, FakeServerUrlProvider("http://srv.local/")),
+        )
+        manager.enqueue(track("bv_BV1ab"), null)
+        scope.advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, row("bv_BV1ab")!!.state)
+        assertTrue(urlResolver.resolve("bv_BV1ab").uri.startsWith("file:"))
+        // 事件消费停在行读上——标记已置位、删件未动＝重物化先于删件的竞态窗
+        val gate = CompletableDeferred<Unit>()
+        val seen = CompletableDeferred<Unit>()
+        dao.byTrackIdHook = { id ->
+            if (id == "bv_BV1ab" && !seen.isCompleted) {
+                seen.complete(Unit)
+                gate.await()
+            }
+        }
+        events.tryEmit("bv_BV1ab")
+        scope.runCurrent()
+        seen.await()
+        assertTrue(manager.isSourceTransitioning("bv_BV1ab"))
+        val during = async { urlResolver.resolve("bv_BV1ab") }
+        scope.runCurrent()
+        // 置位期本地件短路让位——落穿探测+provider 链，不返旧源 file://
+        assertEquals(
+            "http://srv.local/bilibili/stream?bvid=BV1ab&p=1&kind=audio",
+            during.await().uri,
+        )
+        gate.complete(Unit)
+        dao.byTrackIdHook = null
+        scope.advanceUntilIdle()
+        // 收敛：标记清位 + 新源重下完成 → file:// 短路自动恢复（喂新工件）
+        assertFalse(manager.isSourceTransitioning("bv_BV1ab"))
+        assertEquals(DownloadState.COMPLETED, row("bv_BV1ab")!!.state)
+        assertTrue(urlResolver.resolve("bv_BV1ab").uri.startsWith("file:"))
     }
 
     @Test

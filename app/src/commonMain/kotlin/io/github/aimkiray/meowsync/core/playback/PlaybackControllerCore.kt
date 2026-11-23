@@ -53,8 +53,13 @@ open class PlaybackControllerCore(
     protected val scope: CoroutineScope,
 ) {
 
-    /** 500ms 轮询心跳——只喂位置/缓冲位（事件源无位置心跳），其余字段由事件镜像供 */
-    protected val _poll = MutableStateFlow(PlaybackUiState.IDLE)
+    /**
+     * 500ms 轮询心跳——只喂位置/缓冲位（事件源无位置心跳），其余字段由事件
+     * 镜像供。**private + [emitPoll] 唯一写口**：属主闸把第二写路径（android
+     * 内环原直写绕过共享心跳——切歌窗闪旧曲位置病灶）结构性收编，未来写
+     * 路径被编译期强制走 `emitPoll`。
+     */
+    private val _poll = MutableStateFlow(PlaybackUiState.IDLE)
 
     /**
      * P3 双源合一：意图/状态/错误取 `queueManager.playback` 事件镜像（即沿——
@@ -126,17 +131,37 @@ open class PlaybackControllerCore(
     protected open suspend fun afterPlayQueueEnqueued() {}
 
     /**
+     * `_poll` 唯一写口 + 属主闸：`owned` → 读值钳 0（原负值钳零语义）；
+     * `misowned` → (0,0)——切歌窗内镜像滞后读出的旧曲位置/缓冲不得盖到
+     * 新曲名下（misowned 恒指向「样本陈旧」——反向窗结构性缺席：android
+     * attached 只经 `onItemTransition` 推进 current，镜像严格滞后不领先；
+     * iOS `activate` 先翻 logicalIndex 再同步 transition，主线程无插缝）。
+     * 取值口径先例：`QueueManager.snapshotPosition` misowned → 0L——新曲
+     * 真起播位即 0，闸即清值即正确占位；冻结/lastPositionMs 是旧曲位置
+     * 残留新曲名下，即病灶本身。`bufferedMs` 与 `positionMs` 同一陈旧样本
+     * 归属，同闸零成本。
+     */
+    protected fun emitPoll(positionMs: Long, bufferedMs: Long, owned: Boolean) {
+        _poll.value = _poll.value.copy(
+            positionMs = if (owned) positionMs.coerceAtLeast(0) else 0,
+            bufferedMs = if (owned) bufferedMs.coerceAtLeast(0) else 0,
+        )
+    }
+
+    /**
      * 位置/缓冲心跳轮询主体——平台壳 init 轮询环调用：每 tick 读平台 player
-     * 当前位置/缓冲喂 [_poll]（负值钳 0——平台读值异常由壳层自行处置），
+     * 当前位置/缓冲经 [emitPoll] 喂 `_poll`（属主判定 [isOwned] 由壳供给——
+     * android 走索引+mediaId 双件证 `pollSampleOwned`，iOS 直证
+     * `player.currentQueueId == queueState.current.queueId`），
      * [POSITION_POLL_MS] 节拍；协作取消经 `delay`（调用协程 isActive 门）。
      */
-    protected suspend fun pollPositionHeartbeat(readPosition: () -> Pair<Long, Long>) {
+    protected suspend fun pollPositionHeartbeat(
+        isOwned: () -> Boolean,
+        readPosition: () -> Pair<Long, Long>,
+    ) {
         while (currentCoroutineContext().isActive) {
             val (positionMs, bufferedMs) = readPosition()
-            _poll.value = _poll.value.copy(
-                positionMs = positionMs.coerceAtLeast(0),
-                bufferedMs = bufferedMs.coerceAtLeast(0),
-            )
+            emitPoll(positionMs, bufferedMs, isOwned())
             queueManager.onPositionHeartbeat()
             delay(POSITION_POLL_MS)
         }

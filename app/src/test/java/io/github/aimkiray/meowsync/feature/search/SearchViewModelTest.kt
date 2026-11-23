@@ -6,7 +6,15 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
+import io.github.aimkiray.meowsync.core.data.FakeSyncApi
+import io.github.aimkiray.meowsync.core.data.FakeSyncStore
+import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
+import io.github.aimkiray.meowsync.core.data.FakeSyncedPlaylistDao
+import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SyncApplier
+import io.github.aimkiray.meowsync.core.data.SyncRepository
+import io.github.aimkiray.meowsync.core.data.SyncedPlaylistEntity
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
@@ -38,13 +46,16 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.UnlockCandidatesResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualHitResponse
 import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
+import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.playback.FakeLocalFileLocator
 import io.github.aimkiray.meowsync.core.playback.FakeQueueSnapshotDao
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlStore
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueManager
+import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.StreamPrefetcher
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
@@ -67,8 +78,11 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -108,9 +122,13 @@ class SearchViewModelTest {
     private lateinit var downloadDao: FakeDownloadDao
     private lateinit var dlDir: java.io.File
 
-    /** 单 scheduler 共享 Main/runTest——dlScope 同钟驱动 manager 内部 launch */
+    /** 单 scheduler 共享 Main/runTest——dlScope/syncScope 同钟驱动 manager/repo 内部 launch */
     private lateinit var scheduler: TestCoroutineScheduler
     private lateinit var dlScope: CoroutineScope
+    private lateinit var syncScope: CoroutineScope
+    private lateinit var queueManager: QueueManager
+    private lateinit var syncStore: FakeSyncStore
+    private lateinit var syncApi: FakeSyncApi
 
     @Before
     fun setUp() {
@@ -136,6 +154,7 @@ class SearchViewModelTest {
     @After
     fun tearDown() {
         if (::dlScope.isInitialized) dlScope.cancel()
+        if (::syncScope.isInitialized) syncScope.cancel()
         Dispatchers.resetMain()
     }
 
@@ -145,7 +164,7 @@ class SearchViewModelTest {
         settings: SettingsRepository = fakeSettingsRepository(),
     ): SearchViewModel {
         val registry = TrackRegistry()
-        val queueManager =
+        queueManager =
             QueueManager(FakeQueueSnapshotDao(), JsonUtil.json, registry, settings, TestScope())
         val connectivity = FakeConnectivityObserver()
         val resolver = StreamUrlResolver(
@@ -188,12 +207,30 @@ class SearchViewModelTest {
             connectivity = connectivity,
             scope = dlScope,
         )
+        // 候选规格 B：picker 数据源 + 「添加到歌单」写口——syncScope 共享
+        // scheduler 让防抖推送（1.5s 虚拟延迟）随 advanceUntilIdle 驱动；
+        // 断言面留引用：pushedBodies/playlists/queueState
+        syncApi = FakeSyncApi()
+        syncStore = FakeSyncStore()
+        syncScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         return SearchViewModel(
             music = music,
             controller = controller,
             queueManager = queueManager,
             downloads = downloads,
             settings = settings,
+            playlistCache = PlaylistCacheRepository(
+                FakeSyncedPlaylistDao(), FakeSyncedKvDao(), JsonUtil.json,
+            ),
+            sync = SyncRepository(
+                api = syncApi,
+                store = syncStore,
+                applier = SyncApplier(),
+                json = JsonUtil.json,
+                connectivity = connectivity,
+                appScope = syncScope,
+                initiallyReady = true,
+            ),
         )
     }
 
@@ -364,6 +401,131 @@ class SearchViewModelTest {
         assertNull(downloadDao.rows["2"]?.playlistId)
         job.cancel()
     }
+
+    // ── 候选规格 B §A/§B：结果行「播放」= insertNextAndPlay 插队即播，不替换队列 ──
+
+    @Test
+    fun `playAt 搜索结果 - 插入 currentIndex+1 即播且不替换队列`() = runTest(scheduler) {
+        val vm = newViewModel()
+        advanceUntilIdle()
+        // 先有队列：PLAYLIST 源两曲、current=0（未挂接 player——记账语义断言）
+        queueManager.playQueue(
+            tracks = listOf(Track(id = "a", name = "A"), Track(id = "b", name = "B")),
+            startIndex = 0,
+            source = QueueSource(QueueItemSourceType.PLAYLIST, "p9", "来源单"),
+        )
+        scheduler.advanceUntilIdle()
+        vm.submit("abc")
+        advanceUntilIdle()   // cloudsearch → _songs=Ready([Track(id="1")])
+
+        vm.playAt(0)
+        advanceUntilIdle()
+
+        val s = queueManager.queueState.value
+        // 原队列保留：新曲落 currentIndex+1，原 b 顺移尾位；即播位 = 插入位
+        assertEquals(listOf("a", "1", "b"), s.items.map { it.track.id })
+        assertEquals(1, s.currentIndex)
+        // 队列级 source 不篡夺——仍属原 PLAYLIST 单；条目级 source=SEARCH 记搜索语境
+        assertEquals(QueueSource(QueueItemSourceType.PLAYLIST, "p9", "来源单"), s.source)
+        assertEquals(QueueItemSourceType.SEARCH, s.items[1].source.type)
+        assertEquals("搜索：abc", s.items[1].source.name)
+        // 未挂接期跳播记账成立（shouldBePlaying → playback.playWhenReady 镜像即沿；
+        // detached 投影 isPlaying 恒 false——意图位在 playWhenReady）
+        assertTrue(queueManager.playback.value.playWhenReady)
+    }
+
+    @Test
+    fun `playAt 同 id 已在队 - 去重跳播既有条目不产副本`() = runTest(scheduler) {
+        val vm = newViewModel()
+        advanceUntilIdle()
+        queueManager.playQueue(
+            tracks = listOf(Track(id = "a"), Track(id = "1"), Track(id = "b")),
+            startIndex = 0,
+            source = QueueSource(QueueItemSourceType.PLAYLIST, "p9", "来源单"),
+        )
+        scheduler.advanceUntilIdle()
+        vm.submit("abc")
+        advanceUntilIdle()
+
+        vm.playAt(0)   // 结果 Track(id="1") 已在队 index=1 → 跳播，不插入
+        advanceUntilIdle()
+
+        val s = queueManager.queueState.value
+        assertEquals(listOf("a", "1", "b"), s.items.map { it.track.id })
+        assertEquals(3, s.items.size)
+        assertEquals(1, s.currentIndex)
+    }
+
+    // ── 候选规格 B §D：「添加到歌单」= SyncRepository.appendTrackToPlaylist 写口 ──
+
+    private fun seedPlaylistRow(id: String, rawJson: String) {
+        syncStore.playlists[id] = SyncedPlaylistEntity(
+            playlistId = id,
+            name = "歌单A",
+            coverImgUrl = null,
+            trackCount = 1,
+            updatedAt = 1L,
+            deleted = false,
+            rawJson = rawJson,
+        )
+    }
+
+    @Test
+    fun `addToPlaylist 新曲 - 标脏回推且 notice 已加入`() = runTest(scheduler) {
+        val vm = newViewModel()
+        // seed 须在 newViewModel 后（工厂内重建 syncStore 字段引用）
+        seedPlaylistRow(
+            "pl_1",
+            """{"id":"pl_1","name":"歌单A","tracks":[{"id":"t0"}],"trackCount":1}""",
+        )
+        advanceUntilIdle()
+        val received = mutableListOf<String>()
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()
+
+        vm.addToPlaylist(Track(id = "t9", name = "新曲"), "pl_1")
+        advanceUntilIdle()          // 锁内 RMW 落库 + 防抖推送一趟（共享 scheduler 跳 1.5s）
+        scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("已加入《歌单A》"), received)
+        // pl_1 非本地单 → 曲挂 addedTracks、trackCount+1、updatedAt 刷新（写分支簿记）
+        val row = syncStore.playlists.getValue("pl_1")
+        val doc = JsonUtil.json.parseToJsonElement(row.rawJson).jsonObject
+        val addedIds = (doc["addedTracks"] as JsonArray)
+            .map { it.jsonObject["id"]?.jsonPrimitive?.content }
+        assertTrue("t9" in addedIds)
+        assertEquals(2, doc["trackCount"]?.jsonPrimitive?.int)
+        // 推送面：`playlist:pl_1` put + `lib:index` 重建同批回推；applied 收口清脏
+        val pushedKeys = syncApi.pushedBodies.flatMap { it.changes }.map { it.key }
+        assertTrue("playlist:pl_1" in pushedKeys)
+        assertTrue("lib:index" in pushedKeys)
+        assertFalse(row.localDirty)
+        job.cancel()
+    }
+
+    @Test
+    fun `addToPlaylist EXISTS 不落盘不推 - NOT_FOUND 报失败`() = runTest(scheduler) {
+        val vm = newViewModel()
+        seedPlaylistRow(
+            "pl_1",
+            """{"id":"pl_1","name":"歌单A","tracks":[{"id":"t0"}],"trackCount":1}""",
+        )
+        advanceUntilIdle()
+        val received = mutableListOf<String>()
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()
+
+        vm.addToPlaylist(Track(id = "t0", name = "旧曲"), "pl_1")   // sid ∈ tracks → EXISTS
+        vm.addToPlaylist(Track(id = "t9", name = "新曲"), "missing") // 行缺 → NOT_FOUND
+        advanceUntilIdle()
+        scheduler.advanceUntilIdle()
+
+        // EXISTS/INVALID 不落盘（web exists 不 save 同口径）；缺行同归并失败文案
+        assertEquals(listOf("「旧曲」已在《歌单A》里", "加入歌单失败"), received)
+        assertFalse(syncStore.playlists["pl_1"]?.localDirty ?: true)
+        assertTrue(syncApi.pushedBodies.isEmpty())
+        job.cancel()
+    }
 }
 
 /**
@@ -415,6 +577,8 @@ private class FakeNeteaseApi : MeowSyncApi {
     override suspend fun bindManualUnlock(body: UnlockManualPickBody): UnlockManualHitResponse =
         error("unused")
     override suspend fun unbindManualUnlock(id: String): OkResponse = error("unused")
+    override suspend fun unlockResolveMedia(input: String): UnlockResolveMediaResponse =
+        error("unused")
 
     override suspend fun aiStatus(): AiStatusResponse = error("unused")
     override suspend fun aiLyricTranslate(body: AiLyricTranslateBody): AiLyricTranslateResponse =

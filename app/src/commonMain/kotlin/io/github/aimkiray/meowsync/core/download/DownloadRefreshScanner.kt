@@ -6,7 +6,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
 import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
 import io.github.aimkiray.meowsync.core.unlock.ManualProbe
-import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.sqliteUtcMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,8 +36,8 @@ internal const val FUTURE_SKEW_MS = 5L * 60 * 1000     // 未来戳防御窗（�
  *   不重发第二发，退避后该曲由下轮扫描兜底）。
  * - **快照语义**：候选集在起跑时一次算定（扫中完成的下载不补进本轮）；
  *   重下前双层复检（CTO裁注#2——扫描期间被用户删/转移的曲不得复活入队）：
- *   锁外 `downloads.downloads.value` 现值快路径 + `redownload(requireState=
- *   COMPLETED)` 条纹锁内前置守卫（复检到落锁间的跨锁窗由守卫收口）。
+ *   锁外 `downloads.downloads.value` 现值快路径 + `redownload(requireStates=
+ *   {COMPLETED})` 条纹锁内前置守卫（复检到落锁间的跨锁窗由守卫收口）。
  * - **进度上报**：[state] StateFlow——Running.checked 每曲 +1（含失败）；
  *   Done 驻留至下次 start（后打开的屏仍能读到刚结束的终态，ownerKey 过滤）。
  */
@@ -116,7 +116,7 @@ class DownloadRefreshScanner(
                             // CTO裁注#2：重下前现值复检——快照行起跑后可能被
                             // 用户删/转移态，非 COMPLETED 现值不复活入队。
                             // 本复检是锁外快路径（免锁早退）；复检到落锁间的
-                            // 跨锁窗由 redownload(requireState=) 锁内守卫收口
+                            // 跨锁窗由 redownload(requireStates=) 锁内守卫收口
                             downloads.downloads.value
                                 .firstOrNull { it.trackId == track.id }
                                 ?.state == DownloadState.COMPLETED
@@ -124,7 +124,9 @@ class DownloadRefreshScanner(
                             val r = downloads.redownload(
                                 track,
                                 playlistId,
-                                requireState = DownloadState.COMPLETED,
+                                // 可动集={COMPLETED} 单元素——扫描只重下
+                                // 「已下载旧音源」行，语义与原单值守卫同
+                                requireStates = setOf(DownloadState.COMPLETED),
                             )
                             if (r == EnqueueResult.ENQUEUED) {
                                 requeued++
@@ -168,8 +170,11 @@ class DownloadRefreshScanner(
 }
 
 /**
- * 起跑快照候选集（纯函数）：同曲多入列只扫一次；`qq_`/`bv_`/`yt_`/`file_`
- * 自有源无绑定概念（数值闸同 `SourcePicker` 出场口径）；仅本地 COMPLETED
+ * 起跑快照候选集（纯函数）：同曲多入列只扫一次；id 闸同 `SourcePicker`
+ * 出场口径走 [isUnlockManualTrackId]——服务端换源收单集（数值 +
+ * `qq_`/`bv_`/`yt_`，三类前缀绑定经 manualStreamOverride 真消费，
+ * 自有源败亡顶替——陈旧工件同该重下）；`file_`/`mix_`/`ext_` 服务端
+ * 同拒（file_ 自有源无绑定概念）。仅本地 COMPLETED
  * 下载行（QUEUED/PAUSED/FAILED/无行都非「已下载旧音源」）。
  */
 internal fun scanCandidates(
@@ -177,7 +182,7 @@ internal fun scanCandidates(
     rows: Map<String, DownloadEntity>,
 ): List<Track> = tracks
     .distinctBy { it.id }
-    .filter { isNeteaseManualUnlockableId(it.id) }
+    .filter { isUnlockManualTrackId(it.id) }
     .filter { rows[it.id]?.state == DownloadState.COMPLETED }
 
 /**

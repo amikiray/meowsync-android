@@ -30,4 +30,13 @@ interface LocalFileLocator {
 
     /** 完成登记：state=COMPLETED + downloadedAt（U4 下载收口时调用） */
     suspend fun markComplete(trackId: String)
+
+    /**
+     * source-switch CTO-1「源迁中」标记（会话级、同步读）：手选绑定/解绑
+     * 写事件触发的联动重下收敛期间为 true——`StreamUrlResolver` 本地件
+     * 短路判负让位，挡「重解析先于删件落地」窗的旧源 `file://` 喂回。
+     * 进程死=标记随会话消失（已删件无回归；只挡瞬态窗，不损正确性）。
+     * 默认 `false`——非 TDM 实现（测试 fake、窄口装饰器）缺席即旧口径。
+     */
+    fun isSourceTransitioning(trackId: String): Boolean = false
 }

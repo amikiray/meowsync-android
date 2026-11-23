@@ -94,6 +94,28 @@ class PlaylistCacheRepositoryTest {
     }
 
     @Test
+    fun `addablePlaylists：indexOnly 占位与 single_song_ 壳出列，lib 索引序保持`() = runTest {
+        val r = repo(
+            rows = listOf(
+                row("local_pl_1"),
+                row("saved_queue_9"),
+                row("single_song_x"),
+                row("123456"),
+            ),
+            libIndex = """{"order":["idxonly","123456","single_song_x","local_pl_1","saved_queue_9"],
+                "playlists":[{"id":"idxonly","name":"占位","trackCount":2}]}""",
+        )
+        r.addablePlaylists.test {
+            // idxonly（indexOnly 占位）与 single_song_x 出列；saved_queue_/local_pl_/数字单在列
+            assertEquals(
+                listOf("123456", "local_pl_1", "saved_queue_9"),
+                awaitItem().map { it.playlistId },
+            )
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `LibIndexCodec rebuildValue 保序 + 未知字段透传`() {
         val existing = json.parseToJsonElement(
             """{"order":["a","x","b"],"removedDefaultPlaylists":["d"],"other":1}""",

@@ -37,6 +37,8 @@ val viewModelModule =
                 downloads = get(),
                 settings = get(),
                 json = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」写口
+                sync = get(),
             )
         }
         viewModel {
@@ -80,6 +82,9 @@ val viewModelModule =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E：菜单「添加到歌单」picker 数据源 + 写口
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -88,6 +93,9 @@ val viewModelModule =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 数据源 + 写口
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -108,6 +116,7 @@ val viewModelModule =
                 resolver = get(),
                 controller = get(),
                 serverUrlStore = get(),
+                api = get(),   // D7 直绑远端解析只读口（/unlock/resolve-media）
             )
         }
         viewModel {
@@ -134,6 +143,9 @@ val viewModelModule =
                 queueManager = get(),
                 downloads = get(),
                 settings = get(),
+                // 候选规格 B §E：行 ⋮「添加到歌单」picker 数据源 + 写口
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {

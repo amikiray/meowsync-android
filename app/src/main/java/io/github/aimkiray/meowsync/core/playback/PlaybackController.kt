@@ -88,10 +88,10 @@ actual class PlaybackController(
                 // 断连置位即退内环，回外层重建（buildAsync → 重连 service）
                 while (isActive && !controllerLost) {
                     val ok = runCatching {
-                        _poll.value = _poll.value.copy(
-                            positionMs = controller.currentPosition.coerceAtLeast(0),
-                            bufferedMs = controller.bufferedPosition.coerceAtLeast(0),
-                        )
+                        // 样本采集四读留 runCatching 内（死 controller NPE
+                        // 活性语义不动）；emitPoll 是唯一写口（属主闸在写点）
+                        val (positionMs, bufferedMs, owned) = pollSampler(controller)
+                        emitPoll(positionMs, bufferedMs, owned)
                     }.isSuccess
                     if (!ok) {
                         // 读取即挂（已释放/半死 controller——断连回调可能
@@ -259,6 +259,29 @@ actual class PlaybackController(
     /** `release()` 接缝——androidUnitTest 注入记录面钉释放时机（默认实参=真 release） */
     @Volatile
     internal var controllerReleaser: (MediaController) -> Unit = { it.release() }
+
+    /**
+     * 内轮询环的样本采集接缝（`futureFactory`/`controllerReleaser` 同款）——
+     * 返回 `Triple<positionMs, bufferedMs, owned>`：位置/缓冲直读 controller；
+     * `owned` 用**读源自供的索引空间证据**（`currentMediaItemIndex` 判镜像
+     * 落在哪一格 + `currentMediaItem.mediaId` 兜整列重建同下标异曲窗）
+     * 经 `pollSampleOwned` 双件证判定。默认实现即生产四读（全数在调用点
+     * `runCatching` 内求值——死 controller NPE 活性语义不动）；
+     * androidUnitTest 注伪样本钉真写点 `emitPoll` 属主闸（Unsafe 壳
+     * controller 字段不可读）。
+     */
+    @Volatile
+    internal var pollSampler: (MediaController) -> Triple<Long, Long, Boolean> = { controller ->
+        Triple(
+            controller.currentPosition,
+            controller.bufferedPosition,
+            pollSampleOwned(
+                queueManager.queueState.value,
+                controller.currentMediaItemIndex,
+                controller.currentMediaItem?.mediaId,
+            ),
+        )
+    }
 
     /**
      * 超时上界内等握手——挂起 future 至多等 [PENDING_TIMEOUT_SLICES] 个
