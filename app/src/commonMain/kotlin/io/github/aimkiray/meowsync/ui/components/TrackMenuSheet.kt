@@ -54,6 +54,11 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
  * @param onDeleteDownload 「删除已下载」行点击：本函数先被调（宿主据此
  *   置 PixelDialog 确认态），随后 sheet dismiss；位次「下载到本机」后、
  *   「换源」前。
+ * @param onAddToPlaylist 「添加到歌单」picker 入口（候选规格 B §E——
+ *   非 null 才渲染，行点击先调本回调（宿主置 AddToPlaylistSheet 候选态）
+ *   再 dismiss；位次「加入队列」后、「下载到本机」前，与 web more 菜单
+ *   「加入歌单」邻近队列动作位同向；`PixelIcons.ListBox`——BulletList
+ *   已被「加入队列」占用、Plus 语义偏新建）。缺省 null = 旧行为。
  *
  * §6.13 像素换皮：`PixelBottomSheet` 外壳；头部 = `PixelListItem`
  *（44dp `TrackCover` + 曲名 marquee + 艺人，不可点）+ `PixelDivider`；
@@ -75,6 +80,7 @@ fun TrackMenuSheet(
     onSwitchSource: (() -> Unit)? = null,
     downloadState: DownloadState? = null,
     onDeleteDownload: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
         Column {
@@ -105,6 +111,15 @@ fun TrackMenuSheet(
                 label = "加入队列",
                 onClick = { onAddToQueue(); onDismiss() },
             )
+            // 「添加到歌单」行出场闸：宿主接了 picker 回调才渲染——
+            // 行点击 = 通知宿主置候选态（AddToPlaylistSheet 屏顶挂载）+ dismiss
+            if (onAddToPlaylist != null) {
+                MenuActionRow(
+                    icon = PixelIcons.ListBox,
+                    label = "添加到歌单",
+                    onClick = { onAddToPlaylist(); onDismiss() },
+                )
+            }
             MenuActionRow(
                 icon = PixelIcons.Download,
                 label = "下载到本机",

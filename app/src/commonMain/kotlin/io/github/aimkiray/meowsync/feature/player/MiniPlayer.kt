@@ -49,6 +49,7 @@ import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.nav.routeBase
@@ -146,6 +147,9 @@ private fun MiniPlayerBody(
     // download-refresh §5.4：sheet「删除已下载」双闸查表 + 确认候选
     val downloadStates by vm.downloadStates.collectAsStateWithLifecycle()
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
+    // 候选规格 B §E 一致性扩展：长按菜单「添加到歌单」picker 候选 + 目标曲暂存
+    val addablePlaylists by vm.addablePlaylists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
     // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
     //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
@@ -502,6 +506,7 @@ private fun MiniPlayerBody(
             onSwitchSource = { sourceVm.openPicker(track) },
             downloadState = downloadStates[track.id],
             onDeleteDownload = { deleteTrackCandidate = track },
+            onAddToPlaylist = { addToPlaylistTarget = track },
         )
     }
 
@@ -520,6 +525,16 @@ private fun MiniPlayerBody(
             confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { deleteTrackCandidate = null },
+        )
+    }
+
+    // 「添加到歌单」picker：菜单点击已置本态 + dismiss TrackMenuSheet；
+    // 行选 = vm.addToPlaylist 写路径（notice 走本件 Toast 管线），sheet 行点即关惯例
+    addToPlaylistTarget?.let { t ->
+        AddToPlaylistSheet(
+            playlists = addablePlaylists,
+            onPick = { vm.addToPlaylist(t, it.playlistId) },
+            onDismiss = { addToPlaylistTarget = null },
         )
     }
 

@@ -57,6 +57,13 @@ class FakeSyncStore : SyncStore {
     override suspend fun alivePlaylists(): List<SyncedPlaylistEntity> =
         playlists.values.filter { !it.deleted }
 
+    override suspend fun dirtyPlaylists(): List<SyncedPlaylistEntity> =
+        playlists.values.filter { it.localDirty }
+
+    override suspend fun setPlaylistDirty(playlistId: String, dirty: Boolean) {
+        playlists[playlistId]?.let { playlists[playlistId] = it.copy(localDirty = dirty) }
+    }
+
     override suspend fun kv(key: String): SyncedKvEntity? = kvs[key]
 
     override suspend fun upsertKv(entity: SyncedKvEntity) {
@@ -107,11 +114,11 @@ class FakeSyncStore : SyncStore {
         metas[SyncMetaDao.KEY_SINCE] = value.coerceAtLeast(0L).toString()
     }
 
-    /** 与 RoomSyncStore 同口径：墓碑整表与 localDirty 行跨 reset 留存 */
+    /** 与 RoomSyncStore 同口径：墓碑整表与两表 localDirty 行跨 reset 留存 */
     override suspend fun clearSyncTables() {
-        playlists.clear()
         // MutableCollection.removeAll(predicate)：java.util.Collection.removeIf
         // 的公共对等形（K/N 无 JUC 面）——语义逐字等价
+        playlists.entries.removeAll { !it.value.localDirty }
         kvs.entries.removeAll { !it.value.localDirty }
         metas.remove(SyncMetaDao.KEY_SINCE)
     }
@@ -243,6 +250,16 @@ class FakeSyncedPlaylistDao(
     }
     override suspend fun byId(id: String): SyncedPlaylistEntity? = error("unused")
     override suspend fun alive(): List<SyncedPlaylistEntity> = error("unused")
+    override suspend fun dirty(): List<SyncedPlaylistEntity> =
+        aliveFlow.value.filter { it.localDirty }
+    override suspend fun setLocalDirty(id: String, dirty: Boolean) {
+        aliveFlow.value = aliveFlow.value.map {
+            if (it.playlistId == id) it.copy(localDirty = dirty) else it
+        }
+    }
+    override suspend fun clearPristine() {
+        aliveFlow.value = aliveFlow.value.filter { it.localDirty }
+    }
     override suspend fun deleteById(id: String) {
         aliveFlow.value = aliveFlow.value.filterNot { it.playlistId == id }
     }

@@ -1,7 +1,9 @@
 package io.github.aimkiray.meowsync.core.data
 
+import io.github.aimkiray.meowsync.feature.playlist.SINGLE_SONG_PREFIX
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -128,6 +130,17 @@ class PlaylistCacheRepository(
     val library: Flow<List<LibraryPlaylistBrief>> =
         combine(playlistDao.observeAlive(), kvDao.observe(KEY_LIB_INDEX)) { rows, kv ->
             applyLibIndexOrder(rows, LibIndexCodec.parse(kv?.takeIf { !it.deleted }?.valueJson, json))
+        }
+
+    /**
+     * 「添加到歌单」picker 数据源（atp）：library 流同一 lib:index 序保持，过滤——
+     * - `fromIndexOnly` 排除：index 登记无行 = 无可写 doc（web atp 操作库对象实体）；
+     * - `single_song_` 排除：「超 10 个剪枝自动销毁」数据丢失通道（web atp 只排
+     *   `isSingleSongShellId`）；`saved_queue_` 保留——合法本地单，追加落 tracks。
+     */
+    val addablePlaylists: Flow<List<LibraryPlaylistBrief>> =
+        library.map { list ->
+            list.filter { !it.fromIndexOnly && !it.playlistId.startsWith(SINGLE_SONG_PREFIX) }
         }
 
     /** lib:id 路由详情行（rawJson 由渲染层展开 tracks） */

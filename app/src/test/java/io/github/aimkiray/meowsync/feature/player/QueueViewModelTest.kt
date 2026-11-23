@@ -4,7 +4,15 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
+import io.github.aimkiray.meowsync.core.data.FakeSyncApi
+import io.github.aimkiray.meowsync.core.data.FakeSyncStore
+import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
+import io.github.aimkiray.meowsync.core.data.FakeSyncedPlaylistDao
+import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SyncApplier
+import io.github.aimkiray.meowsync.core.data.SyncRepository
+import io.github.aimkiray.meowsync.core.data.SyncedPlaylistEntity
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
@@ -33,9 +41,14 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import java.io.File
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -67,6 +80,8 @@ class QueueViewModelTest {
     private lateinit var registry: TrackRegistry
     private lateinit var coverLocator: FakeLocalFileLocator
     private lateinit var covers: DownloadedCoverIndex
+    private lateinit var syncStore: FakeSyncStore
+    private lateinit var syncApi: FakeSyncApi
     private lateinit var vm: QueueViewModel
     private lateinit var dlDir: File
 
@@ -121,11 +136,27 @@ class QueueViewModelTest {
             appScope = scope,
         )
         covers.start()
+        // 候选规格 B §E 一致性扩展：picker 数据源 + 「添加到歌单」写口；
+        // appScope 共享 scheduler——防抖推送随 advanceUntilIdle 驱动
+        syncStore = FakeSyncStore()
+        syncApi = FakeSyncApi()
         vm = QueueViewModel(
             queueManager = qm,
             downloads = downloads,
             serverUrlStore = FakeServerUrlStore(base),
             localCovers = covers,
+            playlistCache = PlaylistCacheRepository(
+                FakeSyncedPlaylistDao(), FakeSyncedKvDao(), JsonUtil.json,
+            ),
+            sync = SyncRepository(
+                api = syncApi,
+                store = syncStore,
+                applier = SyncApplier(),
+                json = JsonUtil.json,
+                connectivity = FakeConnectivityObserver(),
+                appScope = scope,
+                initiallyReady = true,
+            ),
         )
     }
 
@@ -289,5 +320,37 @@ class QueueViewModelTest {
         // host 须走白名单图床——proxiedCoverUrl 对非白名单 fail-closed 归 null）
         val url = vm.coverUrl(track("t1").copy(picUrl = "http://p1.music.126.net/x.jpg"))
         assertTrue(url != null && url.startsWith("http"))
+    }
+
+    // ── 候选规格 B §E：行 ⋮「添加到歌单」= SyncRepository.appendTrackToPlaylist 写口 ──
+
+    @Test
+    fun `addToPlaylist 新曲 - 标脏回推且 notice 已加入`() = runTest(scheduler) {
+        syncStore.playlists["pl_1"] = SyncedPlaylistEntity(
+            playlistId = "pl_1",
+            name = "歌单A",
+            coverImgUrl = null,
+            trackCount = 1,
+            updatedAt = 1L,
+            deleted = false,
+            rawJson = """{"id":"pl_1","name":"歌单A","tracks":[{"id":"t0"}],"trackCount":1}""",
+        )
+
+        vm.addToPlaylist(track("t9"), "pl_1")
+        scheduler.advanceUntilIdle()   // VM launch + 锁内 RMW + 防抖推送一趟（同钟）
+
+        assertEquals("已加入《歌单A》", vm.notice.first())
+        // pl_1 非本地单 → 曲挂 addedTracks、trackCount+1（PlaylistDocEdit 写分支簿记）
+        val row = syncStore.playlists.getValue("pl_1")
+        val doc = JsonUtil.json.parseToJsonElement(row.rawJson).jsonObject
+        val addedIds = (doc["addedTracks"] as JsonArray)
+            .map { it.jsonObject["id"]?.jsonPrimitive?.content }
+        assertTrue("t9" in addedIds)
+        assertEquals(2, doc["trackCount"]?.jsonPrimitive?.int)
+        // 推送面：`playlist:pl_1` put + `lib:index` 重建同批回推；applied 收口清脏
+        val pushedKeys = syncApi.pushedBodies.flatMap { it.changes }.map { it.key }
+        assertTrue("playlist:pl_1" in pushedKeys)
+        assertTrue("lib:index" in pushedKeys)
+        assertFalse(row.localDirty)
     }
 }

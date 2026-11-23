@@ -180,6 +180,9 @@ fun TrackMenuButton(
     // 由宿主屏渲染
     downloadState: DownloadState? = null,
     onDeleteDownload: (() -> Unit)? = null,
+    // 「添加到歌单」picker 入口透传（候选规格 B §E——非 null 行才渲染；
+    // 宿主回调置 AddToPlaylistSheet 候选态，sheet 行点击即关惯例同形）
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -201,6 +204,7 @@ fun TrackMenuButton(
             onDismiss = { expanded = false },
             downloadState = downloadState,
             onDeleteDownload = onDeleteDownload,
+            onAddToPlaylist = onAddToPlaylist,
         )
     }
 }

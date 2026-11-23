@@ -647,6 +647,8 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 settings = get(),
                 json = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」写口
+                sync = get(),
             )
         }
         viewModel {
@@ -690,6 +692,9 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E：菜单「添加到歌单」picker 数据源 + 写口（android viewModelModule 同条目）
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -698,6 +703,9 @@ val iosViewModelModule: Module =
                 downloads = get(),
                 serverUrlStore = get(),
                 localCovers = get(),
+                // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」picker 数据源 + 写口
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {
@@ -744,6 +752,9 @@ val iosViewModelModule: Module =
                 queueManager = get(),
                 downloads = get(),
                 settings = get(),
+                // 候选规格 B §E：行 ⋮「添加到歌单」picker 数据源 + 写口（android viewModelModule 同条目）
+                playlistCache = get(),
+                sync = get(),
             )
         }
         viewModel {

@@ -2,8 +2,10 @@ package io.github.aimkiray.meowsync.feature.history
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
@@ -15,6 +17,7 @@ import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
+import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -41,6 +44,7 @@ class HistoryViewModel(
     private val downloads: TrackDownloadManager,
     settings: SettingsRepository,
     private val json: Json,
+    private val sync: SyncRepository,
 ) : ViewModel() {
 
     // 整文档 decode 走 Default（flowOn 上游；Room Flow 的 collect 回到订阅线程）
@@ -120,6 +124,20 @@ class HistoryViewModel(
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = viewModelScope.launch {
         downloads.removeDownloadsWithNotice(listOf(track.id)) { _notice.tryEmit(it) }
+    }
+
+    // ── 「添加到歌单」（候选规格 B §E 一致性扩展：行 ⋮ picker + SyncRepository 写口）──
+
+    /** picker 候选数据源（synced_playlist 存活集按 lib:index 序——上游已滤 index-only/single_song_） */
+    val addablePlaylists: StateFlow<List<LibraryPlaylistBrief>> =
+        playlistCache.addablePlaylists
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 「添加到歌单」写口（picker 行选落点；写路径与文案口径与 Player/Queue/Search VM 同——`playlistAppendNotice`） */
+    fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
+        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+            .onSuccess { _notice.tryEmit(playlistAppendNotice(it, track.name)) }
+            .onFailure { _notice.tryEmit(it.userMessage()) }
     }
 
     /**

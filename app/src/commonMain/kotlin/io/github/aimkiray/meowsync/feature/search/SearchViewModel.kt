@@ -2,7 +2,10 @@ package io.github.aimkiray.meowsync.feature.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
+import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.NeteasePlaylistBrief
 import io.github.aimkiray.meowsync.core.model.SearchHotItem
@@ -16,6 +19,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.CancellationException
@@ -47,6 +51,8 @@ class SearchViewModel(
     private val queueManager: QueueManager,
     private val downloads: TrackDownloadManager,
     settings: SettingsRepository,
+    private val playlistCache: PlaylistCacheRepository,
+    private val sync: SyncRepository,
 ) : ViewModel() {
 
     val query = MutableStateFlow("")
@@ -177,14 +183,20 @@ class SearchViewModel(
 
     fun retry() = submit(_keyword.value)
 
-    // ── 单曲行动作（§13.4：播/下一首播/加队列/下载）──
+    // ── 单曲行动作（§13.4：播/下一首播/加队列/下载/加到歌单）──
 
+    /**
+     * 结果行点击「播放」：候选规格 B §A/§B——`insertNextAndPlay` 把该曲
+     * 插到现有队列 `currentIndex+1`（NextUp 头）并立即跳播，**不**用
+     * 搜索结果整表替换队列；同 id 已在队 → 去重跳播既有条目不产副本；
+     * 队列级 `state.source` 不改写（插入条目级 source 用本字面量）。
+     * 失败（QueueFullException 等）沿用 runCatching→notice 透传文案。
+     */
     fun playAt(index: Int) = viewModelScope.launch {
         val tracks = (_songs.value as? ScreenState.Ready)?.data ?: return@launch
         runCatching {
-            controller.playQueue(
-                tracks,
-                index.coerceIn(0, tracks.size - 1),
+            queueManager.insertNextAndPlay(
+                tracks[index.coerceIn(0, tracks.size - 1)],
                 QueueSource(
                     QueueItemSourceType.SEARCH,
                     null,
@@ -222,6 +234,25 @@ class SearchViewModel(
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = viewModelScope.launch {
         downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
+    }
+
+    // ── 「添加到歌单」（候选规格 B §D/§E：行 ⋮ picker + SyncRepository 写口）──
+
+    /** picker 候选数据源（synced_playlist 存活集按 lib:index 序——上游已滤 index-only/single_song_） */
+    val addablePlaylists: StateFlow<List<LibraryPlaylistBrief>> =
+        playlistCache.addablePlaylists
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * 「添加到歌单」写口（picker 行选落点）：`appendTrackToPlaylist` 锁内
+     * 读改写 + `localDirty` 标脏 + lib:index 重建 + 防抖回推由 SyncRepository
+     * 收口；成败 notice 按 `playlistAppendNotice` 文案口径（异常路径
+     * `userMessage` 兜底——web useAddToPlaylist 同款）。
+     */
+    fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
+        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+            .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
     }
 
     private fun notify(message: String) {

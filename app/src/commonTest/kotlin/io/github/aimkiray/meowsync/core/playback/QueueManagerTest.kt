@@ -23,6 +23,7 @@ import kotlin.test.assertTrue
 class QueueManagerTest {
 
     private val src = QueueSource(QueueItemSourceType.PLAYLIST, "pl-9", "测试歌单")
+    private val searchSrc = QueueSource(QueueItemSourceType.SEARCH, null, "搜索：kw")
 
     private lateinit var dao: FakeQueueSnapshotDao
     private lateinit var player: FakeQueuePlayer
@@ -1528,5 +1529,161 @@ class QueueManagerTest {
         qm.attachPlayer(late)
         assertFalse(late.playWhenReady)                               // 暂停意图保真
         assertFalse(late.isPlaying)
+    }
+
+    // ── 点歌 op：insertNextAndPlay（点曲即播、不替换队列）──
+
+    @Test
+    fun `insertNextAndPlay - LINEAR 队列插 NextUp 头并跳播 原序与队列级 source 保留`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("x1"), searchSrc)
+        val s = qm.queueState.value
+        assertEquals(listOf("n1", "n2", "x1", "n3", "n4"), s.ids())   // n→n+1 原序保持 新项落 cur+1
+        assertEquals(2, s.currentIndex)
+        assertEquals("x1", s.current?.track?.id)
+        assertEquals(
+            listOf("insertItems(2,1)", "seekToIndex(2,0)", "play"),
+            player.ops.drop(opsBefore),
+        )
+        assertEquals(searchSrc, s.items[2].source)                    // 条目级来源=传入 SEARCH
+        assertEquals(src, s.source)                                   // 队列级归属不篡夺
+        assertEquals(0, s.nextUpCount)                                // 窗头并入即被跳播消费出集
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `insertNextAndPlay - 既有 NextUp 成员跳播后新成员出集旧成员保留`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
+        qm.addNext(track("x1"))                                       // 既有 NextUp 成员
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("x2"), searchSrc)
+        val s = qm.queueState.value
+        // 新成员窗头并入位（insertItems 落 cur+1，x1 被推到其后）——跳播
+        // 前进 delta=1 消费窗头新成员出集，旧成员 x1 仍留集
+        assertEquals(listOf("n1", "x2", "x1", "n2", "n3", "n4"), s.ids())
+        assertEquals(
+            listOf("insertItems(1,1)", "seekToIndex(1,0)", "play"),
+            player.ops.drop(opsBefore),
+        )
+        assertEquals(1, s.currentIndex)
+        assertEquals(listOf("x1"), s.nextUp.map { it.track.id })
+        assertEquals(1, s.nextUpCount)
+    }
+
+    @Test
+    fun `insertNextAndPlay - 空队列首项提升 current 并开播`() = runTest {
+        qm = newManager()
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("x1"), searchSrc)
+        val s = qm.queueState.value
+        assertEquals(listOf("x1"), s.ids())                           // 即建成单曲队列
+        assertEquals(0, s.currentIndex)
+        assertEquals(
+            listOf("insertItems(0,1)", "seekToIndex(0,0)", "play"),
+            player.ops.drop(opsBefore),
+        )
+        assertTrue(player.isPlaying)
+        assertTrue(qm.playback.value.playingIntent)
+    }
+
+    @Test
+    fun `insertNextAndPlay - 空队列未挂接记账拉起 attach 回放开播`() = runTest {
+        qm = QueueManager(dao, JsonUtil.json, registry, testSettingsRepository(), backgroundScope) // 不 attach
+        var activated = 0
+        qm.playerActivator = { activated++ }
+        qm.insertNextAndPlay(track("x1"), searchSrc)
+        val s = qm.queueState.value
+        assertEquals(listOf("x1"), s.ids())
+        assertEquals(0, s.currentIndex)
+        assertEquals(1, activated)                                    // P2 拉起钩闭环
+        assertTrue(qm.playback.value.playingIntent)                   // 记账播放意图成立
+        val late = FakeQueuePlayer()
+        qm.attachPlayer(late)
+        assertTrue(late.ops.contains("setQueue(1,0,0)"))
+        assertTrue(late.isPlaying)                                    // attach 按意图起播
+    }
+
+    @Test
+    fun `insertNextAndPlay - 同 id 在队非 current 位去重跳播不产副本`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("n3"), searchSrc)                  // n3 已在下标 2
+        val s = qm.queueState.value
+        assertEquals(listOf("n1", "n2", "n3", "n4"), s.ids())         // 无副本入队
+        assertEquals(2, s.currentIndex)
+        assertEquals(listOf("seekToIndex(2,0)", "play"), player.ops.drop(opsBefore))
+        assertTrue(player.ops.none { it.startsWith("insertItems") })
+    }
+
+    @Test
+    fun `insertNextAndPlay - 同 id 命中 current 从头重播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 1, source = src)
+        player.positionMs = 8_000
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("n2"), searchSrc)                  // n2 即 current——D1 统一口径重播
+        val s = qm.queueState.value
+        assertEquals(listOf("n1", "n2", "n3", "n4"), s.ids())
+        assertEquals(1, s.currentIndex)
+        assertEquals(listOf("seekToIndex(1,0)", "play"), player.ops.drop(opsBefore))
+        assertEquals(0L, player.positionMs)                           // 从头起播
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `insertNextAndPlay - 满队抛 QueueFullException 状态零变更`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("f", QueueManager.MAX_QUEUE_SIZE), startIndex = 0, source = src)
+        val before = qm.queueState.value
+        val opsBefore = player.ops.toList()
+        assertTrue(
+            runCatching { qm.insertNextAndPlay(track("x1"), searchSrc) }
+                .exceptionOrNull() is QueueFullException,
+        )
+        assertEquals(before, qm.queueState.value)                     // 队列未被污染（含 revision）
+        assertEquals(opsBefore, player.ops)
+    }
+
+    @Test
+    fun `insertNextAndPlay - SHUFFLED 队列物理序 cur+1 插入跳播`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("s", 6), startIndex = 2, source = src, order = PlaybackOrder.SHUFFLED)
+        var s = qm.queueState.value
+        assertEquals(0, s.currentIndex)                               // 乱序锚定 index0
+        val orderBefore = s.ids()
+        val opsBefore = player.ops.size
+        qm.insertNextAndPlay(track("x1"), searchSrc)
+        s = qm.queueState.value
+        assertEquals(PlaybackOrder.SHUFFLED, s.order)
+        assertEquals(orderBefore.size + 1, s.items.size)
+        assertEquals(orderBefore.take(1) + "x1" + orderBefore.drop(1), s.ids()) // 物理序紧跟位
+        assertEquals(1, s.currentIndex)
+        assertEquals("x1", s.current?.track?.id)
+        assertEquals(
+            listOf("insertItems(1,1)", "seekToIndex(1,0)", "play"),
+            player.ops.drop(opsBefore),
+        )
+    }
+
+    @Test
+    fun `insertNextAndPlay - 快照含新曲 currentIndex 与 NextUp 计数落终态`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("n", 4), startIndex = 0, source = src)
+        qm.addNext(track("x1"))                                       // 遗留成员——终态窗内仍 1
+        qm.insertNextAndPlay(track("x2"), searchSrc)
+        qm.writeSnapshot()
+        val snap = storedSnapshot()
+        val s = qm.queueState.value
+        assertEquals(s.ids(), snap.items.map { it.track.id })
+        assertTrue(snap.items.any { it.track.id == "x2" })            // 新曲落盘
+        assertEquals(s.currentIndex, snap.currentIndex)
+        assertEquals(1, snap.currentIndex)
+        assertEquals(s.nextUpCount, snap.nextUpCount)                 // 计数与终态一致
+        assertEquals(1, snap.nextUpCount)
+        assertEquals(searchSrc, snap.items[snap.currentIndex].source) // 条目级来源随快照
     }
 }
