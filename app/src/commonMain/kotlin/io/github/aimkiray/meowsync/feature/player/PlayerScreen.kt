@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -390,7 +391,7 @@ fun AnimatedContentScope.PlayerScreen(
                             onTogglePlayPause = vm::togglePlayPause,
                             onPrev = vm::previous,
                             onNext = vm::next,
-                            onSeek = vm::seekTo,
+                            onSeek = { pos, qid -> vm.seekTo(pos, qid) },
                             onToggleShuffle = vm::toggleShuffle,
                             onToggleLoop = vm::toggleLoop,
                         ),
@@ -751,7 +752,8 @@ private data class PlayerTransportCallbacks(
     val onTogglePlayPause: () -> Unit,
     val onPrev: () -> Unit,
     val onNext: () -> Unit,
-    val onSeek: (Long) -> Unit,
+    /** (targetMs, gestureQueueId)——R5-02 手势携发起条目身份，QM 锁内校验拒动新条目 */
+    val onSeek: (Long, Long) -> Unit,
     val onToggleShuffle: () -> Unit,
     val onToggleLoop: () -> Unit,
 )
@@ -801,6 +803,11 @@ private fun PlayerContent(
     val onDownloadedClick = actions.onDownloadedClick
     val onMoreClick = actions.onMoreClick
     val track = item.track
+    // R3-01 渲染期末道属主比对：item（queueState.current）与 playback 分属
+    // 两条独立发布流——queueState 已翻而本帧 playback 仍滞留旧投影时戳不符
+    //（(B, A旧位) 混配窗）→ 进度显 0；SeekBar 三处调用点与时间标签同源共用
+    //（progressOwnerPosition 真决策）
+    val ownedPositionMs = progressOwnerPosition(playback, item.queueId)
     // §8.8 持久错误带（DEF-04）：`failedReason` 为队列项持久标记（SKIP_NEXT 标
     // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 曾为 LOG_ONLY /
     // PAUSE_NETWORK 瞬时文案兜底——现瞬时分支已被 AppScaffold 错误泵架空：
@@ -957,8 +964,8 @@ private fun PlayerContent(
 
                             // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                             SeekBar(
-                                trackId = track.id,
-                                positionMs = playback.positionMs,
+                                queueId = item.queueId,
+                                positionMs = ownedPositionMs,
                                 durationMs = playback.durationMs,
                                 onSeek = onSeek,
                                 dimColor = dimColor,
@@ -1016,8 +1023,8 @@ private fun PlayerContent(
 
                                 // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                                 SeekBar(
-                                    trackId = track.id,
-                                    positionMs = playback.positionMs,
+                                    queueId = item.queueId,
+                                    positionMs = ownedPositionMs,
                                     durationMs = playback.durationMs,
                                     onSeek = onSeek,
                                     dimColor = dimColor,
@@ -1108,8 +1115,8 @@ private fun PlayerContent(
 
                         // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                         SeekBar(
-                            trackId = track.id,
-                            positionMs = playback.positionMs,
+                            queueId = item.queueId,
+                            positionMs = ownedPositionMs,
                             durationMs = playback.durationMs,
                             onSeek = onSeek,
                             dimColor = dimColor,
@@ -1770,7 +1777,19 @@ internal fun pendingSeekSettled(positionMs: Long, pendingMs: Long, pendingFromMs
         if (pendingFromMs <= pendingMs) positionMs >= pendingMs else positionMs < pendingFromMs
 
 /**
- * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按曲目键控——换曲不串 seek）。
+ * `SeekBar.onValueChangeFinished` 的提交目标解算（R6-04 真决策纯函）：
+ * 松手 `dragValue` 为 NaN（键控重置后松手/空 finish 帧）→ null 不 seek；
+ * 否则 `dragValue * durationMs` 得目标位。调用点须**活读** `dragValue`
+ * state——M3 `setProgress`（a11y）在同帧内先写 dragValue 再同步回调
+ * finish，组合期 `dragging` 快照恒旧（M3 语义对齐 MiniPlayer `onDragEnd`
+ * 活读同形）；活读语义本身无纯函可钉，此函只钉「NaN 拒 + fraction 换算」。
+ */
+internal fun finishSeekTarget(dragValue: Float, durationMs: Long): Long? =
+    dragValue.takeUnless { it.isNaN() }?.let { (it * durationMs).toLong() }
+
+/**
+ * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按条目键控——同曲异条目
+ * 亦不串 seek，R4-02：A 条目的 pending/活动拖放不得压过新条目的闸后 0）。
  * 松手后 500ms 轮询的 `positionMs` 仍滞后，`pendingSeekMs` 钉住目标位消回跳：
  * 轮询追平即提前归还，超时兜底归还。
  * 轨道点按在 Initial pass 上自算 fraction → 置 pending + 立即 seek（无拖动阶段，
@@ -1778,18 +1797,19 @@ internal fun pendingSeekSettled(positionMs: Long, pendingMs: Long, pendingFromMs
  */
 @Composable
 private fun SeekBar(
-    trackId: String,
+    queueId: Long,
     positionMs: Long,
     durationMs: Long,
-    onSeek: (Long) -> Unit,
+    /** (targetMs, gestureQueueId)——R5-02：手势携本条目的 queueId，QM 锁内校验拒动新条目 */
+    onSeek: (Long, Long) -> Unit,
     /** 双端 mono 时间标签字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
     dimColor: Color = PixelColors.pxTextDim,
 ) {
-    var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
+    var dragValue by remember(queueId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：thumb+标签先钉在这里，等轮询追平或超时再交还实时值
-    var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekMs by remember(queueId) { mutableStateOf<Long?>(null) }
     // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
-    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekFromMs by remember(queueId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
@@ -1823,7 +1843,10 @@ private fun SeekBar(
     Column(Modifier.fillMaxWidth()) {
         // §5.8 PixelSlider：M3 Slider 底层（手势/progressSemantics 全继承），
         // thumb=10×22 切角块，track=6+2 分段像素轨
-        PixelSlider(
+        // R5-02：queueId 键控重挂载子树——条目翻新时 Slider 内部拖动协程随
+        // 组合销毁（gestureEndAction 不再发 finish），在飞拖放不会跨条目提交
+        key(queueId) {
+            PixelSlider(
             value = progressFraction(effectivePosition, durationMs),
             onValueChange = {
                 dragValue = it
@@ -1831,12 +1854,14 @@ private fun SeekBar(
                 pendingSeekFromMs = null
             },
             onValueChangeFinished = {
-                // 键控重置后松手：dragValue 已归 NaN → 不 seek（防换曲瞬态拖值误写）
-                if (dragging) {
-                    val target = (dragValue * durationMs).toLong()
+                // 活读 state：a11y setProgress 在同帧内先写 dragValue 再同步
+                // 回调——组合期 `dragging` 快照恒旧（R6-04：静止帧 finish 见
+                // dragging=false 跳 seek 且 M3 返 true 丢令；M3 语义对齐
+                // MiniPlayer onDragEnd 活读同形）
+                finishSeekTarget(dragValue, durationMs)?.let { target ->
                     pendingSeekMs = target   // 钉住目标位，待轮询追平（消松手回跳）
                     pendingSeekFromMs = positionMs   // 发起侧水位（回调现场实参）
-                    onSeek(target)
+                    onSeek(target, queueId)
                 }
                 dragValue = Float.NaN
             },
@@ -1848,7 +1873,7 @@ private fun SeekBar(
                 // 的 tap 检测拿不到事件）。tap 命中即消费 up，阻断 Slider 原生
                 // tap 路径、走统一 pending；拖动位移被消费时 Final pass 检出 →
                 // 返回 null 取消，整段拖动透传不干扰。
-                .pointerInput(trackId) {
+                .pointerInput(queueId) {
                     awaitEachGesture {
                         awaitFirstDown(
                             requireUnconsumed = false,
@@ -1862,11 +1887,12 @@ private fun SeekBar(
                             val target = (fraction * duration).toLong()
                             pendingSeekMs = target   // 无拖动阶段：pending 即即时反馈
                             pendingSeekFromMs = currentPositionMs   // 发起侧水位
-                            currentOnSeek(target)
+                            currentOnSeek(target, queueId)
                         }
                     }
                 },
-        )
+            )
+        }
         Row(Modifier.fillMaxWidth()) {
             PixelText(
                 formatDurationMs(effectivePosition),

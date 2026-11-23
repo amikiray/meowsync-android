@@ -15,7 +15,11 @@ import io.github.aimkiray.meowsync.core.model.Track
 /**
  * `queueId`/`seq` 水位分配器——队列条目身份唯一事实源（单调自增）。
  * 全部分配点均在 `QueueManager.mutex` 临界区内（与原裸字段位序一致）；
- * 快照恢复后按已占水位抬高——新分配不得撞恢复载荷。
+ * 快照恢复载荷经 [remint] **重铸 queueId**——`queueId` 是进程内条目实例
+ * 身份，快照只表达「曲目+序位+来源」，磁盘 id 跨进程不沿用（与本进程
+ * 已铸水位同域相撞：play→clear→restore 装回磁盘 id=1 会让迟到的
+ * `expectedQueueId=1` 命令等值过校验误寻恢复条目）；`seq` 是插入序
+ * 记录，恢复时保磁盘原值（详见 remint KDoc）。
  */
 internal class QueueIdAllocator {
     private var nextQueueId = 1L
@@ -25,10 +29,21 @@ internal class QueueIdAllocator {
     fun mint(tracks: List<Track>, source: QueueSource): List<QueueItem> =
         tracks.map { QueueItem(nextQueueId++, nextSeq++, it, source) }
 
-    /** 快照恢复：已占 queueId/seq 水位抬高。前提：`items` 非空（调用方已闸空快照） */
-    fun reserveExisting(items: List<QueueItem>) {
-        nextQueueId = maxOf(nextQueueId, items.maxOf { it.queueId } + 1)
-        nextSeq = maxOf(nextSeq, items.maxOf { it.seq } + 1)
+    /**
+     * 快照恢复的整列重铸（R6-03 身份重铸 + R7-02 插入序保留）：逐条只发
+     * 新 `queueId`——磁盘 id 永不入活集，「后铸撞恢复」与「恢复撞已铸」
+     * 双方向都绝（旧 `reserveExisting` 抬水位只防前者）；`seq` **保磁盘
+     * 原值**——seq 是插入序记录（`QueueOps.linearOrder` 还原序的唯一
+     * 依据），快照 items 按**播放序**存储，按列表序重铸 seq 会把乱序态
+     * 快照的插入序洗成播放序（restore→LINEAR 还原错乱）。
+     * `nextSeq` 水位抬过恢复集最大 seq——恢复只进空队列（`restoreSnapshot`
+     * 活队列短路），磁盘 seq 不与活集撞号，且后铸条目的 seq 须排在恢复
+     * 条目之后（否则后插入的曲在 unshuffle 时插进恢复序列中段）。
+     * `restoredNextUpIds` 在重铸后实例上按位次映射。
+     */
+    fun remint(items: List<QueueItem>): List<QueueItem> {
+        nextSeq = maxOf(nextSeq, (items.maxOfOrNull { it.seq } ?: 0L) + 1)
+        return items.map { it.copy(queueId = nextQueueId++) }
     }
 }
 
@@ -85,26 +100,46 @@ internal fun QueueState.afterAdvanceTo(newIndex: Int): QueueState {
 // ── `_poll` 心跳样本属主簿记 ──
 
 /**
- * `_poll` 心跳样本的属主判据（属主闸纯函——android 内环 `emitPoll` 写口
- * 的 `owned` 证据件）：**双件证**——
- * - `items[playerIndex]` 判「镜像样本落在哪一格」：`currentMediaItemIndex`
- *   与 `items` 一一对应（单一索引空间 §9.2，shuffle 恒 false）；
- * - `items[playerIndex].track.id == playerMediaId` 兜「整列重建同下标异曲」
- *   窗——`items` 已覆写而新 `queueId` 会误放行旧曲位置；同 `track.id` 双份
- *   入队则由 index+queueId 联合区分（mediaId 不可独任——`QueueItem.kt:6`
- *   的 queueId 实例唯一语义先例）。
+ * `_poll` 心跳样本的采样件（R2 终案——属主标签投影期判定）：从读源
+ * （进程内 `QueuePlayer`——生产 android=`ExoQueuePlayer`，iOS=
+ * `IosQueuePlayer`；attach 前 null）抽 `Triple<positionMs,
+ * bufferedPositionMs, ownerQueueId>`——android 默认 `pollSampler` 直调
+ * （R2-03：commonTest 以 `FakeQueuePlayer` 三 getter 可注钉**真决策链**
+ * 而非注入 bool）。样本是**纯读源件**：「同帧快照」只指 player 三
+ * getter 同源一致；本函数不判归属——投影期 `pollSampleOwned` 另读本投影
+ * 所见最新 `queueState` 快照裁决（R3-03：采样/判定不共用 state 视图）。
  *
- * `INDEX_UNSET(-1)`/越界、`current` 为 null、`playerMediaId` 为 null 一律
- * `getOrNull`→null → false（安全向：无 owned 误放路径，双件证全过才放行）。
+ * player 缺位（null）→ `(0,0,null)`：attach 前/ detach 后无真样本可采，
+ * null 属主交投影判据落 (0,0)（安全向，非误放）。
+ */
+internal fun pollSampleOf(
+    player: QueuePlayer?,
+): Triple<Long, Long, Long?> = Triple(
+    player?.positionMs ?: 0,
+    player?.bufferedPositionMs ?: 0,
+    player?.currentQueueId,
+)
+
+/**
+ * `_poll` 心跳样本的属主判据（`playback` 三路合流的**投影判据**纯函）：
+ * **queueId 单件证**——`sampledQueueId` 为样本自带的属主标签
+ * （`PollSample.ownerQueueId`，读源自供的条目实例身份，
+ * `QueueItem.queueId` 实例唯一语义，`QueueItem.kt:10` 先例——同曲双份/
+ * 整列重建同下标异实例皆可区分），与 `queueState.current`（条目权威
+ * 引用）的 `queueId` 等值即 owned。
+ *
+ * index/mediaId 双腿已弃（F-02/F-03）：`items` 平移（前项删除）会让同一
+ * 条目换下标——索引代理判据在此误清零正主样本；`MediaItem.tag` 不过
+ * session 边界——controller 镜像无 queueId 可读。`queueState.current`
+ * 为 null、`sampledQueueId` 为 null 一律 false（安全向：无 owned
+ * 误放路径）。
  */
 internal fun pollSampleOwned(
     state: QueueState,
-    playerIndex: Int,
-    playerMediaId: String?,
+    sampledQueueId: Long?,
 ): Boolean {
     val current = state.current ?: return false
-    val sampled = state.items.getOrNull(playerIndex) ?: return false
-    return sampled.queueId == current.queueId && sampled.track.id == playerMediaId
+    return sampledQueueId != null && sampledQueueId == current.queueId
 }
 
 /**

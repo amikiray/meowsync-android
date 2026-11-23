@@ -100,7 +100,13 @@ class PlayerViewModel(
 
     fun previous() = launch { controller.previous() }
 
-    fun seekTo(positionMs: Long) = launch { controller.seekTo(positionMs) }
+    /**
+     * 条内 seek（R5-02 手势-命令属主链）：[expectedQueueId] 携发起条目的
+     * `QueueItem.queueId`——手势键帧条目已非 current 时 QueueManager 锁内
+     * 丢弃；null = 无约束（非手势调用点）。
+     */
+    fun seekTo(positionMs: Long, expectedQueueId: Long? = null) =
+        launch { controller.seekTo(positionMs, expectedQueueId) }
 
     fun toggleLoop() = launch { controller.toggleLoop() }
 
@@ -183,6 +189,17 @@ class PlayerViewModel(
 }
 
 // ── 纯逻辑 helpers（JVM 可测，§15 口径）──
+
+/**
+ * R3-01 渲染期末道属主比对的**真决策**（UI 三处共用——PlayerScreen
+ * ownedPositionMs / MiniPlayer positionMs / LyricsScreen 底栏计时）：
+ * `item`（`queueState.current` 或所呈条目 `ui.queueId`）与 `playback`
+ * 分属两条独立发布流——queueState 已翻而本帧 playback 仍滞留旧投影时
+ * `progressOwnerQueueId` 戳不符（(B, A旧位) 混配窗）→ 进度显 0；
+ * 双双 null（空队/IDLE）视为相符——该帧 positionMs 本即投影 0。
+ */
+internal fun progressOwnerPosition(playback: PlaybackUiState, itemQueueId: Long?): Long =
+    if (playback.progressOwnerQueueId == itemQueueId) playback.positionMs else 0L
 
 /** "m:ss" / "h:mm:ss" 进度时间格式化（负值/NaN 归一为 0:00） */
 internal fun formatDurationMs(ms: Long): String {

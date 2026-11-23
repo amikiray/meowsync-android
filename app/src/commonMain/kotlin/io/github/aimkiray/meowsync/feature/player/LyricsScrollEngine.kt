@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -46,7 +47,13 @@ import kotlinx.coroutines.flow.StateFlow
 internal fun SyncedLyrics(
     trackId: String?,
     lines: List<LyricLine>,
-    positionFlow: StateFlow<Long>,
+    positionFlow: StateFlow<LyricPosition>,
+    /**
+     * 所呈词表属主的队列条目身份（`ui.queueId`——R4-01 终配对锚）：位置流
+     * 与 `ui`（lines/标题）分属两条独立发布流，样本属主 != 所呈词表属主时
+     * 显 0（双双 null 亦算匹配——该位置本就 0）
+     */
+    linesOwnerQueueId: Long?,
     offsetMs: Int,
     fontScale: Float,
     onLineClick: (LyricLine) -> Unit,
@@ -55,7 +62,12 @@ internal fun SyncedLyrics(
     legibleRef: Color = PixelColors.pxBg,
 ) {
     val listState = remember(trackId) { LazyListState() }
-    val positionMs by positionFlow.collectAsStateWithLifecycle()
+    val sample by positionFlow.collectAsStateWithLifecycle()
+    // R4-01 终配对在收集点原子完成：样本属主 != 所呈词表属主 → 0
+    //（rememberUpdatedState 让 derivedStateOf 读最新配对值而不重建）
+    val positionMs by rememberUpdatedState(
+        pairedLyricPosition(sample, linesOwnerQueueId),
+    )
     // lines/offsetMs 变化须重建 derived（remember 无键会闭包住首帧参数）；
     // positionMs 经 State 读取，120ms 内插发射只重算不重排
     val currentLine by remember(lines, offsetMs) {
@@ -132,7 +144,10 @@ internal fun SyncedLyrics(
             modifier = Modifier.fillMaxSize().lyricsEdgeFade(),
             contentPadding = PaddingValues(vertical = vpHalf),
         ) {
-            itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
+            // R6-02 纵深防御：key 含所呈词表属主戳——条目翻转（含同曲异
+            // 条目）整列重挂，残留行的旧 onLineClick 闭包随组合销毁，
+            // 不可被重绑到新条目名下
+            itemsIndexed(lines, key = { i, _ -> "$linesOwnerQueueId#$i" }) { i, line ->
                 LyricRow(
                     line = line,
                     highlighted = i == currentLine,
@@ -193,6 +208,14 @@ private suspend fun LazyListState.centerLyricLine(
         scrollToItem(index, applied)
     }
 }
+
+/**
+ * R4-01 终配对的**真决策**（`SyncedLyrics` 收集点原子判定）：位置流与 `ui`
+ *（lines/标题）分属两条独立发布流——样本属主 `ownerQueueId` != 所呈词表属主
+ * `linesOwnerQueueId`（`ui.queueId`）→ 0；双双 null 亦算匹配（该位置本就 0）。
+ */
+internal fun pairedLyricPosition(sample: LyricPosition, linesOwnerQueueId: Long?): Long =
+    if (sample.ownerQueueId == linesOwnerQueueId) sample.positionMs else 0L
 
 private const val AVG_ROW_HEIGHT_DP = 96
 private const val CENTER_FIX_THRESHOLD_PX = 8

@@ -78,6 +78,15 @@ class IosLockScreenBridge(
     private var lastArtworkKey: Pair<String, String?>? = null
     private var currentArtwork: MPMediaItemArtwork? = null
 
+    /**
+     * 最近一次 `pushNowPlaying` 推送元数据的属主条目（R4-04 存量缝隙收编：
+     * 元数据由 queueState 收集器重建、elapsed 由 1s ticker 独立续写——ticker
+     * 已在队列的节拍若抢在元数据重建前跑，会把 B elapsed 写进 A 元数据；
+     * elapsed 写口一律先与 `player.currentQueueId` 配对本戳再落笔，
+     * `release()` 清 null）
+     */
+    private var lastPushedQueueId: Long? = null
+
     /** 接管控件 + 起信息流（幂等：内部先 release）。由宿主在播放器就位后调用。 */
     fun attach(player: QueuePlayer) {
         release()
@@ -95,7 +104,7 @@ class IosLockScreenBridge(
                         ?: coverUrl(it, serverUrlProvider, ARTWORK_SIZE_PX))
                 }
                 if (artworkKey != lastArtworkKey) onTrackChanged(track, artworkKey?.second)
-                pushNowPlaying(track, queueManager.playback.value)
+                pushNowPlaying(s.current, queueManager.playback.value)
             }
         }
         collectJobs += scope.launch(Dispatchers.Main) {
@@ -103,7 +112,7 @@ class IosLockScreenBridge(
                 // durationMs 0→非零仅经 playback 流到达（queueState 不重放）——
                 // seekable 依赖它，须在此同刷 enabled，否则 seek/skip± 全程禁用
                 refreshCommandEnablement(queueManager.queueState.value)
-                pushNowPlaying(queueManager.queueState.value.current?.track, p)
+                pushNowPlaying(queueManager.queueState.value.current, p)
                 syncElapsedTicker(p)
             }
         }
@@ -126,12 +135,18 @@ class IosLockScreenBridge(
         player = null
         lastArtworkKey = null
         currentArtwork = null
+        lastPushedQueueId = null
     }
 
     // ── MPNowPlayingInfoCenter ──
 
-    private fun pushNowPlaying(track: Track?, p: PlaybackUiState) {
+    private fun pushNowPlaying(item: QueueItem?, p: PlaybackUiState) {
         val center = MPNowPlayingInfoCenter.defaultCenter()
+        // R4-04/R5-04：元数据与属主戳同一条目——所捕 item 的 queueId 记为
+        // 本帧属主，elapsed 全量写与 ticker 增量写均与 player.currentQueueId
+        // 配对（item==null 支记 null，清空态后续 elapsed 写口全挡）
+        lastPushedQueueId = item?.queueId
+        val track = item?.track
         if (track == null) {
             center.nowPlayingInfo = null
             return
@@ -140,8 +155,14 @@ class IosLockScreenBridge(
         val info = mutableMapOf<Any?, Any>(
             MPMediaItemPropertyTitle to track.name,
             MPMediaItemPropertyArtist to track.artistsText,
+            // R5-04 elapsed 取活 player 同 Main 回合读——镜像 p.positionMs 是
+            // 事件沿旧位（同条目在播中亦可回卷）；属主不符（换项瞬窗）→ 0
             MPNowPlayingInfoPropertyElapsedPlaybackTime to
-                (p.positionMs.coerceAtLeast(0) / 1000.0),
+                (if (player?.currentQueueId == item.queueId) {
+                    (player?.positionMs ?: 0).coerceAtLeast(0) / 1000.0
+                } else {
+                    0.0
+                }),
             // iOS 约定：暂停态 rate=0（锁屏进度停住），播放中=实际倍速
             MPNowPlayingInfoPropertyPlaybackRate to
                 (if (p.isPlaying) p.speed else 0f),
@@ -177,7 +198,7 @@ class IosLockScreenBridge(
             // boundsSize 用图像自身尺寸——不构造 CGSize（K/N 无 CGSizeMake 便捷出口）
             currentArtwork = MPMediaItemArtwork(boundsSize = image.size) { image }
             pushNowPlaying(
-                queueManager.queueState.value.current?.track,
+                queueManager.queueState.value.current,
                 queueManager.playback.value,
             )
         }
@@ -204,6 +225,10 @@ class IosLockScreenBridge(
 
     /** 只改 elapsed/rate 两键——不重推整表（artwork 不重复上屏） */
     private fun writeElapsed() {
+        // R4-04 存量缝隙收编：player 现属主 != 上次推送元数据属主 → 跳过
+        //（B elapsed 不写进 A 元数据；元数据重建由 queueState 收集器负责）。
+        // player null 时 != 成立同 return，与下方 `player ?: return` 语义叠加
+        if (player?.currentQueueId != lastPushedQueueId) return
         val center = MPNowPlayingInfoCenter.defaultCenter()
         val info = center.nowPlayingInfo?.toMutableMap() ?: return
         val p = player ?: return
