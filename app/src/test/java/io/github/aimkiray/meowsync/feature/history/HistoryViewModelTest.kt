@@ -6,9 +6,14 @@ import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.FakeConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.FakeDownloadDao
+import io.github.aimkiray.meowsync.core.data.FakeSyncApi
+import io.github.aimkiray.meowsync.core.data.FakeSyncStore
 import io.github.aimkiray.meowsync.core.data.FakeSyncedKvDao
 import io.github.aimkiray.meowsync.core.data.FakeSyncedPlaylistDao
 import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
+import io.github.aimkiray.meowsync.core.data.SyncApplier
+import io.github.aimkiray.meowsync.core.data.SyncRepository
+import io.github.aimkiray.meowsync.core.data.SyncedPlaylistEntity
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
 import io.github.aimkiray.meowsync.core.download.testTrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Track
@@ -38,11 +43,17 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -74,6 +85,8 @@ class HistoryViewModelTest {
     private lateinit var scope: CoroutineScope
     private lateinit var vm: HistoryViewModel
     private lateinit var dlDir: java.io.File
+    private lateinit var syncStore: FakeSyncStore
+    private lateinit var syncApi: FakeSyncApi
 
     private fun entity(
         trackId: String,
@@ -120,6 +133,8 @@ class HistoryViewModelTest {
             connectivity = connectivity,
             scope = scope,
         )
+        syncApi = FakeSyncApi()
+        syncStore = FakeSyncStore()
         val app: Application = RuntimeEnvironment.getApplication()
         val controller = PlaybackController(
             context = app,
@@ -163,6 +178,18 @@ class HistoryViewModelTest {
             downloads = downloads,
             settings = settings,
             json = JsonUtil.json,
+            // 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」写口（appScope 共享
+            // scheduler 让防抖推送随 advanceUntilIdle 驱动；断言面留引用：
+            // playlists/pushedBodies——SearchViewModelTest addToPlaylist 钉同式）
+            sync = SyncRepository(
+                api = syncApi,
+                store = syncStore,
+                applier = SyncApplier(),
+                json = JsonUtil.json,
+                connectivity = connectivity,
+                appScope = scope,
+                initiallyReady = true,
+            ),
         )
     }
 
@@ -254,6 +281,56 @@ class HistoryViewModelTest {
         assertEquals(DownloadState.QUEUED, row?.state)
         // S18：HISTORY 上下文不传任意 source id——playlistId 恒 null
         assertNull(row?.playlistId)
+        job.cancel()
+    }
+
+    // ── 候选规格 B §E 一致性扩展：行 ⋮「添加到歌单」写口──
+    //（装配与文案映射对齐 SearchViewModelTest `addToPlaylist 新曲` 钉——
+    // 五宿主 VM 共用 `playlistAppendNotice` 同一份映射，本钉锁 history 侧口径）
+
+    private fun seedPlaylistRow(id: String, rawJson: String) {
+        syncStore.playlists[id] = SyncedPlaylistEntity(
+            playlistId = id,
+            name = "歌单A",
+            coverImgUrl = null,
+            trackCount = 1,
+            updatedAt = 1L,
+            deleted = false,
+            rawJson = rawJson,
+        )
+    }
+
+    @Test
+    fun `addToPlaylist 新曲 - 标脏回推且 notice 已加入`() = runTest(scheduler) {
+        seedPlaylistRow(
+            "pl_1",
+            """{"id":"pl_1","name":"歌单A","tracks":[{"id":"t0"}],"trackCount":1}""",
+        )
+        scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+        val received = mutableListOf<String>()
+        // 前景 launch（backgroundScope 任务不被 advanceUntilIdle 驱动——只有旁挂
+        // 前台任务时才顺带跑）——收集须注册先行；断言后 job.cancel() 收口
+        val job = launch { vm.notice.collect { received += it } }
+        advanceUntilIdle()
+
+        vm.addToPlaylist(Track(id = "t9", name = "新曲"), "pl_1")
+        advanceUntilIdle()          // 锁内 RMW 落库 + 防抖推送一趟（共享 scheduler 跳 1.5s）
+        scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("已加入《歌单A》"), received)
+        // pl_1 非本地单 → 曲挂 addedTracks、trackCount+1（写分支簿记）
+        val row = syncStore.playlists.getValue("pl_1")
+        val doc = JsonUtil.json.parseToJsonElement(row.rawJson).jsonObject
+        val addedIds = (doc["addedTracks"] as JsonArray)
+            .map { it.jsonObject["id"]?.jsonPrimitive?.content }
+        assertTrue("t9" in addedIds)
+        assertEquals(2, doc["trackCount"]?.jsonPrimitive?.int)
+        // 推送面：`playlist:pl_1` put + `lib:index` 重建同批回推；applied 收口清脏
+        val pushedKeys = syncApi.pushedBodies.flatMap { it.changes }.map { it.key }
+        assertTrue("playlist:pl_1" in pushedKeys)
+        assertTrue("lib:index" in pushedKeys)
+        assertFalse(row.localDirty)
         job.cancel()
     }
 }

@@ -58,6 +58,7 @@ import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
@@ -108,6 +109,9 @@ fun SearchScreen(
     // download-refresh §5.4：行 ⋮「删除已下载」双闸查表 + 确认候选
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
+    // 候选规格 B §E：行 ⋮「添加到歌单」picker 候选 + 目标曲暂存（deleteTrackCandidate 态范式同款）
+    val addablePlaylists by viewModel.addablePlaylists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -194,6 +198,7 @@ fun SearchScreen(
                         onAddToQueue = viewModel::addToQueue,
                         onDownload = viewModel::downloadTrack,
                         onDeleteDownload = { deleteTrackCandidate = it },
+                        onAddToPlaylist = { addToPlaylistTarget = it },
                         onOpenPlaylist = onOpenPlaylist,
                     )
                 }
@@ -216,6 +221,16 @@ fun SearchScreen(
             confirmDestructive = true,
             dismissLabel = "取消",
             onDismiss = { deleteTrackCandidate = null },
+        )
+    }
+
+    // 「添加到歌单」picker：行 ⋮ 菜单点击已置本态 + dismiss TrackMenuSheet；
+    // 行选 = vm.addToPlaylist 写路径（notice 经屏顶 snackbar），sheet 行点即关惯例
+    addToPlaylistTarget?.let { t ->
+        AddToPlaylistSheet(
+            playlists = addablePlaylists,
+            onPick = { viewModel.addToPlaylist(t, it.playlistId) },
+            onDismiss = { addToPlaylistTarget = null },
         )
     }
 }
@@ -418,6 +433,7 @@ private fun SearchResults(
     onAddToQueue: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
     onDownload: (io.github.aimkiray.meowsync.core.model.Track) -> Unit,
     onDeleteDownload: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -454,6 +470,7 @@ private fun SearchResults(
                                             onDownload = { onDownload(track) },
                                             downloadState = downloadStates[track.id],
                                             onDeleteDownload = { onDeleteDownload(track) },
+                                            onAddToPlaylist = { onAddToPlaylist(track) },
                                         )
                                     },
                                 )

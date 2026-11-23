@@ -98,6 +98,7 @@ import io.github.aimkiray.meowsync.core.util.SourceKind
 import io.github.aimkiray.meowsync.core.util.sourceKind
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
+import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
@@ -257,6 +258,9 @@ fun AnimatedContentScope.PlayerScreen(
     var showMenu by remember { mutableStateOf(false) }
     // download-refresh §5.4：sheet「删除已下载」确认候选
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
+    // 候选规格 B §E：「添加到歌单」picker 候选 + 目标曲（恒当前曲——菜单只出当前曲入口）
+    val addablePlaylists by vm.addablePlaylists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
     // pop 时容器 snap 收缩（底栏重现缩高、Expanded NavRail 缩宽），整层仍按冻结
     // 前尺寸绘制：底衬 Crop 不重采样、内层布局零感知、sheet 全身下滑盖过重现的
@@ -434,8 +438,19 @@ fun AnimatedContentScope.PlayerScreen(
                 onSwitchSource = { sourceVm.openPicker(track) },
                 downloadState = downloadStates[track.id],
                 onDeleteDownload = { deleteTrackCandidate = track },
+                onAddToPlaylist = { addToPlaylistTarget = track },
             )
         }
+    }
+
+    // 「添加到歌单」picker：菜单点击已置本态 + dismiss TrackMenuSheet；
+    // 行选 = vm.addToPlaylist 写路径（notice 经本屏 snackbar），sheet 行点即关惯例
+    addToPlaylistTarget?.let { t ->
+        AddToPlaylistSheet(
+            playlists = addablePlaylists,
+            onPick = { vm.addToPlaylist(t, it.playlistId) },
+            onDismiss = { addToPlaylistTarget = null },
+        )
     }
 
     // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——

@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.playlist
 
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.data.PlaylistAppendOutcome
 import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
@@ -272,6 +273,50 @@ class PlaylistUxLogicTest {
         assertEquals(
             "已取消检查，已重下 2 首",
             scanSummaryText(done(requeued = 2, cancelled = true)),
+        )
+    }
+
+    // ── playlistAppendNotice：「添加到歌单」回执 → notice（候选规格 B §D；
+    //    Playlist/Search/Player/Queue/History 五宿主 VM 共用同一份映射）──
+
+    private fun outcome(
+        result: PlaylistAppendResult,
+        playlistName: String = "歌单A",
+    ) = PlaylistAppendOutcome(result, playlistName)
+
+    @Test
+    fun `playlistAppendNotice - ADDED 报已加入`() {
+        assertEquals(
+            "已加入《歌单A》",
+            playlistAppendNotice(outcome(PlaylistAppendResult.ADDED), "曲"),
+        )
+    }
+
+    @Test
+    fun `playlistAppendNotice - RESTORED 同已加入口径`() {
+        assertEquals(
+            "已加入《歌单A》",
+            playlistAppendNotice(outcome(PlaylistAppendResult.RESTORED), "曲"),
+        )
+    }
+
+    @Test
+    fun `playlistAppendNotice - EXISTS 带曲名报已在`() {
+        assertEquals(
+            "「新曲」已在《歌单A》里",
+            playlistAppendNotice(outcome(PlaylistAppendResult.EXISTS), "新曲"),
+        )
+    }
+
+    @Test
+    fun `playlistAppendNotice - NOT_FOUND 与 INVALID 归并失败`() {
+        assertEquals(
+            "加入歌单失败",
+            playlistAppendNotice(outcome(PlaylistAppendResult.NOT_FOUND, ""), "曲"),
+        )
+        assertEquals(
+            "加入歌单失败",
+            playlistAppendNotice(outcome(PlaylistAppendResult.INVALID), "曲"),
         )
     }
 }

@@ -3,7 +3,10 @@ package io.github.aimkiray.meowsync.feature.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
+import io.github.aimkiray.meowsync.core.data.PlaylistCacheRepository
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.core.data.SyncRepository
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
@@ -17,6 +20,8 @@ import io.github.aimkiray.meowsync.core.util.coverUrls
 import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,6 +45,8 @@ class PlayerViewModel(
     private val downloads: TrackDownloadManager,
     private val serverUrlStore: ServerUrlProvider,
     private val localCovers: DownloadedCoverIndex,
+    private val playlistCache: PlaylistCacheRepository,
+    private val sync: SyncRepository,
 ) : ViewModel() {
 
     /** 队列唯一事实源（§9.1） */
@@ -145,6 +152,25 @@ class PlayerViewModel(
     /** 单曲删下载（sheet「删除已下载」确认后落点；无行 = 空操作不报 notice） */
     fun deleteTrackDownload(track: Track) = launch {
         downloads.removeDownloadsWithNotice(listOf(track.id), ::notify)
+    }
+
+    // ── 「添加到歌单」（候选规格 B §D/§E：TrackMenuSheet 行 → picker + SyncRepository 写口）──
+
+    /** picker 候选数据源（synced_playlist 存活集按 lib:index 序——上游已滤 index-only/single_song_） */
+    val addablePlaylists: StateFlow<List<LibraryPlaylistBrief>> =
+        playlistCache.addablePlaylists
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * 「添加到歌单」写口（picker 行选落点）：`appendTrackToPlaylist` 锁内
+     * 读改写 + `localDirty` 标脏 + lib:index 重建 + 防抖回推由 SyncRepository
+     * 收口；成败 notice 按 `playlistAppendNotice` 文案口径（异常路径
+     * `userMessage` 兜底——web useAddToPlaylist 同款）。
+     */
+    fun addToPlaylist(track: Track, playlistId: String) = launch {
+        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+            .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
     }
 
     private fun notify(message: String) {

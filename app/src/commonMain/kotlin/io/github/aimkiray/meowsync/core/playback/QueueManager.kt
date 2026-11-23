@@ -360,6 +360,36 @@ class QueueManager(
         insertAtLocked(tracks, insertAt = store.state.items.size, countsAsNextUp = false)
     }
 
+    /**
+     * 点歌 op（点曲即播、不替换队列）：同 `track.id` 在队——命中任何位
+     *（含 current=从头重播）一律去重跳播既有条目、不产副本；未命中则插到
+     * `currentIndex+1`（NextUp 头——与 `addNext` 同落点，`countsAsNextUp`
+     * 窗头并入后跳播前进 delta=1 随即消费出集，窗口不变式保持）并立即跳播。
+     *
+     * 插入+跳播收进**单锁临界区**——VM 侧编排 `addNext`+`playAtQueueId`
+     * 需两趟锁，中间窗口新条目可被并发 `removeQueueItem` 删空（跳播空放）
+     * 或被并发 `addNext` 挤位；与 `playQueue`/`replaceUpcoming`「锁内组合
+     * 私有算子」惯例同构。条目级 `QueueItem.source` 取传入值；队列级
+     * `state.source` 不篡夺（插入不改写队列创建归属）。空队列首项经
+     * `insertAtLocked` 提升为 current 后照常跳播（未挂接期记账+拉起闭环）。
+     */
+    suspend fun insertNextAndPlay(track: Track, source: QueueSource) = mutex.withLock {
+        val s = store.state
+        val existing = s.items.indexOfFirst { it.track.id == track.id }
+        if (existing >= 0) {
+            playAtLocked(existing, 0)
+            return@withLock
+        }
+        ensureQueueCapacity(s, 1)
+        insertAtLocked(
+            listOf(track),
+            insertAt = nextInsertIndex(s.currentIndex),
+            countsAsNextUp = true,
+            source = source,
+        )
+        playAtLocked(if (s.currentIndex < 0) 0 else s.currentIndex + 1, 0)
+    }
+
     // ── 导航 ──
 
     suspend fun playAt(index: Int, positionMs: Long = 0) = mutex.withLock {
@@ -913,11 +943,18 @@ class QueueManager(
      * 统一插入实现。空队列（currentIndex=-1）时首项提升为 current（不自动播），
      * `countsAsNextUp` 语义下其余项留在 NextUp（成员集 = 首项之外 n-1 个
      * queueId——旧 `nextUpCount = n-1` 的集合表达）。
+     * @param source 条目级来源显式覆盖（点歌 op 传入）；缺省沿用队列级
+     *   `s.source`，仍空则兜底 `QueueSource(QUEUE,"队列")`——既有调用点零行为差。
      */
-    private fun insertAtLocked(tracks: List<Track>, insertAt: Int, countsAsNextUp: Boolean) {
+    private fun insertAtLocked(
+        tracks: List<Track>,
+        insertAt: Int,
+        countsAsNextUp: Boolean,
+        source: QueueSource? = null,
+    ) {
         val s = store.state
-        val source = s.source ?: QueueSource(QueueItemSourceType.QUEUE, null, "队列")
-        val newItems = ids.mint(tracks, source)
+        val itemSource = source ?: s.source ?: QueueSource(QueueItemSourceType.QUEUE, null, "队列")
+        val newItems = ids.mint(tracks, itemSource)
         val at = insertAt.coerceIn(0, s.items.size)
         val items = s.items.toMutableList().apply { addAll(at, newItems) }
         val emptyQueue = s.currentIndex < 0

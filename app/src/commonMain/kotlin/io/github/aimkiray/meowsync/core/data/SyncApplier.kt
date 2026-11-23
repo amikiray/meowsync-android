@@ -16,7 +16,9 @@ import kotlinx.serialization.json.intOrNull
  *
  * 语义：
  * - LWW：`item.updatedAt >= local.updatedAt` 远端赢（平局远端胜——服务端已裁决）；
- *   严格小于则本地留存。playlist 本地赢不推回（§12.1 本端不推 playlist put）；
+ *   严格小于则本地留存。playlist 本地赢（值/墓碑两形态）标 localDirty——
+ *   `playlist:<id>` put 回推收敛（远端旧值/墓碑漂在服务端会留痕）；远端赢
+ *   落行即清脏（服务端现值即权威）；ephemeral id 行推送侧跳过不发。
  *   `lib:index` 与白名单 `doc:*`（两历史 doc）本地赢标 localDirty 走推送收敛，
  *   白名单外 `doc:*` 本地赢仅留存不推。
  * - `playlist:` 墓碑：远端赢（ts >= 本地行戳）才删行 + 记
@@ -66,9 +68,12 @@ class SyncApplier {
         val tomb = store.tombstone(playlistId)
 
         if (item.deleted) {
-            // 远端墓碑：赢本地才删行（本地行更晚 → 留存，本端无 playlist put 回推面）
+            // 远端墓碑：赢本地才删行；本地行更晚 → 留存并标脏——put 回推复活
+            //（web `mergeRemoteLibrary` 墓碑支 localWon→dirty 同口径）
             if (local != null && ts >= local.updatedAt) {
                 store.deletePlaylistRow(playlistId)
+            } else if (local != null && !local.localDirty) {
+                store.setPlaylistDirty(playlistId, true)
             }
             // 远端戳不落后本端墓碑 → 服务端已持同等/更新删除知识，吞并本端记录；
             // 本端墓碑更鲜 → 留表续推（服务端行戳还能再抬）
@@ -93,6 +98,7 @@ class SyncApplier {
         }
 
         if (local == null || ts >= local.updatedAt) {
+            // 远端赢（含平局）：服务端现值即权威——localDirty 清位（kv 支同口径）
             store.upsertPlaylist(
                 SyncedPlaylistEntity(
                     playlistId = playlistId,
@@ -103,8 +109,13 @@ class SyncApplier {
                     updatedAt = ts,
                     deleted = false,
                     rawJson = value.toString(),
+                    localDirty = false,
                 ),
             )
+        } else if (!local.localDirty) {
+            // 本地赢（严格小于才算赢）——留存；远端旧值漂在服务端会留痕，
+            // 标脏回推收敛（web `mergeRemoteLibrary` localWon→dirty 同口径）
+            store.setPlaylistDirty(playlistId, true)
         }
     }
 
