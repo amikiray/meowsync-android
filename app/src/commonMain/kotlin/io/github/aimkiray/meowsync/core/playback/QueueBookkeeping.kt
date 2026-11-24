@@ -166,6 +166,38 @@ internal fun nextUpIdsAfterInsert(
     }
 }
 
+// ── 锁屏 elapsed 属主簿记（IosLockScreenBridge 写口判据件）──
+
+/**
+ * 锁屏 elapsed 写口的属主配对判据（R4-04 收编——`IosLockScreenBridge`
+ * 全量推与 1s ticker 同一配对源）：`pushedQueueId`（最近一次
+ * `pushNowPlaying` 推送元数据的属主戳）与 `playerQueueId`（活 player
+ * 现属主，`QueuePlayer.currentQueueId` 的条目实例身份）**纯等值**即
+ * 配对。**双 null 算配对**——清空态 ticker 闸的透传语义（旧 `!=` 内联
+ * 闸逐字镜像）：透传后由 `player ?: return` / `nowPlayingInfo ?: return`
+ * 双兜底收掉，不会真落笔。
+ */
+internal fun lockScreenOwnerMatched(
+    pushedQueueId: Long?,
+    playerQueueId: Long?,
+): Boolean = pushedQueueId == playerQueueId
+
+/**
+ * 锁屏 `ElapsedPlaybackTime` 写入值（秒）：属主配对**且属主戳非空**才取
+ * 活位置秒（`playerPositionMs` 夹 0 下限——`QueuePlayer.positionMs` 契约
+ * 已归一非负，夹取与调用点旧内联同防御向）；戳 null / 属主不符（换项
+ * 瞬窗）→ 0.0——B 曲 elapsed 不写进 A 元数据（R4-04/R5-04 同决策源）。
+ */
+internal fun lockScreenElapsedSeconds(
+    pushedQueueId: Long?,
+    playerQueueId: Long?,
+    playerPositionMs: Long,
+): Double = if (pushedQueueId != null && lockScreenOwnerMatched(pushedQueueId, playerQueueId)) {
+    playerPositionMs.coerceAtLeast(0) / 1000.0
+} else {
+    0.0
+}
+
 // ── 插入位/容量簿记 ──
 
 /** `addNext` 落点 = `currentIndex+1`（空队列夹 0） */

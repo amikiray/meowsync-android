@@ -97,4 +97,62 @@ class QueueBookkeepingTest {
         }
         assertEquals(Triple(999L, 888L, null), pollSampleOf(idle))
     }
+
+    /**
+     * `lockScreenElapsedSeconds` 表驱动钉（`IosLockScreenBridge` 锁屏
+     * elapsed 写口的属主配对判据件——R4-04「B elapsed 不写进 A 元数据」
+     * 的裁决源，全量推/ticker 共用）：配对且属主戳非空 → 活位毫秒→秒
+     *（夹 0 下限）；戳 null / 属主不符（换项瞬窗）→ 0.0。双 null 在
+     * 闸层算配对透传（见 `lockScreenOwnerMatched` 钉），值层戳空 → 0.0。
+     */
+    @Test
+    fun `lockScreenElapsedSeconds - 属主配对七形表驱动`() {
+        data class Case(
+            val name: String,
+            val pushedQueueId: Long?,
+            val playerQueueId: Long?,
+            val positionMs: Long,
+            val want: Double,
+        )
+
+        val cases = listOf(
+            // 配对：活位毫秒→秒（小数秒原样保精度——锁屏按 rate 插值赖此）
+            Case("matched", 7L, 7L, 61_500, 61.5),
+            // 属主不符：换项瞬窗 → 0.0（B elapsed 不落 A 元数据）
+            Case("mismatched", 7L, 8L, 61_500, 0.0),
+            // 戳 null（清空态推送后）→ 0.0——即便 player 在播同曲也不取值
+            Case("null pushed", null, 7L, 61_500, 0.0),
+            // player id null（attach 前/无 current）→ 0.0
+            Case("null player", 7L, null, 61_500, 0.0),
+            // 双 null：闸层配对透传但值层戳空 → 0.0
+            Case("both null", null, null, 61_500, 0.0),
+            // 边界：position 0 → 0.0
+            Case("pos0", 7L, 7L, 0, 0.0),
+            // 负位夹 0（positionMs 契约已归一非负——防御夹与旧内联同口径）
+            Case("neg clamp", 7L, 7L, -500, 0.0),
+        )
+        for (c in cases) {
+            assertEquals(
+                c.want,
+                lockScreenElapsedSeconds(c.pushedQueueId, c.playerQueueId, c.positionMs),
+                0.0,
+                "case=${c.name}",
+            )
+        }
+    }
+
+    /**
+     * `lockScreenOwnerMatched` 纯等值配对钉（`IosLockScreenBridge` ticker
+     * 闸的 bool 形——旧 `player?.currentQueueId != lastPushedQueueId →
+     * return` 逐字镜像）：**双 null 算配对**（清空态透传，后续
+     * `player ?: return`/`nowPlayingInfo ?: return` 双兜底收掉，非误放）。
+     */
+    @Test
+    fun `lockScreenOwnerMatched - 纯等值配对含双null透传`() {
+        assertEquals(true, lockScreenOwnerMatched(7L, 7L))
+        assertEquals(false, lockScreenOwnerMatched(7L, 8L))
+        assertEquals(false, lockScreenOwnerMatched(null, 7L))
+        assertEquals(false, lockScreenOwnerMatched(7L, null))
+        assertEquals(true, lockScreenOwnerMatched(null, null))
+    }
 }

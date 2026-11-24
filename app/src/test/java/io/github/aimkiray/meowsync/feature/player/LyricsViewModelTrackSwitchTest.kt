@@ -8,6 +8,10 @@ import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
 import io.github.aimkiray.meowsync.core.lyrics.LyricsRepository
 import io.github.aimkiray.meowsync.core.model.ExternalLyricResponse
+import io.github.aimkiray.meowsync.core.model.LyricCandidate
+import io.github.aimkiray.meowsync.core.model.LyricCandidatesResponse
+import io.github.aimkiray.meowsync.core.model.LyricManualHitResponse
+import io.github.aimkiray.meowsync.core.model.ManualLyricHit
 import io.github.aimkiray.meowsync.core.model.OkResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
@@ -640,4 +644,80 @@ class LyricsViewModelTrackSwitchTest {
             scheduler.runCurrent()
             assertEquals(60_000L, player.positionMs)
         }
+
+    // ── SF-1 钉：残留 Ready(A) 的 pick/unbind 写口锚属主 trackId，不绑 live current ──
+
+    @Test
+    fun `residual ready pick posts owner trackId not live current`() = runVmTest {
+        var postedId: String? = null
+        api.lyricCandidatesHandler = { _, _, _, _ ->
+            LyricCandidatesResponse(
+                200,
+                listOf(LyricCandidate(extId = "lrclib_1", source = "lrclib")),
+            )
+        }
+        api.bindManualLyricHandler = { body ->
+            postedId = body.id
+            LyricManualHitResponse(200)
+        }
+        playTrack("A")
+        vm.openPicker()
+        scheduler.runCurrent()
+        val ready = vm.candidateState.value as LyricsViewModel.LyricPickerState.Ready
+        assertEquals("A", ready.trackId)
+
+        // current 翻 B：queueState 直写同步生效，viewModelScope 的换曲清态
+        //（collectLatest→Closed）未排期——Ready(A) 残挂即生产残留窗形态；
+        // 此刻发写须锚属主 A——live-read 实现此处取到 B
+        qm.playQueue(tracks = listOf(track("B")), startIndex = 0, source = src)
+        assertEquals("B", vm.queueState.value.current?.track?.id)
+        assertTrue(vm.candidateState.value is LyricsViewModel.LyricPickerState.Ready)
+
+        vm.pick(ready.candidates.first())
+        scheduler.runCurrent()
+
+        assertEquals("A", postedId)
+        assertTrue(api.calls.any { it == "bindManualLyric(A,lrclib_1)" })
+        assertTrue(api.calls.none { it.startsWith("bindManualLyric(B") })
+    }
+
+    @Test
+    fun `residual ready unbind deletes owner trackId not live current`() = runVmTest {
+        var deletedId: String? = null
+        api.lyricCandidatesHandler = { _, _, _, _ ->
+            LyricCandidatesResponse(
+                200,
+                listOf(LyricCandidate(extId = "lrclib_1", source = "lrclib")),
+            )
+        }
+        api.manualLyricHandler = {
+            LyricManualHitResponse(
+                200,
+                hit = ManualLyricHit(lrc = "[00:01.00]词", source = "ytm", extId = "ytm_x"),
+            )
+        }
+        api.unbindManualLyricHandler = { id ->
+            deletedId = id
+            OkResponse(200)
+        }
+        playTrack("A")
+        vm.openPicker()
+        scheduler.runCurrent()
+        assertEquals(
+            "A",
+            (vm.candidateState.value as LyricsViewModel.LyricPickerState.Ready).trackId,
+        )
+
+        // 同上：current=B 而 Ready(A) 残挂的窗内解绑须摘 A 不摘 B
+        qm.playQueue(tracks = listOf(track("B")), startIndex = 0, source = src)
+        assertEquals("B", vm.queueState.value.current?.track?.id)
+        assertTrue(vm.candidateState.value is LyricsViewModel.LyricPickerState.Ready)
+
+        vm.unbind()
+        scheduler.runCurrent()
+
+        assertEquals("A", deletedId)
+        assertTrue(api.calls.any { it == "unbindManualLyric(A)" })
+        assertTrue(api.calls.none { it.startsWith("unbindManualLyric(B") })
+    }
 }

@@ -82,8 +82,9 @@ class IosLockScreenBridge(
      * 最近一次 `pushNowPlaying` 推送元数据的属主条目（R4-04 存量缝隙收编：
      * 元数据由 queueState 收集器重建、elapsed 由 1s ticker 独立续写——ticker
      * 已在队列的节拍若抢在元数据重建前跑，会把 B elapsed 写进 A 元数据；
-     * elapsed 写口一律先与 `player.currentQueueId` 配对本戳再落笔，
-     * `release()` 清 null）
+     * elapsed 写口一律先与 `player.currentQueueId` 配对本戳再落笔
+     *（判据件 `QueueBookkeeping.lockScreenOwnerMatched`/`lockScreenElapsedSeconds`，
+     * commonTest 已钉），`release()` 清 null）
      */
     private var lastPushedQueueId: Long? = null
 
@@ -158,11 +159,11 @@ class IosLockScreenBridge(
             // R5-04 elapsed 取活 player 同 Main 回合读——镜像 p.positionMs 是
             // 事件沿旧位（同条目在播中亦可回卷）；属主不符（换项瞬窗）→ 0
             MPNowPlayingInfoPropertyElapsedPlaybackTime to
-                (if (player?.currentQueueId == item.queueId) {
-                    (player?.positionMs ?: 0).coerceAtLeast(0) / 1000.0
-                } else {
-                    0.0
-                }),
+                lockScreenElapsedSeconds(
+                    pushedQueueId = item.queueId,
+                    playerQueueId = player?.currentQueueId,
+                    playerPositionMs = player?.positionMs ?: 0,
+                ),
             // iOS 约定：暂停态 rate=0（锁屏进度停住），播放中=实际倍速
             MPNowPlayingInfoPropertyPlaybackRate to
                 (if (p.isPlaying) p.speed else 0f),
@@ -227,8 +228,9 @@ class IosLockScreenBridge(
     private fun writeElapsed() {
         // R4-04 存量缝隙收编：player 现属主 != 上次推送元数据属主 → 跳过
         //（B elapsed 不写进 A 元数据；元数据重建由 queueState 收集器负责）。
-        // player null 时 != 成立同 return，与下方 `player ?: return` 语义叠加
-        if (player?.currentQueueId != lastPushedQueueId) return
+        // 判据与全量推同源（lockScreenOwnerMatched 纯等值配对——双 null
+        // 透传由下方 `player ?: return` 兜底收掉，与旧 `!=` 内联闸同义）
+        if (!lockScreenOwnerMatched(lastPushedQueueId, player?.currentQueueId)) return
         val center = MPNowPlayingInfoCenter.defaultCenter()
         val info = center.nowPlayingInfo?.toMutableMap() ?: return
         val p = player ?: return

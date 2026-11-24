@@ -128,7 +128,8 @@ class LyricsViewModel(
      * 手选词源面板态（lyric-manual.js UI 层——「级联是系统判官，错配时用户是终审」）：
      * - `Closed`：面板关（初态/关屏/换曲清态归宿）；
      * - `Loading`：开屏在途——候选池与当前绑定态并发取；
-     * - `Ready`：落地态——候选列 + `bound` 当前手选行 + `busy` 写在途防连点。
+     * - `Ready`：落地态——`trackId` 属主快照 + 候选列 + `bound` 当前手选行 +
+     *   `busy` 写在途防连点。
      * 读口失败语义在 repo 侧已归一（候选故障→空池、绑定读故障→null——「没挑过」
      * 是常态结局），UI 不再单设 Error 态；写口失败经 [notice] toast。
      */
@@ -137,6 +138,13 @@ class LyricsViewModel(
         data object Loading : LyricPickerState
 
         data class Ready(
+            /**
+             * 属主曲 id（`openPicker` 所捕快照）：pick/unbind 写口锚——绑定是
+             * 曲级写不是播级写，残留 Ready 在 `queueState.current` 翻曲后仍须落
+             * **开屏曲**，不得 live-read current 错绑新曲（SF-1；
+             * `SourcePickerViewModel.Ready.trackId` 同款属主快照口径）。
+             */
+            val trackId: String,
             val candidates: List<LyricCandidate>,
             /** 当前手选绑定（未绑/读故障 → null——不挂「恢复自动匹配」钮） */
             val bound: ManualLyricHit?,
@@ -254,13 +262,19 @@ class LyricsViewModel(
         // 不先动，由 load() 携内容原子翻转（配对始终同源）；与下方 track
         // 收集器次序无关——load 先跑则本写幂等，后跑则 trackId 已翻 B 条件
         // 成立同写 B
+        // N-1：所捕条目随发射载进 `_ui.update`——属主判定与写同框原子完成，
+        // 不再有「发射时读 qid、落笔时重读 live current」两读窗
         viewModelScope.launch {
             queueState
-                .map { it.current?.queueId }
-                .distinctUntilChanged()
-                .collect { qid ->
-                    if (queueState.value.current?.track?.id == _ui.value.trackId) {
-                        _ui.update { it.copy(queueId = qid) }
+                .map { it.current }
+                .distinctUntilChanged { a, b -> a?.queueId == b?.queueId }
+                .collect { item ->
+                    _ui.update { u ->
+                        if (item?.track?.id == u.trackId) {
+                            u.copy(queueId = item?.queueId)
+                        } else {
+                            u
+                        }
                     }
                 }
         }
@@ -559,7 +573,7 @@ class LyricsViewModel(
                 if (it is LyricPickerState.Loading &&
                     queueState.value.current?.track?.id == track.id
                 ) {
-                    LyricPickerState.Ready(list, bound)
+                    LyricPickerState.Ready(trackId = track.id, candidates = list, bound = bound)
                 } else {
                     it
                 }
@@ -577,9 +591,13 @@ class LyricsViewModel(
      * 既有 collect 收口（与 rematchUnbound 命中同链路）。
      */
     fun pick(candidate: LyricCandidate) {
-        val track = queueState.value.current?.track ?: return
         val ready = _candidateState.value as? LyricPickerState.Ready ?: return
         if (ready.busy) return
+        // SF-1：写目标锚 `Ready.trackId`（openPicker 属主快照）——残留面板在
+        // current 翻曲后仍可点，绑定是曲级写须落**开屏曲**，不随 live current
+        // 错绑新曲。repo 写口仅消费 `track.id`（POST id / manualOwners /
+        // bundleInvalidate / bindingEvents 同键），故以属主 id 重建 Track 喂签名
+        val track = Track(id = ready.trackId)
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.pickManualLyric(track, candidate)
@@ -607,9 +625,11 @@ class LyricsViewModel(
      * 词面热重载同 pick——`bindingEvents` 收口。
      */
     fun unbind() {
-        val track = queueState.value.current?.track ?: return
         val ready = _candidateState.value as? LyricPickerState.Ready ?: return
         if (ready.busy) return
+        // SF-1：同 pick——解绑目标锚 `Ready.trackId` 属主快照，残留窗内不
+        // 误摘新曲的绑定（repo 写口仅消费 `track.id`）
+        val track = Track(id = ready.trackId)
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.unbindManualLyric(track)
