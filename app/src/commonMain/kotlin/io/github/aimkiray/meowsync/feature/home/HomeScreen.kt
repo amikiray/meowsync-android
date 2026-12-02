@@ -206,14 +206,14 @@ private fun IpodHomeChooser(
             selected = tab == HomeTab.LIBRARY,
             marqueeHeadline = false,
             onClick = { onSelectHomeTab(HomeTab.LIBRARY) },
-            trailing = { IpodRowChevron() },
+            trailing = { IpodRowChevron(selected = tab == HomeTab.LIBRARY) },
         )
         PixelListItem(
             headline = "已下载",
             selected = tab == HomeTab.ARCHIVES,
             marqueeHeadline = false,
             onClick = { onSelectHomeTab(HomeTab.ARCHIVES) },
-            trailing = { IpodRowChevron() },
+            trailing = { IpodRowChevron(selected = tab == HomeTab.ARCHIVES) },
         )
         PixelListItem(
             headline = "播放历史",
@@ -231,11 +231,12 @@ private fun IpodHomeChooser(
 }
 
 @Composable
-private fun IpodRowChevron() {
+private fun IpodRowChevron(selected: Boolean = false) {
+    val lcd = LocalIpodColors.current
     Icon(
         imageVector = PixelIcons.ChevronRight,
         contentDescription = null,
-        tint = LocalIpodColors.current.textSecondary,
+        tint = if (selected) lcd.selectedForeground else lcd.textSecondary,
         modifier = Modifier.size(16.dp),
     )
 }

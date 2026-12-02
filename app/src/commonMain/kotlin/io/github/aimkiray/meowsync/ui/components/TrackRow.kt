@@ -58,6 +58,11 @@ fun TrackRow(
 ) {
     val ipod = isIpodChrome()
     val lcd = if (ipod) LocalIpodColors.current else null
+    val lcdMeta = when {
+        ipod && isCurrent -> lcd!!.selectedForeground
+        lcd != null -> lcd.textSecondary
+        else -> PixelColors.pxTextDim
+    }
     PixelListItem(
         headline = track.name.ifBlank { "(未命名)" },
         modifier = modifier,
@@ -88,7 +93,7 @@ fun TrackRow(
                             PixelText(
                                 text = index.toString(),
                                 style = PixelTypography.mono,
-                                color = lcd?.textSecondary ?: PixelColors.pxTextDim,
+                                color = lcdMeta,
                                 maxLines = 1,
                             )
                         }
@@ -151,7 +156,7 @@ fun TrackRow(
                     PixelText(
                         text = formatDurationMs(track.durationMs),
                         style = PixelTypography.mono,
-                        color = lcd?.textSecondary ?: PixelColors.pxTextDim,
+                        color = lcdMeta,
                         maxLines = 1,
                     )
                 }
