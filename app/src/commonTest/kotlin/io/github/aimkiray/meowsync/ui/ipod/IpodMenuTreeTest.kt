@@ -223,6 +223,21 @@ class WheelOverlayLockTest {
         assertEquals(1, imeDismissed)
         assertEquals(0, routePopped)
     }
+
+    @Test
+    fun imeFocused_tapActivates_wheelCenterDoesNot() {
+        assertTrue(imeWheelLocked(true))
+        assertFalse(imeTapLocked(true))
+        assertFalse(imeWheelLocked(false))
+        assertFalse(imeTapLocked(false))
+        var taps = 0
+        var centers = 0
+        val ime = true
+        if (!imeTapLocked(ime)) taps++
+        wheelActivateIfUnlocked(imeWheelLocked(ime)) { centers++ }
+        assertEquals(1, taps)
+        assertEquals(0, centers)
+    }
 }
 
 class IpodHomePageHolderTest {

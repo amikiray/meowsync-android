@@ -202,6 +202,12 @@ fun previewCoverUrl(
     return null
 }
 
+/** Wheel center/rotate while the search field owns focus. */
+fun imeWheelLocked(fieldFocused: Boolean): Boolean = fieldFocused
+
+/** LCD tap while the search field owns focus — tap still selects and activates. */
+fun imeTapLocked(fieldFocused: Boolean): Boolean = false
+
 /** Keep the wheel owner registered; skip activate/step while IME or a dialog owns input. */
 fun wheelActivateIfUnlocked(blocked: Boolean, activate: () -> Unit) {
     if (!blocked) activate()

@@ -50,6 +50,8 @@ import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.imeTapLocked
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -222,12 +224,12 @@ private fun WheelLabelList(
     }
     IpodMenuTarget(
         onStep = { delta ->
-            wheelStepIfUnlocked(inputLocked, delta) {
+            wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
                 selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, it))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(inputLocked) {
+            wheelActivateIfUnlocked(imeWheelLocked(inputLocked)) {
                 if (selectedIndex >= 0) onActivate(selectedIndex)
             }
         },
@@ -239,7 +241,7 @@ private fun WheelLabelList(
                 label = label,
                 selected = index == selectedIndex,
                 onClick = {
-                    if (inputLocked) return@IpodMenuRow
+                    if (imeTapLocked(inputLocked)) return@IpodMenuRow
                     selectedId = label
                     onActivate(index)
                 },
@@ -324,12 +326,12 @@ private fun TrackResults(
     }
     IpodMenuTarget(
         onStep = { delta ->
-            wheelStepIfUnlocked(inputLocked, delta) {
+            wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(inputLocked) {
+            wheelActivateIfUnlocked(imeWheelLocked(inputLocked)) {
                 if (selectedIndex in tracks.indices) onPlayAt(selectedIndex)
             }
         },
@@ -344,7 +346,7 @@ private fun TrackResults(
                 coverUrl = coverThumbUrl(track.picUrl, 160, base),
                 playing = track.id == currentTrackId && isPlaying,
                 onClick = {
-                    if (inputLocked) return@IpodMediaRow
+                    if (imeTapLocked(inputLocked)) return@IpodMediaRow
                     selectedId = ids[i]
                     onPlayAt(i)
                 },
@@ -380,12 +382,12 @@ private fun PlaylistResults(
     }
     IpodMenuTarget(
         onStep = { delta ->
-            wheelStepIfUnlocked(inputLocked, delta) {
+            wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(inputLocked) {
+            wheelActivateIfUnlocked(imeWheelLocked(inputLocked)) {
                 playlists.getOrNull(selectedIndex)?.let {
                     onOpenPlaylist(PlaylistIdCodec.encodeNc(it.id))
                 }
@@ -401,7 +403,7 @@ private fun PlaylistResults(
                 selected = index == selectedIndex,
                 coverUrl = coverThumbUrl(pl.coverImgUrl, 160, base),
                 onClick = {
-                    if (inputLocked) return@IpodMediaRow
+                    if (imeTapLocked(inputLocked)) return@IpodMediaRow
                     selectedId = pl.id
                     onOpenPlaylist(PlaylistIdCodec.encodeNc(pl.id))
                 },
