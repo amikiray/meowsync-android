@@ -25,10 +25,12 @@ class AppScaffoldChromeTest {
 
     @Test
     fun menuAndMediaRowHeights_matchClassiPod() {
-        assertEquals(30.dp, IpodStatusBarHeight)
-        assertEquals(30.dp, IpodMenuRowHeight)
-        assertEquals(54.dp, IpodMediaRowHeight)
+        assertEquals(20.dp, IpodStatusBarHeight)
+        assertEquals(24.dp, IpodMenuRowHeight)
+        assertEquals(48.dp, IpodMediaRowHeight)
         assertEquals(IpodMenuRowHeight, IpodLcdRowMinHeight)
+        assertEquals(260.dp, IpodLcdHeight)
+        assertEquals(4.dp, IpodLcdBezel)
     }
 
     @Test

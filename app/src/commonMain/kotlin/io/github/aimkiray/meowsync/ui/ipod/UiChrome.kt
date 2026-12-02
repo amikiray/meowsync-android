@@ -17,11 +17,11 @@ val LocalDeviceColor = staticCompositionLocalOf { "silver" }
 @Composable
 internal fun isIpodChrome(): Boolean = LocalUiChrome.current == UiChrome.Ipod
 
-internal val IpodStatusBarHeight = 30.dp
-internal val IpodMenuRowHeight = 30.dp
-internal val IpodMediaRowHeight = 54.dp
+internal val IpodStatusBarHeight = 20.dp
+internal val IpodMenuRowHeight = 24.dp
+internal val IpodMediaRowHeight = 48.dp
 
-/** LCD list-row floor; menu rows are 30 dp and media rows 54 dp. */
+/** LCD list-row floor; menu rows are 24 dp and media rows 48 dp. */
 internal val IpodLcdRowMinHeight = IpodMenuRowHeight
 
 /** Frame every route when persisted chrome is iPod, including onboarding/login. */
@@ -62,14 +62,14 @@ internal fun startupSurface(
 
 /**
  * Auth form compact vs the LCD/content slot, not the window.
- * LCD 310 and Pixel fold cover 428 are compact; Pixel MIX Flip 720 is not.
+ * LCD 260 and Pixel fold cover 428 are compact; Pixel MIX Flip 720 is not.
  */
 internal fun authFormCompact(slotHeight: Dp): Boolean = slotHeight < 500.dp
 
 /** iPod frame already consumed system bars; Pixel auth still pads them. */
 internal fun authFormAppliesStatusBarsPadding(ipodChrome: Boolean): Boolean = !ipodChrome
 
-/** Extra-tight vertical pad so 登录 / 连接并保存 fit the 310 dp LCD. */
+/** Extra-tight vertical pad so 登录 / 连接并保存 fit the 260 dp LCD. */
 internal fun authFormVerticalPadding(ipodChrome: Boolean, compact: Boolean): Dp =
     if (ipodChrome && compact) 8.dp else 16.dp
 

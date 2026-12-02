@@ -1,5 +1,14 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -98,7 +107,23 @@ fun IpodHomeMenu(
         split = ipodHomeSplit(page),
         modifier = modifier,
         left = {
-            when (page) {
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val forward = ipodHomeDepth(targetState) >= ipodHomeDepth(initialState)
+                    val dir = if (forward) 1 else -1
+                    (
+                        slideInHorizontally(tween(300, easing = LinearEasing)) { full -> dir * full } +
+                            fadeIn(tween(300, easing = LinearEasing))
+                        ) togetherWith (
+                        slideOutHorizontally(tween(300, easing = LinearEasing)) { full -> -dir * full } +
+                            fadeOut(tween(300, easing = LinearEasing))
+                        )
+                },
+                label = "ipodHomePage",
+            ) { targetPage ->
+                val wheelOn = transition.targetState == EnterExitState.Visible
+                when (targetPage) {
                 IpodHomePage.Main -> IpodSplitMenu(
                     title = IpodMenuTree.MAIN_TITLE,
                     items = mainItems,
@@ -117,6 +142,7 @@ fun IpodHomeMenu(
                         }
                     },
                     onLocalBack = { false },
+                    wheelEnabled = wheelOn,
                 )
                 IpodHomePage.Music -> IpodSplitMenu(
                     title = IpodMenuTree.MUSIC_TITLE,
@@ -139,6 +165,7 @@ fun IpodHomeMenu(
                         setPage(IpodHomePage.Main)
                         true
                     },
+                    wheelEnabled = wheelOn,
                 )
                 IpodHomePage.CoverFlow -> {
                     var coverIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -149,6 +176,7 @@ fun IpodHomeMenu(
                         coverIndex = stepCoverIndex(covers.size, coverIndex, 0).coerceAtLeast(0)
                     }
                     IpodMenuTarget(
+                        enabled = wheelOn,
                         onStep = { delta ->
                             wheelStepIfUnlocked(overlayOpen, delta) {
                                 coverIndex = stepCoverIndex(covers.size, coverIndex, it)
@@ -189,6 +217,7 @@ fun IpodHomeMenu(
                         setPage(IpodHomePage.Music)
                         true
                     },
+                    wheelEnabled = wheelOn,
                 )
                 IpodHomePage.Archives -> IpodArchivesPage(
                     archives = archives,
@@ -206,7 +235,9 @@ fun IpodHomeMenu(
                         setPage(IpodHomePage.Music)
                         true
                     },
+                    wheelEnabled = wheelOn,
                 )
+                }
             }
         },
         preview = {
@@ -239,6 +270,7 @@ private fun IpodSplitMenu(
     onSelectedId: (String?) -> Unit,
     onActivate: (IpodMenuId) -> Unit,
     onLocalBack: () -> Boolean,
+    wheelEnabled: Boolean,
 ) {
     val ids = items.map { it.id.name }
     val enabled = items.map { it.enabled }
@@ -247,6 +279,7 @@ private fun IpodSplitMenu(
         onSelectedId(ids.getOrNull(selectedIndex))
     }
     IpodMenuTarget(
+        enabled = wheelEnabled,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = stepSelection(enabled, selectedIndex, it)
@@ -297,6 +330,7 @@ private fun IpodPlaylistCollection(
     onDismissOverlay: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onLocalBack: () -> Boolean,
+    wheelEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val ids = playlists.map { it.playlistId }
@@ -308,6 +342,7 @@ private fun IpodPlaylistCollection(
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
+        enabled = wheelEnabled,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = stepSelection(enabled, selectedIndex, it)
@@ -370,6 +405,7 @@ private fun IpodArchivesPage(
     onDownloadArchive: (ServerPlaylist) -> Unit,
     onRequestDeleteArchive: (ServerPlaylist) -> Unit,
     onLocalBack: () -> Boolean,
+    wheelEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val rows = (archives as? ScreenState.Ready)?.data.orEmpty()
@@ -393,6 +429,7 @@ private fun IpodArchivesPage(
             playing = playing,
             overlayOpen = overlayOpen,
             onDismissOverlay = onDismissOverlay,
+            wheelEnabled = wheelEnabled,
             onOpen = {
                 onOpenPlaylist(PlaylistIdCodec.encodeSrv(optionsPlaylist.id))
                 optionsId = null
@@ -424,6 +461,7 @@ private fun IpodArchivesPage(
         }
     }
     IpodMenuTarget(
+        enabled = wheelEnabled,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId
@@ -503,6 +541,7 @@ private fun ArchiveOptionsPage(
     onDownload: () -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Boolean,
+    wheelEnabled: Boolean,
 ) {
     val canRefresh = playlist.refreshableByUpstream()
     val canDownload = playlist.trackCount > 0
@@ -535,5 +574,6 @@ private fun ArchiveOptionsPage(
             }
         },
         onLocalBack = onBack,
+        wheelEnabled = wheelEnabled,
     )
 }

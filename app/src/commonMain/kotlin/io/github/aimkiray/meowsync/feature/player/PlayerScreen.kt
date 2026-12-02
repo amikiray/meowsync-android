@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -1492,8 +1493,7 @@ private fun IpodNowPlaying(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val artW = minOf(150.dp, maxWidth * 0.4f).coerceAtLeast(64.dp)
+        val artW = 128.dp
             val reflectionH = artW * (50f / 150f)
             Row(
                 Modifier.fillMaxWidth(),
@@ -1509,13 +1509,13 @@ private fun IpodNowPlaying(
                 Column(Modifier.weight(1f)) {
                     IpodText(
                         text = track.name.ifBlank { "(未命名)" },
-                        style = IpodTypography.title,
+                        style = IpodTypography.nowPlayingTitle,
                         color = lcd.text,
                     )
                     Spacer(Modifier.height(4.dp))
                     IpodText(
                         text = track.artistsText,
-                        style = IpodTypography.bodySm,
+                        style = IpodTypography.mediaSubtitle,
                         color = lcd.textSecondary,
                     )
                     val album = track.albumName
@@ -1523,7 +1523,7 @@ private fun IpodNowPlaying(
                         Spacer(Modifier.height(4.dp))
                         IpodText(
                             text = album,
-                            style = IpodTypography.bodySm,
+                            style = IpodTypography.mediaSubtitle,
                             color = lcd.textSecondary,
                         )
                     }
@@ -1537,7 +1537,6 @@ private fun IpodNowPlaying(
                     }
                 }
             }
-        }
         Spacer(Modifier.height(16.dp))
         SeekBar(
             queueId = item.queueId,
@@ -1640,10 +1639,9 @@ private fun IpodNowPlayingChevron() {
 }
 
 /**
- * ClassiPod now-playing art: one loaded painter, tilted cover, short faded
- * reflection from the same painter. Default cover only when artwork is
- * missing (empty URL chain or last candidate Error). Pixel [TrackCover] /
- * [PlayerCover] paths are unchanged.
+ * tannerv now-playing art: 128 dp cover, rotateY 35°, short faded reflection
+ * from the same painter, 1 dp #F3F3F3 border. Default cover only when artwork
+ * is missing. Pixel [TrackCover] / [PlayerCover] paths are unchanged.
  */
 @Composable
 private fun IpodReflectiveCover(
@@ -1673,15 +1671,17 @@ private fun IpodReflectiveCover(
     val painter = if (missing) defaultPainter else asyncPainter
     Column(
         modifier.graphicsLayer {
-            rotationY = -6.875f
-            cameraDistance = 12f * density
+            rotationY = 35f
+            cameraDistance = 8f * density
             transformOrigin = TransformOrigin(0.5f, 0.5f)
         },
     ) {
         Image(
             painter = painter,
             contentDescription = track.name,
-            modifier = Modifier.size(coverSize),
+            modifier = Modifier
+                .size(coverSize)
+                .border(1.dp, Color(0xFFF3F3F3)),
             contentScale = ContentScale.Fit,
         )
         Box(

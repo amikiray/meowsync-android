@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,7 +44,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -60,7 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import io.github.aimkiray.meowsync.ui.components.CoverImage
-import kotlin.random.Random
 
 @Composable
 fun IpodStatusBar(
@@ -83,7 +81,7 @@ fun IpodStatusBar(
                     size = Size(size.width, h),
                 )
             }
-            .padding(horizontal = 5.dp)
+            .padding(horizontal = 6.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = title
             },
@@ -103,9 +101,9 @@ fun IpodStatusBar(
             imageVector = if (playing) IpodIcons.Play else IpodIcons.Pause,
             contentDescription = if (playing) "播放中" else "已暂停",
             tint = lcd.playbackIcon,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(12.dp),
         )
-        Spacer(Modifier.width(2.dp))
+        Spacer(Modifier.width(8.dp))
         IpodBatteryGlyph(level = batteryLevel ?: 1f)
     }
 }
@@ -119,8 +117,8 @@ fun IpodBatteryGlyph(
     Row(modifier.semantics { contentDescription = "电池" }, verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
-                .size(20.dp, 10.dp)
-                .border(0.5.dp, Color(0xFF69696A), RectangleShape)
+                .size(24.dp, 12.dp)
+                .border(1.dp, Color(0xFF626262), RectangleShape)
                 .background(
                     Brush.verticalGradient(
                         listOf(Color(0xFF55585B), Color(0xFFA2A4A6)),
@@ -138,8 +136,8 @@ fun IpodBatteryGlyph(
         Box(
             Modifier
                 .padding(start = 0.dp)
-                .size(3.33.dp, 2.22.dp)
-                .background(Color(0xFF69696A)),
+                .size(2.dp, 4.dp)
+                .background(Color(0xFF626262)),
         )
     }
 }
@@ -344,12 +342,12 @@ fun IpodMediaRow(
     ) {
         CoverImage(
             urls = coverUrls ?: listOfNotNull(coverUrl),
-            modifier = Modifier.size(54.dp),
+            modifier = Modifier.size(48.dp),
             steps = 0,
             shape = RectangleShape,
             contentDescription = null,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(4.dp))
         Column(Modifier.weight(1f)) {
             IpodMarqueeText(
                 text = title,
@@ -363,7 +361,7 @@ fun IpodMediaRow(
                     color = subFg,
                     style = IpodTypography.mediaSubtitle,
                     fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -430,12 +428,14 @@ fun IpodOptionsList(
     enabled: List<Boolean> = List(labels.size) { true },
     overlayOpen: Boolean = false,
     onDismissOverlay: () -> Unit = {},
+    wheelEnabled: Boolean = true,
 ) {
     val selectedIndex = preserveSelection(labels, enabled, selectedId)
     LaunchedEffect(selectedIndex, labels) {
         onSelectedId(labels.getOrNull(selectedIndex))
     }
     IpodMenuTarget(
+        enabled = wheelEnabled,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 onSelectedId(labels.getOrNull(stepSelection(enabled, selectedIndex, it)))
@@ -528,7 +528,7 @@ fun IpodSplitPane(
     LaunchedEffect(split) {
         fraction.animateTo(
             if (split) 0.5f else 1f,
-            tween(300, easing = LinearEasing),
+            tween(350, easing = LinearEasing),
         )
     }
     Row(modifier.fillMaxSize().clipToBounds()) {
@@ -573,60 +573,55 @@ fun IpodKenBurnsPreview(
     visible: Boolean = true,
 ) {
     val lcd = LocalIpodColors.current
-    val alignments = remember {
-        listOf(
-            Alignment.TopStart to Alignment.BottomEnd,
-            Alignment.CenterEnd to Alignment.CenterStart,
-            Alignment.TopCenter to Alignment.BottomCenter,
-            Alignment.BottomCenter to Alignment.TopCenter,
-            Alignment.BottomStart to Alignment.TopEnd,
-            Alignment.CenterStart to Alignment.CenterEnd,
-            Alignment.TopEnd to Alignment.BottomStart,
-            Alignment.BottomEnd to Alignment.TopStart,
-        )
-    }
-    var dir by remember { mutableIntStateOf(Random.nextInt(alignments.size)) }
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(coverUrl, visible) {
-        progress.snapTo(0f)
-        if (!visible || coverUrl.isNullOrBlank()) return@LaunchedEffect
+    var shown by remember { mutableStateOf(coverUrl) }
+    var outgoing by remember { mutableStateOf<String?>(null) }
+    val fade = remember { Animatable(1f) }
+    val shift = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         while (true) {
-            progress.animateTo(1f, tween(7_000, easing = LinearEasing))
-            var next = Random.nextInt(alignments.size - 1)
-            if (next >= dir) next++
-            dir = next
-            progress.snapTo(0f)
+            shift.snapTo(0f)
+            shift.animateTo(0.10f, tween(20_000, easing = LinearEasing))
         }
     }
-    val (begin, end) = alignments[dir.coerceIn(alignments.indices)]
+    LaunchedEffect(coverUrl) {
+        if (coverUrl == shown) return@LaunchedEffect
+        outgoing = shown
+        shown = coverUrl
+        fade.snapTo(0f)
+        fade.animateTo(1f, tween(2_000, easing = LinearEasing))
+        outgoing = null
+    }
     Box(modifier.fillMaxSize().clipToBounds().background(lcd.background)) {
-        if (coverUrl.isNullOrBlank()) {
+        val previous = outgoing
+        if (previous != null) {
+            KenBurnsFrame(url = previous, alpha = 1f - fade.value, shift = shift.value)
+        }
+        KenBurnsFrame(
+            url = shown,
+            alpha = if (previous != null) fade.value else 1f,
+            shift = shift.value,
+        )
+    }
+}
+
+/** Height-filling frame, right-aligned, `translateX(0 → 10%)` over 20s. */
+@Composable
+private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val edge = maxOf(maxWidth, maxHeight)
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .size(width = edge * 1.1f, height = edge)
+                .graphicsLayer {
+                    translationX = size.width * shift
+                    this.alpha = alpha
+                },
+        ) {
             CoverImage(
-                url = null,
+                url = url,
                 modifier = Modifier.fillMaxSize(),
-                steps = 0,
-                shape = RectangleShape,
-                contentDescription = null,
-            )
-        } else {
-            val t = progress.value
-            CoverImage(
-                url = coverUrl,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val scale = 1f + 0.5f * t
-                        scaleX = scale
-                        scaleY = scale
-                        val bx = alignmentBiasX(begin)
-                        val by = alignmentBiasY(begin)
-                        val ex = alignmentBiasX(end)
-                        val ey = alignmentBiasY(end)
-                        transformOrigin = TransformOrigin(
-                            0.5f + (bx + (ex - bx) * t) * 0.5f,
-                            0.5f + (by + (ey - by) * t) * 0.5f,
-                        )
-                    },
                 steps = 0,
                 shape = RectangleShape,
                 contentDescription = null,
@@ -739,14 +734,3 @@ private fun ipodSelectedFill(selected: Boolean, lcd: IpodColors): Modifier =
             }
     }
 
-private fun alignmentBiasX(alignment: Alignment): Float = when (alignment) {
-    Alignment.TopStart, Alignment.CenterStart, Alignment.BottomStart -> -1f
-    Alignment.TopEnd, Alignment.CenterEnd, Alignment.BottomEnd -> 1f
-    else -> 0f
-}
-
-private fun alignmentBiasY(alignment: Alignment): Float = when (alignment) {
-    Alignment.TopStart, Alignment.TopCenter, Alignment.TopEnd -> -1f
-    Alignment.BottomStart, Alignment.BottomCenter, Alignment.BottomEnd -> 1f
-    else -> 0f
-}

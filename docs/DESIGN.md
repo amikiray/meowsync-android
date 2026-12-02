@@ -11,7 +11,7 @@
 ## 1. 设计原则
 
 1. **硬边一切**：无圆角、无渐变羽化阴影、无模糊边框。转角一律阶梯切角。
-   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。选中行不透明白字对渐变两端对比度 ≥ 4.5:1；LCD `error` 令牌独立于 `selectedBottom`，对 `background` 同样 ≥ 4.5:1。
+   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。选中行是 tannerv 两停 `#3CB8FF` → `#347AB5`（白字，见 §12）。LCD `error` 令牌独立于 `selectedBottom`，对 `background` ≥ 4.5:1。
 2. **有限调色板**：深底 + 荧光绿主色，状态色仅 4 个（info/warn/error/playing）。
 3. **像素字体双轨**：正文走 CJK 像素体（Fusion Pixel 12px），拉丁数字展示走街机体
    （Silkscreen——§7 已锁定）。一个 `FontFamily` 内按字形自动回退。
@@ -871,10 +871,10 @@ val path = PathParser().parsePathString("M15 11h-2V9h2z…").toPath()
 
 ## 12. iPod chrome device shell
 
-`ui_chrome=ipod` wraps every route, including onboarding and login, in a
-ClassiPod-style device column (`IpodDeviceFrame`). App-owned LCD content uses
-LCD styles (`FontFamily.SansSerif`, LCD tokens, chevron menu rows, inverted-
-gradient selection where selection already exists). Finish is
+`ui_chrome=ipod` wraps every route, including onboarding and login, in one
+full-bleed device column (`IpodDeviceFrame`). Metrics follow tannerv.com/ipod
+(`ipod-classic-js` `e91d2b6`), not a 370 px desktop widget. App-owned LCD
+content uses LCD styles (`FontFamily.SansSerif`, no Helvetica). Finish is
 `device_color` `silver` | `black`, independent of theme packs.
 
 ### Column and compact rule
@@ -887,36 +887,47 @@ Padding is `L20 / T30 / R20 / B20` dp. The inner content column is capped at
 columnW = min(usableW - 40, 450)
 columnH = min(usableH - 50, 960)
 preferredDiameter = (columnW + 40) × 0.61
-fittedDiameter = min(preferredDiameter, columnW, columnH - 310 - 8)
+fittedDiameter = min(preferredDiameter, columnW, columnH - 260 - 8)
 showWheel = usableH ≥ 520 && fittedDiameter ≥ 152
 selectDiameter = fittedDiameter × (0.2175 / 0.61)
-lcdHeight = showWheel ? 310 : min(310, columnH)
+lcdHeight = showWheel ? 260 : min(260, columnH)
 ```
 
 Compact ≡ `!showWheel`. Height is the compact breakpoint; width only scales the
 wheel. A `152` dp fit floor omits a wheel that cannot host two `48` dp side
-targets plus the center disc. MIX Flip inner `332×720` is full (LCD `310`, wheel
-≈ `203`). Fold cover `372×428` is compact (LCD `310`, no wheel). Non-positive
-space is no-draw.
+targets plus the center disc. MIX Flip inner `332×720` is full (LCD `260`, wheel
+≈ `203`). Fold cover `372×428` is compact (usable height `428` < `520`, no
+wheel). A `400×520` full fit is about `202` dp, not the old `152` floor.
+Non-positive space is no-draw.
 
-Full layout: LCD is a **fixed `310` dp** window (includes `5` dp black bezel,
-`8` dp outer corners), no `weight`. Remaining height around the wheel is
-ClassiPod's `2:1` gaps (LCD-to-wheel : wheel-to-bottom), ≥ `8` dp total at the
-tightest full fit. Compact: no wheel/gaps; LCD stays `310` when it fits, else
-`columnH`, centered in the column. MiniPlayer ticker is shown only while compact
-(or Pixel); the click wheel replaces it in full iPod mode.
+Full layout: LCD is a **fixed `260` dp** window (includes `4` dp black bezel,
+`8` dp outer corners, `3` dp inner corners), no `weight`. It fades from black
+once (`500` ms) when the frame is enabled. Remaining height around the wheel is
+a `2:1` gap (LCD-to-wheel : wheel-to-bottom), ≥ `8` dp total at the tightest
+full fit. Compact: no wheel/gaps; LCD stays `260` when it fits, else `columnH`,
+centered in the column. MiniPlayer ticker is shown only while compact (or
+Pixel); the click wheel replaces it in full iPod mode.
 
 ### LCD menus
 
-When `ui_chrome=ipod`, the LCD is ClassiPod hierarchical menus, not a restyle of
-Pixel Home. Status bar is **30 dp** (`#FAFAFA` / `#D1D1D1` / `#ABABAB` at
-`0 / 0.53 / 1`, cyan play/pause `#3DC4F1`, composed battery glyph). Menu and
-settings rows are **30 dp**; track/playlist media rows are **54 dp**. Selected
-row uses the 3-stop fill `#3EABE3` / `#339CDD` / `#1584D3` at `0 / 0.4 / 1`
-with a chevron only while selected. 主菜单 / 音乐 / 设置 use a 50/50 split
-(300 ms) and Ken Burns or settings preview; Player, playlist songs, search,
-Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one `IpodSplitPane`
-so 音乐 → Cover Flow/我的歌单/已下载 animates the split closed.
+When `ui_chrome=ipod`, the LCD is hierarchical menus, not a restyle of Pixel
+Home. Status bar is **20 dp** (`#FEFFFF` → `#B1B6B9`, bottom border `#7995A3`,
+title **13 sp** bold, cyan play/pause `#3DC4F1` at 12 dp, battery **24×12** with
+a **2×4** cap). Menu and settings rows are **24 dp** (label **14 sp** bold,
+4 dp pad). Track/playlist media rows are **48 dp** with a **48 dp** square
+cover and a 4 dp gap; subtitle is **12 sp** normal `#646464`. Selected row is
+the 2-stop fill `#3CB8FF` → `#347AB5` with a chevron only while selected.
+主菜单 / 音乐 / 设置 use a 50/50 split (**350 ms** linear) and a Ken Burns or
+settings preview. Ken Burns is `translateX(0 → 10%)` over **20 s**, with a
+**2 s** opacity crossfade when the cover URL changes. Player, playlist songs,
+search, Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one
+`IpodSplitPane` and one `AnimatedContent(page)` (**300 ms**): depth Main `0`,
+Music `1`, Cover Flow / 我的歌单 / 已下载 `2`.
+
+Cover Flow covers are **128 dp**. Inactive neighbors use `rotateY(±70°)`,
+`translateZ(-65)`, scale `1.1`; the active cover sits slightly forward.
+Perspective is about `500` dp. A reflection sits under each cover. **16 sp**
+title and **12 sp** subtitle (playlist name / count) sit under the carousel.
 
 Menu tree (Chinese labels, display order):
 
@@ -925,33 +936,44 @@ Menu tree (Chinese labels, display order):
 
 Wheel rotate (pointer angle on the ring) steps the highlight with a 75 ms
 leading-edge debounce. Center activates the selected row. MENU unwinds a local
-child page then pops the route; long MENU returns to 主菜单. IME and dialog
-overlays keep the wheel owner registered: center and rotate no-op while the
-overlay owns input; MENU/Back dismisses the overlay. Search LCD tap still
-activates a suggestion or hot keyword while IME is up. Home local pages live in
-one saveable frame holder; long MENU writes 主菜单 synchronously. Compact omits
-the wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
-已下载 is 30 dp 导入 plus 54 dp media rows bound to the highlight; center opens
-a 30 dp centered options child (打开/刷新/下载/删除). Playlist/history/search
-tracks long-press to 下载/删除已下载. 本机下载 in-flight rows open 暂停/继续/取消.
+child page then pops the route; long MENU (≥ 400 ms) returns to 主菜单 and does
+not also tap. IME and dialog overlays keep the wheel owner registered: center
+and rotate no-op while the overlay owns input; MENU/Back dismisses the overlay.
+Search LCD tap still activates a suggestion or hot keyword while IME is up.
+Home local pages live in one saveable frame holder; long MENU writes 主菜单
+synchronously. Compact omits the wheel and keeps tap, Back, and selection
+visuals. Pixel chrome is unchanged. 已下载 is a 24 dp 导入 row plus 48 dp media
+rows bound to the highlight; center opens a centered options child
+(打开/刷新/下载/删除). Playlist/history/search tracks long-press to
+下载/删除已下载. 本机下载 in-flight rows open 暂停/继续/取消.
 
-### Body, noise, wheel, Now Playing
+### Body, wheel, Now Playing
 
-The outer surround is black. The body paints `chrome.bodyBrush` plus vendored
-`ipod_noise.webp` (alpha `1` silver / `0.3` black), clipped to the body — bitmap
-only, no procedural noise. The click wheel is a circular `fittedDiameter`
-surface: bold `16` sp `MENU` (a11y 菜单), translated Previous/Next (`20×10`) and
-PlayPause (`26×12`) painters (triangle **and** both pause bars in every playback
-state), and a recessed select disc (`selectDiameter`, noise + inner gradient +
-`1` dp border). Hits are ≥ `48` dp and non-overlapping. Ring rotate steps the
-LCD highlight; no hold-seek and no `positionMs` on the wheel.
+The outer surround is black. The body is a full-bleed phone column
+(no desktop reflect, no descend animation). Silver body `#E3E3E3` → `#D6D6D6`;
+black body `#7D7C7D` → `#1E1E1E`. An inset vignette is `inset 0 0 2.4em #555`
+(black chrome: black). `noiseAlpha` is `0` (the vendored bitmap is not drawn).
 
-iPod Now Playing is artwork-left / metadata-right: art region up to `150×200`
-with a tilted cover and short faded reflection from the **same** loaded image
-(`ipod_default_cover` if missing). Art scales down on a narrow LCD; text wraps;
-the page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+The click wheel is one circular `fittedDiameter` surface filled with
+`chrome.wheel` and a `1` dp `controlBorder` (`#B9B9B9` silver / `#1A1A1A`
+black). Glyphs are tannerv SVG `ImageVector`s scaled from a 220 dp reference,
+inset `12` dp × scale: MENU `45×17` (not text), Rewind and Fast Forward
+`25×16`, PlayPause `27×15` with the triangle **and** both pause bars in every
+playback state. Icon color is `#AFAFAF` silver / `#FFFFFF` black. The center
+disc is `align(Center)` + `size(selectDiameter)` (ratio unchanged, MIX Flip
+about `72` dp) with an inset shadow (`rgb(191,191,191)` silver,
+`rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the
+ring: touch steps at **23°**, other pointers at **15°**; a rotate step
+suppresses the up-click. Hits are ≥ `48` dp and non-overlapping. No hold-seek
+and no `positionMs` on the wheel.
 
-Vendored ClassiPod files and the BSD-4-Clause notice: `docs/THIRD_PARTY_CLASSIPOD.md`
-and `composeResources/files/classipod_notice.txt`. Helvetica is not bundled;
-LCD type is `FontFamily.SansSerif`.
+iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
+`rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
+and the existing short reflection from the **same** loaded image
+(`ipod_default_cover` if missing). Title is **15 sp** bold; artist is **12 sp**
+secondary. The page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+
+Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
+`docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not
+bundled; LCD type is `FontFamily.SansSerif`.
 

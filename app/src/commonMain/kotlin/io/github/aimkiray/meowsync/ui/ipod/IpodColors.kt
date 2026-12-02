@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.sp
  * iPod Classic LCD tokens. Body/wheel colors live in [IpodDeviceChrome]
  * and stay independent of LCD light/dark.
  *
- * Hex values follow the public ClassiPod AppPalette / Classic 5th–6th gen
- * screen (verified against that reference, then assigned to original tokens).
+ * Header and selected fills follow tannerv ipod-classic-js (2-stop).
+ * playbackIcon stays cyan. Body/wheel hex lives on [IpodDeviceChrome].
  */
 @Immutable
 class IpodColors(
@@ -45,21 +45,9 @@ class IpodColors(
     val error: Color,
 ) {
     val headerBrush: Brush
-        get() = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0f to headerTop,
-                0.53f to headerMiddle,
-                1f to headerBottom,
-            ),
-        )
+        get() = Brush.verticalGradient(listOf(headerTop, headerBottom))
     val selectedBrush: Brush
-        get() = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0f to selectedTop,
-                0.4f to selectedMiddle,
-                1f to selectedBottom,
-            ),
-        )
+        get() = Brush.verticalGradient(listOf(selectedTop, selectedBottom))
     val progressBrush: Brush
         get() = Brush.horizontalGradient(progressStops)
 }
@@ -68,16 +56,16 @@ class IpodColors(
 val IpodLightColors = IpodColors(
     background = Color(0xFFFFFFFF),
     surface = Color(0xFFFAFAFA),
-    headerTop = Color(0xFFFAFAFA),
-    headerMiddle = Color(0xFFD1D1D1),
-    headerBottom = Color(0xFFABABAB),
-    statusBarBorder = Color(0xFF6A6A6A),
+    headerTop = Color(0xFFFEFFFF),
+    headerMiddle = Color(0xFFB1B6B9),
+    headerBottom = Color(0xFFB1B6B9),
+    statusBarBorder = Color(0xFF7995A3),
     text = Color(0xFF000000),
-    textSecondary = Color(0xFF4A4A4A),
+    textSecondary = Color(0xFF646464),
     divider = Color(0xFFC8C8C8),
-    selectedTop = Color(0xFF3EABE3),
-    selectedMiddle = Color(0xFF339CDD),
-    selectedBottom = Color(0xFF1584D3),
+    selectedTop = Color(0xFF3CB8FF),
+    selectedMiddle = Color(0xFF347AB5),
+    selectedBottom = Color(0xFF347AB5),
     selectedForeground = Color(0xFFFFFFFF),
     selectedBorderTop = Color(0xFF9ADEF8),
     selectedBorderBottom = Color(0xFF154E83),
@@ -142,29 +130,29 @@ class IpodDeviceChrome(
 }
 
 val IpodSilverChrome = IpodDeviceChrome(
-    bodyTop = Color(0xFFF2F2F2),
-    bodyBottom = Color(0xFFADADAD),
+    bodyTop = Color(0xFFE3E3E3),
+    bodyBottom = Color(0xFFD6D6D6),
     wheel = Color(0xFFFFFFFF),
-    wheelInnerTop = Color(0xFFB1B1B0),
-    wheelInnerBottom = Color(0xFFE1E1E1),
-    accent = Color(0xFF8793A0),
-    icon = Color(0xFF8793A0),
+    wheelInnerTop = Color(0xFFBFBFBF),
+    wheelInnerBottom = Color(0xFFBFBFBF),
+    accent = Color(0xFFAFAFAF),
+    icon = Color(0xFFAFAFAF),
     control = Color(0xFFFFFFFF),
-    controlBorder = Color(0xFFAEADAD),
-    noiseAlpha = 1f,
+    controlBorder = Color(0xFFB9B9B9),
+    noiseAlpha = 0f,
 )
 
 val IpodBlackChrome = IpodDeviceChrome(
-    bodyTop = Color(0xFF939295),
-    bodyBottom = Color(0xFF262527),
-    wheel = Color(0xFF212122),
-    wheelInnerTop = Color(0xFF282829),
-    wheelInnerBottom = Color(0xFF676467),
+    bodyTop = Color(0xFF7D7C7D),
+    bodyBottom = Color(0xFF1E1E1E),
+    wheel = Color(0xFF2A2A2A),
+    wheelInnerTop = Color(0xFF323232),
+    wheelInnerBottom = Color(0xFF323232),
     accent = Color(0xFFFFFFFF),
     icon = Color(0xFFFFFFFF),
-    control = Color(0xFF212122),
-    controlBorder = Color(0xFF000000),
-    noiseAlpha = 0.3f,
+    control = Color(0xFF7D7C7D),
+    controlBorder = Color(0xFF1A1A1A),
+    noiseAlpha = 0f,
 )
 
 fun ipodDeviceChrome(deviceColor: String): IpodDeviceChrome =
@@ -199,26 +187,33 @@ object IpodTypography {
     val menu = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 16.sp,
-        lineHeight = 19.2.sp,
+        fontSize = 14.sp,
+        lineHeight = 16.8.sp,
     )
     val statusTitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 16.8.sp,
+        fontSize = 13.sp,
+        lineHeight = 15.6.sp,
     )
     val mediaTitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 18.sp,
-        lineHeight = 21.6.sp,
+        fontSize = 14.sp,
+        lineHeight = 16.8.sp,
     )
     val mediaSubtitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 14.4.sp,
+    )
+    /** Now Playing title, ~0.92rem. */
+    val nowPlayingTitle = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 16.8.sp,
+        fontSize = 15.sp,
+        lineHeight = 18.sp,
     )
 }
 

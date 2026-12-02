@@ -1,5 +1,8 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +23,16 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
@@ -34,8 +44,8 @@ import org.jetbrains.compose.resources.painterResource
 
 internal val IpodFrameMaxWidth = 450.dp
 internal val IpodFrameMaxHeight = 960.dp
-internal val IpodLcdHeight = 310.dp
-internal val IpodLcdBezel = 5.dp
+internal val IpodLcdHeight = 260.dp
+internal val IpodLcdBezel = 4.dp
 internal val IpodPadH = 20.dp
 internal val IpodPadT = 30.dp
 internal val IpodPadB = 20.dp
@@ -91,8 +101,9 @@ internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
  * and unframed modes so Scaffold/NavHost identity survives Pixel↔iPod and
  * auth↔Home. Disabled = a full-size neutral container (no cap, body paint,
  * padding, bezel, or wheel). Enabled = centered column (inner cap 450×960
- * after L20/T30/R20/B20 padding) that owns body gradient, noise texture,
- * and bezel. Compact/roomy only toggles [showWheel] and LCD height.
+ * after L20/T30/R20/B20 padding) that owns body gradient, inset vignette,
+ * and bezel. Noise alpha is 0. Compact/roomy only toggles [showWheel] and LCD height.
+ * The LCD runs fadeFromBlack once per time the frame is enabled.
  */
 @Composable
 fun IpodDeviceFrame(
@@ -106,6 +117,18 @@ fun IpodDeviceFrame(
     val chrome = if (enabled) ipodDeviceChrome(deviceColor) else null
     val lcd = if (enabled) LocalIpodColors.current else null
     val screenHeight = if (enabled) lcdHeight.coerceAtLeast(0.dp) else 0.dp
+    var reveal by remember { mutableFloatStateOf(if (enabled) 0f else 1f) }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            reveal = 1f
+            return@LaunchedEffect
+        }
+        val fade = Animatable(0f)
+        reveal = 0f
+        fade.animateTo(1f, tween(500, easing = LinearEasing)) {
+            reveal = value
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -137,7 +160,7 @@ fun IpodDeviceFrame(
                     },
                 ),
         ) {
-            if (chrome != null) {
+            if (chrome != null && chrome.noiseAlpha > 0f) {
                 IpodNoiseOverlay(
                     alpha = chrome.noiseAlpha,
                     modifier = Modifier.matchParentSize(),
@@ -168,6 +191,16 @@ fun IpodDeviceFrame(
                 Box(
                     Modifier
                         .then(
+                            if (lcd != null && reveal < 1f) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    drawRect(Color.Black.copy(alpha = 1f - reveal))
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .then(
                             if (lcd != null) {
                                 Modifier
                                     .fillMaxWidth()
@@ -195,8 +228,44 @@ fun IpodDeviceFrame(
                     Spacer(Modifier.weight(1f))
                 }
             }
+            if (chrome != null) {
+                IpodInsetVignette(
+                    color = if (deviceColor == "black") Color.Black else Color(0xFF555555),
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
         }
     }
+}
+
+/** `box-shadow: inset 0 0 2.4em`. Does not take pointer input. */
+@Composable
+internal fun IpodInsetVignette(color: Color, modifier: Modifier = Modifier) {
+    val depth = 38.4.dp
+    Box(
+        modifier.drawWithContent {
+            val clear = color.copy(alpha = 0f)
+            val px = depth.toPx()
+            val vf = (px / size.height).coerceIn(0.02f, 0.45f)
+            val hf = (px / size.width).coerceIn(0.02f, 0.45f)
+            drawRect(
+                Brush.verticalGradient(
+                    0f to color,
+                    vf to clear,
+                    1f - vf to clear,
+                    1f to color,
+                ),
+            )
+            drawRect(
+                Brush.horizontalGradient(
+                    0f to color,
+                    hf to clear,
+                    1f - hf to clear,
+                    1f to color,
+                ),
+            )
+        },
+    )
 }
 
 @Composable

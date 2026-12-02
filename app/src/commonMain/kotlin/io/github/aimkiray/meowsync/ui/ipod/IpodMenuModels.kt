@@ -111,6 +111,13 @@ object IpodMenuTree {
 fun ipodHomeSplit(page: IpodHomePage): Boolean =
     page == IpodHomePage.Main || page == IpodHomePage.Music
 
+/** Main = 0, Music = 1, Cover Flow / playlists / archives = 2. */
+fun ipodHomeDepth(page: IpodHomePage): Int = when (page) {
+    IpodHomePage.Main -> 0
+    IpodHomePage.Music -> 1
+    IpodHomePage.CoverFlow, IpodHomePage.Playlists, IpodHomePage.Archives -> 2
+}
+
 fun ipodRouteSplit(routeBase: String?): Boolean = routeBase == "settings"
 
 fun firstEnabledIndex(enabled: List<Boolean>): Int =
@@ -179,13 +186,14 @@ class WheelStepGate(
     }
 }
 
-/** iPod list/preview thumbs — same 160 px request as 54 dp media rows. */
+/** iPod list/preview thumbs — 160 px request for 48 dp media rows. */
 internal const val IPOD_COVER_THUMB_PX = 160
 
 data class CoverFlowItem(
     val playlistId: String,
     val title: String,
     val coverUrl: String?,
+    val subtitle: String,
 )
 
 fun coverFlowItems(
@@ -199,6 +207,7 @@ fun coverFlowItems(
             playlistId = playlist.playlistId,
             title = playlist.name,
             coverUrl = coverThumbUrl(raw, sizePx, base),
+            subtitle = playlistCountLabel(playlist.trackCount),
         )
     }
 

@@ -46,11 +46,12 @@ class LcdTypographyTest {
 
     @Test
     fun menuStatusMedia_matchClassiPodMetrics() {
-        assertEquals(16.sp, IpodTypography.menu.fontSize)
-        assertEquals(19.2.sp, IpodTypography.menu.lineHeight)
-        assertEquals(14.sp, IpodTypography.statusTitle.fontSize)
-        assertEquals(18.sp, IpodTypography.mediaTitle.fontSize)
-        assertEquals(14.sp, IpodTypography.mediaSubtitle.fontSize)
+        assertEquals(14.sp, IpodTypography.menu.fontSize)
+        assertEquals(16.8.sp, IpodTypography.menu.lineHeight)
+        assertEquals(13.sp, IpodTypography.statusTitle.fontSize)
+        assertEquals(14.sp, IpodTypography.mediaTitle.fontSize)
+        assertEquals(12.sp, IpodTypography.mediaSubtitle.fontSize)
+        assertEquals(15.sp, IpodTypography.nowPlayingTitle.fontSize)
         assertEquals(FontFamily.SansSerif, IpodTypography.menu.fontFamily)
     }
 

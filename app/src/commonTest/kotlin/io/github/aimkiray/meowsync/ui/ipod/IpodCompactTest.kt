@@ -13,7 +13,7 @@ class IpodCompactTest {
         val layout = ipodShellLayout(332.dp, 720.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
-        assertDpNear(layout.lcdHeight, 310.dp, 0.5.dp)
+        assertDpNear(layout.lcdHeight, 260.dp, 0.5.dp)
         assertDpNear(layout.wheelDiameter, 203.dp, 1.dp)
         assertDpNear(layout.selectDiameter, 72.dp, 1.dp)
         assertFitsColumn(layout)
@@ -24,7 +24,7 @@ class IpodCompactTest {
         val layout = ipodShellLayout(372.dp, 428.dp)
         assertTrue(layout.compact)
         assertFalse(layout.showWheel)
-        assertDpNear(layout.lcdHeight, 310.dp, 0.5.dp)
+        assertDpNear(layout.lcdHeight, 260.dp, 0.5.dp)
         assertDpNear(layout.wheelDiameter, 0.dp, 0.dp)
         assertTrue(isIpodCompact(372.dp, 428.dp))
     }
@@ -50,7 +50,7 @@ class IpodCompactTest {
         val layout = ipodShellLayout(400.dp, 520.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
-        assertDpNear(layout.wheelDiameter, 152.dp, 0.5.dp)
+        assertDpNear(layout.wheelDiameter, 202.dp, 0.5.dp)
         assertTrue(layout.selectDiameter >= 48.dp)
         assertFitsColumn(layout)
         val side = (layout.wheelDiameter - layout.selectDiameter) / 2
