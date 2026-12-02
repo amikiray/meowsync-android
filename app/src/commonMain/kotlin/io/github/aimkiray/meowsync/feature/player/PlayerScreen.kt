@@ -63,6 +63,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1638,8 +1639,9 @@ private fun IpodNowPlayingChevron() {
 
 /**
  * ClassiPod now-playing art: one loaded painter, tilted cover, short faded
- * reflection from the same painter. Missing artwork uses the vendored default
- * cover. Pixel [TrackCover] / [PlayerCover] paths are unchanged.
+ * reflection from the same painter. Default cover only when artwork is
+ * missing (empty URL chain or last candidate Error). Pixel [TrackCover] /
+ * [PlayerCover] paths are unchanged.
  */
 @Composable
 private fun IpodReflectiveCover(
@@ -1662,12 +1664,12 @@ private fun IpodReflectiveCover(
         },
     )
     val asyncState by asyncPainter.state.collectAsState()
-    val painter = if (!url.isNullOrBlank() &&
-        asyncState is AsyncImagePainter.State.Success
-    ) {
-        asyncPainter
-    } else {
+    val lastFailed = asyncState is AsyncImagePainter.State.Error &&
+        urlIndex >= urls.lastIndex
+    val painter = if (urls.isEmpty() || lastFailed) {
         defaultPainter
+    } else {
+        asyncPainter
     }
     Column(
         modifier.graphicsLayer {
@@ -1685,13 +1687,15 @@ private fun IpodReflectiveCover(
         Box(
             Modifier
                 .width(coverSize)
-                .height(reflectionHeight),
+                .height(reflectionHeight)
+                .clipToBounds(),
         ) {
             Image(
                 painter = painter,
                 contentDescription = null,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+                    .size(coverSize)
                     .graphicsLayer { scaleY = -1f },
                 contentScale = ContentScale.Fit,
             )
