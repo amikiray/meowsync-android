@@ -77,7 +77,9 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodDeviceFrame
 import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
-import io.github.aimkiray.meowsync.ui.ipod.UiChrome
+import io.github.aimkiray.meowsync.ui.ipod.ipodFrameEnabled
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.uiChromeForRoute
 import io.github.aimkiray.meowsync.ui.ipod.ipodShellLayout
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
@@ -264,12 +266,9 @@ fun AppScaffold(
             }
             val shell = ipodShellLayout(usableW.coerceAtLeast(0.dp), usableH.coerceAtLeast(0.dp))
             val compact = shell.compact
-            val persistedIpod = LocalUiChrome.current == UiChrome.Ipod
+            val persistedChrome = LocalUiChrome.current
+            val framed = ipodFrameEnabled(persistedChrome)
             val deviceColor = LocalDeviceColor.current
-            val unframed = routeBaseNow == null ||
-                routeBaseNow == "onboarding" ||
-                routeBaseNow == "login"
-            val framed = persistedIpod && !unframed
             val showWheel = framed && !compact
             val wheelScope = rememberCoroutineScope()
             val navLatest = rememberUpdatedState(navController)
@@ -277,11 +276,7 @@ fun AppScaffold(
             val routeLatest = rememberUpdatedState(routeBaseNow)
             val playbackLatest = rememberUpdatedState(playbackController)
             CompositionLocalProvider(
-                LocalUiChrome provides if (unframed && persistedIpod) {
-                    UiChrome.Pixel
-                } else {
-                    LocalUiChrome.current
-                },
+                LocalUiChrome provides uiChromeForRoute(persistedChrome, routeBaseNow),
             ) {
                 IpodDeviceFrame(
                     enabled = framed,
@@ -843,10 +838,12 @@ internal fun isBottomBarEmpty(
 /** 离线细条：同款 OnboardingScreen HTTP 明文警告行样式（PixelBadge + bodySm/pxWarn） */
 @Composable
 private fun OfflineBanner(modifier: Modifier = Modifier) {
+    val lcd = if (isIpodChrome()) LocalIpodColors.current else null
+    val warn = lcd?.text ?: PixelColors.pxWarn
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(PixelColors.pxWarn.copy(alpha = 0.10f))
+            .background(warn.copy(alpha = 0.10f))
             // v6 #3：statusBarsPadding 由调用点移入本链 background 之后——
             // 染色覆盖状态栏区（消「黑绿扫描线→琥珀条→深绿顶栏」三层夹心）；
             // 内容 padding 仍在垫后，行内容区口径不变
@@ -854,12 +851,12 @@ private fun OfflineBanner(modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PixelBadge(label = "离线", color = PixelColors.pxWarn)
+        PixelBadge(label = "离线", color = warn)
         Spacer(Modifier.width(8.dp))
         PixelText(
             text = "网络已断开——展示本地缓存内容",
             style = PixelTypography.bodySm,
-            color = PixelColors.pxWarn,
+            color = warn,
         )
     }
 }

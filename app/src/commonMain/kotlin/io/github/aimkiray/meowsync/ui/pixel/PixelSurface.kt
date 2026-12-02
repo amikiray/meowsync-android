@@ -99,6 +99,26 @@ fun PixelCard(
     backgroundColor: Color = PixelColors.pxSurface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val clickMod = if (onClick != null) {
+            Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+        } else {
+            Modifier
+        }
+        Column(
+            modifier
+                .then(clickMod)
+                .background(lcd.surface),
+            content = content,
+        )
+        return
+    }
     val clickMod = if (onClick != null) {
         Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() },
@@ -278,7 +298,7 @@ private fun IpodListItem(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = minHeight.coerceAtLeast(48.dp))
+                .heightIn(min = minHeight.coerceAtLeast(io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight))
                 .then(clickMod)
                 .semantics { this.selected = selected }
                 .then(

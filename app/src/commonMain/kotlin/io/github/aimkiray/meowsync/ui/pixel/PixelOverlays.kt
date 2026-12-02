@@ -193,7 +193,7 @@ internal fun PixelDialogPanel(
             ) {
                 icon?.let {
                     Icon(
-                        imageVector = it,
+                        imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(it),
                         contentDescription = null,
                         tint = lcd.text,
                         modifier = Modifier.size(16.dp),

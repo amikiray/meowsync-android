@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -63,14 +64,34 @@ fun PixelStepper(
     /** 复位格 contentDescription；null 回落 [resetLabel]。 */
     resetDesc: String? = null,
 ) {
+    val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
+    val lcd = if (ipod) io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current else null
     Row(
         modifier
             .height(28.dp)
-            .pixelFrame(
-                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                backgroundColor = PixelColors.pxSurface,
-                borderColor = PixelColors.pxBorder,
-                borderWidth = 1.dp,
+            .then(
+                if (lcd != null) {
+                    Modifier
+                        .background(lcd.surface)
+                        .drawBehind {
+                            drawRect(
+                                lcd.divider,
+                                size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()),
+                            )
+                            drawRect(
+                                lcd.divider,
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 1.dp.toPx()),
+                                size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()),
+                            )
+                        }
+                } else {
+                    Modifier.pixelFrame(
+                        shape = PixelCornerShape(steps = 2, step = 1.dp),
+                        backgroundColor = PixelColors.pxSurface,
+                        borderColor = PixelColors.pxBorder,
+                        borderWidth = 1.dp,
+                    )
+                },
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -134,8 +155,8 @@ private fun RowScope.StepperCell(
             style = PixelTypography.caption,
             color = when {
                 !enabled -> dimColor
-                pressed -> PixelColors.pxPrimary
-                else -> PixelColors.pxText
+                pressed -> chromeColor(PixelColors.pxPrimary)
+                else -> chromeColor(PixelColors.pxText)
             },
             maxLines = 1,
         )
@@ -171,7 +192,11 @@ private fun RowScope.StepperValueCell(label: String, desc: String?, color: Color
 /** 段间 `1dp` 竖分隔线（同 `PixelSegmented` 画法的 1dp 版）。 */
 @Composable
 private fun RowScope.StepperDivider() {
-    val borderColor = PixelColors.pxBorder
+    val borderColor = if (io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()) {
+        io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.divider
+    } else {
+        PixelColors.pxBorder
+    }
     Spacer(
         Modifier
             .width(1.dp)

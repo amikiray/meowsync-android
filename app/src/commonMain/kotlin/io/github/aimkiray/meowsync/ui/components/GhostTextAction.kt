@@ -38,6 +38,9 @@ fun GhostTextAction(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val base = io.github.aimkiray.meowsync.ui.pixel.chromeColor(color)
+    val dim = io.github.aimkiray.meowsync.ui.pixel.chromeColor(PixelColors.pxTextDim)
+    val accent = io.github.aimkiray.meowsync.ui.pixel.chromeColor(PixelColors.pxPrimary)
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -57,9 +60,9 @@ fun GhostTextAction(
             color = ghostActionTextColor(
                 enabled = enabled,
                 pressed = pressed,
-                base = color,
-                disabledColor = PixelColors.pxTextDim,
-                pressedColor = PixelColors.pxPrimary,
+                base = base,
+                disabledColor = dim,
+                pressedColor = accent,
             ),
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 12.dp),

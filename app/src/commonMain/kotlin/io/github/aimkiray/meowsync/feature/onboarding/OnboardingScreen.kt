@@ -35,6 +35,7 @@ import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -45,6 +46,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import kotlin.coroutines.cancellation.CancellationException
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -146,9 +148,9 @@ private fun OnboardingContent(
     ) {
         // hero：拉丁短词走 display（Silkscreen 街机字，CJK 落 Fusion Pixel）
         Icon(
-            imageVector = PixelIcons.Server,
+            imageVector = chromeIcon(PixelIcons.Server),
             contentDescription = null,
-            tint = PixelColors.pxPrimary,
+            tint = chromeColor(PixelColors.pxPrimary),
             modifier = Modifier.size(if (compact) 32.dp else 48.dp),
         )
         Spacer(Modifier.height(if (compact) 8.dp else 12.dp))

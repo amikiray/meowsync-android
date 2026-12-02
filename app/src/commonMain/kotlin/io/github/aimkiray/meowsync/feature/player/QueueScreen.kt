@@ -68,6 +68,9 @@ import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -749,7 +752,9 @@ private fun QueueRow(
     val latestBounds by rememberUpdatedState(dragMin to dragMax)
     val latestResolve by rememberUpdatedState(resolveIndex)
 
-    val accent = PixelColors.pxPrimary
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
+    val accent = if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
     val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
 
     SwipeToDismissBox(
@@ -772,14 +777,17 @@ private fun QueueRow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(PixelColors.pxError.copy(alpha = 0.18f))
+                        .background(
+                            (if (ipod) lcd!!.error else PixelColors.pxError)
+                                .copy(alpha = 0.18f),
+                        )
                         .padding(end = 20.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(
-                        PixelIcons.Trash,
+                        chromeIcon(PixelIcons.Trash),
                         contentDescription = "移除",
-                        tint = PixelColors.pxError,
+                        tint = if (ipod) lcd!!.error else PixelColors.pxError,
                     )
                 }
             }
@@ -792,8 +800,12 @@ private fun QueueRow(
                 .graphicsLayer { this.translationY = rowOffset }
                 .background(
                     when {
-                        isDraggingThis -> PixelColors.pxSurfaceHi
-                        isCurrent -> PixelColors.pxPrimary.copy(alpha = 0.08f)
+                        isDraggingThis -> if (ipod) lcd!!.surface else PixelColors.pxSurfaceHi
+                        isCurrent -> if (ipod) {
+                            lcd!!.selectedBottom.copy(alpha = 0.15f)
+                        } else {
+                            PixelColors.pxPrimary.copy(alpha = 0.08f)
+                        }
                         // v5 §0#10：非当前行透底——斑马块消，壁纸/壳层垫底透出
                         else -> Color.Transparent
                     },
@@ -856,16 +868,17 @@ private fun QueueRow(
             Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
                 if (isCurrent) {
                     Icon(
-                        PixelIcons.Waveform,
+                        chromeIcon(PixelIcons.Waveform),
                         contentDescription = "正在播放",
-                        tint = PixelColors.pxPrimary.copy(alpha = if (waveOn) 1f else 0.25f),
+                        tint = accent.copy(alpha = if (waveOn) 1f else 0.25f),
                         modifier = Modifier.size(14.dp),
                     )
                 } else if (draggable) {
                     Icon(
-                        PixelIcons.DragDrop,
+                        chromeIcon(PixelIcons.DragDrop),
                         contentDescription = null,
-                        tint = PixelColors.pxTextDim.copy(alpha = 0.35f),
+                        tint = (if (ipod) lcd!!.textSecondary else PixelColors.pxTextDim)
+                            .copy(alpha = 0.35f),
                         modifier = Modifier.size(14.dp),
                     )
                 }

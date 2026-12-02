@@ -111,6 +111,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
@@ -1631,7 +1632,7 @@ private fun IpodNowPlaying(
 @Composable
 private fun IpodNowPlayingChevron() {
     Icon(
-        imageVector = PixelIcons.ChevronRight,
+        imageVector = IpodIcons.ChevronRight,
         contentDescription = null,
         tint = LocalIpodColors.current.textSecondary,
         modifier = Modifier.size(16.dp),
@@ -2052,12 +2053,13 @@ private fun PlayerAction(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            imageVector = icon,
+            imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(icon),
             contentDescription = null,
             tint = when {
-                iconTint != Color.Unspecified -> iconTint
-                enabled -> PixelColors.pxText
-                else -> PixelColors.pxTextDim
+                iconTint != Color.Unspecified ->
+                    io.github.aimkiray.meowsync.ui.pixel.chromeColor(iconTint)
+                enabled -> io.github.aimkiray.meowsync.ui.pixel.chromeColor(PixelColors.pxText)
+                else -> io.github.aimkiray.meowsync.ui.pixel.chromeColor(PixelColors.pxTextDim)
             },
             modifier = Modifier.size(20.dp),
         )

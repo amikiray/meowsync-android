@@ -44,6 +44,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -53,6 +54,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -141,9 +143,9 @@ private fun LoginContent(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = PixelIcons.Lock,
+            imageVector = chromeIcon(PixelIcons.Lock),
             contentDescription = null,
-            tint = PixelColors.pxPrimary,
+            tint = chromeColor(PixelColors.pxPrimary),
             modifier = Modifier.size(if (compact) 28.dp else 40.dp),
         )
         Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
@@ -266,9 +268,9 @@ private fun LoginContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = PixelIcons.SquareAlert,
+                    imageVector = chromeIcon(PixelIcons.SquareAlert),
                     contentDescription = null,
-                    tint = PixelColors.pxError,
+                    tint = chromeColor(PixelColors.pxError),
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(8.dp))

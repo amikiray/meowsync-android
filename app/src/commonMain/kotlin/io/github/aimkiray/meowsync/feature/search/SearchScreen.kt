@@ -68,6 +68,7 @@ import io.github.aimkiray.meowsync.ui.components.Render
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
@@ -78,6 +79,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSegmented
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
@@ -291,7 +293,9 @@ private fun SearchBarRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface)
+            .background(
+                if (transparentBar) Color.Transparent else chromeColor(PixelColors.pxSurface),
+            )
             // C-2：壳层常驻 0-inset，搜索条自持 statusBars（透明底也垫到壁纸下）
             .statusBarsPadding(),
     ) {
@@ -384,9 +388,9 @@ private fun SuggestRow(label: String, onClick: () -> Unit) {
         headline = label,
         leading = {
             Icon(
-                PixelIcons.Search,
+                chromeIcon(PixelIcons.Search),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(18.dp),
             )
         },
@@ -554,9 +558,9 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
         },
         trailing = {
             Icon(
-                PixelIcons.ChevronRight,
+                chromeIcon(PixelIcons.ChevronRight),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(16.dp),
             )
         },

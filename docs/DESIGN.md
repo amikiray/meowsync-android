@@ -871,8 +871,10 @@ val path = PathParser().parsePathString("M15 11h-2V9h2z…").toPath()
 
 ## 12. iPod chrome device shell
 
-`ui_chrome=ipod` wraps framed routes in a ClassiPod-style device column
-(`IpodDeviceFrame`). Auth (onboarding/login) stays unframed Pixel. Finish is
+`ui_chrome=ipod` wraps every route, including onboarding and login, in a
+ClassiPod-style device column (`IpodDeviceFrame`). App-owned LCD content uses
+LCD styles (`FontFamily.SansSerif`, LCD tokens, chevron menu rows, inverted-
+gradient selection where selection already exists). Finish is
 `device_color` `silver` | `black`, independent of theme packs.
 
 ### Column and compact rule

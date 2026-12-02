@@ -82,15 +82,18 @@ fun PixelButton(
      * `pxPrimary`（pressed 反底仍保 `pxOnPrimary`）；Filled/Danger 已在 accent 色、忽略。 */
     active: Boolean = false,
 ) {
-    if (isIpodChrome() && variant == PixelButtonVariant.Filled) {
-        IpodFilledButton(
+    if (isIpodChrome()) {
+        IpodButton(
             label = label,
             onClick = onClick,
             modifier = modifier,
+            size = size,
+            variant = variant,
+            icon = icon,
             enabled = enabled,
             contentDescription = contentDescription,
             fillWidth = fillWidth,
-            icon = icon,
+            active = active,
         )
         return
     }
@@ -259,7 +262,7 @@ fun PixelIconButton(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(icon),
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier
@@ -353,6 +356,54 @@ fun PixelChip(
     /** 触控垫高度：默认 48dp；标签云等场景可降到 24.dp 让视觉行距=列距。 */
     minHeight: Dp = 48.dp,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val clickable = onClick != null && enabled
+        val fg = when {
+            selected -> lcd.selectedForeground
+            else -> lcd.text
+        }
+        Box(
+            modifier
+                .then(if (clickable) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
+                .then(
+                    if (clickable) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { onClick?.invoke() },
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(if (selected) Modifier.background(lcd.selectedBrush) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier.height(24.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                icon?.let {
+                    Icon(
+                        imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(it),
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                PixelText(
+                    text = label,
+                    style = PixelTypography.chip,
+                    color = fg,
+                    maxLines = 1,
+                )
+            }
+        }
+        return
+    }
     val clickable = onClick != null && enabled
     val clickMod = if (clickable) {
         Modifier.clickable(
@@ -422,18 +473,31 @@ fun PixelBadge(
     modifier: Modifier = Modifier,
     color: Color = PixelColors.pxWarn,
 ) {
+    val badgeColor = chromeColor(color)
+    if (isIpodChrome()) {
+        Box(modifier.padding(horizontal = 2.dp, vertical = 1.dp)) {
+            PixelText(
+                text = label,
+                style = PixelTypography.chip,
+                color = badgeColor,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        return
+    }
     Box(
         modifier.pixelFrame(
             shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
+            backgroundColor = badgeColor.copy(alpha = 0.12f),
+            borderColor = badgeColor,
             borderWidth = 1.dp,
         ),
     ) {
         PixelText(
             text = label,
             style = PixelTypography.chip,
-            color = color,
+            color = badgeColor,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
         )
@@ -453,6 +517,41 @@ fun PixelSegmented(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Row(
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { index, option ->
+                val isSel = index == selected
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .then(if (isSel) Modifier.background(lcd.selectedBrush) else Modifier)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) },
+                        )
+                        .semantics { this.selected = isSel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PixelText(
+                        text = option,
+                        style = PixelTypography.body,
+                        color = if (isSel) lcd.selectedForeground else lcd.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        return
+    }
     val borderColor = PixelColors.pxBorder
     val selColor = PixelColors.pxPrimary
     val shape = PixelCornerShape(steps = 2, step = 2.dp)
@@ -540,17 +639,47 @@ fun PixelSegmented(
 }
 
 @Composable
-private fun IpodFilledButton(
+private fun IpodButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier,
+    size: PixelButtonSize,
+    variant: PixelButtonVariant,
+    icon: ImageVector?,
     enabled: Boolean,
     contentDescription: String?,
     fillWidth: Boolean,
-    icon: ImageVector?,
+    active: Boolean,
 ) {
     val lcd = LocalIpodColors.current
-    val fg = if (enabled) lcd.selectedForeground else lcd.textSecondary
+    val filled = variant == PixelButtonVariant.Filled || variant == PixelButtonVariant.Danger
+    val fg = when {
+        !enabled -> lcd.textSecondary
+        filled -> lcd.selectedForeground
+        variant == PixelButtonVariant.Ghost && (active) -> lcd.selectedBottom
+        else -> lcd.text
+    }
+    val bgMod = when {
+        !enabled -> Modifier.background(lcd.surface)
+        variant == PixelButtonVariant.Danger -> Modifier.background(lcd.error)
+        filled -> Modifier.background(lcd.selectedBrush)
+        variant == PixelButtonVariant.Outline -> Modifier.drawBehind {
+            val stroke = 1.dp.toPx()
+            drawRect(lcd.divider, size = androidx.compose.ui.geometry.Size(this.size.width, stroke))
+            drawRect(
+                lcd.divider,
+                topLeft = androidx.compose.ui.geometry.Offset(0f, this.size.height - stroke),
+                size = androidx.compose.ui.geometry.Size(this.size.width, stroke),
+            )
+            drawRect(lcd.divider, size = androidx.compose.ui.geometry.Size(stroke, this.size.height))
+            drawRect(
+                lcd.divider,
+                topLeft = androidx.compose.ui.geometry.Offset(this.size.width - stroke, 0f),
+                size = androidx.compose.ui.geometry.Size(stroke, this.size.height),
+            )
+        }
+        else -> Modifier
+    }
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -567,18 +696,15 @@ private fun IpodFilledButton(
         Row(
             modifier = Modifier
                 .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-                .heightIn(min = 48.dp)
-                .then(
-                    if (enabled) Modifier.background(lcd.selectedBrush)
-                    else Modifier.background(lcd.surface),
-                )
+                .heightIn(min = if (size == PixelButtonSize.Small) 32.dp else 48.dp)
+                .then(bgMod)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) {
+            if (icon != null && size != PixelButtonSize.Small) {
                 Icon(
-                    imageVector = icon,
+                    imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(icon),
                     contentDescription = null,
                     tint = fg,
                     modifier = Modifier.size(20.dp),
@@ -587,7 +713,7 @@ private fun IpodFilledButton(
             }
             Text(
                 text = label,
-                style = IpodTypography.body,
+                style = if (size == PixelButtonSize.Small) IpodTypography.caption else IpodTypography.body,
                 color = fg,
                 fontFamily = FontFamily.SansSerif,
                 maxLines = 1,

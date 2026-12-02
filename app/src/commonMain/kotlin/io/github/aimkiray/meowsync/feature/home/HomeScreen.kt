@@ -37,10 +37,12 @@ import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -234,7 +236,7 @@ private fun IpodHomeChooser(
 private fun IpodRowChevron(selected: Boolean = false) {
     val lcd = LocalIpodColors.current
     Icon(
-        imageVector = PixelIcons.ChevronRight,
+        imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(PixelIcons.ChevronRight),
         contentDescription = null,
         tint = if (selected) lcd.selectedForeground else lcd.textSecondary,
         modifier = Modifier.size(16.dp),
@@ -295,9 +297,9 @@ private fun QuickActionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = chromeIcon(icon),
                 contentDescription = null, // 卡片合并朗读 label
-                tint = PixelColors.pxPrimary,
+                tint = chromeColor(PixelColors.pxPrimary),
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))

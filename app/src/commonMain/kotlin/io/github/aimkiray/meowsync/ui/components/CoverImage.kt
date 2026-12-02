@@ -209,8 +209,14 @@ internal fun coverRequestPx(size: Dp): Int =
  */
 @Composable
 private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
+    val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
+    val bg = if (ipod) {
+        io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.surface
+    } else {
+        PixelColors.pxSurfaceHi
+    }
     Box(
-        modifier = modifier.background(PixelColors.pxSurfaceHi),
+        modifier = modifier.background(bg),
         contentAlignment = Alignment.Center,
     ) {
         val decorPainter = path?.let { rememberDecorPainter(it) }
@@ -225,9 +231,13 @@ private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null
             )
         } else {
             Icon(
-                imageVector = PixelIcons.Music,
+                imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(PixelIcons.Music),
                 contentDescription = null,
-                tint = PixelColors.pxBorder.copy(alpha = 0.4f),
+                tint = if (ipod) {
+                    io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.textSecondary
+                } else {
+                    PixelColors.pxBorder.copy(alpha = 0.4f)
+                },
                 modifier = Modifier.size(20.dp),
             )
         }

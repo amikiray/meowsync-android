@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -68,10 +69,13 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -233,14 +237,27 @@ fun PlaylistScreen(
                                 contentDescription = "更多",
                                 boxed = false,
                             )
+                            val ipodMenu = isIpodChrome()
+                            val lcdMenu = if (ipodMenu) LocalIpodColors.current else null
                             DropdownMenu(
                                 expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
-                                shape = PixelCornerShape(steps = 2, step = 2.dp),
-                                containerColor = PixelColors.pxSurfaceHi,
+                                shape = if (ipodMenu) {
+                                    RectangleShape
+                                } else {
+                                    PixelCornerShape(steps = 2, step = 2.dp)
+                                },
+                                containerColor = if (ipodMenu) {
+                                    lcdMenu!!.surface
+                                } else {
+                                    PixelColors.pxSurfaceHi
+                                },
                                 tonalElevation = 0.dp,
                                 shadowElevation = 0.dp,
-                                border = BorderStroke(1.dp, PixelColors.pxBorder),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (ipodMenu) lcdMenu!!.divider else PixelColors.pxBorder,
+                                ),
                             ) {
                                 when (scope) {
                                     PlaylistIdCodec.Scope.SRV -> {
@@ -426,7 +443,7 @@ fun PlaylistScreen(
                                 Modifier
                                     .width(1.dp)
                                     .fillMaxHeight()
-                                    .background(PixelColors.pxBorder),
+                                    .background(chromeColor(PixelColors.pxBorder)),
                             )
                             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                                 LazyColumn(

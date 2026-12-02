@@ -38,10 +38,14 @@ import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
@@ -224,7 +228,12 @@ fun HistoryScreen(
  */
 @Composable
 private fun SectionHeader(text: String) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
+    val headerBg = if (isIpodChrome()) {
+        LocalIpodColors.current.background.copy(alpha = 0.92f)
+    } else {
+        PixelColors.pxBg.copy(alpha = 0.85f)
+    }
+    Column(Modifier.fillMaxWidth().background(headerBg)) {
         PixelText(
             text = text,
             style = PixelTypography.caption,
@@ -264,9 +273,9 @@ private fun PlaylistHistoryRow(
         },
         trailing = {
             Icon(
-                imageVector = PixelIcons.ChevronRight,
+                imageVector = chromeIcon(PixelIcons.ChevronRight),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(16.dp),
             )
         },

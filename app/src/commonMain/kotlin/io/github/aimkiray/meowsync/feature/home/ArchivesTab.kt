@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
@@ -44,6 +45,8 @@ import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.ScreenState
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -305,6 +308,8 @@ private fun RowMenu(
     onDownloadAll: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     // uploads 伪单：删除被服务端硬拒——不展示；「重新拉取」仅数字 nid 行（其余回 400）
     val isUploads = playlist.provenance() == ServerProvenance.Uploads
     // 三项全空（uploads 伪单 + 0 首 + 不可重拉）→ 菜单本身是死入口，隐 ⋮（S-02；
@@ -320,11 +325,11 @@ private fun RowMenu(
         DropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
-            shape = PixelCornerShape(steps = 2, step = 2.dp),
-            containerColor = PixelColors.pxSurfaceHi,
+            shape = if (ipod) RectangleShape else PixelCornerShape(steps = 2, step = 2.dp),
+            containerColor = if (ipod) lcd!!.surface else PixelColors.pxSurfaceHi,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = BorderStroke(1.dp, PixelColors.pxBorder),
+            border = BorderStroke(1.dp, if (ipod) lcd!!.divider else PixelColors.pxBorder),
         ) {
             if (playlist.refreshableByUpstream()) {
                 PixelMenuItem(

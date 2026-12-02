@@ -30,9 +30,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
@@ -53,7 +55,7 @@ fun PixelText(
     Text(
         text = text,
         modifier = modifier,
-        color = color,
+        color = chromeColor(color),
         style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
         maxLines = maxLines,
         overflow = overflow,
@@ -86,8 +88,8 @@ fun PixelMarquee(
                 velocity = 28.dp,
             )
         },
-        color = color,
-        style = style,
+        color = chromeColor(color),
+        style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
         maxLines = 1,
         overflow = if (reduced) TextOverflow.Ellipsis else TextOverflow.Clip,
     )
@@ -140,6 +142,33 @@ fun PixelLoader(
     val a11y = Modifier.semantics {
         stateDescription = loadingLabel
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val tint = chromeColor(color)
+        val degrees = rememberSpinDegrees()
+        Column(
+            modifier = modifier.then(a11y).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = IpodIcons.Loader,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = degrees },
+            )
+            label?.let {
+                Spacer(Modifier.height(8.dp))
+                IpodText(
+                    text = it,
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                )
+            }
+        }
+        return
     }
     when (style) {
         PixelLoaderStyle.Blink -> {
@@ -231,7 +260,7 @@ fun PixelEmptyState(
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = chromeIcon(icon),
                 contentDescription = null,
                 tint = lcd.textSecondary,
                 modifier = Modifier.size(48.dp),
