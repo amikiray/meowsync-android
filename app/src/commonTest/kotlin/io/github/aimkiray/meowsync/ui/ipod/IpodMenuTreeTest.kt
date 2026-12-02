@@ -130,12 +130,12 @@ class IpodMenuTreeTest {
 
     @Test
     fun coverFlow_offsetsMatchUpstream() {
-        val mid = 157f
-        assertEquals(97f, coverFlowActiveX(mid))
-        assertEquals(183f, coverFlowOffsetX(1, mid))
-        assertEquals(231f, coverFlowOffsetX(2, mid))
-        assertEquals(15f, coverFlowOffsetX(-1, mid))
-        assertEquals(-33f, coverFlowOffsetX(-2, mid))
+        val mid = 157.dp
+        assertEquals(97f, coverFlowActiveX(mid).value)
+        assertEquals(183f, coverFlowOffsetX(1, mid).value)
+        assertEquals(231f, coverFlowOffsetX(2, mid).value)
+        assertEquals(15f, coverFlowOffsetX(-1, mid).value)
+        assertEquals(-33f, coverFlowOffsetX(-2, mid).value)
         assertEquals(128.dp, CoverFlowArt)
         assertEquals(70f, CoverFlowInactiveAngle)
         assertEquals(500f, coverFlowCameraDistancePx(128f))
@@ -312,8 +312,8 @@ class WheelOverlayLockTest {
         var stepped = 0
         controller.register(
             IpodMenuOwner(
-                onStep = { delta ->
-                    wheelStepIfUnlocked(fieldFocused, delta) { stepped += it }
+                onStep = { rotation ->
+                    wheelStepIfUnlocked(fieldFocused, rotation.direction) { stepped += it }
                 },
                 onActivate = { wheelActivateIfUnlocked(fieldFocused) { activated++ } },
                 onLocalBack = {
@@ -324,7 +324,7 @@ class WheelOverlayLockTest {
                 },
             ),
         )
-        controller.step(1)
+        controller.step(IpodWheelRotation(direction = 1, velocity = 20f))
         controller.activate()
         val consumed = controller.localBack()
         assertTrue(controller.hasOwner)
@@ -418,14 +418,14 @@ class IpodMenuControllerTest {
         var stepped = 0
         val first = IpodMenuOwner(onStep = {}, onActivate = {}, onLocalBack = { false })
         val second = IpodMenuOwner(
-            onStep = { stepped += it },
+            onStep = { stepped += it.direction },
             onActivate = {},
             onLocalBack = { false },
         )
         val unregisterFirst = controller.register(first)
         controller.register(second)
         unregisterFirst()
-        controller.step(1)
+        controller.step(IpodWheelRotation(direction = 1, velocity = 20f))
         controller.activate()
         assertEquals(1, stepped)
         assertTrue(controller.hasOwner)
@@ -434,10 +434,26 @@ class IpodMenuControllerTest {
     @Test
     fun noOwner_isNoOp() {
         val controller = IpodMenuController()
-        controller.step(1)
+        controller.step(IpodWheelRotation(direction = 1, velocity = 20f))
         controller.activate()
         assertFalse(controller.localBack())
         assertFalse(controller.hasOwner)
+    }
+
+    @Test
+    fun controllerStep_passesRawRotationWithoutVelocityPremultiplication() {
+        val controller = IpodMenuController()
+        var seen: IpodWheelRotation? = null
+        controller.register(
+            IpodMenuOwner(
+                onStep = { seen = it },
+                onActivate = {},
+                onLocalBack = { false },
+            ),
+        )
+        controller.step(IpodWheelRotation(direction = -1, velocity = 14f))
+        assertEquals(-1, seen?.direction)
+        assertEquals(14f, seen?.velocity)
     }
 }
 

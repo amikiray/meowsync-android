@@ -24,8 +24,8 @@ class IpodMenuController {
         }
     }
 
-    fun step(delta: Int) {
-        owner?.onStep?.invoke(delta)
+    fun step(rotation: IpodWheelRotation) {
+        owner?.onStep?.invoke(rotation)
     }
 
     fun activate() {
@@ -44,7 +44,7 @@ class IpodMenuController {
 }
 
 class IpodMenuOwner(
-    val onStep: (Int) -> Unit,
+    val onStep: (IpodWheelRotation) -> Unit,
     val onActivate: () -> Unit,
     val onLocalBack: () -> Boolean,
     val onLongActivate: () -> Unit = {},
@@ -77,10 +77,15 @@ class IpodHomePageHolder(
 
 val LocalIpodHomePageHolder = staticCompositionLocalOf<IpodHomePageHolder?> { null }
 
+/**
+ * Raw wheel owner registration. Owners that are not row-selection menus
+ * (Cover Flow, Now Playing scrub) must use this target so one emitted tick
+ * stays exactly one owner step regardless of rotational velocity.
+ */
 @Composable
-fun IpodMenuTarget(
+fun IpodRawMenuTarget(
     enabled: Boolean = true,
-    onStep: (Int) -> Unit,
+    onStep: (IpodWheelRotation) -> Unit,
     onActivate: () -> Unit,
     onLocalBack: () -> Boolean = { false },
     onLongActivate: () -> Unit = {},
@@ -103,4 +108,25 @@ fun IpodMenuTarget(
         val unregister = controller.register(owner)
         onDispose { unregister() }
     }
+}
+
+/**
+ * Row/list selection target. It receives raw rotations from the owner pipeline and
+ * installs the upstream velocity skip locally before invoking the count-based owner.
+ */
+@Composable
+fun IpodMenuTarget(
+    enabled: Boolean = true,
+    onStep: (Int) -> Unit,
+    onActivate: () -> Unit,
+    onLocalBack: () -> Boolean = { false },
+    onLongActivate: () -> Unit = {},
+) {
+    IpodRawMenuTarget(
+        enabled = enabled,
+        onStep = { rotation -> onStep(wheelSelectionDelta(rotation)) },
+        onActivate = onActivate,
+        onLocalBack = onLocalBack,
+        onLongActivate = onLongActivate,
+    )
 }

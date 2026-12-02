@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -42,7 +44,6 @@ import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 internal val CoverFlowArt = 128.dp
 internal val CoverFlowReflect = CoverFlowArt
@@ -75,15 +76,34 @@ internal const val CoverFlowTranslateZInactive = -65f
 internal const val CoverFlowTranslateZActive = 20f
 internal const val CoverFlowInactiveScaleBase = 1.1f
 
+/**
+ * Upstream Cover Flow x transforms are logical CSS-px values. Compose models them
+ * as dp end-to-end and converts only the final layout offset to physical pixels.
+ */
+internal val CoverFlowInactiveMidX = 46.dp
+internal val CoverFlowInactiveLeftX = (-48).dp
+internal val CoverFlowInactiveRightX = 24.dp
+internal val CoverFlowActiveXInset = 60.dp
+
 /** Exact upstream inactive x transform formula (zero offset is handled by the active transform). */
-internal fun coverFlowOffsetX(offset: Int, midpoint: Float): Float {
-    if (offset == 0) return 0f
-    val valBeforeSide = midpoint - 46f + offset * 48f
-    return valBeforeSide + if (offset < 0) -48f else 24f
+internal fun coverFlowOffsetX(offset: Int, midpoint: Dp): Dp {
+    if (offset == 0) return 0.dp
+    val valBeforeSide = midpoint - CoverFlowInactiveMidX + CoverFlowGap * offset.toFloat()
+    return valBeforeSide + if (offset < 0) CoverFlowInactiveLeftX else CoverFlowInactiveRightX
 }
 
 /** Active upstream transform is translate3d(midpoint.x - 60px, 4px, 20px). */
-internal fun coverFlowActiveX(midpoint: Float): Float = midpoint - 60f
+internal fun coverFlowActiveX(midpoint: Dp): Dp = midpoint - CoverFlowActiveXInset
+
+/**
+ * Final logical-to-physical placement conversion for one cover. [viewportWidth]
+ * is dp, every upstream x term remains dp, and conversion happens exactly once here.
+ */
+internal fun coverFlowLeftXPx(offset: Int, viewportWidth: Dp, density: Density): Int {
+    val midpoint = viewportWidth / 2
+    val left = if (offset == 0) coverFlowActiveX(midpoint) else coverFlowOffsetX(offset, midpoint)
+    return with(density) { left.roundToPx() }
+}
 
 @Composable
 fun IpodCoverFlow(
@@ -133,16 +153,13 @@ fun IpodCoverFlow(
                 },
         ) {
             val density = LocalDensity.current
-            val widthPx = with(density) { maxWidth.toPx() }
-            val midX = widthPx / 2f
-            val artPx = with(density) { CoverFlowArt.toPx() }
             val top = with(density) { CoverFlowPadTop.roundToPx() }
             val from = (index - CoverFlowVisible).coerceAtLeast(0)
             val to = (index + CoverFlowVisible).coerceAtMost(items.lastIndex)
             val order = (from..to).sortedByDescending { abs(it - index) }
             for (i in order) {
                 val delta = i - index
-                val left = if (delta == 0) coverFlowActiveX(midX) else coverFlowOffsetX(delta, midX)
+                val leftPx = coverFlowLeftXPx(delta, maxWidth, density)
                 val item = items[i]
                 key(item.playlistId) {
                     CoverFlowCard(
@@ -150,7 +167,9 @@ fun IpodCoverFlow(
                         delta = delta,
                         modifier = Modifier
                             .zIndex((CoverFlowVisible - abs(delta)).toFloat())
-                            .offset { IntOffset(left.roundToInt(), top) }
+                            // Final dp → px conversion happened in coverFlowLeftXPx,
+                            // after every upstream logical-unit transform term.
+                            .offset { IntOffset(leftPx, top) }
                             .size(CoverFlowArt)
                             .clickable(
                                 interactionSource = remember(item.playlistId) {

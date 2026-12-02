@@ -175,10 +175,12 @@ fun IpodHomeMenu(
                     LaunchedEffect(covers.size) {
                         coverIndex = stepCoverIndex(covers.size, coverIndex, 0).coerceAtLeast(0)
                     }
-                    IpodMenuTarget(
+                    IpodRawMenuTarget(
                         enabled = wheelOn,
-                        onStep = { delta ->
-                            wheelStepIfUnlocked(overlayOpen, delta) {
+                        onStep = { rotation ->
+                            // Cover Flow is album ownership, not row selection: a fast
+                            // rotation still moves exactly one album per raw wheel tick.
+                            wheelStepIfUnlocked(overlayOpen, rotation.direction) {
                                 coverIndex = stepCoverIndex(covers.size, coverIndex, it)
                             }
                         },

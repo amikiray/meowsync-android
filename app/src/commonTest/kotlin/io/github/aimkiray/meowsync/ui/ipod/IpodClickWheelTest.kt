@@ -50,6 +50,18 @@ class IpodClickWheelTest {
     }
 
     @Test
+    fun velocitySkip_isScopedToSelectionOwners_notRawOwners() {
+        val fast = IpodWheelRotation(direction = 1, velocity = 14f)
+        assertEquals(8, wheelSelectionDelta(fast))
+        assertEquals(-8, wheelSelectionDelta(fast.copy(direction = -1)))
+
+        // Cover Flow consumes the raw direction. Even at the highest velocity tier,
+        // one emitted wheel tick moves exactly one album rather than 3/5/8 albums.
+        assertEquals(5, stepCoverIndex(count = 10, current = 4, delta = fast.direction))
+        assertEquals(3, stepCoverIndex(count = 10, current = 4, delta = -fast.direction))
+    }
+
+    @Test
     fun velocitySmoothing_matchesUpstreamFormulaAndResets() {
         var now = 0L
         val tracker = WheelVelocityTracker { now }

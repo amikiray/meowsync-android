@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,15 +21,39 @@ class IpodCoverFlowGeometryTest {
     }
 
     @Test
-    fun inactiveOffsets_matchExactUpstreamFormula() {
-        val midpoint = 157f
-        assertNear(183f, coverFlowOffsetX(1, midpoint))
-        assertNear(231f, coverFlowOffsetX(2, midpoint))
-        assertNear(15f, coverFlowOffsetX(-1, midpoint))
-        assertNear(-33f, coverFlowOffsetX(-2, midpoint))
-        assertNear(97f, coverFlowActiveX(midpoint))
-        assertNear(48f, coverFlowOffsetX(2, midpoint) - coverFlowOffsetX(1, midpoint))
-        assertNear(-48f, coverFlowOffsetX(-2, midpoint) - coverFlowOffsetX(-1, midpoint))
+    fun inactiveOffsets_matchExactUpstreamLogicalUnitFormula() {
+        val midpoint = 157.dp
+        assertNear(183f, coverFlowOffsetX(1, midpoint).value)
+        assertNear(231f, coverFlowOffsetX(2, midpoint).value)
+        assertNear(15f, coverFlowOffsetX(-1, midpoint).value)
+        assertNear(-33f, coverFlowOffsetX(-2, midpoint).value)
+        assertNear(97f, coverFlowActiveX(midpoint).value)
+        assertNear(
+            48f,
+            (coverFlowOffsetX(2, midpoint) - coverFlowOffsetX(1, midpoint)).value,
+        )
+        assertNear(
+            -48f,
+            (coverFlowOffsetX(-2, midpoint) - coverFlowOffsetX(-1, midpoint)).value,
+        )
+    }
+
+    @Test
+    fun activeCover_centeredCorrectly_atDensity3() {
+        val density = 3f
+        val viewportWidth = 320.dp
+        val activeLeftPx = coverFlowLeftXPx(0, viewportWidth, Density(density))
+        val artPx = CoverFlowArt.value * density
+        val activeCenterPx = activeLeftPx.toFloat() + artPx / 2f
+
+        // The regression was a physical-pixel midpoint (480 px at density 3)
+        // fed into CSS-unit math: it put the left edge at 900 px instead of 300 px.
+        assertEquals(300, activeLeftPx)
+        assertEquals(100, coverFlowLeftXPx(0, viewportWidth, Density(1f)))
+        // Upstream's `midpoint - 60` transform makes the 128 px cover's logical
+        // center midpoint + 4 px; scaling must happen only after that dp math.
+        assertNear((160f + 4f) * density, activeCenterPx)
+        assertNear(164f, activeCenterPx / density)
     }
 
     @Test

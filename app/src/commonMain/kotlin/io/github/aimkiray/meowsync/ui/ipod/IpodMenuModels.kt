@@ -70,6 +70,13 @@ object IpodMenuTree {
     const val RESUME_TITLE = "继续"
     const val RETRY_TITLE = "重试"
     const val DELETE_DOWNLOAD_TITLE = "删除已下载"
+    const val QUEUE_TITLE = "队列"
+    const val LYRICS_TITLE = "歌词"
+    const val MORE_TITLE = "更多"
+    const val SPEED_TITLE = "倍速"
+    const val QUALITY_TITLE = "音质"
+    const val DOWNLOADING_TITLE = "下载中"
+    const val DOWNLOADED_TITLE = "已下载"
     const val SEARCH_TAB_SONGS = "tab:0"
     const val SEARCH_TAB_PLAYLISTS = "tab:1"
 

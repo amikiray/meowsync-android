@@ -96,6 +96,14 @@ internal fun wheelVelocitySkip(velocity: Float): Int = when {
 }
 
 /**
+ * Selection-owner delta for one raw wheel tick. Velocity expansion is deliberately
+ * installed at this owner boundary, never in the global wheel pipeline: Cover Flow
+ * and scrub owners consume [IpodWheelRotation.direction] without multiplication.
+ */
+internal fun wheelSelectionDelta(rotation: IpodWheelRotation): Int =
+    rotation.direction * wheelVelocitySkip(rotation.velocity)
+
+/**
  * Upstream tick velocity smoother. A direction change, first tick, or a gap over
  * 250 ms resets to zero; otherwise `(15*old + 1000/msSinceLastTick)/16`.
  */

@@ -113,15 +113,24 @@ import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
-import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
+import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
 import io.github.aimkiray.meowsync.ui.ipod.IpodProgressRow
+import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingActionItems
+import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingScrubPositionMs
 import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
+import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelSelectionDelta
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
@@ -288,6 +297,27 @@ fun AnimatedContentScope.PlayerScreen(
     val addablePlaylists by vm.addablePlaylists.collectAsStateWithLifecycle()
     var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
+    // iPod center-long owns a local options child. Hoisting the open bit lets the
+    // LCD status bar switch to 选项 while the fixed Now Playing layout remains unchanged.
+    var ipodActionsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(queue.current?.queueId) {
+        ipodActionsOpen = false
+    }
+    val playerOverlayOpen = showSpeedSheet || showQualitySheet || showMenu ||
+        deleteTrackCandidate != null || addToPlaylistTarget != null ||
+        sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed
+
+    fun dismissPlayerOverlay() {
+        when {
+            deleteTrackCandidate != null -> deleteTrackCandidate = null
+            addToPlaylistTarget != null -> addToPlaylistTarget = null
+            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> sourceVm.dismiss()
+            showMenu -> showMenu = false
+            showQualitySheet -> showQualitySheet = false
+            showSpeedSheet -> showSpeedSheet = false
+        }
+    }
+
     // pop 时容器 snap 收缩（底栏重现缩高、Expanded NavRail 缩宽），整层仍按冻结
     // 前尺寸绘制：底衬 Crop 不重采样、内层布局零感知、sheet 全身下滑盖过重现的
     // MiniPlayer/TabBar/NavRail——顶/右缘锚定（镜像列内 wrapContent 先例），
@@ -389,6 +419,7 @@ fun AnimatedContentScope.PlayerScreen(
                         onClose = { nav.popOrHome() },
                         sourceName = queue.source?.name,
                         dimColor = chromeTextDim,
+                        ipodActionsOpen = ipodActionsOpen,
                     )
                 },
                 containerColor = if (ipodLcd) LocalIpodColors.current.background else Color.Transparent,
@@ -439,6 +470,10 @@ fun AnimatedContentScope.PlayerScreen(
                             onDownloadedClick = { nav.navigate("downloads") },
                             onMoreClick = { showMenu = true },
                         ),
+                        ipodActionsOpen = ipodActionsOpen,
+                        onIpodActionsOpenChange = { ipodActionsOpen = it },
+                        ipodOverlayOpen = playerOverlayOpen,
+                        onDismissIpodOverlay = { dismissPlayerOverlay() },
                         modifier = Modifier.padding(padding),
                     )
                 }
@@ -713,10 +748,15 @@ private fun PlayerTopBar(
     sourceName: String?,
     /** 来源副标字色——坐染层有效底时传词文色地板解后色（pxTextDim 槽） */
     dimColor: Color = PixelColors.pxTextDim,
+    ipodActionsOpen: Boolean = false,
 ) {
     if (isIpodChrome()) {
         IpodStatusBar(
-            title = "正在播放",
+            title = if (ipodActionsOpen) {
+                IpodMenuTree.OPTIONS_TITLE
+            } else {
+                IpodMenuTree.NOW_PLAYING_TITLE
+            },
             playing = LocalIpodPlaying.current,
         )
         return
@@ -821,6 +861,10 @@ private fun PlayerContent(
     data: PlayerContentData,
     transport: PlayerTransportCallbacks,
     actions: PlayerActionCallbacks,
+    ipodActionsOpen: Boolean,
+    onIpodActionsOpenChange: (Boolean) -> Unit,
+    ipodOverlayOpen: Boolean,
+    onDismissIpodOverlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // 参数对象就地展开为原同名局值——下方渲染/回调接线逐字沿用
@@ -863,6 +907,10 @@ private fun PlayerContent(
             onDownloadClick = onDownloadClick,
             onDownloadedClick = onDownloadedClick,
             onMoreClick = onMoreClick,
+            actionsOpen = ipodActionsOpen,
+            onActionsOpenChange = onIpodActionsOpenChange,
+            overlayOpen = ipodOverlayOpen,
+            onDismissOverlay = onDismissIpodOverlay,
             modifier = modifier,
         )
         return
@@ -1464,6 +1512,7 @@ private fun PlayerSecondaryActions(
  * targetState 携带曲目 id+候选链——渐隐旧帧渲染旧封面、新帧渲染新封面
  *（帧须自带链：退场帧仍按自身链取图，不被新帧候选串扰）。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun IpodNowPlaying(
     item: QueueItem,
@@ -1484,12 +1533,15 @@ private fun IpodNowPlaying(
     onDownloadClick: () -> Unit,
     onDownloadedClick: () -> Unit,
     onMoreClick: () -> Unit,
+    actionsOpen: Boolean,
+    onActionsOpenChange: (Boolean) -> Unit,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Feature-action callbacks intentionally are not rows in the iPod composition;
-    // upstream Now Playing is fixed metadata/artwork plus progress controls only.
-    queue; quality; downloadState; onTogglePlayPause; onPrev; onNext; onSpeedClick
-    onQualityClick; onQueueClick; onLyricsClick; onDownloadClick; onDownloadedClick; onMoreClick
+    // Hardware transport remains wheel-owned and product actions live behind the
+    // center-long child; neither is drawn into the fixed upstream 70/30 layout.
+    queue; quality; onTogglePlayPause; onPrev; onNext
 
     val lcd = LocalIpodColors.current
     val track = item.track
@@ -1505,31 +1557,128 @@ private fun IpodNowPlaying(
         onSeek(target, item.queueId)
         if (pendingScrubMs == target) pendingScrubMs = null
     }
-    IpodMenuTarget(
-        onStep = { delta ->
-            if (scrubbing && playback.durationMs > 0L) {
-                // Wheel velocity affects list skip counts, not upstream scrub granularity:
-                // every raw tick is one second; only the direction is consumed here.
-                val direction = if (delta > 0) 1 else -1
-                scrubTimeMs = (scrubTimeMs + direction * 1_000L).coerceIn(0L, playback.durationMs)
-                pendingScrubMs = scrubTimeMs
+
+    val actionItems = ipodNowPlayingActionItems(
+        downloading = isDownloading(downloadState),
+        downloaded = isDownloaded(downloadState),
+    )
+    val actionIds = actionItems.map { it.action.name }
+    val actionEnabled = actionItems.map { it.enabled }
+    var selectedActionId by rememberSaveable(item.queueId) { mutableStateOf<String?>(null) }
+    val selectedActionIndex = preserveSelection(actionIds, actionEnabled, selectedActionId)
+    LaunchedEffect(selectedActionIndex, actionIds) {
+        selectedActionId = actionIds.getOrNull(selectedActionIndex)
+    }
+
+    fun openActions() {
+        if (scrubbing) {
+            pendingScrubMs?.let { onSeek(it, item.queueId) }
+            pendingScrubMs = null
+            scrubbing = false
+        }
+        onActionsOpenChange(true)
+    }
+
+    fun activateAction(index: Int) {
+        val action = actionItems.getOrNull(index)
+        if (action == null || !action.enabled) return
+        onActionsOpenChange(false)
+        when (action.action) {
+            IpodNowPlayingAction.Queue -> onQueueClick()
+            IpodNowPlayingAction.Lyrics -> onLyricsClick()
+            IpodNowPlayingAction.Download -> {
+                if (isDownloaded(downloadState)) onDownloadedClick() else onDownloadClick()
+            }
+            IpodNowPlayingAction.More -> onMoreClick()
+            IpodNowPlayingAction.Speed -> onSpeedClick()
+            IpodNowPlayingAction.Quality -> onQualityClick()
+        }
+    }
+
+    BackHandler(enabled = actionsOpen && !overlayOpen) {
+        onActionsOpenChange(false)
+    }
+    IpodRawMenuTarget(
+        onStep = { rotation ->
+            if (!overlayOpen) {
+                if (actionsOpen) {
+                    val next = stepSelection(
+                        actionEnabled,
+                        selectedActionIndex,
+                        wheelSelectionDelta(rotation),
+                    )
+                    selectedActionId = actionIds.getOrNull(next)
+                } else if (scrubbing && playback.durationMs > 0L) {
+                    // Scrub ownership consumes raw direction only: velocity never
+                    // multiplies the upstream one-second-per-tick granularity.
+                    scrubTimeMs = ipodNowPlayingScrubPositionMs(
+                        scrubTimeMs,
+                        playback.durationMs,
+                        rotation.direction,
+                    )
+                    pendingScrubMs = scrubTimeMs
+                }
             }
             // Non-scrub rotation is volume upstream; this playback layer has no volume API yet.
         },
         onActivate = {
-            scrubbing = if (scrubbing) {
-                pendingScrubMs?.let { onSeek(it, item.queueId) }
-                pendingScrubMs = null
-                false
-            } else {
-                scrubTimeMs = ownedPositionMs
-                true
+            if (!overlayOpen) {
+                if (actionsOpen) {
+                    activateAction(selectedActionIndex)
+                } else {
+                    scrubbing = if (scrubbing) {
+                        pendingScrubMs?.let { onSeek(it, item.queueId) }
+                        pendingScrubMs = null
+                        false
+                    } else {
+                        scrubTimeMs = ownedPositionMs
+                        true
+                    }
+                }
+            }
+        },
+        onLongActivate = {
+            if (!overlayOpen && !actionsOpen) openActions()
+        },
+        onLocalBack = {
+            wheelLocalBackOverlay(
+                overlayOpen = overlayOpen,
+                dismissOverlay = onDismissOverlay,
+            ) {
+                if (actionsOpen) {
+                    onActionsOpenChange(false)
+                    true
+                } else {
+                    false
+                }
             }
         },
     )
 
     val shownPosition = if (scrubbing) scrubTimeMs else ownedPositionMs
     val duration = playback.durationMs
+    if (actionsOpen) {
+        // Local iPod-native child page: rows exist only in this owner state and never
+        // join the default fixed artwork/metadata/progress composition.
+        Column(modifier.fillMaxSize()) {
+            actionItems.forEachIndexed { index, action ->
+                IpodMenuRow(
+                    label = action.label,
+                    selected = index == selectedActionIndex,
+                    enabled = action.enabled,
+                    navigable = false,
+                    centered = true,
+                    onClick = {
+                        if (!overlayOpen) {
+                            selectedActionId = action.action.name
+                            activateAction(index)
+                        }
+                    },
+                )
+            }
+        }
+        return
+    }
     Column(modifier.fillMaxSize()) {
         Row(
             Modifier

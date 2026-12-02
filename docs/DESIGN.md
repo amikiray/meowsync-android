@@ -936,7 +936,9 @@ origin, `scale(1.1)`, `translateZ(-65px)` equivalence, then `rotateY(+70°)` on
 the left / `-70°` on the right. Camera distance is exactly `500/128 = 3.90625×`
 cover width. Active transform is `translate3d(midpoint.x - 60px, 4px, 20px)`.
 Inactive x is `midpoint - 46 + offset*48`, plus `-48` left or `+24` right;
-same-side neighbors step `48`. Visible window is active ±14. Reflection is
+same-side neighbors step `48`. Midpoint and every transform constant are logical
+CSS px/dp values, never physical pixels; Compose converts the final dp x offset
+to px once at placement so geometry is density-invariant. Visible window is active ±14. Reflection is
 full-height and subtle: transparent through 70%, ending `rgba(240,240,240,0.2)`. Title and count (**16 sp / 700**) overlay the bottom of the
 LCD above the carousel (`padding-top` `20` dp).
 
@@ -945,8 +947,10 @@ Menu tree (Chinese labels, display order):
 - 主菜单: 音乐 | 设置 | 随机播放 | 正在播放
 - 音乐: Cover Flow | 我的歌单 | 已下载 | 播放历史 | 本机下载 | 搜索
 
-Wheel rotate emits raw direction plus upstream velocity; menus convert
-`>=0/6/10/14` ticks/s to `1/3/5/8` row skips, with no fixed 75 ms debounce.
+Wheel rotate emits raw direction plus upstream velocity through the frame owner
+pipeline. Only row/list selection owners convert `>=0/6/10/14` ticks/s to
+`1/3/5/8` row skips, with no fixed 75 ms debounce; Cover Flow consumes one raw
+tick as exactly one album and scrub consumes raw direction as one second.
 Center activates the selected row and center long press is a first-class owner
 action. MENU unwinds a local child page then pops the route; long MENU
 (≥ **500 ms**) returns to 主菜单 only outside login/onboarding when the normal
@@ -993,7 +997,13 @@ Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
 fixed/non-scrolling in a 70%/30% metadata/controls split. Progress is a
 `40 dp / flexible / 40 dp` elapsed/bar/negative-remaining row, `16 dp` high,
 with no persistent rectangular thumb. Center toggles scrub ownership; scrub is
-one second per raw wheel tick with 300 ms trailing seek debounce. Non-scrub
+one second per raw wheel tick with 300 ms trailing seek debounce. Center long
+press opens an iPod-native 选项 child exposing 队列 / 歌词 / 下载 / 更多 / 倍速 /
+音质. That child temporarily replaces the page while open, uses normal row-selection
+velocity skips, center activates, and MENU/Back unwinds it before the route;
+product sheets opened from it own input, so wheel center/rotate are gated and
+MENU/Back dismisses the top sheet first. The default page remains fixed/non-scrolling
+in the 70%/30% split with no action rows or transport buttons. Non-scrub
 volume ownership remains unavailable because playback exposes no volume API.
 Pixel artwork is unchanged.
 

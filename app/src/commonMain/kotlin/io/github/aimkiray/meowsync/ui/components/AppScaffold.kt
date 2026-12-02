@@ -82,7 +82,6 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodMenuController
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
-import io.github.aimkiray.meowsync.ui.ipod.wheelVelocitySkip
 import io.github.aimkiray.meowsync.ui.ipod.ipodFrameEnabled
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.uiChromeForRoute
@@ -333,9 +332,10 @@ fun AppScaffold(
                                 menuLatest.value.longActivate()
                             },
                             onRotate = { rotation ->
-                                menuLatest.value.step(
-                                    rotation.direction * wheelVelocitySkip(rotation.velocity),
-                                )
+                                // Keep the tick raw through the frame owner pipeline. Velocity
+                                // expansion belongs to row-selection owners only; Cover Flow and
+                                // scrub ownership consume one tick as exactly one step.
+                                menuLatest.value.step(rotation)
                             },
                             onPlayPauseClick = {
                                 wheelScope.launch { playbackLatest.value.togglePlayPause() }
