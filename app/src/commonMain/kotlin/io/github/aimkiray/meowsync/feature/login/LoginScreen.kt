@@ -46,6 +46,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
 import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
+import io.github.aimkiray.meowsync.ui.ipod.authHeroColor
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
@@ -131,6 +132,7 @@ private fun LoginContent(
     val ipod = isIpodChrome()
     val compact = authFormCompact(maxHeight)
     val tight = ipod && compact
+    val heroColor = authHeroColor(ipod, PixelColors.pxText, PixelColors.pxPrimary)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -155,7 +157,7 @@ private fun LoginContent(
         Icon(
             imageVector = chromeIcon(PixelIcons.Lock),
             contentDescription = null,
-            tint = chromeColor(PixelColors.pxText),
+            tint = chromeColor(heroColor),
             modifier = Modifier.size(if (compact) 28.dp else 40.dp),
         )
         Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 12.dp))
@@ -163,7 +165,7 @@ private fun LoginContent(
             text = if (isSetup) "创建管理员账号" else "登录 MeowSync",
             // 标题含 CJK，固定 title 档（PixelBody=Fusion Pixel，全 API 像素安全）
             style = PixelTypography.title,
-            color = PixelColors.pxText,
+            color = heroColor,
         )
         Spacer(Modifier.height(if (tight) 4.dp else 8.dp))
         PixelText(

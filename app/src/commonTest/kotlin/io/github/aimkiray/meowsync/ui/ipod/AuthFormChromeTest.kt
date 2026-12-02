@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,5 +41,13 @@ class AuthFormChromeTest {
         assertEquals(16.dp, authFormVerticalPadding(ipodChrome = true, compact = false))
         assertEquals(16.dp, authFormVerticalPadding(ipodChrome = false, compact = true))
         assertEquals(16.dp, authFormVerticalPadding(ipodChrome = false, compact = false))
+    }
+
+    @Test
+    fun heroColor_pixelStaysPrimary_ipodUsesText() {
+        val text = Color(0xFF111111)
+        val primary = Color(0xFF7CFC4E)
+        assertEquals(primary, authHeroColor(ipodChrome = false, text = text, primary = primary))
+        assertEquals(text, authHeroColor(ipodChrome = true, text = text, primary = primary))
     }
 }

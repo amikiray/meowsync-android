@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -67,3 +68,7 @@ internal fun authFormAppliesStatusBarsPadding(ipodChrome: Boolean): Boolean = !i
 /** Extra-tight vertical pad so 登录 / 连接并保存 fit the 310 dp LCD. */
 internal fun authFormVerticalPadding(ipodChrome: Boolean, compact: Boolean): Dp =
     if (ipodChrome && compact) 8.dp else 16.dp
+
+/** Auth hero lock/title: LCD body text, Pixel brand primary. */
+internal fun authHeroColor(ipodChrome: Boolean, text: Color, primary: Color): Color =
+    if (ipodChrome) text else primary

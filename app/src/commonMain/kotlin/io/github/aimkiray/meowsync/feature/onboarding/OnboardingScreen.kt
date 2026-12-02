@@ -37,6 +37,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
 import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
+import io.github.aimkiray.meowsync.ui.ipod.authHeroColor
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
@@ -134,6 +135,7 @@ private fun OnboardingContent(
     val ipod = isIpodChrome()
     val compact = authFormCompact(maxHeight)
     val tight = ipod && compact
+    val heroColor = authHeroColor(ipod, PixelColors.pxText, PixelColors.pxPrimary)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -158,14 +160,14 @@ private fun OnboardingContent(
         Icon(
             imageVector = chromeIcon(PixelIcons.Server),
             contentDescription = null,
-            tint = chromeColor(PixelColors.pxText),
+            tint = chromeColor(heroColor),
             modifier = Modifier.size(if (compact) 32.dp else 48.dp),
         )
         Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 12.dp))
         PixelText(
             text = "MEOWSYNC",
             style = if (compact) PixelTypography.title else PixelTypography.display,
-            color = PixelColors.pxText,
+            color = heroColor,
         )
         Spacer(Modifier.height(if (tight) 4.dp else 8.dp))
         PixelText(
