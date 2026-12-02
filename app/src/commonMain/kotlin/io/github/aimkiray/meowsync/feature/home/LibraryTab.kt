@@ -91,6 +91,7 @@ fun LibraryTab(
     onOpenPlaylist: (String) -> Unit,
     onPlayRecent: (Int) -> Unit,
     onShowAllRecent: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     // rememberSaveable 底座：tab 来回切不丢滚动位置/视图模式（viewMode 本地态，不落 VM）
     val listState = rememberLazyListState()
@@ -126,6 +127,9 @@ fun LibraryTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = listContentPadding,
             ) {
+                header?.let { slot ->
+                    item(key = "ipod_home_chooser") { slot() }
+                }
                 item(key = "loading") { LoadingBox(Modifier.fillParentMaxSize()) }
             }
             is ScreenState.Error -> LazyColumn(
@@ -133,6 +137,9 @@ fun LibraryTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = listContentPadding,
             ) {
+                header?.let { slot ->
+                    item(key = "ipod_home_chooser") { slot() }
+                }
                 item(key = "error") {
                     ErrorState(
                         message = s.message,
@@ -149,6 +156,9 @@ fun LibraryTab(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = listContentPadding,
                 ) {
+                        header?.let { slot ->
+                            item(key = "ipod_home_chooser") { slot() }
+                        }
                         // v6 E-1 空库序重排：空库（list.isEmpty()）时「我的歌单」节头+空态
                         // 整体上移到「最近播放」节之前——空态收紧后内容 ~178dp，首屏尾部
                         // 剩余窗 ~130dp，任何 padding 值都无法让「立即同步」完整进窗，
@@ -255,6 +265,11 @@ fun LibraryTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        header?.let { slot ->
+                            item(key = "ipod_home_chooser", span = { GridItemSpan(maxLineSpan) }) {
+                                slot()
+                            }
+                        }
                         // v6 E-1：同列表分支——空库时歌单节头+空态上移「最近播放」之前，
                         // 所有 item 的 span={GridItemSpan(maxLineSpan)} 属性随行不变
                         val libraryHeader: @Composable () -> Unit = {

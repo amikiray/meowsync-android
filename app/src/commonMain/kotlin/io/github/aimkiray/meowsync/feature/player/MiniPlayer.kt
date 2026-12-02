@@ -253,7 +253,7 @@ private fun MiniPlayerBody(
                 IpodText(
                     text = item.track.artistsText,
                     style = IpodTypography.caption,
-                    color = lcd.selectedForeground.copy(alpha = 0.85f),
+                    color = lcd.selectedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

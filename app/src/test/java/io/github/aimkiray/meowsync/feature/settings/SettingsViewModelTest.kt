@@ -317,9 +317,14 @@ class SettingsViewModelTest {
             assertEquals("dark", seen.last().themeMode)
             assertTrue(seen.last().pixelDither)
 
+            vm.setDeviceColor("black")
+            advanceUntilIdle()
+            assertEquals("black", seen.last().deviceColor)
+
             vm.setUiChrome("ipod")
             advanceUntilIdle()
             assertEquals("ipod", seen.last().uiChrome)
+            assertEquals("black", seen.last().deviceColor)
             assertEquals("pack:qq10006048", seen.last().themeId)
             assertEquals("dark", seen.last().themeMode)
             assertTrue(seen.last().pixelDither)
@@ -331,13 +336,10 @@ class SettingsViewModelTest {
             vm.setUiChrome("pixel")
             advanceUntilIdle()
             assertEquals("pixel", seen.last().uiChrome)
+            assertEquals("black", seen.last().deviceColor)
             assertEquals("pack:qq10006048", seen.last().themeId)
             assertEquals("dark", seen.last().themeMode)
             assertTrue(seen.last().pixelDither)
-
-            vm.setDeviceColor("black")
-            advanceUntilIdle()
-            assertEquals("black", seen.last().deviceColor)
             assertEquals("black", settings.deviceColor.first())
 
             job.cancel()

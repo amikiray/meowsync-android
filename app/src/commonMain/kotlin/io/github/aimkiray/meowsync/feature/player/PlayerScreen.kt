@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -833,6 +834,7 @@ private fun PlayerContent(
             playback = playback,
             queue = queue,
             quality = quality,
+            downloadState = downloadState,
             ownedPositionMs = progressOwnerPosition(playback, item.queueId),
             failureHint = item.failedReason ?: playback.error,
             onTogglePlayPause = onTogglePlayPause,
@@ -843,6 +845,8 @@ private fun PlayerContent(
             onQualityClick = onQualityClick,
             onQueueClick = onQueueClick,
             onLyricsClick = onLyricsClick,
+            onDownloadClick = onDownloadClick,
+            onDownloadedClick = onDownloadedClick,
             onMoreClick = onMoreClick,
             modifier = modifier,
         )
@@ -1451,6 +1455,7 @@ private fun IpodNowPlaying(
     playback: PlaybackUiState,
     queue: QueueState,
     quality: Int,
+    downloadState: DownloadState?,
     ownedPositionMs: Long,
     failureHint: String?,
     onTogglePlayPause: () -> Unit,
@@ -1461,15 +1466,18 @@ private fun IpodNowPlaying(
     onQualityClick: () -> Unit,
     onQueueClick: () -> Unit,
     onLyricsClick: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onDownloadedClick: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lcd = LocalIpodColors.current
     val track = item.track
+    val playerScroll = rememberSaveable(track.id, saver = ScrollState.Saver) { ScrollState(0) }
     Column(
         modifier
             .fillMaxSize()
-            .verticalScroll(remember(track.id) { ScrollState(0) })
+            .verticalScroll(playerScroll)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1505,7 +1513,7 @@ private fun IpodNowPlaying(
             IpodText(
                 text = failureHint,
                 style = IpodTypography.caption,
-                color = lcd.selectedBottom,
+                color = lcd.error,
                 textAlign = TextAlign.Center,
             )
         }
@@ -1557,6 +1565,24 @@ private fun IpodNowPlaying(
             onClick = onQueueClick,
             trailing = { IpodNowPlayingChevron() },
         )
+        when {
+            isDownloading(downloadState) -> PixelListItem(
+                headline = "下载中",
+                marqueeHeadline = false,
+            )
+            isDownloaded(downloadState) -> PixelListItem(
+                headline = "已下载",
+                marqueeHeadline = false,
+                onClick = onDownloadedClick,
+                trailing = { IpodNowPlayingChevron() },
+            )
+            else -> PixelListItem(
+                headline = "下载到本机",
+                marqueeHeadline = false,
+                onClick = onDownloadClick,
+                trailing = { IpodNowPlayingChevron() },
+            )
+        }
         PixelListItem(
             headline = "音质",
             supporting = qualityLabel(quality),
@@ -2039,48 +2065,6 @@ private fun SeekBar(
         // R5-02：queueId 键控重挂载子树——条目翻新时 Slider 内部拖动协程随
         // 组合销毁（gestureEndAction 不再发 finish），在飞拖放不会跨条目提交
         key(queueId) {
-        if (isIpodChrome()) {
-            val lcd = LocalIpodColors.current
-            val fraction = progressFraction(effectivePosition, durationMs)
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .pointerInput(queueId) {
-                        awaitEachGesture {
-                            awaitFirstDown(
-                                requireUnconsumed = false,
-                                pass = PointerEventPass.Initial,
-                            )
-                            val up = waitForUpOrCancellation(PointerEventPass.Initial)
-                            val duration = currentDurationMs
-                            if (up != null && duration > 0 && size.width > 0) {
-                                up.consume()
-                                val tapFraction = (up.position.x / size.width).coerceIn(0f, 1f)
-                                val target = (tapFraction * duration).toLong()
-                                pendingSeekMs = target
-                                pendingSeekFromMs = currentPositionMs
-                                currentOnSeek(target, queueId)
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .background(lcd.progressTrack),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                            .height(8.dp)
-                            .background(lcd.progressBrush),
-                    )
-                }
-            }
-        } else {
             PixelSlider(
             value = progressFraction(effectivePosition, durationMs),
             onValueChange = {
@@ -2127,7 +2111,6 @@ private fun SeekBar(
                     }
                 },
             )
-        }
         }
         Row(Modifier.fillMaxWidth()) {
             PixelText(

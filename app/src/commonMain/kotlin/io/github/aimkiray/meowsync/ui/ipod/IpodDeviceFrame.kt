@@ -27,9 +27,9 @@ internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
 /**
  * Presentation-only shell wrapper. One [content] call site in both modes so
  * Scaffold/NavHost identity survives Pixel↔iPod and auth↔Home. Disabled =
- * the same column with cap/padding/bezel/wheel off. Enabled = centered
- * ≤450.dp LCD sibling above the click wheel. Compact/roomy only toggles
- * [showWheel].
+ * a full-size neutral container (no cap, body paint, padding, bezel, or wheel).
+ * Enabled = centered ≤450.dp column that owns body gradient, padding, and bezel;
+ * the outer Box is a non-device surround. Compact/roomy only toggles [showWheel].
  */
 @Composable
 fun IpodDeviceFrame(
@@ -44,7 +44,7 @@ fun IpodDeviceFrame(
     Box(
         Modifier
             .fillMaxSize()
-            .then(if (chrome != null) Modifier.background(chrome.bodyBrush) else Modifier),
+            .then(if (enabled) Modifier.background(Color.Black) else Modifier),
         contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
     ) {
         Column(
@@ -53,8 +53,13 @@ fun IpodDeviceFrame(
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .then(
-                    if (enabled) Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                    else Modifier,
+                    if (chrome != null) {
+                        Modifier
+                            .background(chrome.bodyBrush)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    } else {
+                        Modifier
+                    },
                 ),
         ) {
             Box(

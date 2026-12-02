@@ -37,6 +37,8 @@ class IpodColors(
     val selectedBorderBottom: Color,
     val progressTrack: Color,
     val progressStops: List<Color>,
+    /** Field errors and player failure hints; never reuse [selectedBottom]. */
+    val error: Color,
 ) {
     val headerBrush: Brush
         get() = Brush.verticalGradient(listOf(headerTop, headerBottom))
@@ -55,18 +57,19 @@ val IpodLightColors = IpodColors(
     text = Color(0xFF000000),
     textSecondary = Color(0xFF4A4A4A),
     divider = Color(0xFFC8C8C8),
-    selectedTop = Color(0xFF3EABE3),
-    selectedBottom = Color(0xFF1584D3),
+    selectedTop = Color(0xFF1577C2),
+    selectedBottom = Color(0xFF0D5FA8),
     selectedForeground = Color(0xFFFFFFFF),
     selectedBorderTop = Color(0xFF9ADEF8),
     selectedBorderBottom = Color(0xFF154E83),
     progressTrack = Color(0xFFD0D0D0),
     progressStops = listOf(
         Color(0xFF9ADEF8),
-        Color(0xFF3EABE3),
-        Color(0xFF1584D3),
+        Color(0xFF1577C2),
         Color(0xFF0D5FA8),
+        Color(0xFF0A4F8C),
     ),
+    error = Color(0xFFB3261E),
 )
 
 /** Dark LCD — not a pixel-art invert; a dim Classic screen. */
@@ -90,6 +93,7 @@ val IpodDarkColors = IpodColors(
         Color(0xFF194775),
         Color(0xFF0E2A48),
     ),
+    error = Color(0xFFFF6B6B),
 )
 
 val LocalIpodColors = staticCompositionLocalOf { IpodLightColors }

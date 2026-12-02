@@ -119,15 +119,7 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (isIpodChrome()) {
-                IpodHomeChooser(
-                    tab = tab,
-                    downloadedTotal = downloadedTotal,
-                    onSelectHomeTab = onSelectHomeTab,
-                    onOpenHistory = onOpenHistory,
-                    onOpenDownloads = onOpenDownloads,
-                )
-            } else {
+            if (!isIpodChrome()) {
                 // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
                 QuickActionsRow(
                     downloadedTotal = downloadedTotal,
@@ -144,6 +136,19 @@ fun HomeScreen(
                 }
                 PixelText("部分本地数据未同步：${reasons.joinToString("、")}", modifier = Modifier.padding(horizontal = 16.dp))
             }
+            val ipodHomeHeader: (@Composable () -> Unit)? = if (isIpodChrome()) {
+                {
+                    IpodHomeChooser(
+                        tab = tab,
+                        downloadedTotal = downloadedTotal,
+                        onSelectHomeTab = onSelectHomeTab,
+                        onOpenHistory = onOpenHistory,
+                        onOpenDownloads = onOpenDownloads,
+                    )
+                }
+            } else {
+                null
+            }
             when (tab) {
                 HomeTab.LIBRARY -> LibraryTab(
                     playlists = library,
@@ -155,6 +160,7 @@ fun HomeScreen(
                     onOpenPlaylist = onOpenPlaylist,
                     onPlayRecent = { i -> viewModel.playRecent(i); onOpenPlayer() },
                     onShowAllRecent = onOpenHistory,
+                    header = ipodHomeHeader,
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
                     state = archives,
@@ -168,6 +174,7 @@ fun HomeScreen(
                     onRefreshRow = viewModel::refreshServerPlaylist,
                     onDeleteRow = viewModel::deleteServerPlaylist,
                     onDownloadAll = viewModel::downloadServerPlaylist,
+                    header = ipodHomeHeader,
                 )
             }
         }

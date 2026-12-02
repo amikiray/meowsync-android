@@ -134,8 +134,19 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!ipod) SourceBadge(track)
-                if (track.isVip && !ipod) PixelTag("VIP", color = PixelColors.pxWarn)
+                SourceBadge(track, selected = ipod && isCurrent)
+                if (track.isVip) {
+                    if (ipod) {
+                        PixelText(
+                            text = "VIP",
+                            style = PixelTypography.caption,
+                            color = if (isCurrent) lcd!!.selectedForeground else lcd!!.textSecondary,
+                            maxLines = 1,
+                        )
+                    } else {
+                        PixelTag("VIP", color = PixelColors.pxWarn)
+                    }
+                }
                 if (track.durationMs > 0) {
                     PixelText(
                         text = formatDurationMs(track.durationMs),
@@ -156,7 +167,7 @@ fun TrackRow(
  * （"YouTube"，见 PlayerScreen.FeatureChipsRow）。
  */
 @Composable
-private fun RowScope.SourceBadge(track: Track) {
+private fun RowScope.SourceBadge(track: Track, selected: Boolean = false) {
     val label = when (track.sourceKind()) {
         SourceKind.BILIBILI -> "B站"
         SourceKind.YOUTUBE -> "YT"
@@ -164,7 +175,17 @@ private fun RowScope.SourceBadge(track: Track) {
         SourceKind.FILE -> "上传"
         SourceKind.NETEASE -> null
     } ?: return
-    PixelTag(label, color = PixelColors.pxTextDim)
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        PixelText(
+            text = label,
+            style = PixelTypography.caption,
+            color = if (selected) lcd.selectedForeground else lcd.textSecondary,
+            maxLines = 1,
+        )
+    } else {
+        PixelTag(label, color = PixelColors.pxTextDim)
+    }
 }
 
 /**

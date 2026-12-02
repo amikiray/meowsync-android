@@ -106,7 +106,7 @@ fun PixelTextField(
     val ipod = isIpodChrome()
     val lcd = if (ipod) LocalIpodColors.current else null
     val borderColor = when {
-        isError -> if (ipod) lcd!!.selectedBottom else PixelColors.pxError
+        isError -> if (ipod) lcd!!.error else PixelColors.pxError
         focused -> if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
         else -> if (ipod) lcd!!.divider else PixelColors.pxBorder
     }
@@ -232,7 +232,7 @@ fun PixelTextField(
                 text = it,
                 style = if (ipod) IpodTypography.caption else PixelTypography.caption,
                 color = if (isError) {
-                    if (ipod) lcd!!.selectedBottom else PixelColors.pxError
+                    if (ipod) lcd!!.error else PixelColors.pxError
                 } else {
                     fieldDim
                 },
@@ -536,6 +536,8 @@ fun PixelSlider(
     enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     // v4 §0#10：非拖描边 pxShadow（脏灰）→ pxBorderHi，与拖动态并轨为常量
     val thumbBorder = PixelColors.pxBorderHi
     val thumbBg = if (enabled) PixelColors.pxPrimary else PixelColors.pxSurfaceHi
@@ -544,11 +546,20 @@ fun PixelSlider(
     val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
     // v5 C-7：`seek_thumb` 预筛自原 thumb 槽上提（门控判定原样搬入）——
     // Success → 22dp 装饰图 thumb；Loading/Error/无包 → 10×22 像素回落块
-    val thumbPainter = LocalPixelDecor.current.seekThumbPath
-        ?.let { rememberDecorPainter(it) }
+    // iPod 不用包装饰：LCD 细轨 + 实心指示条，Slider 手势/语义不变
+    val thumbPainter = if (lcd == null) {
+        LocalPixelDecor.current.seekThumbPath?.let { rememberDecorPainter(it) }
+    } else {
+        null
+    }
     val thumbActive = thumbPainter != null &&
         thumbPainter.state.collectAsState().value is AsyncImagePainter.State.Success
-    val thumbW = if (thumbActive) 22.dp else 10.dp
+    val thumbW = when {
+        lcd != null -> 4.dp
+        thumbActive -> 22.dp
+        else -> 10.dp
+    }
+    val thumbH = if (lcd != null) 12.dp else 22.dp
     // 与 track lambda 内同口径的填充分数——覆盖层 thumb 定位用
     val span = valueRange.endInclusive - valueRange.start
     val fraction = if (span > 0f) {
@@ -569,25 +580,43 @@ fun PixelSlider(
                 Spacer(Modifier.size(1.dp))
             },
             track = { state: SliderState ->
-                Canvas(Modifier.fillMaxWidth().height(8.dp)) {
-                    val pitch = 8.dp.toPx()
-                    val segW = 6.dp.toPx()
-                    val n = resolveSegments(size.width, pitch, 0)
-                    val range = state.valueRange.endInclusive - state.valueRange.start
-                    val f = if (range > 0f) {
-                        ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val filled = f * n
-                    drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
-                        val segFill = (filled - i).coerceIn(0f, 1f)
-                        if (segFill > 0f) {
+                if (lcd != null) {
+                    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                        val range = state.valueRange.endInclusive - state.valueRange.start
+                        val f = if (range > 0f) {
+                            ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        drawRect(lcd.progressTrack)
+                        if (f > 0f) {
                             drawRect(
-                                fillColor,
-                                Offset(i * pitch, 0f),
-                                Size(w * segFill, size.height),
+                                lcd.progressBrush,
+                                size = Size(size.width * f, size.height),
                             )
+                        }
+                    }
+                } else {
+                    Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+                        val pitch = 8.dp.toPx()
+                        val segW = 6.dp.toPx()
+                        val n = resolveSegments(size.width, pitch, 0)
+                        val range = state.valueRange.endInclusive - state.valueRange.start
+                        val f = if (range > 0f) {
+                            ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val filled = f * n
+                        drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
+                            val segFill = (filled - i).coerceIn(0f, 1f)
+                            if (segFill > 0f) {
+                                drawRect(
+                                    fillColor,
+                                    Offset(i * pitch, 0f),
+                                    Size(w * segFill, size.height),
+                                )
+                            }
                         }
                     }
                 }
@@ -606,27 +635,35 @@ fun PixelSlider(
             Box(
                 Modifier
                     .offset { IntOffset(x, 0) }
-                    .size(thumbW, 22.dp),
+                    .size(thumbW, thumbH),
             ) {
-                val activePainter = if (thumbActive) thumbPainter else null
-                if (activePainter != null) {
-                    Image(
-                        painter = activePainter,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        contentScale = ContentScale.Fit,
-                    )
-                } else {
+                if (lcd != null) {
                     Box(
                         Modifier
-                            .size(10.dp, 22.dp)
-                            .pixelFrame(
-                                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                                backgroundColor = thumbBg,
-                                borderColor = thumbBorder,
-                                borderWidth = 2.dp,
-                            ),
+                            .size(thumbW, thumbH)
+                            .background(if (enabled) lcd.text else lcd.textSecondary),
                     )
+                } else {
+                    val activePainter = if (thumbActive) thumbPainter else null
+                    if (activePainter != null) {
+                        Image(
+                            painter = activePainter,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .size(10.dp, 22.dp)
+                                .pixelFrame(
+                                    shape = PixelCornerShape(steps = 2, step = 1.dp),
+                                    backgroundColor = thumbBg,
+                                    borderColor = thumbBorder,
+                                    borderWidth = 2.dp,
+                                ),
+                        )
+                    }
                 }
             }
         }

@@ -270,7 +270,7 @@ private fun IpodListItem(
         Modifier
     }
     val fg = if (selected) lcd.selectedForeground else lcd.text
-    val fgDim = if (selected) lcd.selectedForeground.copy(alpha = 0.85f) else lcd.textSecondary
+    val fgDim = if (selected) lcd.selectedForeground else lcd.textSecondary
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier
