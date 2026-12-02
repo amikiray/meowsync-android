@@ -97,6 +97,17 @@ fun HistoryScreen(
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    if (isIpodChrome()) {
+        IpodHistoryLcd(
+            tracks = tracks,
+            playlists = playlists,
+            currentTrackId = currentId,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onOpenPlaylist = viewModel::openPlaylistEntry,
+            onPlayAt = viewModel::playAt,
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -174,6 +185,7 @@ fun HistoryScreen(
                 }
             }
         }
+    }
     }
 
     // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——

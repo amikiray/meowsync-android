@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,9 +37,11 @@ import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomeMenu
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -90,9 +93,61 @@ fun HomeScreen(
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    val nowPlayingEnabled by viewModel.hasNowPlaying.collectAsStateWithLifecycle()
+    val shuffleEnabled by viewModel.canShuffle.collectAsStateWithLifecycle()
+    val homeScope = rememberCoroutineScope()
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    if (isIpodChrome()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+        IpodHomeMenu(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            library = library,
+            archives = archives,
+            recent = recent,
+            downloadedCounts = downloadedCounts,
+            tombstonedIds = tombstonedIds,
+            archivesBusy = busy,
+            archivesRefreshing = archivesRefreshing,
+            nowPlayingEnabled = nowPlayingEnabled,
+            shuffleEnabled = shuffleEnabled,
+            onOpenPlaylist = onOpenPlaylist,
+            onOpenSearch = onOpenSearch,
+            onOpenHistory = onOpenHistory,
+            onOpenDownloads = onOpenDownloads,
+            onOpenSettings = onOpenSettings,
+            onOpenPlayer = onOpenPlayer,
+            onShuffle = {
+                homeScope.launch {
+                    if (viewModel.shuffleAll()) onOpenPlayer()
+                }
+            },
+            onImport = { showImportDialog = true },
+            onPullRefreshArchives = viewModel::pullRefreshArchives,
+            onRetryArchives = viewModel::refreshArchives,
+            onRefreshArchiveRow = viewModel::refreshServerPlaylist,
+            onDeleteArchiveRow = viewModel::deleteServerPlaylist,
+            onDownloadArchive = viewModel::downloadServerPlaylist,
+        )
+        }
+        if (showImportDialog) {
+            ImportPlaylistDialog(
+                busy = busy,
+                onDismiss = { showImportDialog = false },
+                onConfirm = { input ->
+                    showImportDialog = false
+                    viewModel.importPlaylist(input)
+                },
+            )
+        }
+        return
     }
 
     Scaffold(

@@ -906,6 +906,27 @@ tightest full fit. Compact: no wheel/gaps; LCD stays `310` when it fits, else
 `columnH`, centered in the column. MiniPlayer ticker is shown only while compact
 (or Pixel); the click wheel replaces it in full iPod mode.
 
+### LCD menus
+
+When `ui_chrome=ipod`, the LCD is ClassiPod hierarchical menus, not a restyle of
+Pixel Home. Status bar is **30 dp** (`#FAFAFA` / `#D1D1D1` / `#ABABAB` at
+`0 / 0.53 / 1`, cyan play/pause `#3DC4F1`, composed battery glyph). Menu and
+settings rows are **30 dp**; track/playlist media rows are **54 dp**. Selected
+row uses the 3-stop fill `#3EABE3` / `#339CDD` / `#1584D3` at `0 / 0.4 / 1`
+with a chevron only while selected. 主菜单 / 音乐 / 设置 use a 50/50 split
+(300 ms) and Ken Burns or settings preview; Player, playlist songs, search, and
+Cover Flow are full-width.
+
+Menu tree (Chinese labels, display order):
+
+- 主菜单: 音乐 | 设置 | 随机播放 | 正在播放
+- 音乐: Cover Flow | 我的歌单 | 已下载 | 播放历史 | 本机下载 | 搜索
+
+Wheel rotate (pointer angle on the ring) steps the highlight with a 75 ms
+leading-edge debounce. Center activates the selected row. MENU unwinds a local
+child page then pops the route; long MENU returns to 主菜单. Compact omits the
+wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
+
 ### Body, noise, wheel, Now Playing
 
 The outer surround is black. The body paints `chrome.bodyBrush` plus vendored
@@ -914,8 +935,8 @@ only, no procedural noise. The click wheel is a circular `fittedDiameter`
 surface: bold `16` sp `MENU` (a11y 菜单), translated Previous/Next (`20×10`) and
 PlayPause (`26×12`) painters (triangle **and** both pause bars in every playback
 state), and a recessed select disc (`selectDiameter`, noise + inner gradient +
-`1` dp border). Hits are ≥ `48` dp and non-overlapping. No rotate, no hold-seek,
-no `positionMs` on the wheel.
+`1` dp border). Hits are ≥ `48` dp and non-overlapping. Ring rotate steps the
+LCD highlight; no hold-seek and no `positionMs` on the wheel.
 
 iPod Now Playing is artwork-left / metadata-right: art region up to `150×200`
 with a tilted cover and short faded reflection from the **same** loaded image

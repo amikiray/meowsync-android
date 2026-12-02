@@ -95,6 +95,7 @@ fun ArchivesTab(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val side = centeredSideInset(maxWidth, AdaptiveWidths.List)
         Column(Modifier.fillMaxSize()) {
+            if (!isIpodChrome()) {
             HomeSectionHeader(
                 title = "已下载",
                 caption = "服务端歌单 · 导入或随下载产生",
@@ -111,6 +112,7 @@ fun ArchivesTab(
                     size = PixelButtonSize.Small,
                     variant = PixelButtonVariant.Outline,
                 )
+            }
             }
             PullToRefreshBox(
                 isRefreshing = pullRefreshing,

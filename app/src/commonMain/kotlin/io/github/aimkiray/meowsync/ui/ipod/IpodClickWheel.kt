@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -41,11 +44,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.atan2
 
 /**
  * ClassiPod-style click wheel: circular surface, MENU / prev / select / next /
- * play-pause. Rotate is a v1 no-op; long-press seek is omitted (seekTo is
- * one-shot). Long-press on MENU does not also fire tap. Play-pause draws the
+ * play-pause, plus ring rotate (pointer angle). Long-press seek is omitted.
+ * Long-press on MENU does not also fire tap. Play-pause draws the
  * triangle and both pause bars in every playback state.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -62,6 +67,7 @@ fun IpodClickWheel(
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onRotate: (Int) -> Unit = {},
 ) {
     if (diameter <= 0.dp) return
     val chrome = ipodDeviceChrome(deviceColor)
@@ -72,8 +78,62 @@ fun IpodClickWheel(
     val selectHit = maxOf(selectSize, hit)
     val sideWidth = ((wheelSize - selectHit) / 2).coerceAtLeast(hit)
     val sideHeight = (wheelSize - hit * 2).coerceAtLeast(hit)
+    val rotateLatest = rememberUpdatedState(onRotate)
+    val selectRatio = if (diameter > 0.dp) {
+        (selectDiameter / diameter).coerceIn(0.15f, 0.55f)
+    } else {
+        0.35f
+    }
     Box(
-        modifier.size(wheelSize).clip(CircleShape),
+        modifier
+            .size(wheelSize)
+            .clip(CircleShape)
+            .pointerInput(selectRatio) {
+                val stepRad = 0.35f
+                val twoPi = (2.0 * PI).toFloat()
+                var lastAngle: Float? = null
+                var acc = 0f
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull() ?: continue
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val dx = change.position.x - center.x
+                        val dy = change.position.y - center.y
+                        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                        val outer = minOf(size.width, size.height) / 2f
+                        val inner = outer * selectRatio
+                        if (dist < inner || dist > outer) {
+                            lastAngle = null
+                            acc = 0f
+                            continue
+                        }
+                        val angle = atan2(dy, dx)
+                        if (change.pressed) {
+                            val prev = lastAngle
+                            lastAngle = angle
+                            if (prev != null) {
+                                var delta = angle - prev
+                                if (delta > PI) delta -= twoPi
+                                if (delta < -PI) delta += twoPi
+                                acc += delta
+                                if (acc > stepRad) {
+                                    acc = 0f
+                                    rotateLatest.value(1)
+                                    change.consume()
+                                } else if (acc < -stepRad) {
+                                    acc = 0f
+                                    rotateLatest.value(-1)
+                                    change.consume()
+                                }
+                            }
+                        } else {
+                            lastAngle = null
+                            acc = 0f
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(

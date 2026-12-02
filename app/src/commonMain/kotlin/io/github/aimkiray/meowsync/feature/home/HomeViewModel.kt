@@ -16,8 +16,10 @@ import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
+import io.github.aimkiray.meowsync.ui.ipod.ipodShuffleTracks
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -231,6 +234,37 @@ class HomeViewModel(
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
         }.onFailure { AppNotices.post(it.userMessage()) }
+    }
+
+    val hasNowPlaying: StateFlow<Boolean> = controller.queueState
+        .map { it.current != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), controller.queueState.value.current != null)
+
+    val canShuffle: StateFlow<Boolean> = combine(
+        recentTracks,
+        controller.queueState,
+    ) { recent, queue ->
+        ipodShuffleTracks(recent, queue.items.map { it.track }).isNotEmpty()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /**
+     * 随机播放：用已加载的最近播放或当前队列建队。成功且已有 current 时返回 true。
+     */
+    suspend fun shuffleAll(): Boolean {
+        val tracks = ipodShuffleTracks(
+            recentTracks.value,
+            controller.queueState.value.items.map { it.track },
+        )
+        if (tracks.isEmpty()) return false
+        return runCatching {
+            controller.playQueue(
+                tracks,
+                0,
+                QueueSource(QueueItemSourceType.HISTORY, null, "随机播放"),
+                PlaybackOrder.SHUFFLED,
+            )
+            controller.queueState.value.current != null
+        }.onFailure { AppNotices.post(it.userMessage()) }.getOrDefault(false)
     }
 
     // ── archives tab 动作 ──

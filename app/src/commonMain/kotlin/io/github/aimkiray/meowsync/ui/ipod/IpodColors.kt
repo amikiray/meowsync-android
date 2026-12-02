@@ -26,24 +26,40 @@ class IpodColors(
     val background: Color,
     val surface: Color,
     val headerTop: Color,
+    val headerMiddle: Color,
     val headerBottom: Color,
+    val statusBarBorder: Color,
     val text: Color,
     val textSecondary: Color,
     val divider: Color,
     val selectedTop: Color,
+    val selectedMiddle: Color,
     val selectedBottom: Color,
     val selectedForeground: Color,
     val selectedBorderTop: Color,
     val selectedBorderBottom: Color,
     val progressTrack: Color,
     val progressStops: List<Color>,
+    val playbackIcon: Color,
     /** Field errors and player failure hints; never reuse [selectedBottom]. */
     val error: Color,
 ) {
     val headerBrush: Brush
-        get() = Brush.verticalGradient(listOf(headerTop, headerBottom))
+        get() = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to headerTop,
+                0.53f to headerMiddle,
+                1f to headerBottom,
+            ),
+        )
     val selectedBrush: Brush
-        get() = Brush.verticalGradient(listOf(selectedTop, selectedBottom))
+        get() = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to selectedTop,
+                0.4f to selectedMiddle,
+                1f to selectedBottom,
+            ),
+        )
     val progressBrush: Brush
         get() = Brush.horizontalGradient(progressStops)
 }
@@ -53,12 +69,15 @@ val IpodLightColors = IpodColors(
     background = Color(0xFFFFFFFF),
     surface = Color(0xFFFAFAFA),
     headerTop = Color(0xFFFAFAFA),
+    headerMiddle = Color(0xFFD1D1D1),
     headerBottom = Color(0xFFABABAB),
+    statusBarBorder = Color(0xFF6A6A6A),
     text = Color(0xFF000000),
     textSecondary = Color(0xFF4A4A4A),
     divider = Color(0xFFC8C8C8),
-    selectedTop = Color(0xFF1577C2),
-    selectedBottom = Color(0xFF0D5FA8),
+    selectedTop = Color(0xFF3EABE3),
+    selectedMiddle = Color(0xFF339CDD),
+    selectedBottom = Color(0xFF1584D3),
     selectedForeground = Color(0xFFFFFFFF),
     selectedBorderTop = Color(0xFF9ADEF8),
     selectedBorderBottom = Color(0xFF154E83),
@@ -69,6 +88,7 @@ val IpodLightColors = IpodColors(
         Color(0xFF0D5FA8),
         Color(0xFF0A4F8C),
     ),
+    playbackIcon = Color(0xFF3DC4F1),
     error = Color(0xFFB3261E),
 )
 
@@ -76,12 +96,15 @@ val IpodLightColors = IpodColors(
 val IpodDarkColors = IpodColors(
     background = Color(0xFF121418),
     surface = Color(0xFF1C2026),
-    headerTop = Color(0xFF2A3038),
-    headerBottom = Color(0xFF161A20),
+    headerTop = Color(0xFF333942),
+    headerMiddle = Color(0xFF2B3138),
+    headerBottom = Color(0xFF22272E),
+    statusBarBorder = Color(0xFF3E4045),
     text = Color(0xFFE8EAED),
     textSecondary = Color(0xFFB0B6C0),
     divider = Color(0xFF2A3038),
     selectedTop = Color(0xFF245F95),
+    selectedMiddle = Color(0xFF1E5385),
     selectedBottom = Color(0xFF194775),
     selectedForeground = Color(0xFFFFFFFF),
     selectedBorderTop = Color(0xFF4A8FBF),
@@ -93,6 +116,7 @@ val IpodDarkColors = IpodColors(
         Color(0xFF194775),
         Color(0xFF0E2A48),
     ),
+    playbackIcon = Color(0xFF3DC4F1),
     error = Color(0xFFFF6B6B),
 )
 
@@ -171,6 +195,30 @@ object IpodTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+    )
+    val menu = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
+        lineHeight = 19.2.sp,
+    )
+    val statusTitle = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 14.sp,
+        lineHeight = 16.8.sp,
+    )
+    val mediaTitle = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 18.sp,
+        lineHeight = 21.6.sp,
+    )
+    val mediaSubtitle = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 14.sp,
+        lineHeight = 16.8.sp,
     )
 }
 

@@ -112,9 +112,11 @@ import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
+import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
@@ -709,11 +711,9 @@ private fun PlayerTopBar(
     dimColor: Color = PixelColors.pxTextDim,
 ) {
     if (isIpodChrome()) {
-        PixelTopBar(
+        IpodStatusBar(
             title = "正在播放",
-            navigationIcon = PixelIcons.ChevronDown,
-            onNavigation = onClose,
-            navigationContentDescription = "关闭",
+            playing = LocalIpodPlaying.current,
         )
         return
     }

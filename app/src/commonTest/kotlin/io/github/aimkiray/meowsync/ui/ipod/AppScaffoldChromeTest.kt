@@ -24,8 +24,11 @@ class AppScaffoldChromeTest {
     }
 
     @Test
-    fun lcdRowMinHeight_isAtLeast48() {
-        assertTrue(IpodLcdRowMinHeight >= 48.dp)
+    fun menuAndMediaRowHeights_matchClassiPod() {
+        assertEquals(30.dp, IpodStatusBarHeight)
+        assertEquals(30.dp, IpodMenuRowHeight)
+        assertEquals(54.dp, IpodMediaRowHeight)
+        assertEquals(IpodMenuRowHeight, IpodLcdRowMinHeight)
     }
 
     @Test

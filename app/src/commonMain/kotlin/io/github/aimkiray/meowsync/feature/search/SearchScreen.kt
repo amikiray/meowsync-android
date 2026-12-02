@@ -69,6 +69,7 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
@@ -157,6 +158,24 @@ fun SearchScreen(
         collapseBar()
     }
 
+    if (isIpodChrome()) {
+        IpodSearchLcd(
+            query = query,
+            suggestions = suggestions,
+            hot = hot,
+            searched = searched,
+            songs = songs,
+            playlists = playlists,
+            currentTrackId = queueState.current?.track?.id,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onQueryChange = viewModel::onQueryChange,
+            onSubmit = { kw -> viewModel.submit(kw) },
+            onRetry = viewModel::retry,
+            onPlayAt = viewModel::playAt,
+            onOpenPlaylist = onOpenPlaylist,
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -217,6 +236,7 @@ fun SearchScreen(
                 }
             }
         }
+    }
     }
 
     // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——

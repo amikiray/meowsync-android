@@ -74,9 +74,16 @@ import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.nav.shouldDeliverPending
 import io.github.aimkiray.meowsync.ui.ipod.IpodClickWheel
 import io.github.aimkiray.meowsync.ui.ipod.IpodDeviceFrame
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuController
 import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodMenuController
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
+import io.github.aimkiray.meowsync.ui.ipod.WheelStepGate
 import io.github.aimkiray.meowsync.ui.ipod.ipodFrameEnabled
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.uiChromeForRoute
@@ -272,11 +279,27 @@ fun AppScaffold(
             val showWheel = framed && !compact
             val wheelScope = rememberCoroutineScope()
             val navLatest = rememberUpdatedState(navController)
-            val queueLatest = rememberUpdatedState(queue)
-            val routeLatest = rememberUpdatedState(routeBaseNow)
             val playbackLatest = rememberUpdatedState(playbackController)
+            val menuController = remember { IpodMenuController() }
+            var homePageName by rememberSaveable { mutableStateOf(IpodHomePage.Main.name) }
+            val homePageHolder = remember {
+                IpodHomePageHolder(
+                    IpodHomePage.entries.firstOrNull { it.name == homePageName } ?: IpodHomePage.Main,
+                )
+            }
+            LaunchedEffect(homePageHolder.page) {
+                homePageName = homePageHolder.page.name
+            }
+            val rotateGate = remember {
+                val mark = TimeSource.Monotonic.markNow()
+                WheelStepGate(75L) { mark.elapsedNow().inWholeMilliseconds }
+            }
+            val menuLatest = rememberUpdatedState(menuController)
+            val homeHolderLatest = rememberUpdatedState(homePageHolder)
             CompositionLocalProvider(
                 LocalUiChrome provides uiChromeForRoute(persistedChrome, routeBaseNow),
+                LocalIpodMenuController provides menuController,
+                LocalIpodHomePageHolder provides homePageHolder,
             ) {
                 IpodDeviceFrame(
                     enabled = framed,
@@ -290,6 +313,7 @@ fun AppScaffold(
                             selectDiameter = shell.selectDiameter,
                             playback = playbackController.playback,
                             onMenuClick = {
+                                if (menuLatest.value.localBack()) return@IpodWheelPlayingSlot
                                 val nav = navLatest.value
                                 val prev = routeBase(
                                     nav.previousBackStackEntry?.destination?.route,
@@ -299,6 +323,7 @@ fun AppScaffold(
                                 }
                             },
                             onMenuLongClick = {
+                                homeHolderLatest.value.resetToMain()
                                 val nav = navLatest.value
                                 if (routeBase(nav.currentBackStackEntry?.destination?.route) ==
                                     "home"
@@ -311,13 +336,10 @@ fun AppScaffold(
                                 }
                             },
                             onSelectClick = {
-                                if (routeLatest.value != "player" &&
-                                    queueLatest.value.current != null
-                                ) {
-                                    navLatest.value.navigate(Routes.Player) {
-                                        launchSingleTop = true
-                                    }
-                                }
+                                menuLatest.value.activate()
+                            },
+                            onRotate = { delta ->
+                                if (rotateGate.tryAccept()) menuLatest.value.step(delta)
                             },
                             onPlayPauseClick = {
                                 wheelScope.launch { playbackLatest.value.togglePlayPause() }
@@ -331,6 +353,7 @@ fun AppScaffold(
                         )
                     },
                 ) {
+        ProvideIpodPlaying(playbackController.playback) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
@@ -627,10 +650,22 @@ fun AppScaffold(
                 }
             }
         }
+        }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProvideIpodPlaying(
+    playback: StateFlow<PlaybackUiState>,
+    content: @Composable () -> Unit,
+) {
+    val playing by remember(playback) {
+        playback.map { it.playingIntent }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    CompositionLocalProvider(LocalIpodPlaying provides playing, content = content)
 }
 
 /**
@@ -737,6 +772,7 @@ private fun IpodWheelPlayingSlot(
     onPlayPauseClick: () -> Unit,
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
+    onRotate: (Int) -> Unit = {},
 ) {
     val playing by remember(playback) {
         playback.map { it.playingIntent }.distinctUntilChanged()
@@ -752,6 +788,7 @@ private fun IpodWheelPlayingSlot(
         onPlayPauseClick = onPlayPauseClick,
         onPreviousClick = onPreviousClick,
         onNextClick = onNextClick,
+        onRotate = onRotate,
     )
 }
 

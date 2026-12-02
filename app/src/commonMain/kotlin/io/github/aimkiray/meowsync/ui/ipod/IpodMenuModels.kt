@@ -1,0 +1,200 @@
+package io.github.aimkiray.meowsync.ui.ipod
+
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
+import io.github.aimkiray.meowsync.core.model.Track
+
+/** Saveable Home pages that are not public routes. */
+enum class IpodHomePage {
+    Main,
+    Music,
+    CoverFlow,
+    Playlists,
+    Archives,
+}
+
+enum class IpodMenuId {
+    Music,
+    Settings,
+    Shuffle,
+    NowPlaying,
+    CoverFlow,
+    Playlists,
+    Archives,
+    History,
+    Downloads,
+    Search,
+}
+
+data class IpodMenuItem(
+    val id: IpodMenuId,
+    val label: String,
+    val enabled: Boolean = true,
+)
+
+sealed class IpodMenuAction {
+    data class OpenHomePage(val page: IpodHomePage) : IpodMenuAction()
+    data object OpenSettings : IpodMenuAction()
+    data object OpenSearch : IpodMenuAction()
+    data object OpenHistory : IpodMenuAction()
+    data object OpenDownloads : IpodMenuAction()
+    data object OpenPlayer : IpodMenuAction()
+    data object Shuffle : IpodMenuAction()
+    data object None : IpodMenuAction()
+}
+
+object IpodMenuTree {
+    const val MAIN_TITLE = "主菜单"
+    const val MUSIC_TITLE = "音乐"
+    const val COVER_FLOW_TITLE = "Cover Flow"
+    const val COVER_FLOW_A11Y = "封面流"
+    const val PLAYLISTS_TITLE = "我的歌单"
+    const val ARCHIVES_TITLE = "已下载"
+    const val HISTORY_TITLE = "播放历史"
+    const val DOWNLOADS_TITLE = "本机下载"
+    const val SEARCH_TITLE = "搜索"
+    const val SETTINGS_TITLE = "设置"
+    const val SHUFFLE_TITLE = "随机播放"
+    const val NOW_PLAYING_TITLE = "正在播放"
+    const val PLAY_TITLE = "播放"
+    const val OPTIONS_TITLE = "选项"
+    const val SHUFFLE_PLAY_TITLE = "乱序"
+    const val DOWNLOAD_TITLE = "下载"
+
+    fun mainItems(nowPlayingEnabled: Boolean, shuffleEnabled: Boolean): List<IpodMenuItem> = listOf(
+        IpodMenuItem(IpodMenuId.Music, MUSIC_TITLE),
+        IpodMenuItem(IpodMenuId.Settings, SETTINGS_TITLE),
+        IpodMenuItem(IpodMenuId.Shuffle, SHUFFLE_TITLE, enabled = shuffleEnabled),
+        IpodMenuItem(IpodMenuId.NowPlaying, NOW_PLAYING_TITLE, enabled = nowPlayingEnabled),
+    )
+
+    fun musicItems(): List<IpodMenuItem> = listOf(
+        IpodMenuItem(IpodMenuId.CoverFlow, COVER_FLOW_TITLE),
+        IpodMenuItem(IpodMenuId.Playlists, PLAYLISTS_TITLE),
+        IpodMenuItem(IpodMenuId.Archives, ARCHIVES_TITLE),
+        IpodMenuItem(IpodMenuId.History, HISTORY_TITLE),
+        IpodMenuItem(IpodMenuId.Downloads, DOWNLOADS_TITLE),
+        IpodMenuItem(IpodMenuId.Search, SEARCH_TITLE),
+    )
+
+    fun activateMain(id: IpodMenuId, nowPlayingEnabled: Boolean): IpodMenuAction = when (id) {
+        IpodMenuId.Music -> IpodMenuAction.OpenHomePage(IpodHomePage.Music)
+        IpodMenuId.Settings -> IpodMenuAction.OpenSettings
+        IpodMenuId.Shuffle -> IpodMenuAction.Shuffle
+        IpodMenuId.NowPlaying ->
+            if (nowPlayingEnabled) IpodMenuAction.OpenPlayer else IpodMenuAction.None
+        else -> IpodMenuAction.None
+    }
+
+    fun activateMusic(id: IpodMenuId): IpodMenuAction = when (id) {
+        IpodMenuId.CoverFlow -> IpodMenuAction.OpenHomePage(IpodHomePage.CoverFlow)
+        IpodMenuId.Playlists -> IpodMenuAction.OpenHomePage(IpodHomePage.Playlists)
+        IpodMenuId.Archives -> IpodMenuAction.OpenHomePage(IpodHomePage.Archives)
+        IpodMenuId.History -> IpodMenuAction.OpenHistory
+        IpodMenuId.Downloads -> IpodMenuAction.OpenDownloads
+        IpodMenuId.Search -> IpodMenuAction.OpenSearch
+        else -> IpodMenuAction.None
+    }
+}
+
+fun ipodHomeSplit(page: IpodHomePage): Boolean =
+    page == IpodHomePage.Main || page == IpodHomePage.Music
+
+fun ipodRouteSplit(routeBase: String?): Boolean = routeBase == "settings"
+
+fun firstEnabledIndex(enabled: List<Boolean>): Int =
+    enabled.indexOfFirst { it }.let { if (it < 0) -1 else it }
+
+/**
+ * One step, skip disabled, clamp at both ends, no wrap.
+ * [current] may be -1 (empty / all disabled).
+ */
+fun stepSelection(enabled: List<Boolean>, current: Int, delta: Int): Int {
+    if (enabled.isEmpty() || enabled.none { it } || delta == 0) {
+        return if (enabled.none { it }) -1 else current.coerceIn(-1, enabled.lastIndex)
+    }
+    val direction = if (delta > 0) 1 else -1
+    var steps = kotlin.math.abs(delta)
+    var index = current
+    if (index !in enabled.indices || !enabled[index]) {
+        index = nearestEnabled(enabled, if (index < 0) 0 else index)
+        if (index < 0) return -1
+        steps--
+        if (steps == 0) return index
+    }
+    repeat(steps) {
+        var next = index + direction
+        while (next in enabled.indices && !enabled[next]) next += direction
+        if (next !in enabled.indices) return index
+        index = next
+    }
+    return index
+}
+
+fun nearestEnabled(enabled: List<Boolean>, around: Int): Int {
+    if (enabled.isEmpty()) return -1
+    val start = around.coerceIn(0, enabled.lastIndex)
+    if (enabled[start]) return start
+    var radius = 1
+    while (true) {
+        val lo = start - radius
+        val hi = start + radius
+        val loOk = lo >= 0
+        val hiOk = hi <= enabled.lastIndex
+        if (!loOk && !hiOk) return -1
+        if (loOk && enabled[lo]) return lo
+        if (hiOk && enabled[hi]) return hi
+        radius++
+    }
+}
+
+fun preserveSelection(ids: List<String>, enabled: List<Boolean>, previousId: String?): Int {
+    if (ids.isEmpty() || enabled.none { it }) return -1
+    val at = previousId?.let { id -> ids.indexOf(id).takeIf { it >= 0 } }
+    return if (at != null) nearestEnabled(enabled, at) else firstEnabledIndex(enabled)
+}
+
+class WheelStepGate(
+    private val windowMs: Long = 75L,
+    private val nowMs: () -> Long,
+) {
+    private var lastAcceptMs: Long = Long.MIN_VALUE / 4
+
+    fun tryAccept(): Boolean {
+        val now = nowMs()
+        if (now - lastAcceptMs < windowMs) return false
+        lastAcceptMs = now
+        return true
+    }
+}
+
+data class CoverFlowItem(
+    val playlistId: String,
+    val title: String,
+    val coverUrl: String?,
+)
+
+fun coverFlowItems(playlists: List<LibraryPlaylistBrief>): List<CoverFlowItem> =
+    playlists.map { CoverFlowItem(it.playlistId, it.name, it.coverImgUrl) }
+
+fun stepCoverIndex(count: Int, current: Int, delta: Int): Int {
+    if (count <= 0) return -1
+    if (count == 1) return 0
+    return (current.coerceIn(0, count - 1) + delta).coerceIn(0, count - 1)
+}
+
+fun ipodShuffleTracks(recent: List<Track>, queueTracks: List<Track>): List<Track> = when {
+    recent.isNotEmpty() -> recent
+    queueTracks.isNotEmpty() -> queueTracks
+    else -> emptyList()
+}
+
+fun playlistCountLabel(count: Int): String = "$count 首"
+
+fun onOffLabel(on: Boolean): String = if (on) "开" else "关"
+
+class IpodHomePageState(initial: IpodHomePage = IpodHomePage.Main) {
+    var page: IpodHomePage = initial
+    fun resetToMain() {
+        page = IpodHomePage.Main
+    }
+}

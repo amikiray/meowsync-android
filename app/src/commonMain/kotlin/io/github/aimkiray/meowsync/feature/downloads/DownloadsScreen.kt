@@ -93,6 +93,18 @@ fun DownloadsScreen(
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
+    if (isIpodChrome()) {
+        IpodDownloadsLcd(
+            uiState = uiState,
+            onSetWifiOnly = viewModel::setWifiOnly,
+            onRetryFailed = viewModel::retryFailed,
+            onCancelAll = { showClearAllDialog = true },
+            onPlay = viewModel::playDownloaded,
+            onPause = viewModel::pause,
+            onResume = viewModel::resume,
+            onCancel = { deleteCandidate = it },
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -176,6 +188,7 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
     }
 
     if (showClearAllDialog) {

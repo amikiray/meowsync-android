@@ -17,8 +17,12 @@ val LocalDeviceColor = staticCompositionLocalOf { "silver" }
 @Composable
 internal fun isIpodChrome(): Boolean = LocalUiChrome.current == UiChrome.Ipod
 
-/** LCD actionable row minimum (最近播放 / Downloads / IpodListItem). */
-internal val IpodLcdRowMinHeight = 48.dp
+internal val IpodStatusBarHeight = 30.dp
+internal val IpodMenuRowHeight = 30.dp
+internal val IpodMediaRowHeight = 54.dp
+
+/** LCD list-row floor; menu rows are 30 dp and media rows 54 dp. */
+internal val IpodLcdRowMinHeight = IpodMenuRowHeight
 
 /** Frame every route when persisted chrome is iPod, including onboarding/login. */
 internal fun ipodFrameEnabled(chrome: UiChrome): Boolean = chrome == UiChrome.Ipod

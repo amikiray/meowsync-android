@@ -211,6 +211,19 @@ fun PlaylistScreen(
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    if (isIpodChrome()) {
+        IpodPlaylistLcd(
+            state = state,
+            currentTrackId = queue.current?.track?.id,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onRetry = viewModel::reload,
+            onPlayAll = viewModel::playAll,
+            onPlayShuffled = viewModel::playShuffled,
+            onDownloadAll = viewModel::downloadAll,
+            onPlayAt = viewModel::playAt,
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -497,6 +510,7 @@ fun PlaylistScreen(
                 }
             }
         }
+    }
     }
 
     // 删除/移除二次确认：srv_ 删除服务端级联清下载队列+音频文件；
