@@ -45,7 +45,12 @@ expect class PlaybackController {
     suspend fun togglePlayPause()
     suspend fun next()
     suspend fun previous()
-    suspend fun seekTo(positionMs: Long)
+    /**
+     * 条内 seek（R5-02：expectedQueueId = 手势发起条目身份，锁内变异点校验；
+     * 默认值只在 expect 侧——两端 `actual override` 委托行签名不带默认值，
+     * `playQueue` 同先例）
+     */
+    suspend fun seekTo(positionMs: Long, expectedQueueId: Long? = null)
     suspend fun toggleLoop()
     suspend fun toggleShuffle()
 

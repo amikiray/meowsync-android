@@ -1,7 +1,9 @@
 package io.github.aimkiray.meowsync.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -10,9 +12,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.font.FontFamily
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.themepack.ThemePack
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
+import io.github.aimkiray.meowsync.ui.ipod.IpodColors
+import io.github.aimkiray.meowsync.ui.ipod.IpodDarkColors
+import io.github.aimkiray.meowsync.ui.ipod.IpodLightColors
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
+import io.github.aimkiray.meowsync.ui.ipod.UiChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelColors
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
@@ -148,35 +159,63 @@ val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
 fun MeowSyncTheme(
     themeMode: String = "system",
     themeId: String = "pixel",            // THEME_ID_PIXEL | "pack:<id>"
+    uiChrome: String = SettingsRepository.DEFAULT_UI_CHROME,
+    deviceColor: String = SettingsRepository.DEFAULT_DEVICE_COLOR,
     scanlinesEnabled: Boolean = true,
     ditherEnabled: Boolean = false,
+    /** False while chrome is unresolved or ipod — skip pack I/O, do not rewrite theme_id. */
+    applyPack: Boolean = uiChrome != SettingsRepository.UI_CHROME_IPOD,
     content: @Composable () -> Unit,
 ) {
+    val chrome = if (uiChrome == SettingsRepository.UI_CHROME_IPOD) {
+        UiChrome.Ipod
+    } else {
+        UiChrome.Pixel
+    }
     val source = LocalThemePackSource.current
     val packId = themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX)
         .takeIf { themeId != SettingsRepository.THEME_ID_PIXEL }
-    // id 变化沿重载；source==null（未装配）→ 恒 null → pixel（D6 零接线降级）
-    val pack by produceState<ThemePack?>(null, packId, source) {
-        value = packId?.let { id ->
-            runCatching { source?.load(id) }.getOrElse {
-                if (it is CancellationException) throw it    // 协作取消不吞
-                null
+    // ipod：包休眠——不 load、不按缺失回写 theme_id。applyPack=false 同样跳过。
+    val pack by produceState<ThemePack?>(null, packId, source, applyPack) {
+        value = if (!applyPack) {
+            null
+        } else {
+            packId?.let { id ->
+                runCatching { source?.load(id) }.getOrElse {
+                    if (it is CancellationException) throw it    // 协作取消不吞
+                    null
+                }
             }
         }
     }
-    // 包激活时明暗轴 = 包自带 isDark（theme_mode 休眠，值留着——切回 pixel 即恢复）；
-    // schemeOverride 非 null 等同强制模式（iOS trait 覆写语义正确）
-    val dark = pack?.isDark ?: when (themeMode) {
+    val lcdDark = when (themeMode) {
         "dark" -> true
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val schemeOverride = pack?.isDark ?: when (themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> null
+    // 包激活时明暗轴 = 包自带 isDark（theme_mode 休眠，值留着——切回 pixel 即恢复）；
+    // ipod 下 LCD 明暗始终跟 theme_mode，即使 pack:<id> 仍选中。
+    // schemeOverride 非 null 等同强制模式（iOS trait 覆写语义正确）
+    val dark = if (chrome == UiChrome.Ipod) {
+        lcdDark
+    } else {
+        pack?.isDark ?: lcdDark
+    }
+    val schemeOverride = if (chrome == UiChrome.Ipod) {
+        when (themeMode) {
+            "dark" -> true
+            "light" -> false
+            else -> null
+        }
+    } else {
+        pack?.isDark ?: when (themeMode) {
+            "dark" -> true
+            "light" -> false
+            else -> null
+        }
     }
     SystemBarAppearanceEffect(dark, schemeOverride)
+    val ipodColors = if (lcdDark) IpodDarkColors else IpodLightColors
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
     // 稳定实例，避免每次组合新值触发 staticCompositionLocal 全树失效。
@@ -213,11 +252,14 @@ fun MeowSyncTheme(
             )
         } ?: PixelDecor.None
     }
-    val m3 = remember(pixelColors, dark) { pixelM3Colors(pixelColors, dark) }
+    val m3 = remember(pixelColors, dark, chrome, ipodColors) {
+        if (chrome == UiChrome.Ipod) ipodM3Colors(ipodColors, dark) else pixelM3Colors(pixelColors, dark)
+    }
+    val ipodOn = chrome == UiChrome.Ipod
     PixelTheme(
         darkTheme = dark,
-        scanlinesEnabled = scanlinesEnabled,
-        ditherEnabled = ditherEnabled,
+        scanlinesEnabled = scanlinesEnabled && !ipodOn,
+        ditherEnabled = ditherEnabled && !ipodOn,
     ) {
         // 包激活时内层覆写两 Local（PixelTheme 签名零改动的关键）；pixel 态下
         // pixelColors/decor 恰为 PixelTheme 自供值与 LocalPixelDecor 默认值，
@@ -225,15 +267,73 @@ fun MeowSyncTheme(
         // 树锚点稳定（换肤不丢 rememberNavController/rememberSaveable）
         CompositionLocalProvider(
             LocalPixelColors provides pixelColors,
-            LocalPixelDecor provides decor,
+            LocalPixelDecor provides if (ipodOn) PixelDecor.None else decor,
+            LocalUiChrome provides chrome,
+            LocalIpodColors provides ipodColors,
+            LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
+            LocalContentColor provides if (ipodOn) ipodColors.text else LocalContentColor.current,
         ) {
             MaterialTheme(
                 colorScheme = m3,
-                typography = MeowTypography,
+                typography = if (ipodOn) ipodMaterialTypography() else MeowTypography,
                 content = content,
             )
         }
     }
+}
+
+private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
+    darkColorScheme(
+        primary = c.selectedBottom,
+        onPrimary = c.selectedForeground,
+        background = c.background,
+        onBackground = c.text,
+        surface = c.surface,
+        onSurface = c.text,
+        onSurfaceVariant = c.textSecondary,
+        outline = c.divider,
+        surfaceContainer = c.surface,
+        surfaceContainerHigh = c.surface,
+        surfaceContainerHighest = c.surface,
+    )
+} else {
+    lightColorScheme(
+        primary = c.selectedBottom,
+        onPrimary = c.selectedForeground,
+        background = c.background,
+        onBackground = c.text,
+        surface = c.surface,
+        onSurface = c.text,
+        onSurfaceVariant = c.textSecondary,
+        outline = c.divider,
+        surfaceContainer = c.surface,
+        surfaceContainerHigh = c.surface,
+        surfaceContainerHighest = c.surface,
+    )
+}
+
+@Composable
+private fun ipodMaterialTypography(): Typography {
+    val body = IpodTypography.body.copy(fontFamily = FontFamily.SansSerif)
+    val title = IpodTypography.title.copy(fontFamily = FontFamily.SansSerif)
+    val caption = IpodTypography.caption.copy(fontFamily = FontFamily.SansSerif)
+    return Typography(
+        displayLarge = title,
+        displayMedium = title,
+        displaySmall = title,
+        headlineLarge = title,
+        headlineMedium = title,
+        headlineSmall = title,
+        titleLarge = title,
+        titleMedium = title,
+        titleSmall = caption,
+        bodyLarge = body,
+        bodyMedium = body,
+        bodySmall = caption,
+        labelLarge = body,
+        labelMedium = caption,
+        labelSmall = caption,
+    )
 }
 
 /**

@@ -88,10 +88,12 @@ actual class PlaybackController(
                 // 断连置位即退内环，回外层重建（buildAsync → 重连 service）
                 while (isActive && !controllerLost) {
                     val ok = runCatching {
-                        // 样本采集四读留 runCatching 内（死 controller NPE
-                        // 活性语义不动）；emitPoll 是唯一写口（属主闸在写点）
-                        val (positionMs, bufferedMs, owned) = pollSampler(controller)
-                        emitPoll(positionMs, bufferedMs, owned)
+                        // 样本采集留 runCatching 内——controller.currentPosition
+                        // 活性触点读挂（死 controller NPE 检出语义不动）即抛；
+                        // emitPoll 是唯一写口（样本携属主标签，归属判定在
+                        // playback 投影期——陈旧样本不落新曲名下）
+                        val (positionMs, bufferedMs, ownerQueueId) = pollSampler(controller)
+                        emitPoll(positionMs, bufferedMs, ownerQueueId)
                     }.isSuccess
                     if (!ok) {
                         // 读取即挂（已释放/半死 controller——断连回调可能
@@ -124,6 +126,13 @@ actual class PlaybackController(
         source: QueueSource,
         order: PlaybackOrder,
     ) = super.playQueue(items, startIndex, source, order)
+
+    /**
+     * 同 `playQueue`——expect 面默认参数挂接（fake-override 不能携带默认值，
+     * `expectedQueueId` 的默认 null 在 expect 声明处生效），一行委托回 core。
+     */
+    actual override suspend fun seekTo(positionMs: Long, expectedQueueId: Long?) =
+        super.seekTo(positionMs, expectedQueueId)
 
     /** 断连重建门槛口径：队列非空或播放意图存活才值得复活 service 连接 */
     private fun playbackDemanded(): Boolean =
@@ -262,25 +271,24 @@ actual class PlaybackController(
 
     /**
      * 内轮询环的样本采集接缝（`futureFactory`/`controllerReleaser` 同款）——
-     * 返回 `Triple<positionMs, bufferedMs, owned>`：位置/缓冲直读 controller；
-     * `owned` 用**读源自供的索引空间证据**（`currentMediaItemIndex` 判镜像
-     * 落在哪一格 + `currentMediaItem.mediaId` 兜整列重建同下标异曲窗）
-     * 经 `pollSampleOwned` 双件证判定。默认实现即生产四读（全数在调用点
-     * `runCatching` 内求值——死 controller NPE 活性语义不动）；
-     * androidUnitTest 注伪样本钉真写点 `emitPoll` 属主闸（Unsafe 壳
-     * controller 字段不可读）。
+     * 返回 `Triple<positionMs, bufferedMs, ownerQueueId>`（属主标签原样上
+     * 行，归属判定推迟到 `playback` 投影期 `pollSampleOwned`——R2 终案
+     * 写时不判）。`controller.currentPosition` 仅作活性触点（弃值——半死
+     * controller 读挂 NPE 检出语义不变，仍走外环 invalidate+release 处置）；
+     * 真样本经 `pollSampleOf` 采 `queueManager.player`（internal 直读挂接
+     * `QueuePlayer`——生产=进程内 `ExoQueuePlayer`，attach 前 null→
+     * (0,0,null) 经投影落 0；F-02/F-03
+     * 换源：进程内 `QueuePlayer` 的 `positionMs`/`bufferedPositionMs`/
+     * `currentQueueId` 同帧快照——`MediaItem.tag` 不过 session 边界，镜像
+     * index+mediaId 代理判据的「同下标重建误放行/索引平移误清零」两窗消除）。
+     * 默认实现全数在调用点 `runCatching` 内求值（采集异常=controller 半死
+     * 等价物，同一性作废+重连）；androidUnitTest 注伪样本钉真写点
+     * `emitPoll` + 投影闸（Unsafe 壳 controller 字段不可读）。
      */
     @Volatile
-    internal var pollSampler: (MediaController) -> Triple<Long, Long, Boolean> = { controller ->
-        Triple(
-            controller.currentPosition,
-            controller.bufferedPosition,
-            pollSampleOwned(
-                queueManager.queueState.value,
-                controller.currentMediaItemIndex,
-                controller.currentMediaItem?.mediaId,
-            ),
-        )
+    internal var pollSampler: (MediaController) -> Triple<Long, Long, Long?> = { controller ->
+        controller.currentPosition
+        pollSampleOf(queueManager.player)
     }
 
     /**

@@ -26,9 +26,14 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §5.13–5.15 文本/反馈组件。
@@ -49,10 +54,11 @@ fun PixelText(
         text = text,
         modifier = modifier,
         color = color,
-        style = style,
+        style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
+        fontFamily = if (isIpodChrome()) FontFamily.SansSerif else style.fontFamily,
     )
 }
 
@@ -217,6 +223,47 @@ fun PixelEmptyState(
     onAction: (() -> Unit)? = null,
     displayText: String? = null,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            modifier = modifier.padding(horizontal = 32.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = lcd.textSecondary,
+                modifier = Modifier.size(48.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            IpodText(
+                text = title,
+                style = IpodTypography.title,
+                color = lcd.text,
+                textAlign = TextAlign.Center,
+            )
+            if (!supporting.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                IpodText(
+                    text = supporting,
+                    style = IpodTypography.bodySm,
+                    color = lcd.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(12.dp))
+                PixelButton(
+                    label = actionLabel,
+                    onClick = onAction,
+                    size = PixelButtonSize.Medium,
+                    variant = PixelButtonVariant.Filled,
+                )
+            }
+        }
+        return
+    }
     Column(
         // v6 E-1：竖向 padding 32→12——空态整体 -40dp，首屏下缘让位给 action 钮
         modifier = modifier.padding(horizontal = 32.dp, vertical = 12.dp),

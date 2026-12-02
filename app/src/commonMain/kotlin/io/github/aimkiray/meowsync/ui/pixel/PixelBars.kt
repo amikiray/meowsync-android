@@ -46,6 +46,10 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §5.9/5.11/5.16 条栏族：TopBar / TabRow / NavBar / SnackbarHost。
@@ -75,6 +79,50 @@ fun PixelTopBar(
     actions: (@Composable RowScope.() -> Unit)? = null,
     windowInsets: WindowInsets = WindowInsets.statusBars,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            modifier
+                .fillMaxWidth()
+                .background(lcd.headerBrush),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(windowInsets)
+                    .height(48.dp)
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (navigationIcon != null && onNavigation != null) {
+                    PixelIconButton(
+                        icon = navigationIcon,
+                        onClick = onNavigation,
+                        contentDescription = navigationContentDescription,
+                        boxed = false,
+                    )
+                } else {
+                    Spacer(Modifier.width(16.dp))
+                }
+                IpodText(
+                    text = title,
+                    style = IpodTypography.title,
+                    color = lcd.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                actions?.invoke(this)
+            }
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(lcd.divider),
+            )
+        }
+        return
+    }
     val transparentBar = LocalPixelDecor.current.mainBgPath != null
     Column(
         modifier
@@ -246,7 +294,7 @@ fun PixelNavBar(
                         .semantics {
                             this.contentDescription = item.contentDescription ?: item.label
                         }
-                        // 装饰态收窄垂直垫：栏高刚够 28dp 图标+标签；
+                        // 装饰态收窄垂直垫：栏高刚够 40dp 立绘+标签；
                         // 像素回落态保持 6.dp（marker 组视觉不变）
                         .padding(vertical = if (decorated) 3.dp else 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -273,11 +321,28 @@ fun PixelNavBar(
 }
 
 /**
- * tab 立绘装饰图显示尺寸——v3 §0#9 曾 28→36dp（120×100 源在浅蕾丝带上要够看），
- * 现回缩 28dp：装饰态整栏降高（项 ≈ 图标+标签+少量上下垫），立绘风格化图
- * 在 28dp 仍清晰可读。
+ * tab 立绘装饰图显示**高度**——宽按立绘内禀宽高比导出（[decorTabIconWidthDp]，
+ * Success 分支 `height(H).width(H·w/h)`），整格立绘不再被正方 Fit 压缩。
+ * v3 §0#9 曾 28→36dp（120×100 源在浅蕾丝带上要够看）、后回缩 28dp 方格——
+ * 但方格 Fit 把 120×100 整格缩成 28×23.3dp，角色不可读；现定高 40dp
+ * （60×50dp 设计尺寸的立绘按 48×40dp 落槽），高度仍是整栏降高量。
  */
-private val DECOR_TAB_ICON_SIZE = 28.dp
+private val DECOR_TAB_ICON_HEIGHT = 40.dp
+
+/**
+ * 立绘落槽宽（dp）：定高 [DECOR_TAB_ICON_HEIGHT] 乘内禀宽高比。
+ * 内禀尺寸退化（Unspecified=NaN、0、负、非有限）回落 40dp 正方保底，
+ * 不炸布局。NavItemIcon Success 分支与钉测共用本式。
+ */
+internal fun decorTabIconWidthDp(intrinsicW: Float, intrinsicH: Float): Float {
+    val ratio = intrinsicW / intrinsicH
+    val w = DECOR_TAB_ICON_HEIGHT.value * ratio
+    return if (intrinsicW > 0f && intrinsicH > 0f && w.isFinite() && w > 0f) {
+        w
+    } else {
+        DECOR_TAB_ICON_HEIGHT.value
+    }
+}
 
 /** 装饰槽查表：非 null = 槽位已配置（双态成对由装配层保证，decor-v2 §3.4） */
 private fun PixelNavItem.decorTabIcons(decor: PixelDecor): PixelTabIcons? =
@@ -295,14 +360,15 @@ private fun navItemLabelColor(decorated: Boolean, isSel: Boolean): Color = when 
 
 /**
  * NavBar/NavRail 共用 item 图标（§5.5 三态）：
- * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 28dp 立绘
- * （双态随 `isSel` 切 selected/normal 路径——切态重组换新模型请求，coil
- * 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/解码失败 → 20dp 像素图标
- * 染 pxPrimary/pxTextDim，无空帧。
+ * [decorPainter] 非 null（装饰槽命中）且 [decorState] Success → 40dp 高立绘，
+ * 宽按内禀宽高比导出（双态随 `isSel` 切 selected/normal 路径——切态重组换
+ * 新模型请求，coil 磁盘/内存缓存命中即瞬时）；槽未配/双态缺席/解码失败 →
+ * 20dp 像素图标染 pxPrimary/pxTextDim，无空帧。
  *
  * 装饰待定态（槽命中、Loading/Empty 未 Success 未 Error）：20dp 像素图标外
- * 包 `DECOR_TAB_ICON_SIZE` 槽——视觉仍是 20dp 但占 28dp，Loading→Success
- * 整项高度恒定不跳（装饰态 item 无 marker，高 = 图标+标签+垫）。
+ * 包 `DECOR_TAB_ICON_HEIGHT` 方槽——视觉仍是 20dp 但占位高 40dp，
+ * Loading→Success 整项高度恒定不跳（装饰态 item 无 marker，高 = 图标+标签+垫；
+ * 宽立绘落槽后槽宽随比例张开，横向跳动属预期）。
  *
  * NIT-2：painter 由 item 作用域上提创建（该处 isSel 已知、双态路径已定），
  * 连同已订阅的 state 一并传入复用——本函数不二次 `rememberDecorPainter`、
@@ -316,17 +382,23 @@ private fun NavItemIcon(
     decorState: AsyncImagePainter.State?,
 ) {
     if (decorPainter != null && decorState is AsyncImagePainter.State.Success) {
+        // 整格立绘按内禀宽高比落槽：定高 DECOR_TAB_ICON_HEIGHT、宽随比例，
+        // 退化内禀尺寸回正方（decorTabIconWidthDp 保底）
+        val intrinsic = decorState.painter.intrinsicSize
         Image(
             painter = decorPainter,
             contentDescription = null,
-            modifier = Modifier.size(DECOR_TAB_ICON_SIZE),
+            modifier = Modifier
+                .height(DECOR_TAB_ICON_HEIGHT)
+                .width(decorTabIconWidthDp(intrinsic.width, intrinsic.height).dp),
             contentScale = ContentScale.Fit,
         )
     } else if (decorPainter != null && decorState !is AsyncImagePainter.State.Error) {
         // 装饰待定态（Success 支已先行返回，剩余即 Loading/Empty）：20dp 像素
-        // 图标外包 28dp 槽——像素件视觉尺寸不变但占位与立绘一致，Loading→Success
-        // 不抖高（decorated 门控已藏 marker，本槽补齐最后一处高度差）
-        Box(Modifier.size(DECOR_TAB_ICON_SIZE), contentAlignment = Alignment.Center) {
+        // 图标外包 40dp 方槽——像素件视觉尺寸不变但高度占位与立绘一致，
+        // Loading→Success 不抖高（decorated 门控已藏 marker，本槽补齐最后一处
+        // 高度差；宽立绘落槽后槽宽张开，横向跳动属预期）
+        Box(Modifier.size(DECOR_TAB_ICON_HEIGHT), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = item.icon,
                 contentDescription = null,

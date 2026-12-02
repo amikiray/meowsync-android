@@ -27,6 +27,8 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
@@ -54,6 +56,13 @@ fun TrackRow(
     isPlaying: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
+    val lcdMeta = when {
+        ipod && isCurrent -> lcd!!.selectedForeground
+        lcd != null -> lcd.textSecondary
+        else -> PixelColors.pxTextDim
+    }
     PixelListItem(
         headline = track.name.ifBlank { "(未命名)" },
         modifier = modifier,
@@ -70,7 +79,7 @@ fun TrackRow(
                 // 封面贴齐 12dp 行缘，消除常设槽 28dp 空白缩进
                 if (index != null) {
                     Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (isCurrent) {
+                        if (isCurrent && !ipod) {
                             val on = rememberBlink()
                             Icon(
                                 imageVector = PixelIcons.Waveform,
@@ -84,7 +93,7 @@ fun TrackRow(
                             PixelText(
                                 text = index.toString(),
                                 style = PixelTypography.mono,
-                                color = PixelColors.pxTextDim,
+                                color = lcdMeta,
                                 maxLines = 1,
                             )
                         }
@@ -96,11 +105,11 @@ fun TrackRow(
                         track = track,
                         sizePx = 96,
                         modifier = Modifier.size(44.dp),
-                        corner = 5.dp,
+                        corner = if (ipod) 2.dp else 5.dp,
                         contentDescription = null,
-                        steps = 2,
+                        steps = if (ipod) 0 else 2,
                     )
-                    if (isCurrent && index == null) {
+                    if (isCurrent && index == null && !ipod) {
                         // 半透 scrim（PixelColors.pxScrim 0x9E000000/62%——既有
                         // 遮罩令牌，主题包可覆写，与 PixelOverlays 遮罩同族）+ 中心
                         // Waveform；切角与 TrackCover 显式同形（steps=2, step=2）
@@ -130,13 +139,24 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceBadge(track)
-                if (track.isVip) PixelTag("VIP", color = PixelColors.pxWarn)
+                SourceBadge(track, selected = ipod && isCurrent)
+                if (track.isVip) {
+                    if (ipod) {
+                        PixelText(
+                            text = "VIP",
+                            style = PixelTypography.caption,
+                            color = if (isCurrent) lcd!!.selectedForeground else lcd!!.textSecondary,
+                            maxLines = 1,
+                        )
+                    } else {
+                        PixelTag("VIP", color = PixelColors.pxWarn)
+                    }
+                }
                 if (track.durationMs > 0) {
                     PixelText(
                         text = formatDurationMs(track.durationMs),
                         style = PixelTypography.mono,
-                        color = PixelColors.pxTextDim,
+                        color = lcdMeta,
                         maxLines = 1,
                     )
                 }
@@ -152,7 +172,7 @@ fun TrackRow(
  * （"YouTube"，见 PlayerScreen.FeatureChipsRow）。
  */
 @Composable
-private fun RowScope.SourceBadge(track: Track) {
+private fun RowScope.SourceBadge(track: Track, selected: Boolean = false) {
     val label = when (track.sourceKind()) {
         SourceKind.BILIBILI -> "B站"
         SourceKind.YOUTUBE -> "YT"
@@ -160,7 +180,17 @@ private fun RowScope.SourceBadge(track: Track) {
         SourceKind.FILE -> "上传"
         SourceKind.NETEASE -> null
     } ?: return
-    PixelTag(label, color = PixelColors.pxTextDim)
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        PixelText(
+            text = label,
+            style = PixelTypography.caption,
+            color = if (selected) lcd.selectedForeground else lcd.textSecondary,
+            maxLines = 1,
+        )
+    } else {
+        PixelTag(label, color = PixelColors.pxTextDim)
+    }
 }
 
 /**

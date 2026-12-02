@@ -24,10 +24,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §4.3/5.10 弹层：BottomSheet（M3 行为壳 + 像素换皮）与
@@ -54,14 +59,20 @@ fun PixelBottomSheet(
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val hiBorder = PixelColors.pxBorderHi
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
+    val hiBorder = if (ipod) lcd!!.divider else PixelColors.pxBorderHi
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         sheetState = sheetState,
-        shape = PixelTopCornerShape(steps = 3, step = 2.dp),
-        containerColor = PixelColors.pxSurfaceHi,
-        scrimColor = PixelColors.pxScrim,
+        shape = if (ipod) {
+            androidx.compose.foundation.shape.RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+        } else {
+            PixelTopCornerShape(steps = 3, step = 2.dp)
+        },
+        containerColor = lcd?.surface ?: PixelColors.pxSurfaceHi,
+        scrimColor = if (ipod) Color.Black.copy(alpha = 0.45f) else PixelColors.pxScrim,
         dragHandle = {
             Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp)) {
                 Spacer(
@@ -166,6 +177,52 @@ internal fun PixelDialogPanel(
     actions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            modifier
+                .widthIn(min = 280.dp)
+                .background(lcd.surface),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (destructive) lcd.selectedBrush else lcd.headerBrush)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                icon?.let {
+                    Icon(
+                        imageVector = it,
+                        contentDescription = null,
+                        tint = lcd.text,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                androidx.compose.material3.Text(
+                    text = title,
+                    style = IpodTypography.title,
+                    color = lcd.text,
+                    fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                )
+            }
+            content()
+            if (actions != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    actions()
+                }
+            }
+        }
+        return
+    }
     // F-01 切角/描边闭合现稿上移至 PixelPanel 内部（内容层 clip + 顶层描边
     // 重描）——本函数零改动：标题栏贴边矩形由面板统一收角、闭合 2dp 边框
     PixelPanel(

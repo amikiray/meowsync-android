@@ -54,7 +54,13 @@ class QueueManager(
 
     private val mutex = Mutex()
 
-    private var player: QueuePlayer? = null
+    /**
+     * 挂接中的平台播放器（internal 读口——`pollSampler`/测试钉测采样用）；
+     * `private set`：attach/detach 是唯一写径（R2-04——裸写绕过 listener
+     * 挂接/队列回放/detach 快照的生命周期编排）。
+     */
+    internal var player: QueuePlayer? = null
+        private set
     private var consecutiveFailures = 0
     private var lastReadyQueueId: Long? = null
     private var shouldBePlaying = false
@@ -444,7 +450,17 @@ class QueueManager(
         skipByOffsetLocked(offset, resumePlayback = true)
     }
 
-    suspend fun seekTo(positionMs: Long) = mutex.withLock {
+    /**
+     * 条内 seek。R5-02 手势-命令属主链：UI 手势携发起条目身份 [expectedQueueId]
+     *（SeekBar/MiniPlayer/歌词行点击的键帧条目）——mutex 内首行校验，
+     * 发起条目已非 `current` 即整条丢弃（切歌窗内的残拖/旧组合帧回调/
+     * 在途命令不误动新条目位置）；不传（null，iOS 遥控/既有调用点）= 无约束
+     * 原行为。校验在变异点锁内完成——「读 current → 落 seek」间无插缝。
+     */
+    suspend fun seekTo(positionMs: Long, expectedQueueId: Long? = null) = mutex.withLock {
+        if (expectedQueueId != null && store.state.current?.queueId != expectedQueueId) {
+            return@withLock
+        }
         player?.seekToPosition(positionMs)
         refreshPlayback()
         schedulePersist(positionMs)
@@ -820,6 +836,8 @@ class QueueManager(
      * 冷启恢复（attachPlayer 后由 service 调用）：恢复后不自动播（Finamp 行为），
      * UI 进 miniplayer「上次队列」态。队列非空返回 true。
      * 恢复失败（json 解析失败/版本不符）→ 删行返回 false。
+     * `queueId` 是进程内条目实例身份——快照载荷不沿用磁盘 id，
+     * 恢复条目经 `QueueIdAllocator.remint` 整列重铸（R6-03）。
      */
     suspend fun restoreSnapshot(): Boolean {
         // dao 读在锁外预取——Room 查询不再占 mutex 排他窗（活队列短路判仍在锁内，
@@ -849,8 +867,12 @@ class QueueManager(
             return@withLock false
         }
         if (snap.items.isEmpty()) return@withLock false
-        val items = snap.toQueueItems()
-        ids.reserveExisting(items)
+        // R6-03：恢复载荷整列重铸——`queueId` 是进程内条目实例身份，
+        // 快照只表达「曲目+序位+来源」，磁盘 id 不沿用（与本进程已铸
+        // 水位同域相撞：play(B)→clearAll→restore 装回原 id=1 会让迟到
+        // 的 B 命令 expectedQueueId=1 等值过校验误寻恢复条目）。
+        // `restoredNextUpIds` 照旧在重铸后实例上按位次映射
+        val items = snap.toQueueItems().let { ids.remint(it) }
         val idx = snap.currentIndex.takeIf { it in items.indices } ?: 0
         store.state = store.state.copy(
             items = items,

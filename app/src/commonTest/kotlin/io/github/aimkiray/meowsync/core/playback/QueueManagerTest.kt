@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -933,6 +934,111 @@ class QueueManagerTest {
         assertFalse(qm2.restoreSnapshot())                   // 版本闸拒绝
         assertNull(dao2.stored)                              // 异版本行已清
         assertTrue(qm2.queueState.value.items.isEmpty())     // 未落成队列
+    }
+
+    @Test
+    fun `restoreSnapshot - 恢复载荷整列重铸 queueId 不沿用磁盘 id（R6-03）`() = runTest {
+        // 磁盘载荷含 queueId=1/2 条目（旧进程写出的原值——VERSION=1 合法帧）
+        val diskItems = listOf(
+            QueueSnapshot.SnapshotItem(queueId = 1, seq = 1, track = track("a1"), source = src),
+            QueueSnapshot.SnapshotItem(queueId = 2, seq = 2, track = track("a2"), source = src),
+        )
+        dao.stored = io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity(
+            id = 1,
+            json = JsonUtil.json.encodeToString(
+                QueueSnapshot(
+                    savedAt = 0L,
+                    items = diskItems,
+                    currentIndex = 0,
+                    nextUpCount = 0,
+                    order = PlaybackOrder.LINEAR,
+                    loopMode = LoopMode.NONE,
+                    source = src,
+                    positionMs = 5_000,
+                ),
+            ),
+            updatedAt = 0,
+        )
+        qm = newManager()
+        // R6-03 反例序：新进程用户先播 B——本进程 mint 水位从 1 起，
+        // B 条目铸 queueId=1（与磁盘载荷撞号）；随后 clearAll 落空队
+        qm.playQueue(listOf(track("b1")), 0, src)
+        runCurrent()
+        assertEquals(1L, qm.queueState.value.current!!.queueId)
+        qm.clearAll()
+        runCurrent()
+
+        // 恢复：活队列空 → 装回磁盘载荷——整列重铸发新实例身份
+        assertTrue(qm.restoreSnapshot())
+        val restored = qm.queueState.value.items
+        assertEquals(listOf("a1", "a2"), restored.map { it.track.id })
+        // 恢复条目 queueId 全 ≠1（不撞 B 已铸值）且逐位 ≠ 磁盘载荷原值
+        assertTrue(restored.none { it.queueId == 1L })
+        restored.forEachIndexed { i, item ->
+            assertTrue(item.queueId != diskItems[i].queueId)
+        }
+        assertEquals(restored.map { it.queueId }.sorted(), restored.map { it.queueId })
+
+        // 迟到的 B 命令（发起时 current=B 的 queueId=1）：current 已是重铸
+        // 恢复条目 → 锁内 expectedQueueId 校验拒（不寻 A 的位置）
+        assertEquals(5_000L, player.positionMs)                // setQueue 落位
+        qm.seekTo(60_000, expectedQueueId = 1L)
+        runCurrent()
+        assertEquals(5_000L, player.positionMs)
+        assertTrue(player.ops.none { it.startsWith("seekToPosition") })
+    }
+
+    @Test
+    fun `restoreSnapshot - SHUFFLED 快照保磁盘 seq 插入序 还原 LINEAR 不乱（R7-02）`() = runTest {
+        // 磁盘载荷按播放（乱序）序存 [B,A]——seq 记插入序（A=1/B=2，与列表序
+        // 非单调）。旧实现按列表序重铸 seq 会把 B 洗成 seq=1 → unshuffle
+        // 还原成 [B,A]（B 由「下一首」变「上一首」的插入序错乱）
+        val diskItems = listOf(
+            QueueSnapshot.SnapshotItem(queueId = 7, seq = 2, track = track("b1"), source = src),
+            QueueSnapshot.SnapshotItem(queueId = 8, seq = 1, track = track("a1"), source = src),
+        )
+        dao.stored = io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity(
+            id = 1,
+            json = JsonUtil.json.encodeToString(
+                QueueSnapshot(
+                    savedAt = 0L,
+                    items = diskItems,
+                    currentIndex = 0,
+                    nextUpCount = 0,
+                    order = PlaybackOrder.SHUFFLED,
+                    loopMode = LoopMode.NONE,
+                    source = src,
+                    positionMs = 5_000,
+                ),
+            ),
+            updatedAt = 0,
+        )
+        qm = newManager()
+        assertTrue(qm.restoreSnapshot())
+
+        var s = qm.queueState.value
+        assertEquals(PlaybackOrder.SHUFFLED, s.order)
+        assertEquals(listOf("b1", "a1"), s.ids())              // 播放序原样装回
+        assertEquals(0, s.currentIndex)
+        // queueId 整列重铸不沿用磁盘 id；seq 保留磁盘插入序（R7-02）
+        assertTrue(s.items.none { it.queueId == 7L || it.queueId == 8L })
+        assertEquals(2L, s.items[0].seq)                       // B 的 seq=2
+        assertEquals(1L, s.items[1].seq)                       // A 的 seq=1
+
+        // 关乱序 → 按 seq 还原插入序 [A,B]；current 跟 B 落 index 1
+        qm.setPlaybackOrder(PlaybackOrder.LINEAR)
+        s = qm.queueState.value
+        assertEquals(PlaybackOrder.LINEAR, s.order)
+        assertEquals(listOf("a1", "b1"), s.ids())
+        assertEquals(1, s.currentIndex)
+        assertEquals("b1", s.current?.track?.id)
+
+        // seq 水位抬过恢复集——后铸条目排在恢复序列之后
+        //（否则后插入的曲在下次 unshuffle 时插进恢复序列中段）
+        qm.addToQueue(listOf(track("c1")))
+        s = qm.queueState.value
+        assertEquals(listOf("a1", "b1", "c1"), s.ids())
+        assertEquals(3L, s.items.last().seq)
     }
 
     @Test

@@ -99,7 +99,9 @@ fun SettingsScreen(
 
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     var showLoopDialog by rememberSaveable { mutableStateOf(false) }
+    var showChromeDialog by rememberSaveable { mutableStateOf(false) }
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeviceColorDialog by rememberSaveable { mutableStateOf(false) }
     var showThemePackSheet by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
@@ -219,13 +221,33 @@ fun SettingsScreen(
             // ── 外观 ──
             SectionHeader("外观")
             PixelSettingTile(
+                headline = "界面风格",
+                value = chromeLabel(uiState.uiChrome),
+                leading = { TileIcon(PixelIcons.Sliders) },
+                onClick = { showChromeDialog = true },
+            )
+            PixelSettingTile(
                 headline = "主题",
                 value = themeLabel(uiState.themeMode),
+                supporting = if (uiState.uiChrome == SettingsRepository.UI_CHROME_IPOD) {
+                    "调整 iPod 屏幕的明暗"
+                } else {
+                    null
+                },
                 leading = { TileIcon(PixelIcons.Sliders) },
                 onClick = { showThemeDialog = true },
             )
+            if (uiState.uiChrome == SettingsRepository.UI_CHROME_IPOD) {
+                PixelSettingTile(
+                    headline = "机身颜色",
+                    value = deviceColorLabel(uiState.deviceColor),
+                    leading = { TileIcon(PixelIcons.Image) },
+                    onClick = { showDeviceColorDialog = true },
+                )
+            }
             // themepack-A §5.5：主题包导入入口由 themePackImportSupported 门控（双端均已开）
-            if (themePackImportSupported) {
+            // iPod 下不组合入口与 sheet——偏好仍保留
+            if (uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD && themePackImportSupported) {
                 PixelSettingTile(
                     headline = "主题包",
                     value = themePackLabel(uiState.themeId, themePacks),
@@ -233,32 +255,32 @@ fun SettingsScreen(
                     onClick = { showThemePackSheet = true },
                 )
             }
-            // 像素特效（REDESIGN-SPEC §7.3：扫描线默认开、设置可关；
-            // §8.3：Bayer 抖动默认关）。经 LocalPixelEffects 全局生效
-            PixelSettingTile(
-                headline = "CRT 扫描线",
-                supporting = "全局 CRT 栅格叠层",
-                leading = { TileIcon(PixelIcons.Grid2x2) },
-                trailing = {
-                    PixelSwitch(
-                        checked = uiState.pixelScanlines,
-                        onCheckedChange = viewModel::setPixelScanlines,
-                    )
-                },
-                onClick = { viewModel.setPixelScanlines(!uiState.pixelScanlines) },
-            )
-            PixelSettingTile(
-                headline = "封面抖动",
-                supporting = "封面拜耳抖动网点",
-                leading = { TileIcon(PixelIcons.Image) },
-                trailing = {
-                    PixelSwitch(
-                        checked = uiState.pixelDither,
-                        onCheckedChange = viewModel::setPixelDither,
-                    )
-                },
-                onClick = { viewModel.setPixelDither(!uiState.pixelDither) },
-            )
+            if (uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD) {
+                PixelSettingTile(
+                    headline = "CRT 扫描线",
+                    supporting = "全局 CRT 栅格叠层",
+                    leading = { TileIcon(PixelIcons.Grid2x2) },
+                    trailing = {
+                        PixelSwitch(
+                            checked = uiState.pixelScanlines,
+                            onCheckedChange = viewModel::setPixelScanlines,
+                        )
+                    },
+                    onClick = { viewModel.setPixelScanlines(!uiState.pixelScanlines) },
+                )
+                PixelSettingTile(
+                    headline = "封面抖动",
+                    supporting = "封面拜耳抖动网点",
+                    leading = { TileIcon(PixelIcons.Image) },
+                    trailing = {
+                        PixelSwitch(
+                            checked = uiState.pixelDither,
+                            onCheckedChange = viewModel::setPixelDither,
+                        )
+                    },
+                    onClick = { viewModel.setPixelDither(!uiState.pixelDither) },
+                )
+            }
             PixelDivider()
 
             // ── 存储 ──
@@ -316,6 +338,18 @@ fun SettingsScreen(
             onDismiss = { showLoopDialog = false },
         )
     }
+    if (showChromeDialog) {
+        OptionDialog(
+            title = "界面风格",
+            options = listOf(
+                SettingsRepository.UI_CHROME_PIXEL to chromeLabel(SettingsRepository.UI_CHROME_PIXEL),
+                SettingsRepository.UI_CHROME_IPOD to chromeLabel(SettingsRepository.UI_CHROME_IPOD),
+            ),
+            selected = uiState.uiChrome,
+            onSelect = { viewModel.setUiChrome(it); showChromeDialog = false },
+            onDismiss = { showChromeDialog = false },
+        )
+    }
     if (showThemeDialog) {
         OptionDialog(
             title = "主题",
@@ -326,7 +360,19 @@ fun SettingsScreen(
             onDismiss = { showThemeDialog = false },
         )
     }
-    if (showThemePackSheet) {
+    if (showDeviceColorDialog) {
+        OptionDialog(
+            title = "机身颜色",
+            options = listOf(
+                SettingsRepository.DEVICE_COLOR_SILVER to deviceColorLabel(SettingsRepository.DEVICE_COLOR_SILVER),
+                SettingsRepository.DEVICE_COLOR_BLACK to deviceColorLabel(SettingsRepository.DEVICE_COLOR_BLACK),
+            ),
+            selected = uiState.deviceColor,
+            onSelect = { viewModel.setDeviceColor(it); showDeviceColorDialog = false },
+            onDismiss = { showDeviceColorDialog = false },
+        )
+    }
+    if (showThemePackSheet && uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD) {
         ThemePackSheet(
             packs = themePacks,
             themeId = uiState.themeId,
@@ -659,4 +705,14 @@ private fun themeLabel(mode: String): String = when (mode) {
     "dark" -> "深色"
     "light" -> "浅色"
     else -> "跟随系统"
+}
+
+private fun chromeLabel(chrome: String): String = when (chrome) {
+    SettingsRepository.UI_CHROME_IPOD -> "iPod"
+    else -> "像素复古"
+}
+
+private fun deviceColorLabel(color: String): String = when (color) {
+    SettingsRepository.DEVICE_COLOR_BLACK -> "黑色"
+    else -> "银色"
 }

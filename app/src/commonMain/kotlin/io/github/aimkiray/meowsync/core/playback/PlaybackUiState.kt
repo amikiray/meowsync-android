@@ -13,6 +13,15 @@ data class PlaybackUiState(
     val bufferedMs: Long = 0,
     val speed: Float = 1f,
     val error: String? = null,
+    /**
+     * R3-01 投影基准戳——`positionMs`/`bufferedMs` 投影所见的
+     * `queueState.current` 条目身份（`combine` 投影期盖印，`QueueItem.queueId`
+     * 实例语义）。UI 从两条独立流取 item（`queueState`）与进度（`playback`），
+     * 投影值异步更新 → 渲染「item+进度」配对的消费端末道比对
+     * `progressOwnerQueueId == item.queueId`：不符即 queueState 已翻而本帧
+     * playback 仍滞留旧投影（(B, A旧位) 混配窗）→ 进度显 0。IDLE 默认 null。
+     */
+    val progressOwnerQueueId: Long? = null,
 ) {
     companion object { val IDLE = PlaybackUiState() }
 }

@@ -39,11 +39,13 @@ actual class PlaybackController(
         scope.launch(Dispatchers.Main) {
             ensurePlayerAttached()
             prefetcher.start(player.mediaResolution)
-            // 属主证据：iOS 原生口径即 queueId（无索引换形必要）——
-            // positionMs getter 已含归属口径（pendingSeek 供给期 queueId
-            // 已翻 → owned → 值透传；loadedSeek 于 unloadCurrentItem 清）
+            // 属主证据：iOS 原生口径即 queueId（无索引换形必要）——样本
+            // 携 `player.currentQueueId` 原样上行，归属判定在 playback
+            // 投影期对 queueState.current 逐帧裁决（positionMs getter 已
+            // 含归属口径——pendingSeek 供给期 queueId 已翻 → owned →
+            // 值透传；loadedSeek 于 unloadCurrentItem 清）
             pollPositionHeartbeat(
-                isOwned = { player.currentQueueId == queueManager.queueState.value.current?.queueId },
+                ownerQueueId = { player.currentQueueId },
             ) { player.positionMs to player.bufferedPositionMs }
         }
     }
@@ -59,6 +61,13 @@ actual class PlaybackController(
         source: QueueSource,
         order: PlaybackOrder,
     ) = super.playQueue(items, startIndex, source, order)
+
+    /**
+     * 同 `playQueue`——expect 面默认参数挂接（fake-override 不能携带默认值，
+     * `expectedQueueId` 的默认 null 在 expect 声明处生效），一行委托回 core。
+     */
+    actual override suspend fun seekTo(positionMs: Long, expectedQueueId: Long?) =
+        super.seekTo(positionMs, expectedQueueId)
 
     /**
      * `awaitController` 的 iOS 等价——`ensureServiceUp` 缝实现：`host.attachPlayer`

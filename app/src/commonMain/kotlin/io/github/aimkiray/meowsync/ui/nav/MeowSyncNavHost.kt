@@ -43,6 +43,7 @@ fun MeowSyncNavHost(
     navController: NavHostController,
     startDestination: Any,
     homeTab: HomeTab,
+    onSelectHomeTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     NavHost(
@@ -97,6 +98,7 @@ fun MeowSyncNavHost(
         composable<Routes.Home> {
             HomeScreen(
                 tab = homeTab,
+                onSelectHomeTab = onSelectHomeTab,
                 onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
                 onOpenSearch = { navController.navigate(Routes.Search) },
                 onOpenHistory = { navController.navigate(Routes.History) },

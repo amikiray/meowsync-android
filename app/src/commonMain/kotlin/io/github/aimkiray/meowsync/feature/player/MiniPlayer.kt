@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -13,11 +14,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +66,10 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
@@ -151,16 +159,21 @@ private fun MiniPlayerBody(
     val addablePlaylists by vm.addablePlaylists.collectAsStateWithLifecycle()
     var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
-    // ── 细进度线 seek：pending 状态机复刻 SeekBar（track.id 键控，换曲不串 seek；
+    // ── 细进度线 seek：pending 状态机复刻 SeekBar（queueId 键控，同曲异条目
+    //    亦不串 seek——R4-02：A 条目 pending/在飞手势不得压过新条目闸后 0；
     //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
+    // trackId 仅曲目语义处用（isCurrent 判定）；seek/手势键控一律 item.queueId
     val trackId = item.track.id
-    val positionMs = playback.positionMs
+    // R3-01 渲染期末道属主比对：item（queueState.current）与 playback 分属
+    // 两条独立发布流——queueState 已翻而本帧 playback 仍滞留旧投影时戳不符
+    //（(B, A旧位) 混配窗）→ 进度显 0，不落新曲名下（progressOwnerPosition 真决策）
+    val positionMs = progressOwnerPosition(playback, item.queueId)
     val durationMs = playback.durationMs
-    var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
+    var dragValue by remember(item.queueId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：进度线先钉在这里，等轮询追平或超时再交还实时值
-    var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
     // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
-    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekFromMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
@@ -170,7 +183,11 @@ private fun MiniPlayerBody(
     // pointerInput 内取用最新值，避免 durationMs/positionMs 抖动重启手势协程
     val currentDurationMs by rememberUpdatedState(durationMs)
     val currentPositionMs by rememberUpdatedState(positionMs)
-    val currentOnSeek by rememberUpdatedState(vm::seekTo)
+    // R5-02 手势-命令属主链：seek 携键帧条目身份送抵 QM 锁内校验——
+    // 旧组合帧回调携旧 queueId，条目已换即被变异点丢弃
+    val currentOnSeek by rememberUpdatedState<(Long, Long) -> Unit> { pos, qid ->
+        vm.seekTo(pos, qid)
+    }
 
     // R2 横滑切歌：手势挂外层 Box（主体容器）——纯手势无位移反馈，
     // totalX 为判定用净位移累计，画面全程静止
@@ -212,6 +229,61 @@ private fun MiniPlayerBody(
         pendingSeekFromMs = null
     }
 
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val bufferingSpinner = playback.buffering && playback.playingIntent
+        CompositionLocalProvider(LocalContentColor provides lcd.selectedForeground) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(lcd.selectedBrush)
+                .combinedClickable(
+                    onClick = onExpand,
+                    onLongClick = { menuTrack = item.track },
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                IpodText(
+                    text = item.track.name,
+                    style = IpodTypography.body,
+                    color = lcd.selectedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IpodText(
+                    text = item.track.artistsText,
+                    style = IpodTypography.caption,
+                    color = lcd.selectedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PixelIconButton(
+                icon = when {
+                    bufferingSpinner -> PixelIcons.Loader
+                    playback.playingIntent -> PixelIcons.Pause
+                    else -> PixelIcons.Play
+                },
+                iconModifier = if (bufferingSpinner) {
+                    val degrees = rememberSpinDegrees()
+                    Modifier.graphicsLayer { rotationZ = degrees }
+                } else {
+                    Modifier
+                },
+                onClick = { vm.togglePlayPause() },
+                contentDescription = when {
+                    bufferingSpinner -> "缓冲中"
+                    playback.playingIntent -> "暂停"
+                    else -> "播放"
+                },
+                boxed = false,
+            )
+        }
+        }
+    } else {
     // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
     // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56→64
     //（行高加高 8dp，帽半径 24→28、封面 40→48 同步重锚——链见文件底常量），
@@ -229,7 +301,7 @@ private fun MiniPlayerBody(
             // 消费后本检测 slop 永不越过（带内仍是 seek）；行内 tap/长按、
             // play/next 钮不越水平 slop 照常走 clickable；竖向滑动不触发
             //（detectHorizontalDragGestures 只认水平 slop）
-            .pointerInput(trackId) {
+            .pointerInput(item.queueId) {
                 var totalX = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { totalX = 0f },
@@ -402,7 +474,9 @@ private fun MiniPlayerBody(
                                 pendingSeekMs = target
                                 // 发起侧水位：semantics lambda 随重组见最新 positionMs
                                 pendingSeekFromMs = positionMs
-                                vm.seekTo(target)
+                                // R5-02：item 闭包即键帧条目——旧组合的语义动作
+                                // 携旧 queueId，QM 锁内校验拒动新条目
+                                vm.seekTo(target, item.queueId)
                                 true
                             } ?: false
                         }
@@ -411,7 +485,7 @@ private fun MiniPlayerBody(
                     // seek 抢占行内 tap/展开；不消费 down/move，
                     // waitForUpOrCancellation 的 Final-pass 消费检查让任意拖动
                     // 提前取消本检测（不误 seek）
-                    .pointerInput(trackId) {
+                    .pointerInput(item.queueId) {
                         awaitEachGesture {
                             val down = awaitFirstDown(
                                 requireUnconsumed = false,
@@ -434,14 +508,14 @@ private fun MiniPlayerBody(
                                     pendingSeekMs = target
                                     // 发起侧水位（手势协程内经 rememberUpdatedState 取最新值）
                                     pendingSeekFromMs = currentPositionMs
-                                    currentOnSeek(target)
+                                    currentOnSeek(target, item.queueId)
                                 }
                             }
                         }
                     }
                     // 横拖：起拖阈值后进拖动态，拖动中 dragValue 驱动进度线
                     // 即时反馈，松手 target = pending + seek
-                    .pointerInput(trackId) {
+                    .pointerInput(item.queueId) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
                                 if (size.width > 0) {
@@ -460,7 +534,7 @@ private fun MiniPlayerBody(
                                             // 钉住目标位，待轮询追平
                                             pendingSeekMs = target
                                             pendingSeekFromMs = currentPositionMs   // 发起侧水位
-                                            currentOnSeek(target)
+                                            currentOnSeek(target, item.queueId)
                                         }
                                 }
                                 dragValue = Float.NaN
@@ -493,11 +567,12 @@ private fun MiniPlayerBody(
             )
         }
     }
+    }
 
     menuTrack?.let { track ->
         TrackMenuSheet(
             track = track,
-            isCurrent = track.id == item.track.id,
+            isCurrent = track.id == trackId,
             onPlayNext = { vm.addNext(track) },
             onAddToQueue = { vm.addToQueue(track) },
             onDownload = { vm.download(track) },

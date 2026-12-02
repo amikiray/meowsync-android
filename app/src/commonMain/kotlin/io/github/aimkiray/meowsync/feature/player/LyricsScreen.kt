@@ -199,6 +199,12 @@ fun LyricsScreen(
                     // → 透明底 + 藏两条 PixelDivider——pxSurface 实块 + 硬线会切碎
                     // 壁纸；控件浮于壁纸（染层保对比底线）。非壁纸态原样。
                     val chromeless = lyricsBg != null
+                    // R4-01 配对锚修正：底栏计时与顶栏标题/词表同锚——比对对象为
+                    //「所呈条目」（ui.queueId，load()/queueId 收集器同源置位）而非
+                    // queue.current：瞬窗内 A 标题下显 0（安全向），ui 翻 B 后
+                    // B 计时自然接续（playback 基准戳滞后旧投影时同显 0；
+                    // progressOwnerPosition 真决策）
+                    val ownedPositionMs = progressOwnerPosition(playback, ui.queueId)
                     Column(
                         Modifier.fillMaxWidth().background(
                             if (chromeless) Color.Transparent else PixelColors.pxSurface,
@@ -230,7 +236,7 @@ fun LyricsScreen(
                         // 进度条 pxPrimary 填充不过词文色地板——非文字槽，收敛会改
                         // 填充色观感（评审取舍，见 legibleRef 处记录）
                         PixelProgressBar(
-                            progress = { progressFraction(playback.positionMs, playback.durationMs) },
+                            progress = { progressFraction(ownedPositionMs, playback.durationMs) },
                             height = 3.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -289,7 +295,7 @@ fun LyricsScreen(
                             }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                                 PixelText(
-                                    text = lyricsTimeLabel(playback.positionMs, playback.durationMs),
+                                    text = lyricsTimeLabel(ownedPositionMs, playback.durationMs),
                                     style = PixelTypography.mono,
                                     color = chromeTextDim,
                                     maxLines = 1,
@@ -336,15 +342,25 @@ fun LyricsScreen(
                         ui.fontScale,
                         legibleRef = legibleRef,
                     )
-                    else -> SyncedLyrics(
-                        trackId = ui.trackId,
-                        lines = shownLines,
-                        positionFlow = vm.lyricPositionMs,
-                        offsetMs = ui.offsetMs,
-                        fontScale = ui.fontScale,
-                        onLineClick = vm::seekToLine,
-                        legibleRef = legibleRef,
-                    )
+                    else -> {
+                        // R7-01：`ui` 是 `by collectAsStateWithLifecycle()` 委托
+                        // 属性——lambda 内读 `ui.queueId` 在**点击时刻**求值
+                        // 取到新帧（残行携 B 戳+B 偏移过校验寻 B）。本帧非委托
+                        // 快照实例：行数据/属主戳/点击回调同源——残行旧 lambda
+                        // 闭包持旧实例 → 携旧条目戳+旧偏移（命令内不回读 _ui），
+                        // QM 锁内变异点校验拒动新条目；null 属主 fail-closed
+                        val uiState = ui
+                        SyncedLyrics(
+                            trackId = uiState.trackId,
+                            lines = shownLines,
+                            positionFlow = vm.lyricPositionMs,
+                            linesOwnerQueueId = uiState.queueId,
+                            offsetMs = uiState.offsetMs,
+                            fontScale = uiState.fontScale,
+                            onLineClick = vm.lyricLineClick(uiState),
+                            legibleRef = legibleRef,
+                        )
+                    }
                 }
             }
         }
