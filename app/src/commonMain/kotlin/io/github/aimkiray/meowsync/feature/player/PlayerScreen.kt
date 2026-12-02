@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -63,8 +64,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -105,6 +108,7 @@ import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
@@ -143,7 +147,11 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
+import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
+import io.github.aimkiray.meowsync.generated.resources.Res
+import io.github.aimkiray.meowsync.generated.resources.ipod_default_cover
+import org.jetbrains.compose.resources.painterResource
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1481,41 +1489,51 @@ private fun IpodNowPlaying(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val coverSize = 180.dp
-        TrackCover(
-            track = track,
-            sizePx = coverRequestPx(coverSize),
-            modifier = Modifier.size(coverSize),
-            corner = 2.dp,
-            steps = 0,
-            contentDescription = track.name,
-        )
-        Spacer(Modifier.height(16.dp))
-        IpodText(
-            text = track.name.ifBlank { "(未命名)" },
-            style = IpodTypography.title,
-            color = lcd.text,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(4.dp))
-        IpodText(
-            text = track.artistsText,
-            style = IpodTypography.bodySm,
-            color = lcd.textSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-        )
-        if (failureHint != null) {
-            Spacer(Modifier.height(8.dp))
-            IpodText(
-                text = failureHint,
-                style = IpodTypography.caption,
-                color = lcd.error,
-                textAlign = TextAlign.Center,
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val artW = minOf(150.dp, maxWidth * 0.4f).coerceAtLeast(64.dp)
+            val reflectionH = artW * (50f / 150f)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                IpodReflectiveCover(
+                    track = track,
+                    coverSize = artW,
+                    reflectionHeight = reflectionH,
+                    modifier = Modifier.size(artW, artW + reflectionH),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    IpodText(
+                        text = track.name.ifBlank { "(未命名)" },
+                        style = IpodTypography.title,
+                        color = lcd.text,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    IpodText(
+                        text = track.artistsText,
+                        style = IpodTypography.bodySm,
+                        color = lcd.textSecondary,
+                    )
+                    val album = track.albumName
+                    if (!album.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        IpodText(
+                            text = album,
+                            style = IpodTypography.bodySm,
+                            color = lcd.textSecondary,
+                        )
+                    }
+                    if (failureHint != null) {
+                        Spacer(Modifier.height(8.dp))
+                        IpodText(
+                            text = failureHint,
+                            style = IpodTypography.caption,
+                            color = lcd.error,
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(16.dp))
         SeekBar(
@@ -1616,6 +1634,81 @@ private fun IpodNowPlayingChevron() {
         tint = LocalIpodColors.current.textSecondary,
         modifier = Modifier.size(16.dp),
     )
+}
+
+/**
+ * ClassiPod now-playing art: one loaded painter, tilted cover, short faded
+ * reflection from the same painter. Missing artwork uses the vendored default
+ * cover. Pixel [TrackCover] / [PlayerCover] paths are unchanged.
+ */
+@Composable
+private fun IpodReflectiveCover(
+    track: Track,
+    coverSize: Dp,
+    reflectionHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val lcd = LocalIpodColors.current
+    val defaultPainter = painterResource(Res.drawable.ipod_default_cover)
+    val urls = trackCoverUrls(track, coverRequestPx(coverSize))
+    var urlIndex by remember(urls) { mutableIntStateOf(0) }
+    val url = urls.getOrNull(urlIndex)
+    val asyncPainter = rememberAsyncImagePainter(
+        model = ImageRequest.Builder(LocalPlatformContext.current)
+            .data(url)
+            .build(),
+        onError = {
+            if (urlIndex < urls.lastIndex) urlIndex++
+        },
+    )
+    val asyncState by asyncPainter.state.collectAsState()
+    val painter = if (!url.isNullOrBlank() &&
+        asyncState is AsyncImagePainter.State.Success
+    ) {
+        asyncPainter
+    } else {
+        defaultPainter
+    }
+    Column(
+        modifier.graphicsLayer {
+            rotationY = -6.875f
+            cameraDistance = 12f * density
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
+        },
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = track.name,
+            modifier = Modifier.size(coverSize),
+            contentScale = ContentScale.Fit,
+        )
+        Box(
+            Modifier
+                .width(coverSize)
+                .height(reflectionHeight),
+        ) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleY = -1f },
+                contentScale = ContentScale.Fit,
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                lcd.background.copy(alpha = 0.35f),
+                                lcd.background,
+                            ),
+                        ),
+                    ),
+            )
+        }
+    }
 }
 
 @Composable

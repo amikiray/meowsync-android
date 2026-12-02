@@ -108,6 +108,8 @@ class IpodDeviceChrome(
     val accent: Color,
     val icon: Color,
     val control: Color,
+    val controlBorder: Color,
+    val noiseAlpha: Float,
 ) {
     val bodyBrush: Brush
         get() = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
@@ -124,6 +126,8 @@ val IpodSilverChrome = IpodDeviceChrome(
     accent = Color(0xFF8793A0),
     icon = Color(0xFF8793A0),
     control = Color(0xFFFFFFFF),
+    controlBorder = Color(0xFFAEADAD),
+    noiseAlpha = 1f,
 )
 
 val IpodBlackChrome = IpodDeviceChrome(
@@ -135,6 +139,8 @@ val IpodBlackChrome = IpodDeviceChrome(
     accent = Color(0xFFFFFFFF),
     icon = Color(0xFFFFFFFF),
     control = Color(0xFF212122),
+    controlBorder = Color(0xFF000000),
+    noiseAlpha = 0.3f,
 )
 
 fun ipodDeviceChrome(deviceColor: String): IpodDeviceChrome =

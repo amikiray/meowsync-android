@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -44,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -74,7 +78,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
 import io.github.aimkiray.meowsync.ui.ipod.UiChrome
-import io.github.aimkiray.meowsync.ui.ipod.isIpodCompact
+import io.github.aimkiray.meowsync.ui.ipod.ipodShellLayout
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
@@ -249,7 +253,17 @@ fun AppScaffold(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val routeBaseNow = routeBase(currentRoute)
-            val compact = isIpodCompact(maxWidth, maxHeight)
+            val density = LocalDensity.current
+            val layoutDir = LocalLayoutDirection.current
+            val bars = WindowInsets.systemBars
+            val usableW = maxWidth - with(density) {
+                (bars.getLeft(this, layoutDir) + bars.getRight(this, layoutDir)).toDp()
+            }
+            val usableH = maxHeight - with(density) {
+                (bars.getTop(this) + bars.getBottom(this)).toDp()
+            }
+            val shell = ipodShellLayout(usableW.coerceAtLeast(0.dp), usableH.coerceAtLeast(0.dp))
+            val compact = shell.compact
             val persistedIpod = LocalUiChrome.current == UiChrome.Ipod
             val deviceColor = LocalDeviceColor.current
             val unframed = routeBaseNow == null ||
@@ -273,9 +287,12 @@ fun AppScaffold(
                     enabled = framed,
                     showWheel = showWheel,
                     deviceColor = deviceColor,
+                    lcdHeight = shell.lcdHeight,
                     wheel = {
                         IpodWheelPlayingSlot(
                             deviceColor = deviceColor,
+                            diameter = shell.wheelDiameter,
+                            selectDiameter = shell.selectDiameter,
                             playback = playbackController.playback,
                             onMenuClick = {
                                 val nav = navLatest.value
@@ -716,6 +733,8 @@ internal class PlaybackErrorDedup(
 @Composable
 private fun IpodWheelPlayingSlot(
     deviceColor: String,
+    diameter: Dp,
+    selectDiameter: Dp,
     playback: StateFlow<PlaybackUiState>,
     onMenuClick: () -> Unit,
     onMenuLongClick: () -> Unit,
@@ -730,6 +749,8 @@ private fun IpodWheelPlayingSlot(
     IpodClickWheel(
         deviceColor = deviceColor,
         playing = playing,
+        diameter = diameter,
+        selectDiameter = selectDiameter,
         onMenuClick = onMenuClick,
         onMenuLongClick = onMenuLongClick,
         onSelectClick = onSelectClick,
