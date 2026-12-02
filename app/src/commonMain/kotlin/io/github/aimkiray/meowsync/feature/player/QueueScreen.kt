@@ -22,12 +22,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -44,6 +46,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -359,6 +362,11 @@ fun QueueScreen(
 
 /** §6.11 紧凑行高（拖拽位移模型按本值参数化——改行高无需改拖动逻辑） */
 private const val QUEUE_ROW_HEIGHT_DP = 52
+
+/** LCD current-row uses IpodListItem selectedBrush + inverted foreground. */
+internal fun queueLcdCurrentSelected(isCurrent: Boolean, dragging: Boolean): Boolean =
+    isCurrent && !dragging
+
 private const val AUTO_SCROLL_ZONE_DP = 56
 private const val AUTO_SCROLL_MAX_PX = 18f
 
@@ -754,7 +762,9 @@ private fun QueueRow(
 
     val ipod = isIpodChrome()
     val lcd = if (ipod) LocalIpodColors.current else null
+    val lcdSelected = ipod && queueLcdCurrentSelected(isCurrent, isDraggingThis)
     val accent = if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
+    val currentFg = if (lcdSelected) lcd!!.selectedForeground else null
     val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
 
     SwipeToDismissBox(
@@ -793,25 +803,43 @@ private fun QueueRow(
             }
         },
     ) {
+        CompositionLocalProvider(
+            LocalContentColor provides (currentFg ?: LocalContentColor.current),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(QUEUE_ROW_HEIGHT_DP.dp)
                 .graphicsLayer { this.translationY = rowOffset }
-                .background(
+                .then(
                     when {
-                        isDraggingThis -> if (ipod) lcd!!.surface else PixelColors.pxSurfaceHi
-                        isCurrent -> if (ipod) {
-                            lcd!!.selectedBottom.copy(alpha = 0.15f)
-                        } else {
-                            PixelColors.pxPrimary.copy(alpha = 0.08f)
-                        }
+                        isDraggingThis -> Modifier.background(
+                            if (ipod) lcd!!.surface else PixelColors.pxSurfaceHi,
+                        )
+                        lcdSelected -> Modifier
+                            .background(lcd!!.selectedBrush)
+                            .drawBehind {
+                                val top = 1.dp.toPx()
+                                val bot = 1.dp.toPx()
+                                drawRect(
+                                    lcd.selectedBorderTop,
+                                    size = Size(size.width, top),
+                                )
+                                drawRect(
+                                    lcd.selectedBorderBottom,
+                                    topLeft = Offset(0f, size.height - bot),
+                                    size = Size(size.width, bot),
+                                )
+                            }
+                        isCurrent -> Modifier.background(
+                            PixelColors.pxPrimary.copy(alpha = 0.08f),
+                        )
                         // v5 §0#10：非当前行透底——斑马块消，壁纸/壳层垫底透出
-                        else -> Color.Transparent
+                        else -> Modifier
                     },
                 )
                 .drawBehind {
-                    if (isCurrent) {
+                    if (isCurrent && !ipod) {
                         drawRect(accent, size = Size(3.dp.toPx(), size.height))
                     }
                 }
@@ -870,7 +898,7 @@ private fun QueueRow(
                     Icon(
                         chromeIcon(PixelIcons.Waveform),
                         contentDescription = "正在播放",
-                        tint = accent.copy(alpha = if (waveOn) 1f else 0.25f),
+                        tint = (currentFg ?: accent).copy(alpha = if (waveOn) 1f else 0.25f),
                         modifier = Modifier.size(14.dp),
                     )
                 } else if (draggable) {
@@ -899,10 +927,10 @@ private fun QueueRow(
                         PixelMarquee(
                             text = item.track.name,
                             style = PixelTypography.body,
-                            color = if (isCurrent) {
-                                PixelColors.pxPrimary
-                            } else {
-                                PixelColors.pxText
+                            color = when {
+                                currentFg != null -> currentFg
+                                isCurrent -> PixelColors.pxPrimary
+                                else -> PixelColors.pxText
                             },
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -924,7 +952,7 @@ private fun QueueRow(
                     PixelText(
                         text = item.track.artistsText,
                         style = PixelTypography.bodySm,
-                        color = PixelColors.pxTextDim,
+                        color = currentFg ?: PixelColors.pxTextDim,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -935,7 +963,7 @@ private fun QueueRow(
                 PixelText(
                     text = formatDurationMs(item.track.durationMs),
                     style = PixelTypography.mono,
-                    color = PixelColors.pxTextDim,
+                    color = currentFg ?: PixelColors.pxTextDim,
                     maxLines = 1,
                 )
             }
@@ -945,6 +973,7 @@ private fun QueueRow(
                 contentDescription = "更多",
                 boxed = false,
             )
+        }
         }
     }
 }

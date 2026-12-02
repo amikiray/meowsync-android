@@ -543,7 +543,7 @@ private fun PixelSnackbar(data: SnackbarData) {
             )
             PixelText(
                 text = data.visuals.message,
-                style = PixelTypography.bodySm,
+                style = IpodTypography.bodySm,
                 color = lcd.text,
                 modifier = Modifier
                     .weight(1f)
@@ -564,7 +564,7 @@ private fun PixelSnackbar(data: SnackbarData) {
                 ) {
                     PixelText(
                         text = label,
-                        style = PixelTypography.body,
+                        style = IpodTypography.body,
                         color = lcd.selectedBottom,
                         maxLines = 1,
                     )

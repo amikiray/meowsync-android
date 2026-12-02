@@ -38,6 +38,39 @@ class AppScaffoldChromeTest {
     }
 
     @Test
+    fun startupSurface_failureShowsImmediately_evenIfChromeUnresolved() {
+        val failure = Any()
+        assertEquals(
+            StartupSurface.Failure,
+            startupSurface(failure, chromeResolved = false, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Failure,
+            startupSurface(failure, chromeResolved = true, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Loading,
+            startupSurface(null, chromeResolved = false, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Loading,
+            startupSurface("login", chromeResolved = false, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Loading,
+            startupSurface(null, chromeResolved = true, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Scaffold,
+            startupSurface("login", chromeResolved = true, failure = failure),
+        )
+        assertEquals(
+            StartupSurface.Scaffold,
+            startupSurface("onboarding", chromeResolved = true, failure = failure),
+        )
+    }
+
+    @Test
     fun lcdGlyph_mapsPixelPlayToIpodPlay() {
         assertEquals(IpodIcons.Play, lcdGlyph(io.github.aimkiray.meowsync.ui.pixel.PixelIcons.Play))
         assertEquals(IpodIcons.Download, lcdGlyph(io.github.aimkiray.meowsync.ui.pixel.PixelIcons.Download))

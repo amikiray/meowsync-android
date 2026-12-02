@@ -396,7 +396,7 @@ fun PixelChip(
                 }
                 PixelText(
                     text = label,
-                    style = PixelTypography.chip,
+                    style = IpodTypography.caption,
                     color = fg,
                     maxLines = 1,
                 )

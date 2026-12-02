@@ -36,3 +36,20 @@ internal fun uiChromeForRoute(persisted: UiChrome, route: String?): UiChrome {
  */
 internal fun startupReady(destination: Any?, chromeResolved: Boolean): Boolean =
     destination != null && chromeResolved
+
+/** First-frame startup surface. Failure is independent of chrome resolution. */
+internal enum class StartupSurface { Loading, Failure, Scaffold }
+
+/**
+ * Gate [StartupSurface.Scaffold] (AppScaffold) only.
+ * A known [failure] sentinel must surface immediately even if chrome has not emitted.
+ */
+internal fun startupSurface(
+    destination: Any?,
+    chromeResolved: Boolean,
+    failure: Any,
+): StartupSurface = when {
+    destination === failure -> StartupSurface.Failure
+    !startupReady(destination, chromeResolved) -> StartupSurface.Loading
+    else -> StartupSurface.Scaffold
+}

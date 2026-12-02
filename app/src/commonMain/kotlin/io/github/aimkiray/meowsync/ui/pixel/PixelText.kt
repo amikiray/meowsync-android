@@ -36,6 +36,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.lcdTypography
 
 /**
  * DESIGN.md §5.13–5.15 文本/反馈组件。
@@ -52,11 +53,12 @@ fun PixelText(
     overflow: TextOverflow = TextOverflow.Clip,
     textAlign: TextAlign? = null,
 ) {
+    val resolved = if (isIpodChrome()) lcdTypography(style) else style
     Text(
         text = text,
         modifier = modifier,
         color = chromeColor(color),
-        style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
+        style = resolved,
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
@@ -76,6 +78,7 @@ fun PixelMarquee(
     color: Color = PixelColors.pxText,
 ) {
     val reduced = LocalPixelEffects.current.reducedMotion
+    val resolved = if (isIpodChrome()) lcdTypography(style) else style
     Text(
         text = text,
         modifier = if (reduced) {
@@ -89,7 +92,7 @@ fun PixelMarquee(
             )
         },
         color = chromeColor(color),
-        style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
+        style = resolved,
         maxLines = 1,
         overflow = if (reduced) TextOverflow.Ellipsis else TextOverflow.Clip,
     )
@@ -110,7 +113,8 @@ fun PixelLine(
     alignment: Alignment = Alignment.CenterStart,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val slotHeight = with(LocalDensity.current) { style.fontSize.toDp() }
+    val slotStyle = if (isIpodChrome()) lcdTypography(style) else style
+    val slotHeight = with(LocalDensity.current) { slotStyle.fontSize.toDp() }
     Box(
         modifier = modifier.height(slotHeight),
         contentAlignment = alignment,

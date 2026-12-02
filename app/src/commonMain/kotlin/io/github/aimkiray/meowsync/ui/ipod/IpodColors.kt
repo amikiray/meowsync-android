@@ -174,6 +174,33 @@ object IpodTypography {
     )
 }
 
+/**
+ * Map PixelTypography metrics onto [IpodTypography].
+ * Already-LCD (SansSerif) styles keep their IpodTypography slot.
+ */
+internal fun lcdTypography(style: TextStyle): TextStyle {
+    if (style.fontFamily == FontFamily.SansSerif) {
+        return when {
+            style.fontWeight == FontWeight.Medium &&
+                style.fontSize == IpodTypography.title.fontSize -> IpodTypography.title
+            style.fontSize == IpodTypography.body.fontSize -> IpodTypography.body
+            style.fontSize == IpodTypography.bodySm.fontSize -> IpodTypography.bodySm
+            style.fontSize == IpodTypography.caption.fontSize -> IpodTypography.caption
+            else -> style
+        }
+    }
+    val size = style.fontSize
+    val line = style.lineHeight
+    return when {
+        size.value >= 20f -> IpodTypography.title
+        size.value >= 15f ->
+            if (line.value >= 26f) IpodTypography.body else IpodTypography.title
+        size.value >= 12f -> IpodTypography.body
+        size.value >= 11f -> IpodTypography.bodySm
+        else -> IpodTypography.caption
+    }
+}
+
 @Composable
 internal fun IpodText(
     text: String,

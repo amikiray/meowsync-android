@@ -40,7 +40,8 @@ import io.github.aimkiray.meowsync.di.startIosKoin
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
-import io.github.aimkiray.meowsync.ui.ipod.startupReady
+import io.github.aimkiray.meowsync.ui.ipod.StartupSurface
+import io.github.aimkiray.meowsync.ui.ipod.startupSurface
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.nav.Routes
@@ -206,8 +207,8 @@ private fun IosAppRoot(deps: IosShellDeps) {
                 LocalDownloadedCovers provides deps.downloadedCovers,
             ) {
                 Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
-                    when {
-                        !startupReady(dest, uiChrome != null) -> {
+                    when (startupSurface(dest, uiChrome != null, StartupSettingsFailure)) {
+                        StartupSurface.Loading -> {
                             // Q8 同款：探针长等 2.5s 未决补「连接中」文案
                             var showProbeHint by remember { mutableStateOf(false) }
                             LaunchedEffect(Unit) {
@@ -218,8 +219,11 @@ private fun IosAppRoot(deps: IosShellDeps) {
                                 hint = if (showProbeHint) "正在连接服务器…" else null,
                             )
                         }
-                        dest == StartupSettingsFailure -> ErrorState("无法读取或恢复服务器设置", onRetry = { startupAttempt++ })
-                        else -> AppScaffold(
+                        StartupSurface.Failure -> ErrorState(
+                            "无法读取或恢复服务器设置",
+                            onRetry = { startupAttempt++ },
+                        )
+                        StartupSurface.Scaffold -> AppScaffold(
                             startDestination = dest!!,
                             sessionManager = deps.sessionManager,
                             playbackController = deps.playbackController,

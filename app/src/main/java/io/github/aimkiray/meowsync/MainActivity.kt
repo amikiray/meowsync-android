@@ -36,7 +36,8 @@ import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.ui.components.AppScaffold
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
-import io.github.aimkiray.meowsync.ui.ipod.startupReady
+import io.github.aimkiray.meowsync.ui.ipod.StartupSurface
+import io.github.aimkiray.meowsync.ui.ipod.startupSurface
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlStore
@@ -219,8 +220,8 @@ class MainActivity : ComponentActivity() {
                         LocalServerUrlStore provides serverUrlStore,
                         LocalDownloadedCovers provides downloadedCovers,
                     ) {
-                        when {
-                            !startupReady(dest, uiChrome != null) -> {
+                        when (startupSurface(dest, uiChrome != null, StartupSettingsFailure)) {
+                            StartupSurface.Loading -> {
                                 // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
                                 // 白屏期不再零反馈（轻量版：不加快捷跳过）
                                 var showProbeHint by remember { mutableStateOf(false) }
@@ -232,8 +233,11 @@ class MainActivity : ComponentActivity() {
                                     hint = if (showProbeHint) "正在连接服务器…" else null,
                                 )
                             }
-                            dest == StartupSettingsFailure -> ErrorState("无法读取或恢复服务器设置", onRetry = ::resolveStart)
-                            else -> key(navigationGeneration) {
+                            StartupSurface.Failure -> ErrorState(
+                                "无法读取或恢复服务器设置",
+                                onRetry = ::resolveStart,
+                            )
+                            StartupSurface.Scaffold -> key(navigationGeneration) {
                                 AppScaffold(
                                     startDestination = dest!!,
                                     sessionManager = sessionManager,
