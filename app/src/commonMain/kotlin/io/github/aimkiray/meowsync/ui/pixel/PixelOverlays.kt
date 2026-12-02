@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
@@ -204,7 +205,7 @@ internal fun PixelDialogPanel(
                     text = title,
                     style = IpodTypography.title,
                     color = lcd.text,
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = IpodLcdFontFamily,
                     maxLines = 1,
                 )
             }

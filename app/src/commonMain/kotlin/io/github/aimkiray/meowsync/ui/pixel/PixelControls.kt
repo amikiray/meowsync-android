@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
@@ -117,7 +118,7 @@ fun PixelTextField(
     val fieldFg = lcd?.text ?: PixelColors.pxText
     val fieldDim = lcd?.textSecondary ?: PixelColors.pxTextDim
     val fieldStyle = if (ipod) {
-        IpodTypography.body.copy(color = fieldFg, fontFamily = FontFamily.SansSerif)
+        IpodTypography.body.copy(color = fieldFg)
     } else {
         PixelTypography.body.copy(color = PixelColors.pxText)
     }
@@ -136,7 +137,7 @@ fun PixelTextField(
                     text = it,
                     style = IpodTypography.caption,
                     color = fieldDim,
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = IpodLcdFontFamily,
                 )
             } else {
                 PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
@@ -847,7 +848,7 @@ fun PixelSettingTile(
                         text = value,
                         style = IpodTypography.bodySm,
                         color = dim,
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = IpodLcdFontFamily,
                         maxLines = 1,
                     )
                 } else {

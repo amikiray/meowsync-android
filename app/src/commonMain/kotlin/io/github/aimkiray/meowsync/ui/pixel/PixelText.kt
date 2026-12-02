@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
@@ -62,7 +63,7 @@ fun PixelText(
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
-        fontFamily = if (isIpodChrome()) FontFamily.SansSerif else style.fontFamily,
+        fontFamily = if (isIpodChrome()) IpodLcdFontFamily else style.fontFamily,
     )
 }
 

@@ -87,6 +87,7 @@ fun CoverImage(
     steps: Int = -1,
     placeholderPath: String? = null,
     shape: Shape? = null,
+    showBorder: Boolean = true,
 ) {
     CoverImage(
         urls = listOfNotNull(url),
@@ -96,6 +97,7 @@ fun CoverImage(
         steps = steps,
         placeholderPath = placeholderPath,
         shape = shape,
+        showBorder = showBorder,
     )
 }
 
@@ -113,6 +115,7 @@ fun CoverImage(
     steps: Int = -1,
     placeholderPath: String? = null,
     shape: Shape? = null,
+    showBorder: Boolean = true,
 ) {
     // steps >= 0 直通（0 = 显式矩形无切角）；< 0（默认 -1）按 corner 自动推导。
     // v8 §3.1：外部 shape 覆盖（胶囊 MiniPlayer 传 CircleShape 正圆）优先于
@@ -147,7 +150,10 @@ fun CoverImage(
         // 描边层置顶——盖住图边毛刺，加载与否边框一致。
         // v8 §3.2：outlineBorder 分派——像素 Shape 走 pixelBorder，非像素
         // （CircleShape）走 foundation border 沿真实圆轮廓描
-        Spacer(Modifier.fillMaxSize().outlineBorder(1.dp, borderColor, resolvedShape))
+        // Ken Burns split preview omits the stroke so the square can sit under the menu.
+        if (showBorder) {
+            Spacer(Modifier.fillMaxSize().outlineBorder(1.dp, borderColor, resolvedShape))
+        }
     }
 }
 

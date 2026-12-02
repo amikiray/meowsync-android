@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,14 +46,26 @@ class LcdTypographyTest {
     }
 
     @Test
-    fun menuStatusMedia_matchClassiPodMetrics() {
+    fun menuStatusMedia_matchTannervMetrics() {
         assertEquals(14.sp, IpodTypography.menu.fontSize)
         assertEquals(16.8.sp, IpodTypography.menu.lineHeight)
+        assertEquals(FontWeight.Bold, IpodTypography.menu.fontWeight)
         assertEquals(13.sp, IpodTypography.statusTitle.fontSize)
+        assertEquals(FontWeight.Bold, IpodTypography.statusTitle.fontWeight)
         assertEquals(14.sp, IpodTypography.mediaTitle.fontSize)
+        assertEquals(FontWeight.Bold, IpodTypography.mediaTitle.fontWeight)
         assertEquals(12.sp, IpodTypography.mediaSubtitle.fontSize)
+        assertEquals(FontWeight.Normal, IpodTypography.mediaSubtitle.fontWeight)
         assertEquals(15.sp, IpodTypography.nowPlayingTitle.fontSize)
-        assertEquals(FontFamily.SansSerif, IpodTypography.menu.fontFamily)
+        assertEquals(FontWeight.SemiBold, IpodTypography.nowPlayingTitle.fontWeight)
+        assertEquals(12.sp, IpodTypography.nowPlayingMeta.fontSize)
+        assertEquals(FontWeight.SemiBold, IpodTypography.nowPlayingMeta.fontWeight)
+        assertEquals(16.sp, IpodTypography.coverTitle.fontSize)
+        assertEquals(FontWeight.Bold, IpodTypography.coverTitle.fontWeight)
+        assertEquals(FontWeight.Medium, IpodTypography.title.fontWeight)
+        assertEquals(FontWeight.Medium, IpodTypography.previewValue.fontWeight)
+        assertEquals(IpodLcdFontFamily, IpodTypography.menu.fontFamily)
+        assertEquals(FontFamily.Default, IpodLcdFontFamily)
     }
 
     @Test
@@ -65,7 +78,7 @@ class LcdTypographyTest {
             IpodTypography.caption,
             lcdTypography(
                 TextStyle(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = IpodLcdFontFamily,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                 ),

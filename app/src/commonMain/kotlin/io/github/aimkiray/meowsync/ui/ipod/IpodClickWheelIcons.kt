@@ -10,15 +10,20 @@ import androidx.compose.ui.unit.dp
 /**
  * Click-wheel glyphs from tvillarete/ipod-classic-js (MIT) SVG paths.
  * MENU is a path, not text. Play-pause includes the triangle and both bars.
+ *
+ * [ImageVector] default size matches the SVG viewBox (1 unit = 1 dp) so
+ * [androidx.compose.ui.layout.ContentScale.Fit] in the CSS box is SVG
+ * `preserveAspectRatio="xMidYMid meet"`. A mismatched default (45×17 dp
+ * into a 61×17 viewBox) stretches MENU into a different typeface.
  */
 internal object IpodClickWheelIcons {
     val Menu: ImageVector by lazy {
-        wheelIcon("WheelMenu", 45.dp, 17.dp, 61f, 17f, MENU_PATH)
+        wheelIcon("WheelMenu", 61.dp, 17.dp, 61f, 17f, MENU_PATH)
     }
     val Rewind: ImageVector by lazy {
         wheelIcon(
             "WheelRewind",
-            25.dp,
+            33.dp,
             16.dp,
             33f,
             16f,
@@ -31,7 +36,7 @@ internal object IpodClickWheelIcons {
     val FastForward: ImageVector by lazy {
         wheelIcon(
             "WheelFastForward",
-            25.dp,
+            33.dp,
             16.dp,
             33f,
             16f,
@@ -43,8 +48,8 @@ internal object IpodClickWheelIcons {
     val PlayPause: ImageVector by lazy {
         wheelIcon(
             "WheelPlayPause",
-            27.dp,
-            15.dp,
+            39.dp,
+            18.dp,
             39f,
             18f,
             "M18 9L4.5 16.7942L4.5 1.20577L18 9Z",
@@ -52,6 +57,22 @@ internal object IpodClickWheelIcons {
             "M35 1h4v16h-4z",
         )
     }
+}
+
+/** tannerv CSS width×height of each glyph's `<svg>` box. */
+internal val WheelMenuBox = 45.dp to 17.dp
+internal val WheelSkipBox = 25.dp to 16.dp
+internal val WheelPlayPauseBox = 27.dp to 15.dp
+
+/** Visual ink size of an SVG with `preserveAspectRatio="xMidYMid meet"`. */
+internal fun wheelSvgMeetSize(
+    cssWidth: Float,
+    cssHeight: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+): Pair<Float, Float> {
+    val scale = minOf(cssWidth / viewportWidth, cssHeight / viewportHeight)
+    return viewportWidth * scale to viewportHeight * scale
 }
 
 private const val MENU_PATH =

@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,21 +33,56 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val CoverFlowArt = 128.dp
-private val CoverFlowPerspective = 500.dp
+internal val CoverFlowArt = 128.dp
+internal val CoverFlowReflect = CoverFlowArt * 0.4f
+internal val CoverFlowOverlap = 20.dp
+internal val CoverFlowGap = 48.dp
+internal val CoverFlowPadTop = 20.dp
+internal const val CoverFlowInactiveAngle = 65f
+internal const val CoverFlowVisible = 8
+private const val CoverFlowAnimMs = 250
+
+/**
+ * RenderNode (API 29+) takes [androidx.compose.ui.graphics.GraphicsLayerScope.cameraDistance]
+ * in **pixels**. It must exceed `artPx * sin(angle)` so the far edge stays in
+ * front of the camera. `N * density` (~26–52 px, Now Playing's 35° recipe)
+ * puts a 65° hinge behind the camera and crushes covers into strips.
+ * 1.25× the cover's pixel width matches tannerv `perspective: 500px` on 8em.
+ */
+internal const val CoverFlowCameraMul = 1.25f
+
+internal fun coverFlowCameraDistancePx(artPx: Float): Float =
+    (artPx * CoverFlowCameraMul).coerceAtLeast(1f)
+
+/**
+ * Layout left of the 128 dp square. Active is centered. Neighbors hinge on
+ * the inner edge and fan outward (Compose has no CSS `preserve-3d`).
+ */
+internal fun coverFlowOffsetX(
+    delta: Int,
+    midpoint: Float,
+    art: Float,
+    overlap: Float,
+    gap: Float,
+): Float {
+    if (delta == 0) return midpoint - art / 2f
+    if (delta > 0) {
+        return midpoint + art / 2f - overlap + (delta - 1) * gap
+    }
+    val hinge = midpoint - art / 2f + overlap - (-delta - 1) * gap
+    return hinge - art
+}
 
 @Composable
 fun IpodCoverFlow(
@@ -69,11 +106,11 @@ fun IpodCoverFlow(
     val indexLatest = rememberUpdatedState(index)
     val lcd = LocalIpodColors.current
     val current = items[index]
-    Column(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize()) {
         BoxWithConstraints(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
+                .zIndex(1f)
                 .clipToBounds()
                 .semantics { contentDescription = IpodMenuTree.COVER_FLOW_A11Y }
                 .pointerInput(items.size) {
@@ -96,58 +133,51 @@ fun IpodCoverFlow(
         ) {
             val density = LocalDensity.current
             val widthPx = with(density) { maxWidth.toPx() }
-            val heightPx = with(density) { maxHeight.toPx() }
-            val coverPx = with(density) { CoverFlowArt.toPx() }
-            val reflectPx = coverPx * 0.42f
             val midX = widthPx / 2f
-            val step = with(density) { 48.dp.toPx() }
-            val nudge = with(density) { 46.dp.toPx() }
-            val perspective = with(density) { CoverFlowPerspective.toPx() }
-            val top = ((heightPx - coverPx - reflectPx) / 2f).coerceAtLeast(0f)
-            val from = (index - 6).coerceAtLeast(0)
-            val to = (index + 6).coerceAtMost(items.lastIndex)
+            val artPx = with(density) { CoverFlowArt.toPx() }
+            val overlap = with(density) { CoverFlowOverlap.toPx() }
+            val gap = with(density) { CoverFlowGap.toPx() }
+            val top = with(density) { CoverFlowPadTop.roundToPx() }
+            val from = (index - CoverFlowVisible).coerceAtLeast(0)
+            val to = (index + CoverFlowVisible).coerceAtMost(items.lastIndex)
             val order = (from..to).sortedByDescending { abs(it - index) }
             for (i in order) {
                 val delta = i - index
-                val left = if (delta == 0) {
-                    midX - coverPx / 2f
-                } else {
-                    val base = midX - nudge + delta * step
-                    val extra = if (delta < 0) -step else step * 0.5f
-                    base + extra
-                }
+                val left = coverFlowOffsetX(delta, midX, artPx, overlap, gap)
                 val item = items[i]
                 key(item.playlistId) {
-                CoverFlowCard(
-                    item = item,
-                    delta = delta,
-                    perspective = perspective,
-                    modifier = Modifier
-                        .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
-                        .size(CoverFlowArt, CoverFlowArt + CoverFlowArt * 0.42f)
-                        .clickable(
-                            interactionSource = remember(i) { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            if (i == index) onOpen(item) else onSelectIndex(i)
-                        },
-                )
+                    CoverFlowCard(
+                        item = item,
+                        delta = delta,
+                        modifier = Modifier
+                            .zIndex((CoverFlowVisible - abs(delta)).toFloat())
+                            .offset { IntOffset(left.roundToInt(), top) }
+                            .size(CoverFlowArt, CoverFlowArt + CoverFlowReflect)
+                            .clickable(
+                                interactionSource = remember(item.playlistId) {
+                                    MutableInteractionSource()
+                                },
+                                indication = null,
+                            ) {
+                                if (i == index) onOpen(item) else onSelectIndex(i)
+                            },
+                    )
                 }
             }
         }
         Column(
             Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 16.dp, top = 8.dp),
+                .zIndex(2f)
+                .padding(bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
                 text = current.title,
                 modifier = Modifier.padding(horizontal = 16.dp),
                 color = lcd.text,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
+                style = IpodTypography.coverTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -155,10 +185,8 @@ fun IpodCoverFlow(
             Text(
                 text = current.subtitle,
                 modifier = Modifier.padding(horizontal = 16.dp),
-                color = lcd.textSecondary,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Normal,
-                fontSize = 12.sp,
+                color = lcd.text,
+                style = IpodTypography.coverTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -171,67 +199,80 @@ fun IpodCoverFlow(
 private fun CoverFlowCard(
     item: CoverFlowItem,
     delta: Int,
-    perspective: Float,
     modifier: Modifier = Modifier,
 ) {
     val lcd = LocalIpodColors.current
     val active = delta == 0
-    Box(
+    val rot by animateFloatAsState(
+        targetValue = when {
+            active -> 0f
+            delta < 0 -> CoverFlowInactiveAngle
+            else -> -CoverFlowInactiveAngle
+        },
+        animationSpec = tween(CoverFlowAnimMs),
+        label = "cfRot",
+    )
+    val lift by animateFloatAsState(
+        targetValue = if (active) 4.dp.value else 0f,
+        animationSpec = tween(CoverFlowAnimMs),
+        label = "cfLift",
+    )
+    val originX = when {
+        active -> 0.5f
+        delta < 0 -> 1f
+        else -> 0f
+    }
+    val originY = (CoverFlowArt / (CoverFlowArt + CoverFlowReflect)) * 0.5f
+    Column(
         modifier.graphicsLayer {
-            rotationY = when {
-                active -> 0f
-                delta < 0 -> 70f
-                else -> -70f
-            }
-            val z = if (active) 20f else -65f
-            val depth = (perspective / (perspective - z)).coerceIn(0.4f, 1.8f)
-            val base = if (active) 1f else 1.1f
-            scaleX = base * depth
-            scaleY = base * depth
-            translationY = if (active) 4.dp.toPx() else 0f
-            cameraDistance = perspective
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
+            rotationY = rot
+            translationY = lift * density
+            cameraDistance = coverFlowCameraDistancePx(
+                if (size.width > 1f) size.width else CoverFlowArt.toPx(),
+            )
+            transformOrigin = TransformOrigin(originX, originY)
+            clip = false
         },
     ) {
-        Column {
+        CoverImage(
+            url = item.coverUrl,
+            modifier = Modifier.size(CoverFlowArt),
+            steps = 0,
+            shape = RectangleShape,
+            showBorder = false,
+            contentDescription = item.title,
+        )
+        Box(
+            Modifier
+                .width(CoverFlowArt)
+                .height(CoverFlowReflect)
+                .clipToBounds(),
+        ) {
             CoverImage(
                 url = item.coverUrl,
-                modifier = Modifier.size(CoverFlowArt),
+                modifier = Modifier
+                    .size(CoverFlowArt)
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        scaleY = -1f
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    },
                 steps = 0,
                 shape = RectangleShape,
-                contentDescription = item.title,
+                showBorder = false,
+                contentDescription = null,
             )
             Box(
                 Modifier
-                    .width(CoverFlowArt)
-                    .height(CoverFlowArt * 0.42f)
-                    .clipToBounds(),
-            ) {
-                CoverImage(
-                    url = item.coverUrl,
-                    modifier = Modifier
-                        .size(CoverFlowArt)
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            scaleY = -1f
-                            transformOrigin = TransformOrigin(0.5f, 0f)
-                        },
-                    steps = 0,
-                    shape = RectangleShape,
-                    contentDescription = null,
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.7f to Color.Transparent,
-                                1f to lcd.background.copy(alpha = 0.92f),
-                            ),
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to lcd.background.copy(alpha = 0.45f),
+                            0.55f to lcd.background.copy(alpha = 0.82f),
+                            1f to lcd.background,
                         ),
-                )
-            }
+                    ),
+            )
         }
     }
 }

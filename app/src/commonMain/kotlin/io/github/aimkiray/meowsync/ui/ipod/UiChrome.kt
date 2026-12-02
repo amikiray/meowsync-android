@@ -21,6 +21,16 @@ internal val IpodStatusBarHeight = 20.dp
 internal val IpodMenuRowHeight = 24.dp
 internal val IpodMediaRowHeight = 48.dp
 
+/** tannerv LeftPanel `box-shadow: 0 0 24px black` onto the preview. */
+internal val IpodSplitPreviewShadowWidth = 24.dp
+
+/** Square Ken Burns cover: `height: 100%; right: 0` (overflows under the menu). */
+internal fun kenBurnsSquareSide(paneHeight: Dp): Dp = paneHeight
+
+/** How far the square cover extends under a 50% menu pane. */
+internal fun kenBurnsUnderMenu(paneWidth: Dp, paneHeight: Dp): Dp =
+    (paneHeight - paneWidth).coerceAtLeast(0.dp)
+
 /** LCD list-row floor; menu rows are 24 dp and media rows 48 dp. */
 internal val IpodLcdRowMinHeight = IpodMenuRowHeight
 

@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -257,29 +258,29 @@ fun IpodClickWheel(
         }
         WheelGlyph(
             icon = IpodClickWheelIcons.Menu,
-            width = 45.dp * scale,
-            height = 17.dp * scale,
+            width = WheelMenuBox.first * scale,
+            height = WheelMenuBox.second * scale,
             tint = chrome.icon,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = inset),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.Rewind,
-            width = 25.dp * scale,
-            height = 16.dp * scale,
+            width = WheelSkipBox.first * scale,
+            height = WheelSkipBox.second * scale,
             tint = chrome.icon,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = inset),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.FastForward,
-            width = 25.dp * scale,
-            height = 16.dp * scale,
+            width = WheelSkipBox.first * scale,
+            height = WheelSkipBox.second * scale,
             tint = chrome.icon,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = inset),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.PlayPause,
-            width = 27.dp * scale,
-            height = 15.dp * scale,
+            width = WheelPlayPauseBox.first * scale,
+            height = WheelPlayPauseBox.second * scale,
             tint = chrome.icon,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = inset),
         )
@@ -325,6 +326,8 @@ private fun WheelGlyph(
         imageVector = icon,
         contentDescription = null,
         colorFilter = ColorFilter.tint(tint),
+        contentScale = ContentScale.Fit,
+        alignment = Alignment.Center,
         modifier = modifier.size(width, height),
     )
 }

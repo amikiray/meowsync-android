@@ -1515,7 +1515,7 @@ private fun IpodNowPlaying(
                     Spacer(Modifier.height(4.dp))
                     IpodText(
                         text = track.artistsText,
-                        style = IpodTypography.mediaSubtitle,
+                        style = IpodTypography.nowPlayingMeta,
                         color = lcd.textSecondary,
                     )
                     val album = track.albumName
@@ -1523,7 +1523,7 @@ private fun IpodNowPlaying(
                         Spacer(Modifier.height(4.dp))
                         IpodText(
                             text = album,
-                            style = IpodTypography.mediaSubtitle,
+                            style = IpodTypography.nowPlayingMeta,
                             color = lcd.textSecondary,
                         )
                     }

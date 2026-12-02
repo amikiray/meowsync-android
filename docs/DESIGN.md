@@ -874,7 +874,7 @@ val path = PathParser().parsePathString("M15 11h-2V9h2z…").toPath()
 `ui_chrome=ipod` wraps every route, including onboarding and login, in one
 full-bleed device column (`IpodDeviceFrame`). Metrics follow tannerv.com/ipod
 (`ipod-classic-js` `e91d2b6`), not a 370 px desktop widget. App-owned LCD
-content uses LCD styles (`FontFamily.SansSerif`, no Helvetica). Finish is
+content uses LCD styles (`FontFamily.Default` = tannerv `-apple-system, Segoe UI, Roboto, sans-serif`; no Helvetica). Finish is
 `device_color` `silver` | `black`, independent of theme packs.
 
 ### Column and compact rule
@@ -912,22 +912,30 @@ Pixel); the click wheel replaces it in full iPod mode.
 
 When `ui_chrome=ipod`, the LCD is hierarchical menus, not a restyle of Pixel
 Home. Status bar is **20 dp** (`#FEFFFF` → `#B1B6B9`, bottom border `#7995A3`,
-title **13 sp** bold, cyan play/pause `#3DC4F1` at 12 dp, battery **24×12** with
-a **2×4** cap). Menu and settings rows are **24 dp** (label **14 sp** bold,
+title **13 sp / 700**, cyan play/pause `#3DC4F1` at 12 dp, battery **24×12** with
+a **2×4** cap). Menu and settings rows are **24 dp** (label **14 sp / 700**,
 4 dp pad). Track/playlist media rows are **48 dp** with a **48 dp** square
-cover and a 4 dp gap; subtitle is **12 sp** normal `#646464`. Selected row is
+cover and a 4 dp gap; subtitle is **12 sp / 400** `#646464`. Android extra
+font padding is off so 13/14/16 match the web LCD. Selected row is
 the 2-stop fill `#3CB8FF` → `#347AB5` with a chevron only while selected.
 主菜单 / 音乐 / 设置 use a 50/50 split (**350 ms** linear) and a Ken Burns or
-settings preview. Ken Burns is `translateX(0 → 10%)` over **20 s**, with a
-**2 s** opacity crossfade when the cover URL changes. Player, playlist songs,
+settings preview. The menu pane sits **on top** of the preview (`z-index: 1`)
+with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover). Ken
+Burns is a height-filling square, `right: 0`, overflowing under the menu, then
+`translateX(0 → 10%)` over **20 s**, with a **2 s** opacity crossfade when the
+cover URL changes. No 1 dp cover stroke on that square. Player, playlist songs,
 search, Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one
 `IpodSplitPane` and one `AnimatedContent(page)` (**300 ms**): depth Main `0`,
 Music `1`, Cover Flow / 我的歌单 / 已下载 `2`.
 
-Cover Flow covers are **128 dp**. Inactive neighbors use `rotateY(±70°)`,
-`translateZ(-65)`, scale `1.1`; the active cover sits slightly forward.
-Perspective is about `500` dp. A reflection sits under each cover. **16 sp**
-title and **12 sp** subtitle (playlist name / count) sit under the carousel.
+Cover Flow covers are **128 dp** squares. Neighbors hinge on the inner edge
+(`transformOrigin` left/right) and `rotateY(±65°)`. The active cover faces
+forward and is lifted `4` dp. Camera distance is **1.25 × cover width in
+pixels** (RenderNode units; not `N × density`) so a 65° face stays a trapezoid
+instead of a crushed strip. Hinges sit `20` dp onto the active edge and step
+`48` dp outward (tannerv's 48 px). A same-plane reflection (`40%` height) sits
+under each cover. Title and count (**16 sp / 700**) overlay the bottom of the
+LCD above the carousel (`padding-top` `20` dp).
 
 Menu tree (Chinese labels, display order):
 
@@ -951,15 +959,19 @@ rows bound to the highlight; center opens a centered options child
 
 The outer surround is black. The body is a full-bleed phone column
 (no desktop reflect, no descend animation). Silver body `#E3E3E3` → `#D6D6D6`;
-black body `#7D7C7D` → `#1E1E1E`. An inset vignette is `inset 0 0 2.4em #555`
-(black chrome: black). `noiseAlpha` is `0` (the vendored bitmap is not drawn).
+black body `#7D7C7D` → `#1E1E1E`, with eased stops so a tall phone column
+reads as a lit metal face. An inset vignette is CSS `inset 0 0 2.4em #555`
+(black chrome: black): gaussian half-plane, edge α ≈ 0.5 (σ = blur/2), not
+an opaque linear frame. `noiseAlpha` is `0` (the vendored bitmap is not drawn).
 
 The click wheel is one circular `fittedDiameter` surface filled with
 `chrome.wheel` and a `1` dp `controlBorder` (`#B9B9B9` silver / `#1A1A1A`
 black). Glyphs are tannerv SVG `ImageVector`s scaled from a 220 dp reference,
-inset `12` dp × scale: MENU `45×17` (not text), Rewind and Fast Forward
-`25×16`, PlayPause `27×15` with the triangle **and** both pause bars in every
-playback state. Icon color is `#AFAFAF` silver / `#FFFFFF` black. The center
+inset `12` dp × scale: MENU CSS box `45×17` (not text; SVG viewBox `61×17`
+with `meet` so letterforms keep their path proportion), Rewind and Fast Forward
+`25×16` (viewBox `33×16`), PlayPause `27×15` (viewBox `39×18`) with the triangle
+**and** both pause bars in every playback state. Icon color is `#AFAFAF` silver /
+`#FFFFFF` black. The center
 disc is `align(Center)` + `size(selectDiameter)` (ratio unchanged, MIX Flip
 about `72` dp) with an inset shadow (`rgb(191,191,191)` silver,
 `rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the
@@ -970,10 +982,11 @@ and no `positionMs` on the wheel.
 iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
 `rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
 and the existing short reflection from the **same** loaded image
-(`ipod_default_cover` if missing). Title is **15 sp** bold; artist is **12 sp**
-secondary. The page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+(`ipod_default_cover` if missing). Title is **15 sp / 600** (0.92rem); artist is
+**12 sp / 600** (0.75rem) secondary. Settings preview is **16/14 sp / 500**.
+The page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
 
 Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
 `docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not
-bundled; LCD type is `FontFamily.SansSerif`.
+bundled; LCD type is `FontFamily.Default` (tannerv system UI stack).
 

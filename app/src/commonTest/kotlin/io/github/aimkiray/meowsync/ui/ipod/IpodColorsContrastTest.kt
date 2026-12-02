@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -33,6 +34,23 @@ class IpodColorsContrastTest {
         assertEquals(Color(0xFF7D7C7D), IpodBlackChrome.control)
         assertEquals(Color(0xFF323232), IpodBlackChrome.wheelInnerTop)
         assertEquals(0f, IpodBlackChrome.noiseAlpha)
+    }
+
+    @Test
+    fun insetVignette_matchesCssHalfPlane() {
+        assertEquals(38.4.dp, IpodInsetVignetteBlur)
+        assertEquals(0.50f, IpodInsetShadowStops.first().second, 0.001f)
+        assertTrue(IpodInsetShadowStops.last().second < 0.01f)
+        val stops = ipodInsetGradientStops(Color(0xFF555555), 0.12f)
+        assertEquals(0f, stops.first().first, 0.0001f)
+        assertEquals(1f, stops.last().first, 0.0001f)
+        assertEquals(0.50f, stops.first().second.alpha, 0.01f)
+        assertEquals(0.50f, stops.last().second.alpha, 0.01f)
+        for (i in 1 until stops.size) {
+            assertTrue(stops[i].first > stops[i - 1].first, "stop $i")
+        }
+        val mid = stops.minBy { kotlin.math.abs(it.first - 0.5f) }
+        assertTrue(mid.second.alpha < 0.02f, "center stays clear, alpha=${mid.second.alpha}")
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.test.Test
@@ -45,6 +46,24 @@ class IpodClickWheelTest {
         assertEquals(15f, WHEEL_POINTER_STEP_DEG)
         assertEquals(23f, WHEEL_TOUCH_STEP_DEG)
         assertEquals(400, WHEEL_MENU_LONG_PRESS_MS)
+    }
+
+    @Test
+    fun menuGlyph_keepsSvgViewBoxAspect() {
+        val menu = IpodClickWheelIcons.Menu
+        assertEquals(61.dp, menu.defaultWidth)
+        assertEquals(17.dp, menu.defaultHeight)
+        assertEquals(61f, menu.viewportWidth)
+        assertEquals(17f, menu.viewportHeight)
+        assertEquals(45.dp, WheelMenuBox.first)
+        assertEquals(17.dp, WheelMenuBox.second)
+        val (inkW, inkH) = wheelSvgMeetSize(45f, 17f, 61f, 17f)
+        assertEquals(45f, inkW)
+        assertNear(45f * 17f / 61f, inkH, 0.001f)
+        val rewind = IpodClickWheelIcons.Rewind
+        assertEquals(rewind.viewportWidth / rewind.viewportHeight, rewind.defaultWidth.value / rewind.defaultHeight.value)
+        val play = IpodClickWheelIcons.PlayPause
+        assertEquals(play.viewportWidth / play.viewportHeight, play.defaultWidth.value / play.defaultHeight.value)
     }
 
     @Test

@@ -184,7 +184,9 @@ fun IpodHomeMenu(
                         },
                         onActivate = {
                             wheelActivateIfUnlocked(overlayOpen) {
-                                covers.getOrNull(safeIndex)?.let { onOpenPlaylist(it.playlistId) }
+                                covers.getOrNull(safeIndex)?.let {
+                                    onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
+                                }
                             }
                         },
                         onLocalBack = {
@@ -200,7 +202,9 @@ fun IpodHomeMenu(
                             items = covers,
                             selectedIndex = safeIndex,
                             onSelectIndex = { if (!overlayOpen) coverIndex = it },
-                            onOpen = { if (!overlayOpen) onOpenPlaylist(it.playlistId) },
+                            onOpen = {
+                                if (!overlayOpen) onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -351,7 +355,7 @@ private fun IpodPlaylistCollection(
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                ids.getOrNull(selectedIndex)?.let(onOpenPlaylist)
+                ids.getOrNull(selectedIndex)?.let { onOpenPlaylist(libraryPlaylistRouteId(it)) }
             }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
@@ -381,7 +385,7 @@ private fun IpodPlaylistCollection(
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow
                             selectedId = p.playlistId
-                            onOpenPlaylist(p.playlistId)
+                            onOpenPlaylist(libraryPlaylistRouteId(p.playlistId))
                         },
                     )
                 }

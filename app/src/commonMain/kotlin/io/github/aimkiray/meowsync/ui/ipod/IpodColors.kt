@@ -5,13 +5,17 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
 /**
@@ -123,8 +127,17 @@ class IpodDeviceChrome(
     val controlBorder: Color,
     val noiseAlpha: Float,
 ) {
+    /**
+     * tannerv `#e3e3e3 → #d6d6d6` / `#7d7c7d → #1e1e1e` with an ease so a
+     * tall phone column reads as a lit metal face, not a two-stop wipe.
+     */
     val bodyBrush: Brush
-        get() = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
+        get() = Brush.verticalGradient(
+            0.00f to bodyTop,
+            0.22f to lerp(bodyTop, bodyBottom, 0.12f),
+            0.70f to lerp(bodyTop, bodyBottom, 0.55f),
+            1.00f to bodyBottom,
+        )
     val innerButtonBrush: Brush
         get() = Brush.verticalGradient(listOf(wheelInnerTop, wheelInnerBottom))
 }
@@ -158,71 +171,81 @@ val IpodBlackChrome = IpodDeviceChrome(
 fun ipodDeviceChrome(deviceColor: String): IpodDeviceChrome =
     if (deviceColor == "black") IpodBlackChrome else IpodSilverChrome
 
-/** SansSerif only — no Helvetica, no bundled face. Sizes respect font scale. */
+/**
+ * tannerv.com/ipod stack: `-apple-system, BlinkMacSystemFont, Segoe UI, Roboto,
+ * …, sans-serif`. [FontFamily.Default] is that stack (SF on iOS, Roboto on
+ * Android). Do not bundle Helvetica. Do not force [FontFamily.SansSerif]
+ * (iOS generic sans can resolve to Helvetica Neue).
+ */
+internal val IpodLcdFontFamily: FontFamily = FontFamily.Default
+
+private val LcdLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+)
+
+/** CSS `normal` ≈ 1.2; Android extra font padding is off so 13/14/16 match the web LCD. */
+private fun lcdStyle(
+    weight: FontWeight,
+    size: TextUnit,
+    lineHeight: TextUnit = (size.value * 1.2f).sp,
+): TextStyle = TextStyle(
+    fontFamily = IpodLcdFontFamily,
+    fontWeight = weight,
+    fontSize = size,
+    lineHeight = lineHeight,
+    letterSpacing = 0.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LcdLineHeightStyle,
+)
+
+/**
+ * LCD type: tannerv sizes and weights. h3 labels are 700; now playing is 600;
+ * settings preview is 500; sublabels are 400. Sizes respect font scale.
+ */
 object IpodTypography {
-    val title = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    )
-    val body = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    )
-    val bodySm = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-    )
-    val caption = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    )
-    val menu = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 16.8.sp,
-    )
-    val statusTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 13.sp,
-        lineHeight = 15.6.sp,
-    )
-    val mediaTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 16.8.sp,
-    )
-    val mediaSubtitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 14.4.sp,
-    )
-    /** Now Playing title, ~0.92rem. */
-    val nowPlayingTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
-        lineHeight = 18.sp,
-    )
+    val family: FontFamily = IpodLcdFontFamily
+
+    /** Settings preview title — 16px / 500. */
+    val title = lcdStyle(FontWeight.Medium, 16.sp, 19.2.sp)
+
+    val body = lcdStyle(FontWeight.Normal, 16.sp, 19.2.sp)
+
+    val bodySm = lcdStyle(FontWeight.Normal, 13.sp, 15.6.sp)
+
+    val caption = lcdStyle(FontWeight.Normal, 12.sp, 14.4.sp)
+
+    /** Menu / settings label — h3 14px / 700. */
+    val menu = lcdStyle(FontWeight.Bold, 14.sp, 16.8.sp)
+
+    /** Status bar title — h3 13px / 700. */
+    val statusTitle = lcdStyle(FontWeight.Bold, 13.sp, 15.6.sp)
+
+    /** Playlist / track title — h3 14px / 700. */
+    val mediaTitle = lcdStyle(FontWeight.Bold, 14.sp, 16.8.sp)
+
+    /** List sublabel — 12px / 400. */
+    val mediaSubtitle = lcdStyle(FontWeight.Normal, 12.sp, 14.4.sp)
+
+    /** Now Playing title — 0.92rem / 600. */
+    val nowPlayingTitle = lcdStyle(FontWeight.SemiBold, 15.sp, 18.sp)
+
+    /** Now Playing artist/album — 0.75rem / 600. */
+    val nowPlayingMeta = lcdStyle(FontWeight.SemiBold, 12.sp, 14.4.sp)
+
+    /** Cover Flow name and artist — h3 16px / 700. */
+    val coverTitle = lcdStyle(FontWeight.Bold, 16.sp, 19.2.sp)
+
+    /** Settings split preview value — 14px / 500. */
+    val previewValue = lcdStyle(FontWeight.Medium, 14.sp, 16.8.sp)
 }
 
 /**
  * Map PixelTypography metrics onto [IpodTypography].
- * Already-LCD (SansSerif) styles keep their IpodTypography slot.
+ * Already-LCD styles keep their IpodTypography slot.
  */
 internal fun lcdTypography(style: TextStyle): TextStyle {
-    if (style.fontFamily == FontFamily.SansSerif) {
+    if (style.fontFamily == IpodLcdFontFamily) {
         return when {
             style.fontWeight == FontWeight.Medium &&
                 style.fontSize == IpodTypography.title.fontSize -> IpodTypography.title
@@ -262,6 +285,6 @@ internal fun IpodText(
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = IpodLcdFontFamily,
     )
 }

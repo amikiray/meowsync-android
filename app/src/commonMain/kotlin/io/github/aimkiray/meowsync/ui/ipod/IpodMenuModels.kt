@@ -4,6 +4,7 @@ import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 
 /** Saveable Home pages that are not public routes. */
 enum class IpodHomePage {
@@ -188,6 +189,9 @@ class WheelStepGate(
 
 /** iPod list/preview thumbs — 160 px request for 48 dp media rows. */
 internal const val IPOD_COVER_THUMB_PX = 160
+
+/** Library LCD → `playlist/{id}` must use `lib_<webId>`, same as Pixel LibraryTab. */
+internal fun libraryPlaylistRouteId(rawId: String): String = PlaylistIdCodec.encodeLib(rawId)
 
 data class CoverFlowItem(
     val playlistId: String,

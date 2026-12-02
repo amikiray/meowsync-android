@@ -1,10 +1,12 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.feature.home.ipodShuffleTracks
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
@@ -104,6 +106,16 @@ class IpodMenuTreeTest {
     }
 
     @Test
+    fun libraryPlaylistRoute_encodesLibPrefix() {
+        assertEquals("lib_33894312", libraryPlaylistRouteId("33894312"))
+        assertEquals("lib_local_pl_yt_x", libraryPlaylistRouteId("local_pl_yt_x"))
+        assertEquals(
+            "lib_33894312",
+            PlaylistIdCodec.decode(libraryPlaylistRouteId("33894312"))?.encoded,
+        )
+    }
+
+    @Test
     fun coverFlow_emptyAndSingleAreSafe() {
         assertEquals(emptyList(), coverFlowItems(emptyList()))
         assertEquals(-1, stepCoverIndex(0, 0, 1))
@@ -114,6 +126,33 @@ class IpodMenuTreeTest {
         assertEquals(1, covers.size)
         assertEquals(0, stepCoverIndex(1, 0, 1))
         assertEquals(0, stepCoverIndex(1, 0, -1))
+    }
+
+    @Test
+    fun coverFlow_offsetFansFromInnerEdge() {
+        val mid = 157f
+        val art = 128f
+        val overlap = 20f
+        val gap = 48f
+        assertEquals(mid - art / 2f, coverFlowOffsetX(0, mid, art, overlap, gap))
+        assertEquals(mid + art / 2f - overlap, coverFlowOffsetX(1, mid, art, overlap, gap))
+        assertEquals(
+            mid + art / 2f - overlap + gap,
+            coverFlowOffsetX(2, mid, art, overlap, gap),
+        )
+        assertEquals(
+            mid - art / 2f + overlap - art,
+            coverFlowOffsetX(-1, mid, art, overlap, gap),
+        )
+        assertEquals(
+            mid - art / 2f + overlap - gap - art,
+            coverFlowOffsetX(-2, mid, art, overlap, gap),
+        )
+        assertEquals(128.dp, CoverFlowArt)
+        assertEquals(48.dp, CoverFlowGap)
+        assertEquals(65f, CoverFlowInactiveAngle)
+        assertEquals(160f, coverFlowCameraDistancePx(128f))
+        assertEquals(1f, coverFlowCameraDistancePx(0f))
     }
 
     @Test

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,8 +38,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -52,8 +54,6 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,8 +92,6 @@ fun IpodStatusBar(
             modifier = Modifier.weight(1f),
             color = lcd.text,
             style = IpodTypography.statusTitle,
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -257,7 +255,6 @@ fun IpodSettingsRow(
                 modifier = Modifier.weight(1f, fill = false),
                 color = valueFg,
                 style = IpodTypography.menu,
-                fontFamily = FontFamily.SansSerif,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -360,8 +357,6 @@ fun IpodMediaRow(
                     text = subtitle,
                     color = subFg,
                     style = IpodTypography.mediaSubtitle,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -524,6 +519,7 @@ fun IpodSplitPane(
     preview: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lcd = LocalIpodColors.current
     val fraction = remember { Animatable(if (split) 0.5f else 1f) }
     LaunchedEffect(split) {
         fraction.animateTo(
@@ -531,40 +527,52 @@ fun IpodSplitPane(
             tween(350, easing = LinearEasing),
         )
     }
-    Row(modifier.fillMaxSize().clipToBounds()) {
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .weight(fraction.value.coerceAtLeast(0.01f)),
-        ) {
-            left()
-        }
+    Box(modifier.fillMaxSize()) {
         if (fraction.value < 0.995f) {
             Box(
                 Modifier
+                    .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .weight((1f - fraction.value).coerceAtLeast(0.01f)),
+                    .fillMaxWidth(0.5f),
             ) {
                 preview()
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .width(8.dp)
-                        .align(Alignment.CenterStart)
-                        .background(
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color(0x52000000),
-                                    0.5f to Color(0x1F000000),
-                                    1f to Color(0x00000000),
-                                ),
-                            ),
-                        ),
-                )
             }
+        }
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(fraction.value)
+                .zIndex(1f)
+                .background(lcd.background)
+                .drawWithContent {
+                    drawContent()
+                    if (fraction.value < 0.995f) {
+                        val w = IpodSplitPreviewShadowWidth.toPx()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = IpodSplitPreviewShadowStops,
+                                startX = size.width,
+                                endX = size.width + w,
+                            ),
+                            topLeft = Offset(size.width, 0f),
+                            size = Size(w, size.height),
+                        )
+                    }
+                },
+        ) {
+            left()
         }
     }
 }
+
+/** Outward half of tannerv `box-shadow: 0 0 24px black`. */
+internal val IpodSplitPreviewShadowStops: Array<Pair<Float, Color>> = arrayOf(
+    0f to Color.Black.copy(alpha = 0.85f),
+    0.25f to Color.Black.copy(alpha = 0.45f),
+    0.55f to Color.Black.copy(alpha = 0.18f),
+    1f to Color.Transparent,
+)
 
 @Composable
 fun IpodKenBurnsPreview(
@@ -592,7 +600,7 @@ fun IpodKenBurnsPreview(
         fade.animateTo(1f, tween(2_000, easing = LinearEasing))
         outgoing = null
     }
-    Box(modifier.fillMaxSize().clipToBounds().background(lcd.background)) {
+    Box(modifier.fillMaxSize().background(lcd.background)) {
         val previous = outgoing
         if (previous != null) {
             KenBurnsFrame(url = previous, alpha = 1f - fade.value, shift = shift.value)
@@ -605,18 +613,19 @@ fun IpodKenBurnsPreview(
     }
 }
 
-/** Height-filling frame, right-aligned, `translateX(0 → 10%)` over 20s. */
+/** Height-filling square, right-aligned; overflows under the 50% menu. */
 @Composable
 private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val edge = maxOf(maxWidth, maxHeight)
+        val side = kenBurnsSquareSide(maxHeight)
         Box(
             Modifier
                 .align(Alignment.CenterEnd)
-                .size(width = edge * 1.1f, height = edge)
+                .requiredSize(side)
                 .graphicsLayer {
                     translationX = size.width * shift
                     this.alpha = alpha
+                    clip = false
                 },
         ) {
             CoverImage(
@@ -625,6 +634,7 @@ private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
                 steps = 0,
                 shape = RectangleShape,
                 contentDescription = null,
+                showBorder = false,
             )
         }
     }
@@ -661,8 +671,7 @@ fun IpodSettingsPreview(
             Text(
                 text = label,
                 color = Color.White,
-                style = IpodTypography.mediaTitle,
-                fontFamily = FontFamily.SansSerif,
+                style = IpodTypography.title,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -672,8 +681,7 @@ fun IpodSettingsPreview(
                 Text(
                     text = value,
                     color = Color.White.copy(alpha = 0.85f),
-                    style = IpodTypography.mediaSubtitle,
-                    fontFamily = FontFamily.SansSerif,
+                    style = IpodTypography.previewValue,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -708,8 +716,6 @@ private fun IpodMarqueeText(
         ),
         color = color,
         style = style,
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
         maxLines = 1,
         overflow = if (selected) TextOverflow.Clip else TextOverflow.Ellipsis,
         textAlign = textAlign,

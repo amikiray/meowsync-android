@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -155,6 +156,13 @@ fun IpodDeviceFrame(
                         Modifier
                             .clip(RectangleShape)
                             .background(chrome.bodyBrush)
+                            .ipodInsetVignette(
+                                if (deviceColor == "black") {
+                                    Color.Black
+                                } else {
+                                    Color(0xFF555555)
+                                },
+                            )
                     } else {
                         Modifier
                     },
@@ -228,45 +236,65 @@ fun IpodDeviceFrame(
                     Spacer(Modifier.weight(1f))
                 }
             }
-            if (chrome != null) {
-                IpodInsetVignette(
-                    color = if (deviceColor == "black") Color.Black else Color(0xFF555555),
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
         }
     }
 }
 
-/** `box-shadow: inset 0 0 2.4em`. Does not take pointer input. */
-@Composable
-internal fun IpodInsetVignette(color: Color, modifier: Modifier = Modifier) {
-    val depth = 38.4.dp
-    Box(
-        modifier.drawWithContent {
-            val clear = color.copy(alpha = 0f)
-            val px = depth.toPx()
-            val vf = (px / size.height).coerceIn(0.02f, 0.45f)
-            val hf = (px / size.width).coerceIn(0.02f, 0.45f)
-            drawRect(
-                Brush.verticalGradient(
-                    0f to color,
-                    vf to clear,
-                    1f - vf to clear,
-                    1f to color,
-                ),
-            )
-            drawRect(
-                Brush.horizontalGradient(
-                    0f to color,
-                    hf to clear,
-                    1f - hf to clear,
-                    1f to color,
-                ),
-            )
-        },
-    )
+/** tannerv `inset 0 0 2.4em`. CSS blur radius is 2σ. */
+internal val IpodInsetVignetteBlur = 38.4.dp
+
+/** Gaussian tail as a multiple of the blur radius. */
+internal const val IpodInsetShadowExtent = 1.4f
+
+/**
+ * Half-plane gaussian alphas for CSS `box-shadow: inset 0 0 blur`.
+ * `t` is distance inward divided by the blur radius. The unblurred edge
+ * sits at 50% (not opaque), so the face stays silver instead of a dark frame.
+ */
+internal val IpodInsetShadowStops: List<Pair<Float, Float>> = listOf(
+    0.00f to 0.50f,
+    0.12f to 0.405f,
+    0.25f to 0.309f,
+    0.40f to 0.212f,
+    0.60f to 0.115f,
+    0.85f to 0.045f,
+    1.15f to 0.011f,
+    1.40f to 0.003f,
+)
+
+internal fun ipodInsetGradientStops(
+    color: Color,
+    edgeFrac: Float,
+): Array<Pair<Float, Color>> {
+    val frac = edgeFrac.coerceIn(0.02f, 0.5f)
+    val rising = IpodInsetShadowStops.map { (t, alpha) ->
+        ((t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to color.copy(alpha = alpha)
+    }
+    val lastRise = rising.last().first
+    val falling = IpodInsetShadowStops.asReversed().map { (t, alpha) ->
+        (1f - (t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to color.copy(alpha = alpha)
+    }.filter { it.first > lastRise + 0.0001f }
+    return (rising + falling).toTypedArray()
 }
+
+/** `box-shadow: inset 0 0 2.4em`. Draw-only; hits pass through. */
+internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
+    this.drawWithCache {
+        if (size.width <= 0f || size.height <= 0f) {
+            onDrawWithContent { drawContent() }
+        } else {
+            val extent = IpodInsetVignetteBlur.toPx() * IpodInsetShadowExtent
+            val vf = (extent / size.height).coerceIn(0.02f, 0.5f)
+            val hf = (extent / size.width).coerceIn(0.02f, 0.5f)
+            val vertical = Brush.verticalGradient(*ipodInsetGradientStops(color, vf))
+            val horizontal = Brush.horizontalGradient(*ipodInsetGradientStops(color, hf))
+            onDrawWithContent {
+                drawContent()
+                drawRect(vertical)
+                drawRect(horizontal)
+            }
+        }
+    }
 
 @Composable
 internal fun IpodNoiseOverlay(alpha: Float, modifier: Modifier = Modifier) {
