@@ -13,6 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -38,6 +40,8 @@ fun SpeedSheet(
     onSelect: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     PixelBottomSheet(onDismiss = onDismiss) {
         Column {
             PixelText(
@@ -61,10 +65,11 @@ fun SpeedSheet(
                             Icon(
                                 imageVector = speedIcon(speed),
                                 contentDescription = null,
-                                tint = if (selected) {
-                                    PixelColors.pxPrimary
-                                } else {
-                                    PixelColors.pxTextDim
+                                tint = when {
+                                    lcd != null && selected -> lcd.selectedForeground
+                                    lcd != null -> lcd.textSecondary
+                                    selected -> PixelColors.pxPrimary
+                                    else -> PixelColors.pxTextDim
                                 },
                                 modifier = Modifier.size(20.dp),
                             )

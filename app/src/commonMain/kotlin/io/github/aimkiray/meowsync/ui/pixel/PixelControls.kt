@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.SliderState
@@ -354,6 +356,33 @@ fun PixelRadio(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val accent = if (enabled) LocalContentColor.current else lcd.textSecondary
+        Box(
+            modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(18.dp)
+                    .border(2.dp, if (selected) accent else lcd.divider),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(Modifier.size(8.dp).background(accent))
+                }
+            }
+        }
+        return
+    }
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)

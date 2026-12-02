@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -272,6 +274,7 @@ private fun IpodListItem(
     val fg = if (selected) lcd.selectedForeground else lcd.text
     val fgDim = if (selected) lcd.selectedForeground else lcd.textSecondary
     Column(modifier.fillMaxWidth()) {
+        CompositionLocalProvider(LocalContentColor provides fg) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -346,6 +349,7 @@ private fun IpodListItem(
                 Spacer(Modifier.width(8.dp))
                 trailing()
             }
+        }
         }
         if (!selected) {
             Spacer(
