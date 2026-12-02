@@ -14,7 +14,8 @@ import kotlin.test.assertTrue
  * 本测试钉住的 step 机械导出——clipRect 在 `drawBehind` 内 commonTest
  * 不可及，step 即窗宽）、count = `ceil((dstW+inset·s)/step)` ≤64、
  * 退化输入 null → 调用方回落 `painter.draw(size)`）+
- * [navBgContentInsetPx] 引导环内缩量折叠三分支（fix-round1 F-1）。
+ * [navBgContentInsetPx] 引导环内缩量折叠三分支（fix-round1 F-1）+
+ * [decorTabIconWidthDp] 立绘落槽宽（定高 40dp×内禀宽高比，退化/溢出回落正方）。
  * 纯几何直测，无 UI 初始化依赖。
  */
 class FitHeightTileTest {
@@ -150,5 +151,27 @@ class FitHeightTileTest {
                 iw = 100f, ih = 50f, dstW = -5f, dstH = 100f, contentInset = 0f,
             )!!.count,
         )
+    }
+
+    @Test
+    fun `decorTabIconWidthDp - 整格立绘定高 40 按内禀宽高比展宽`() {
+        // Kuromi 整格 120×100 @xhdpi（60×50dp 设计尺寸）：定高 40 → 宽 48；
+        // 旧 28dp 方格 Fit 只得 28×23.3dp，角色不可读
+        assertEquals(48f, decorTabIconWidthDp(120f, 100f), 1e-4f)
+        // 正方源 → 正方槽；竖长源（如 90×120）→ 窄于定高
+        assertEquals(40f, decorTabIconWidthDp(100f, 100f), 1e-4f)
+        assertEquals(30f, decorTabIconWidthDp(90f, 120f), 1e-4f)
+    }
+
+    @Test
+    fun `decorTabIconWidthDp - 退化内禀尺寸回落 40dp 正方`() {
+        // Unspecified(NaN)/0/负/非有限内禀 → 正方保底不炸布局
+        assertEquals(40f, decorTabIconWidthDp(0f, 100f), 1e-4f)
+        assertEquals(40f, decorTabIconWidthDp(120f, 0f))
+        assertEquals(40f, decorTabIconWidthDp(Float.NaN, 100f))
+        assertEquals(40f, decorTabIconWidthDp(Float.POSITIVE_INFINITY, 1f))
+        assertEquals(40f, decorTabIconWidthDp(-120f, -100f))
+        // 有限但巨大宽高比 → 40·ratio 溢出 +Inf 同回落（钉结果有限性，非仅 ratio）
+        assertEquals(40f, decorTabIconWidthDp(Float.MAX_VALUE, 1f))
     }
 }

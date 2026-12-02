@@ -385,14 +385,16 @@ class PlaybackControllerTest {
     }
 
     /**
-     * `_poll` 属主闸钉测（候选 B）：借 `pollSampler` 缝注伪样本——Unsafe 壳
-     * controller 字段不可读（默认缝的四读会 NPE），注缝后在**真写点**
-     * `emitPoll` 钉：misowned 样本 → (0,0)（陈旧样本不落新曲名下）、
-     * owned → 透传。时序同 `断连三件套`：worker set 留「已完成未泵」窗口，
-     * `runCurrent` 泵 resume → 内环首拍。
+     * `_poll` 属主投影闸钉测（R2 终案）：借 `pollSampler` 缝注伪样本——Unsafe
+     * 壳 controller 字段不可读（默认缝的四读会 NPE），注缝后在**真写点**
+     * `emitPoll` + 投影判据钉：misowned 属主标签样本 → 投影 (0,0)（陈旧样本
+     * 不落新曲名下）、owned（ownerQueueId == current.queueId）→ 透传。建队
+     * 先行拿真 `current.queueId`（activator 同步经 futureFactory 建连吃 f），
+     * 时序同 `断连三件套`：worker set 留「已完成未泵」窗口，`runCurrent` 泵
+     * resume → 内环首拍。
      */
     @Test
-    fun `poll 属主闸 - pollSampler 伪样本 misowned 写00 owned 透传`() = runTest(scheduler) {
+    fun `poll 投影闸 - pollSampler 伪样本 异属主投影00 owned 透传`() = runTest(scheduler) {
         try {
             val ctrl = shellController()
             val f = SettableFuture.create<MediaController>()
@@ -400,23 +402,27 @@ class PlaybackControllerTest {
                 builds++
                 f
             }
-            var sample = Triple(12_345L, 6_789L, true)
+            // 建队拿 current.queueId 作属主锚——activator→ensureServiceUp
+            // 同步经注入工厂建连（builds=1，f 缓存 pending）
+            qm.playQueue(listOf(track("a1"), track("a2")), 0, src)
+            val qid = qm.queueState.value.current!!.queueId
+            var sample: Triple<Long, Long, Long?> = Triple(12_345L, 6_789L, qid)
             controller.pollSampler = { sample }
-            // 构造期首尝耗默认工厂即败——退避 1s 后重试吃上 f
+            // 构造期首尝耗默认工厂即败——退避 1s 后重试吃上缓存 f（不重建）
             advanceTimeBy(PlaybackController.RECONNECT_INITIAL_MS + 1)
             assertEquals(1, builds)
             f.setOffThread(ctrl)                          // resume 回派 scheduler
             runCurrent()                                  // 内环首拍：owned → 透传
             assertEquals(12_345L, controller.playback.value.positionMs)
             assertEquals(6_789L, controller.playback.value.bufferedMs)
-            // misowned → (0,0) 双字段钳（旧曲位置/缓冲不落新曲名下）
-            sample = Triple(99_999L, 88_888L, false)
+            // 异属主标签（陈旧样本）→ 投影判 misowned → (0,0) 双字段钳
+            sample = Triple(99_999L, 88_888L, qid + 100)
             advanceTimeBy(PlaybackController.POSITION_POLL_MS)
             runCurrent()
             assertEquals(0L, controller.playback.value.positionMs)
             assertEquals(0L, controller.playback.value.bufferedMs)
-            // owned 恢复 → 透传
-            sample = Triple(3_000L, 1_000L, true)
+            // 属主标签追平 current → owned → 透传
+            sample = Triple(3_000L, 1_000L, qid)
             advanceTimeBy(PlaybackController.POSITION_POLL_MS)
             runCurrent()
             assertEquals(3_000L, controller.playback.value.positionMs)

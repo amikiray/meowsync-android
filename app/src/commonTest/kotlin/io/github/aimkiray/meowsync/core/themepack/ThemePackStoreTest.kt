@@ -815,4 +815,72 @@ class ThemePackStoreTest {
         assertFailsWith<IllegalArgumentException> { repo.setThemeId("bogus") }
         assertFailsWith<IllegalArgumentException> { repo.setThemeId("pack:qq1") }
     }
+
+    // ── ui_chrome / device_color 读写白名单（iPod chrome v1）──
+
+    @Test
+    fun `uiChrome deviceColor 默认 pixel silver - setter 持久化`() = runTest {
+        val repo = testSettingsRepository()
+        assertEquals("pixel", repo.uiChrome.first())
+        assertEquals("silver", repo.deviceColor.first())
+        repo.setUiChrome("ipod")
+        assertEquals("ipod", repo.uiChrome.first())
+        repo.setUiChrome("pixel")
+        assertEquals("pixel", repo.uiChrome.first())
+        repo.setDeviceColor("black")
+        assertEquals("black", repo.deviceColor.first())
+        repo.setDeviceColor("silver")
+        assertEquals("silver", repo.deviceColor.first())
+    }
+
+    @Test
+    fun `uiChrome 脏值自愈并修复 backing - 他键不变`() = runTest {
+        for (dirty in listOf("Ipod", "IPOD", "classic", "PIXEL")) {
+            val repo = testSettingsRepository(
+                preferencesOf(
+                    SettingsRepository.KEY_UI_CHROME to dirty,
+                    SettingsRepository.KEY_DEVICE_COLOR to "black",
+                ),
+            )
+            assertEquals("pixel", repo.uiChrome.first(), "dirty=$dirty")
+            assertEquals("black", repo.deviceColor.first(), "dirty=$dirty")
+            assertEquals(
+                "pixel",
+                repo.peekString(SettingsRepository.KEY_UI_CHROME),
+                "dirty=$dirty",
+            )
+        }
+    }
+
+    @Test
+    fun `deviceColor 脏值自愈并修复 backing - 他键不变`() = runTest {
+        for (dirty in listOf("Black", "WHITE", "gold")) {
+            val repo = testSettingsRepository(
+                preferencesOf(
+                    SettingsRepository.KEY_DEVICE_COLOR to dirty,
+                    SettingsRepository.KEY_UI_CHROME to "ipod",
+                ),
+            )
+            assertEquals("silver", repo.deviceColor.first(), "dirty=$dirty")
+            assertEquals("ipod", repo.uiChrome.first(), "dirty=$dirty")
+            assertEquals(
+                "silver",
+                repo.peekString(SettingsRepository.KEY_DEVICE_COLOR),
+                "dirty=$dirty",
+            )
+        }
+    }
+
+    @Test
+    fun `setUiChrome setDeviceColor 白名单 require - 非法值抛 IAE 且不改原值`() = runTest {
+        val repo = testSettingsRepository()
+        repo.setUiChrome("ipod")
+        repo.setDeviceColor("black")
+        assertFailsWith<IllegalArgumentException> { repo.setUiChrome("Ipod") }
+        assertFailsWith<IllegalArgumentException> { repo.setUiChrome("classic") }
+        assertFailsWith<IllegalArgumentException> { repo.setDeviceColor("Black") }
+        assertFailsWith<IllegalArgumentException> { repo.setDeviceColor("gold") }
+        assertEquals("ipod", repo.uiChrome.first())
+        assertEquals("black", repo.deviceColor.first())
+    }
 }

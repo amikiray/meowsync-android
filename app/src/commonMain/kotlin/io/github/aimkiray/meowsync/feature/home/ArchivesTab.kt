@@ -81,6 +81,7 @@ fun ArchivesTab(
     onRefreshRow: (ServerPlaylist) -> Unit,
     onDeleteRow: (ServerPlaylist) -> Unit,
     onDownloadAll: (ServerPlaylist) -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     // rememberLazyListState = rememberSaveable 底座：tab 来回切不丢滚动位置
     val listState = rememberLazyListState()
@@ -130,6 +131,9 @@ fun ArchivesTab(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = side),
                 ) {
+                    header?.let { slot ->
+                        item(key = "ipod_home_chooser") { slot() }
+                    }
                     when (val s = state) {
                         ScreenState.Loading -> item(key = "loading") {
                             LoadingBox(Modifier.fillParentMaxSize())

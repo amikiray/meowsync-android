@@ -15,6 +15,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.util.coverUrl
@@ -44,6 +45,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
+ * `_lyricPositionMs` 载值（R4-01——位置与属主标签同载，终配对推迟到
+ * `SyncedLyrics` 收集点）：[positionMs] 为经闸/戳判定后的喂屏位置；
+ * [ownerQueueId] 为该帧 `playback.progressOwnerQueueId`（投影基准戳）。
+ * `SyncedLyrics` 与所呈词表属主 `linesOwnerQueueId`（`ui.queueId`）比对，
+ * 不符显 0——位置流与 `ui`（标题/词表）分属两条独立发布流。
+ */
+internal data class LyricPosition(
+    val positionMs: Long,
+    val ownerQueueId: Long?,
+)
+
+/**
  * §13.4 lyrics 屏 VM：监听 `queueState.current` 换曲 → `LyricsRepository.fetch`
  * 取词链；行高亮由 `playback.positionMs` 驱动（UI 侧算 `currentLyricIndex`）。
  * ±0.5s 校准写 `PUT /song-meta/<id>`（§4.10/§10.3 可选挂载——本屏已挂）。
@@ -64,11 +77,27 @@ class LyricsViewModel(
     private val markNow: () -> TimeSource.Monotonic.ValueTimeMark = {
         TimeSource.Monotonic.markNow()
     },
+    /**
+     * `playback` 源测试缝（R5-03）：默认 null 取 `controller.playback`。
+     * 合流投影已被属主判据收编——错序帧（current=B 而帧戳 A）在生产路径
+     * 不可达；注入 `MutableStateFlow` 才能把它送到 `progressOwnerOk`
+     * 末道比对真决策面前钉「闸拒显 0 / 戳追平恢复」。
+     */
+    private val playbackSource: StateFlow<PlaybackUiState>? = null,
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
     data class LyricsUiState(
         val trackId: String? = null,
+        /**
+         * 所呈内容（标题/词表）属主的队列条目身份（R4-01 配对锚）：
+         * `load()` 置**所捕条目** queueId——同曲时择优最新活条目（R6-01：
+         * 捕 (B,id2) 后取消-join 窗内 current 可再翻同曲 (B,id3)，轻量
+         * 收集器就位前的缺口由发布期择优收口），track==null 支归 null；
+         * 同曲异条目（重复入队）由 queueId 轻量收集器跟进——词表按
+         * trackId 复用不 reload，时钟锚须随条目实例走
+         */
+        val queueId: Long? = null,
         val trackName: String = "",
         val artistText: String = "",
         val loading: Boolean = false,
@@ -90,7 +119,7 @@ class LyricsViewModel(
     )
 
     val queueState: StateFlow<QueueState> = controller.queueState
-    val playback: StateFlow<PlaybackUiState> = controller.playback
+    val playback: StateFlow<PlaybackUiState> = playbackSource ?: controller.playback
 
     private val _ui = MutableStateFlow(LyricsUiState())
     val ui: StateFlow<LyricsUiState> = _ui.asStateFlow()
@@ -99,7 +128,8 @@ class LyricsViewModel(
      * 手选词源面板态（lyric-manual.js UI 层——「级联是系统判官，错配时用户是终审」）：
      * - `Closed`：面板关（初态/关屏/换曲清态归宿）；
      * - `Loading`：开屏在途——候选池与当前绑定态并发取；
-     * - `Ready`：落地态——候选列 + `bound` 当前手选行 + `busy` 写在途防连点。
+     * - `Ready`：落地态——`trackId` 属主快照 + 候选列 + `bound` 当前手选行 +
+     *   `busy` 写在途防连点。
      * 读口失败语义在 repo 侧已归一（候选故障→空池、绑定读故障→null——「没挑过」
      * 是常态结局），UI 不再单设 Error 态；写口失败经 [notice] toast。
      */
@@ -108,6 +138,13 @@ class LyricsViewModel(
         data object Loading : LyricPickerState
 
         data class Ready(
+            /**
+             * 属主曲 id（`openPicker` 所捕快照）：pick/unbind 写口锚——绑定是
+             * 曲级写不是播级写，残留 Ready 在 `queueState.current` 翻曲后仍须落
+             * **开屏曲**，不得 live-read current 错绑新曲（SF-1；
+             * `SourcePickerViewModel.Ready.trackId` 同款属主快照口径）。
+             */
+            val trackId: String,
             val candidates: List<LyricCandidate>,
             /** 当前手选绑定（未绑/读故障 → null——不挂「恢复自动匹配」钮） */
             val bound: ManualLyricHit?,
@@ -129,9 +166,13 @@ class LyricsViewModel(
     /**
      * §17.6 歌词高亮 <200ms：`playback` 上游为 500ms 轮询（§8.3），
      * 播放中按发射时刻内插推进显示位置；暂停/seek 跳变随新发射重置基准。
+     * R4-01：载 [LyricPosition]（位置+投影基准戳）——终配对在 `SyncedLyrics`
+     * 收集点完成（与所呈词表属主 `ui.queueId` 比对），本流只管携戳喂值。
      */
-    private val _lyricPositionMs = MutableStateFlow(0L)
-    val lyricPositionMs: StateFlow<Long> = _lyricPositionMs.asStateFlow()
+    private val _lyricPositionMs = MutableStateFlow(LyricPosition(0L, null))
+    // internal：载 internal [LyricPosition]——消费面 LyricsScreen/SyncedLyrics
+    // 与 unitTest 同模块，不出模块边界
+    internal val lyricPositionMs: StateFlow<LyricPosition> = _lyricPositionMs.asStateFlow()
 
     /**
      * 最近一次 playback 发射的单调钟时刻（流逝测量用单调钟，不随校时跳变）。
@@ -162,7 +203,12 @@ class LyricsViewModel(
                 lastEmitAt.store(TimeSource.Monotonic.markNow())
                 // 切歌闸窗内丢弃陈旧位置样本（_poll 缓存的换项前位置）
                 if (!positionHoldActive()) {
-                    _lyricPositionMs.value = p.positionMs
+                    // R3-01 末道比对叠加 700ms 闸：闸外仍须属主戳校验——
+                    // queueState 已翻而本帧 playback 滞留旧投影时按 0 喂
+                    _lyricPositionMs.value = LyricPosition(
+                        if (progressOwnerOk(p)) p.positionMs else 0L,
+                        p.progressOwnerQueueId,
+                    )
                 }
             }
         }
@@ -178,11 +224,16 @@ class LyricsViewModel(
                     ?.elapsedNow()?.inWholeMilliseconds
                     ?.coerceIn(0L, MAX_INTERP_MS)
                     ?: 0L
-                _lyricPositionMs.value = if (p.isPlaying) {
-                    p.positionMs + (elapsed * p.speed).toLong()
-                } else {
-                    p.positionMs
-                }
+                // R3-01 末道比对：戳不符 → 0（不以滞留帧的 isPlaying/speed
+                // 外推——整条 p 对现 current 皆陈旧，非仅位置位）
+                _lyricPositionMs.value = LyricPosition(
+                    when {
+                        !progressOwnerOk(p) -> 0L
+                        p.isPlaying -> p.positionMs + (elapsed * p.speed).toLong()
+                        else -> p.positionMs
+                    },
+                    p.progressOwnerQueueId,
+                )
             }
         }
 
@@ -197,25 +248,65 @@ class LyricsViewModel(
             }
         }
 
-        // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）
+        // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）；
+        // 整条目进 load——trackId/queueId 配对同源（R5-01）
         viewModelScope.launch {
             lyrics.bindingEvents.collect { id ->
-                if (_ui.value.trackId == id) queueState.value.current?.track?.let { load(it) }
+                if (_ui.value.trackId == id) queueState.value.current?.let { load(it) }
             }
         }
 
-        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）；
-        // 手选面板同清——残留候选池跨曲挂载即污染（候选/绑定态全是旧曲的）
+        // R4-01 轻量收集器：同曲异条目（重复入队/整列重建同 track.id）不触发
+        // load()（track.id 去重），所呈条目身份 queueId 由本收集器跟进——
+        // 词表复用而时钟锚随条目实例走。异曲 A→B 时 `_ui.trackId` 尚为 A →
+        // 不先动，由 load() 携内容原子翻转（配对始终同源）；与下方 track
+        // 收集器次序无关——load 先跑则本写幂等，后跑则 trackId 已翻 B 条件
+        // 成立同写 B
+        // N-1：所捕条目随发射载进 `_ui.update`——属主判定与写同框原子完成，
+        // 不再有「发射时读 qid、落笔时重读 live current」两读窗
         viewModelScope.launch {
             queueState
-                .map { it.current?.track }
-                .distinctUntilChanged { old, new -> old?.id == new?.id }
-                .collectLatest { track ->
+                .map { it.current }
+                .distinctUntilChanged { a, b -> a?.queueId == b?.queueId }
+                .collect { item ->
+                    _ui.update { u ->
+                        if (item?.track?.id == u.trackId) {
+                            u.copy(queueId = item?.queueId)
+                        } else {
+                            u
+                        }
+                    }
+                }
+        }
+
+        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）；
+        // 手选面板同清——残留候选池跨曲挂载即污染（候选/绑定态全是旧曲的）。
+        // R5-01：捕**整条目**而非裸 Track——collectLatest 取消-join 窗内 current
+        // 可再翻（捕 B 时 current 已 C），load() 用所捕条目保证 trackId/queueId
+        // 始终同源配对。活 queue 的仅一回读是 load() 发布期的同曲择优——
+        // 仅当活条目 track.id 与所捕一致才采纳其 queueId，异曲活条目不回灌；
+        // 这是后续改动必须保的不变式（无守卫回读会发布 (B.trackId, C.queueId) 混配帧）
+        viewModelScope.launch {
+            queueState
+                .map { it.current }
+                .distinctUntilChanged { a, b -> a?.track?.id == b?.track?.id }
+                .collectLatest { item ->
                     _candidateState.value = LyricPickerState.Closed
-                    load(track)
+                    load(item)
                 }
         }
     }
+
+    /**
+     * R3-01 渲染期末道属主比对（`_lyricPositionMs` 两写口共用）：[p] 携带的
+     * 投影基准戳 `progressOwnerQueueId`（combine 投影所见的 `queueState.current`
+     * 条目身份）与现 `queueState.current` 比对——item 与 progress 分属两条
+     * 独立发布流，`queueState` 已翻进而本帧 playback 仍滞留旧投影时戳不符
+     *（(B, A旧位) 混配窗）→ false，调用点按 0 喂。current 与戳双 null
+     *（空队/IDLE）视为相符——该帧 positionMs 本即投影 (0,0)。
+     */
+    private fun progressOwnerOk(p: PlaybackUiState): Boolean =
+        p.progressOwnerQueueId == queueState.value.current?.queueId
 
     /**
      * 切歌接收闸——武装窗内（`markNow() < 到期戳`）为 true。到期自动放行；
@@ -226,14 +317,34 @@ class LyricsViewModel(
         return markNow() < until
     }
 
-    private suspend fun load(track: Track?) {
+    /**
+     * 取词主链。[item] 为收集器/bindingEvents 所捕的**整条 QueueItem**（R5-01：
+     * trackId/queueId/title 全部取自所捕条目——捕 B 时即便 current 已翻 C，
+     * 也发布 (B,B) 一致帧，随后 collectLatest 的 load(C) 原子翻转）。
+     * `queueState.value.current` 的仅一回读是下方 publishItem 的**同曲择优**：
+     * 仅当活条目 track.id 与所捕条目一致才采纳活条目（含其 queueId），
+     * 异曲活条目不回灌——这是后续改动必须保的不变式。
+     *
+     * R6-01 同曲择优活条目锚：发布 ui 前若 `queueState.current` 与所捕条目
+     * 同 `track.id`（捕 (B,id2) 后取消-join 窗内 current 已翻同曲新条目
+     * (B,id3)——轻量收集器在 `_ui.trackId` 尚为 A 时已先消费 id3 不写、
+     * track.id 去重又让 (B,id3) 不再进 load，仍发捕条目则锚永滞 id2），
+     * 锚改取**最新活条目**（`publishItem`）——与轻量收集器同语义，把其
+     * 就位前的缺口在发布期收口；异曲 fallback 所捕条目自身（(B,id2)
+     * 一致帧）。
+     */
+    private suspend fun load(item: QueueItem?) {
+        val publishItem =
+            queueState.value.current?.takeIf { it.track.id == item?.track?.id } ?: item
+        val track = publishItem?.track
         // track.id 变更检出须在 `_ui` 覆写前捕（写后 prevId 已失真）；
         // `prevId==null`（冷启/队列清空后首曲）与同曲热重载不武装不钉 0
         val prevId = _ui.value.trackId
         if (prevId != null && prevId != track?.id) {
-            // 切歌（含队列清空 track==null——归 0 无害，空态分支拦截）：
-            // 位置钉 0 + 武装接收闸，窗内陈旧样本/内插一律丢弃
-            _lyricPositionMs.value = 0L
+            // 切歌（含队列清空 publishItem==null——归 0 无害，空态分支拦截）：
+            // 位置钉 0 + 武装接收闸，窗内陈旧样本/内插一律丢弃；
+            // 复位帧属主戳即所呈条目自身（publishItem==null 支 → null）
+            _lyricPositionMs.value = LyricPosition(0L, publishItem?.queueId)
             positionHoldUntil.store(markNow() + POSITION_STALE_GUARD_MS.milliseconds)
         }
         if (track == null) {
@@ -245,6 +356,7 @@ class LyricsViewModel(
         }
         _ui.value = LyricsUiState(
             trackId = track.id,
+            queueId = publishItem?.queueId,
             trackName = track.name,
             artistText = track.artistsText,
             loading = true,
@@ -337,10 +449,36 @@ class LyricsViewModel(
         }
     }
 
-    /** 点行跳播：显示时刻 - 用户偏移 = 媒体位置（仅 synced 行可调） */
-    fun seekToLine(line: LyricLine) = launch {
+    /**
+     * 点行跳播：显示时刻 - 用户偏移 = 媒体位置（仅 synced 行可调）。
+     * R6-02/R7-01：所呈行属主戳与偏移由**组合期**快照实例绑定传入
+     *（LyricsScreen 经 [lyricLineClick] 闭包持本帧 `LyricsUiState`
+     * 实例——残留行的旧回调携旧条目戳）——命令内不回读 `_ui`：残帧
+     * 回调在 `_ui` 已翻 B 后再读会取到 B 戳让 A 行时间戳过校验；
+     * `_ui` 清空间隙则取 null 绕开 QM 属主闸。
+     * [ownerQueueId]==null → **fail-closed 不 seek**（无属主的行不可
+     * 命任何条目——残帧/无条目态都不放行）。
+     */
+    fun seekToLine(line: LyricLine, ownerQueueId: Long?, offsetMs: Int) = launch {
         if (line.timeMs < 0) return@launch
-        controller.seekTo((line.timeMs - _ui.value.offsetMs).coerceAtLeast(0L))
+        if (ownerQueueId == null) return@launch   // fail-closed：无属主戳不 seek
+        controller.seekTo(
+            (line.timeMs - offsetMs).coerceAtLeast(0L),
+            ownerQueueId,
+        )
+    }
+
+    /**
+     * 行点击回调的**组合期快照**缝（R7-01）：返回 lambda 闭包持 [uiState]
+     * 实例——`LyricsScreen` 的 `ui` 是 `by collectAsStateWithLifecycle()`
+     * 委托属性，行回调 lambda 内直读 `ui.queueId`/`ui.offsetMs` 会在
+     * **点击时刻**求值取到新帧（残行携 B 戳+B 偏移让 A 行时间戳过
+     * QM 校验寻 B）。经本缝绑定的残行旧 lambda 仍携所呈帧属主戳+
+     * 偏移——`seekToLine` 送抵 QM `expectedQueueId` 变异点校验按
+     * 旧戳拒动新条目。
+     */
+    internal fun lyricLineClick(uiState: LyricsUiState): (LyricLine) -> Unit = { line ->
+        seekToLine(line, uiState.queueId, uiState.offsetMs)
     }
 
     fun togglePlayPause() = launch { controller.togglePlayPause() }
@@ -435,7 +573,7 @@ class LyricsViewModel(
                 if (it is LyricPickerState.Loading &&
                     queueState.value.current?.track?.id == track.id
                 ) {
-                    LyricPickerState.Ready(list, bound)
+                    LyricPickerState.Ready(trackId = track.id, candidates = list, bound = bound)
                 } else {
                     it
                 }
@@ -453,9 +591,13 @@ class LyricsViewModel(
      * 既有 collect 收口（与 rematchUnbound 命中同链路）。
      */
     fun pick(candidate: LyricCandidate) {
-        val track = queueState.value.current?.track ?: return
         val ready = _candidateState.value as? LyricPickerState.Ready ?: return
         if (ready.busy) return
+        // SF-1：写目标锚 `Ready.trackId`（openPicker 属主快照）——残留面板在
+        // current 翻曲后仍可点，绑定是曲级写须落**开屏曲**，不随 live current
+        // 错绑新曲。repo 写口仅消费 `track.id`（POST id / manualOwners /
+        // bundleInvalidate / bindingEvents 同键），故以属主 id 重建 Track 喂签名
+        val track = Track(id = ready.trackId)
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.pickManualLyric(track, candidate)
@@ -483,9 +625,11 @@ class LyricsViewModel(
      * 词面热重载同 pick——`bindingEvents` 收口。
      */
     fun unbind() {
-        val track = queueState.value.current?.track ?: return
         val ready = _candidateState.value as? LyricPickerState.Ready ?: return
         if (ready.busy) return
+        // SF-1：同 pick——解绑目标锚 `Ready.trackId` 属主快照，残留窗内不
+        // 误摘新曲的绑定（repo 写口仅消费 `track.id`）
+        val track = Track(id = ready.trackId)
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.unbindManualLyric(track)

@@ -37,8 +37,10 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -48,21 +50,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -101,7 +108,15 @@ import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
+import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.pixel.DecorWash
@@ -134,7 +149,11 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
+import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
+import io.github.aimkiray.meowsync.generated.resources.Res
+import io.github.aimkiray.meowsync.generated.resources.ipod_default_cover
+import org.jetbrains.compose.resources.painterResource
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -325,9 +344,14 @@ fun AnimatedContentScope.PlayerScreen(
                 },
         ) {
             // §6.8 马赛克底衬（垫在 Scaffold 之下，透明容器透出）
-            val playerWash = PixelPlayerBackdrop(
-                coverUrl = queue.current?.let { vm.coverUrl(it.track, BACKDROP_COVER_PX) },
-            )
+            val ipodLcd = isIpodChrome()
+            val playerWash = if (ipodLcd) {
+                null
+            } else {
+                PixelPlayerBackdrop(
+                    coverUrl = queue.current?.let { vm.coverUrl(it.track, BACKDROP_COVER_PX) },
+                )
+            }
             // chrome 次级字地板与 LyricsScreen 同口径（themepack-lyrics 收口）：
             // 参考底 = 壁纸在场（playerBg painter Success）时的染后 effBg，
             // 否则 pxBg——cover 马赛克分支自带 0.78 pxBg 暗罩底衬，按非 decor
@@ -337,9 +361,13 @@ fun AnimatedContentScope.PlayerScreen(
             // 态对 6048 类 dim 色同规则微收敛（评审认可一致性）。
             // pxText 主色槽（曲名 5.0 已达）不动
             val legibleRef = playerWash?.effBg ?: PixelColors.pxBg
-            val chromeTextDim = lyricLegibleColor(
-                PixelColors.pxTextDim, legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
-            )
+            val chromeTextDim = if (ipodLcd) {
+                LocalIpodColors.current.textSecondary
+            } else {
+                lyricLegibleColor(
+                    PixelColors.pxTextDim, legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
+                )
+            }
             Scaffold(
                 // v5 C-3 补遗：本层 contentWindowInsets 已把 snackbar 抬过手势区，
                 // 先消费 navigationBars → host 内 navigationBarsPadding 量到 0 不双垫
@@ -356,7 +384,7 @@ fun AnimatedContentScope.PlayerScreen(
                         dimColor = chromeTextDim,
                     )
                 },
-                containerColor = Color.Transparent,
+                containerColor = if (ipodLcd) LocalIpodColors.current.background else Color.Transparent,
                 // v5 C-3：内层 Scaffold 自持 navigationBars——内容列坐上手势区上缘，
                 // 外层马赛克底衬仍全出血铺满手势区（壳层已常驻 0-inset，C-1）。
                 // iOS 底边截顶（PixelInsets 收口）——底操作行不再被 34pt 手势区顶高
@@ -390,7 +418,7 @@ fun AnimatedContentScope.PlayerScreen(
                             onTogglePlayPause = vm::togglePlayPause,
                             onPrev = vm::previous,
                             onNext = vm::next,
-                            onSeek = vm::seekTo,
+                            onSeek = { pos, qid -> vm.seekTo(pos, qid) },
                             onToggleShuffle = vm::toggleShuffle,
                             onToggleLoop = vm::toggleLoop,
                         ),
@@ -679,6 +707,15 @@ private fun PlayerTopBar(
     /** 来源副标字色——坐染层有效底时传词文色地板解后色（pxTextDim 槽） */
     dimColor: Color = PixelColors.pxTextDim,
 ) {
+    if (isIpodChrome()) {
+        PixelTopBar(
+            title = "正在播放",
+            navigationIcon = PixelIcons.ChevronDown,
+            onNavigation = onClose,
+            navigationContentDescription = "关闭",
+        )
+        return
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -751,7 +788,8 @@ private data class PlayerTransportCallbacks(
     val onTogglePlayPause: () -> Unit,
     val onPrev: () -> Unit,
     val onNext: () -> Unit,
-    val onSeek: (Long) -> Unit,
+    /** (targetMs, gestureQueueId)——R5-02 手势携发起条目身份，QM 锁内校验拒动新条目 */
+    val onSeek: (Long, Long) -> Unit,
     val onToggleShuffle: () -> Unit,
     val onToggleLoop: () -> Unit,
 )
@@ -800,7 +838,36 @@ private fun PlayerContent(
     val onDownloadClick = actions.onDownloadClick
     val onDownloadedClick = actions.onDownloadedClick
     val onMoreClick = actions.onMoreClick
+    if (isIpodChrome()) {
+        IpodNowPlaying(
+            item = item,
+            playback = playback,
+            queue = queue,
+            quality = quality,
+            downloadState = downloadState,
+            ownedPositionMs = progressOwnerPosition(playback, item.queueId),
+            failureHint = item.failedReason ?: playback.error,
+            onTogglePlayPause = onTogglePlayPause,
+            onPrev = onPrev,
+            onNext = onNext,
+            onSeek = onSeek,
+            onSpeedClick = onSpeedClick,
+            onQualityClick = onQualityClick,
+            onQueueClick = onQueueClick,
+            onLyricsClick = onLyricsClick,
+            onDownloadClick = onDownloadClick,
+            onDownloadedClick = onDownloadedClick,
+            onMoreClick = onMoreClick,
+            modifier = modifier,
+        )
+        return
+    }
     val track = item.track
+    // R3-01 渲染期末道属主比对：item（queueState.current）与 playback 分属
+    // 两条独立发布流——queueState 已翻而本帧 playback 仍滞留旧投影时戳不符
+    //（(B, A旧位) 混配窗）→ 进度显 0；SeekBar 三处调用点与时间标签同源共用
+    //（progressOwnerPosition 真决策）
+    val ownedPositionMs = progressOwnerPosition(playback, item.queueId)
     // §8.8 持久错误带（DEF-04）：`failedReason` 为队列项持久标记（SKIP_NEXT 标
     // 记后该项仍留 current 位——末位 ToEnd 场景）；`playback.error` 曾为 LOG_ONLY /
     // PAUSE_NETWORK 瞬时文案兜底——现瞬时分支已被 AppScaffold 错误泵架空：
@@ -957,8 +1024,8 @@ private fun PlayerContent(
 
                             // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                             SeekBar(
-                                trackId = track.id,
-                                positionMs = playback.positionMs,
+                                queueId = item.queueId,
+                                positionMs = ownedPositionMs,
                                 durationMs = playback.durationMs,
                                 onSeek = onSeek,
                                 dimColor = dimColor,
@@ -1016,8 +1083,8 @@ private fun PlayerContent(
 
                                 // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                                 SeekBar(
-                                    trackId = track.id,
-                                    positionMs = playback.positionMs,
+                                    queueId = item.queueId,
+                                    positionMs = ownedPositionMs,
                                     durationMs = playback.durationMs,
                                     onSeek = onSeek,
                                     dimColor = dimColor,
@@ -1108,8 +1175,8 @@ private fun PlayerContent(
 
                         // §13.4 可拖进度条：拖动中本地值，松手 seekTo
                         SeekBar(
-                            trackId = track.id,
-                            positionMs = playback.positionMs,
+                            queueId = item.queueId,
+                            positionMs = ownedPositionMs,
                             durationMs = playback.durationMs,
                             onSeek = onSeek,
                             dimColor = dimColor,
@@ -1392,6 +1459,261 @@ private fun PlayerSecondaryActions(
  * targetState 携带曲目 id+候选链——渐隐旧帧渲染旧封面、新帧渲染新封面
  *（帧须自带链：退场帧仍按自身链取图，不被新帧候选串扰）。
  */
+@Composable
+private fun IpodNowPlaying(
+    item: QueueItem,
+    playback: PlaybackUiState,
+    queue: QueueState,
+    quality: Int,
+    downloadState: DownloadState?,
+    ownedPositionMs: Long,
+    failureHint: String?,
+    onTogglePlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long, Long) -> Unit,
+    onSpeedClick: () -> Unit,
+    onQualityClick: () -> Unit,
+    onQueueClick: () -> Unit,
+    onLyricsClick: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onDownloadedClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lcd = LocalIpodColors.current
+    val track = item.track
+    val playerScroll = rememberSaveable(track.id, saver = ScrollState.Saver) { ScrollState(0) }
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(playerScroll)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val artW = minOf(150.dp, maxWidth * 0.4f).coerceAtLeast(64.dp)
+            val reflectionH = artW * (50f / 150f)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                IpodReflectiveCover(
+                    track = track,
+                    coverSize = artW,
+                    reflectionHeight = reflectionH,
+                    modifier = Modifier.size(artW, artW + reflectionH),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    IpodText(
+                        text = track.name.ifBlank { "(未命名)" },
+                        style = IpodTypography.title,
+                        color = lcd.text,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    IpodText(
+                        text = track.artistsText,
+                        style = IpodTypography.bodySm,
+                        color = lcd.textSecondary,
+                    )
+                    val album = track.albumName
+                    if (!album.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        IpodText(
+                            text = album,
+                            style = IpodTypography.bodySm,
+                            color = lcd.textSecondary,
+                        )
+                    }
+                    if (failureHint != null) {
+                        Spacer(Modifier.height(8.dp))
+                        IpodText(
+                            text = failureHint,
+                            style = IpodTypography.caption,
+                            color = lcd.error,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        SeekBar(
+            queueId = item.queueId,
+            positionMs = ownedPositionMs,
+            durationMs = playback.durationMs,
+            onSeek = onSeek,
+            dimColor = lcd.textSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelIconButton(
+                icon = PixelIcons.SkipPrevious,
+                onClick = onPrev,
+                contentDescription = "上一曲",
+                boxed = false,
+            )
+            PixelIconButton(
+                icon = if (playback.playingIntent) PixelIcons.Pause else PixelIcons.Play,
+                onClick = onTogglePlayPause,
+                contentDescription = if (playback.playingIntent) "暂停" else "播放",
+                boxed = false,
+                size = 56.dp,
+            )
+            PixelIconButton(
+                icon = PixelIcons.SkipNext,
+                onClick = onNext,
+                contentDescription = "下一曲",
+                boxed = false,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        PixelListItem(
+            headline = "歌词",
+            marqueeHeadline = false,
+            onClick = onLyricsClick,
+            trailing = { IpodNowPlayingChevron() },
+        )
+        PixelListItem(
+            headline = "播放队列",
+            supporting = "${queue.items.size} 首",
+            marqueeHeadline = false,
+            onClick = onQueueClick,
+            trailing = { IpodNowPlayingChevron() },
+        )
+        when {
+            isDownloading(downloadState) -> PixelListItem(
+                headline = "下载中",
+                marqueeHeadline = false,
+            )
+            isDownloaded(downloadState) -> PixelListItem(
+                headline = "已下载",
+                marqueeHeadline = false,
+                onClick = onDownloadedClick,
+                trailing = { IpodNowPlayingChevron() },
+            )
+            else -> PixelListItem(
+                headline = "下载到本机",
+                marqueeHeadline = false,
+                onClick = onDownloadClick,
+                trailing = { IpodNowPlayingChevron() },
+            )
+        }
+        PixelListItem(
+            headline = "音质",
+            supporting = qualityLabel(quality),
+            marqueeHeadline = false,
+            onClick = onQualityClick,
+            trailing = { IpodNowPlayingChevron() },
+        )
+        PixelListItem(
+            headline = "倍速",
+            supporting = speedLabel(playback.speed),
+            marqueeHeadline = false,
+            onClick = onSpeedClick,
+            trailing = { IpodNowPlayingChevron() },
+        )
+        PixelListItem(
+            headline = "音源",
+            supporting = queue.source?.name ?: "默认",
+            marqueeHeadline = false,
+            onClick = onMoreClick,
+            trailing = { IpodNowPlayingChevron() },
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun IpodNowPlayingChevron() {
+    Icon(
+        imageVector = PixelIcons.ChevronRight,
+        contentDescription = null,
+        tint = LocalIpodColors.current.textSecondary,
+        modifier = Modifier.size(16.dp),
+    )
+}
+
+/**
+ * ClassiPod now-playing art: one loaded painter, tilted cover, short faded
+ * reflection from the same painter. Default cover only when artwork is
+ * missing (empty URL chain or last candidate Error). Pixel [TrackCover] /
+ * [PlayerCover] paths are unchanged.
+ */
+@Composable
+private fun IpodReflectiveCover(
+    track: Track,
+    coverSize: Dp,
+    reflectionHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val lcd = LocalIpodColors.current
+    val defaultPainter = painterResource(Res.drawable.ipod_default_cover)
+    val urls = trackCoverUrls(track, coverRequestPx(coverSize))
+    var urlIndex by remember(urls) { mutableIntStateOf(0) }
+    var missing by remember(urls) { mutableStateOf(urls.isEmpty()) }
+    val url = urls.getOrNull(urlIndex)
+    val asyncPainter = rememberAsyncImagePainter(
+        model = ImageRequest.Builder(LocalPlatformContext.current)
+            .data(url)
+            .build(),
+        onError = {
+            if (urlIndex < urls.lastIndex) {
+                urlIndex++
+            } else {
+                missing = true
+            }
+        },
+    )
+    val painter = if (missing) defaultPainter else asyncPainter
+    Column(
+        modifier.graphicsLayer {
+            rotationY = -6.875f
+            cameraDistance = 12f * density
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
+        },
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = track.name,
+            modifier = Modifier.size(coverSize),
+            contentScale = ContentScale.Fit,
+        )
+        Box(
+            Modifier
+                .width(coverSize)
+                .height(reflectionHeight)
+                .clipToBounds(),
+        ) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                modifier = Modifier
+                    .wrapContentSize(unbounded = true, align = Alignment.TopCenter)
+                    .size(coverSize)
+                    .graphicsLayer { scaleY = -1f },
+                contentScale = ContentScale.Fit,
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                lcd.background.copy(alpha = 0.35f),
+                                lcd.background,
+                            ),
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
     val shape = PixelCornerShape(steps = 3, step = 2.dp)
@@ -1770,7 +2092,19 @@ internal fun pendingSeekSettled(positionMs: Long, pendingMs: Long, pendingFromMs
         if (pendingFromMs <= pendingMs) positionMs >= pendingMs else positionMs < pendingFromMs
 
 /**
- * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按曲目键控——换曲不串 seek）。
+ * `SeekBar.onValueChangeFinished` 的提交目标解算（R6-04 真决策纯函）：
+ * 松手 `dragValue` 为 NaN（键控重置后松手/空 finish 帧）→ null 不 seek；
+ * 否则 `dragValue * durationMs` 得目标位。调用点须**活读** `dragValue`
+ * state——M3 `setProgress`（a11y）在同帧内先写 dragValue 再同步回调
+ * finish，组合期 `dragging` 快照恒旧（M3 语义对齐 MiniPlayer `onDragEnd`
+ * 活读同形）；活读语义本身无纯函可钉，此函只钉「NaN 拒 + fraction 换算」。
+ */
+internal fun finishSeekTarget(dragValue: Float, durationMs: Long): Long? =
+    dragValue.takeUnless { it.isNaN() }?.let { (it * durationMs).toLong() }
+
+/**
+ * 可拖进度条 + 双端 `mono` 时间标签（拖动/pending 值均按条目键控——同曲异条目
+ * 亦不串 seek，R4-02：A 条目的 pending/活动拖放不得压过新条目的闸后 0）。
  * 松手后 500ms 轮询的 `positionMs` 仍滞后，`pendingSeekMs` 钉住目标位消回跳：
  * 轮询追平即提前归还，超时兜底归还。
  * 轨道点按在 Initial pass 上自算 fraction → 置 pending + 立即 seek（无拖动阶段，
@@ -1778,18 +2112,19 @@ internal fun pendingSeekSettled(positionMs: Long, pendingMs: Long, pendingFromMs
  */
 @Composable
 private fun SeekBar(
-    trackId: String,
+    queueId: Long,
     positionMs: Long,
     durationMs: Long,
-    onSeek: (Long) -> Unit,
+    /** (targetMs, gestureQueueId)——R5-02：手势携本条目的 queueId，QM 锁内校验拒动新条目 */
+    onSeek: (Long, Long) -> Unit,
     /** 双端 mono 时间标签字色（pxTextDim 槽）——坐染层有效底时传地板解后色 */
     dimColor: Color = PixelColors.pxTextDim,
 ) {
-    var dragValue by remember(trackId) { mutableFloatStateOf(Float.NaN) }
+    var dragValue by remember(queueId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：thumb+标签先钉在这里，等轮询追平或超时再交还实时值
-    var pendingSeekMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekMs by remember(queueId) { mutableStateOf<Long?>(null) }
     // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
-    var pendingSeekFromMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    var pendingSeekFromMs by remember(queueId) { mutableStateOf<Long?>(null) }
     val dragging = !dragValue.isNaN()
     val effectivePosition = if (dragging) {
         (dragValue * durationMs).toLong()
@@ -1823,7 +2158,10 @@ private fun SeekBar(
     Column(Modifier.fillMaxWidth()) {
         // §5.8 PixelSlider：M3 Slider 底层（手势/progressSemantics 全继承），
         // thumb=10×22 切角块，track=6+2 分段像素轨
-        PixelSlider(
+        // R5-02：queueId 键控重挂载子树——条目翻新时 Slider 内部拖动协程随
+        // 组合销毁（gestureEndAction 不再发 finish），在飞拖放不会跨条目提交
+        key(queueId) {
+            PixelSlider(
             value = progressFraction(effectivePosition, durationMs),
             onValueChange = {
                 dragValue = it
@@ -1831,12 +2169,14 @@ private fun SeekBar(
                 pendingSeekFromMs = null
             },
             onValueChangeFinished = {
-                // 键控重置后松手：dragValue 已归 NaN → 不 seek（防换曲瞬态拖值误写）
-                if (dragging) {
-                    val target = (dragValue * durationMs).toLong()
+                // 活读 state：a11y setProgress 在同帧内先写 dragValue 再同步
+                // 回调——组合期 `dragging` 快照恒旧（R6-04：静止帧 finish 见
+                // dragging=false 跳 seek 且 M3 返 true 丢令；M3 语义对齐
+                // MiniPlayer onDragEnd 活读同形）
+                finishSeekTarget(dragValue, durationMs)?.let { target ->
                     pendingSeekMs = target   // 钉住目标位，待轮询追平（消松手回跳）
                     pendingSeekFromMs = positionMs   // 发起侧水位（回调现场实参）
-                    onSeek(target)
+                    onSeek(target, queueId)
                 }
                 dragValue = Float.NaN
             },
@@ -1848,7 +2188,7 @@ private fun SeekBar(
                 // 的 tap 检测拿不到事件）。tap 命中即消费 up，阻断 Slider 原生
                 // tap 路径、走统一 pending；拖动位移被消费时 Final pass 检出 →
                 // 返回 null 取消，整段拖动透传不干扰。
-                .pointerInput(trackId) {
+                .pointerInput(queueId) {
                     awaitEachGesture {
                         awaitFirstDown(
                             requireUnconsumed = false,
@@ -1862,11 +2202,12 @@ private fun SeekBar(
                             val target = (fraction * duration).toLong()
                             pendingSeekMs = target   // 无拖动阶段：pending 即即时反馈
                             pendingSeekFromMs = currentPositionMs   // 发起侧水位
-                            currentOnSeek(target)
+                            currentOnSeek(target, queueId)
                         }
                     }
                 },
-        )
+            )
+        }
         Row(Modifier.fillMaxWidth()) {
             PixelText(
                 formatDurationMs(effectivePosition),
@@ -1875,7 +2216,11 @@ private fun SeekBar(
             )
             Spacer(Modifier.weight(1f))
             PixelText(
-                formatDurationMs(durationMs),
+                if (isIpodChrome() && durationMs > 0) {
+                    "−${formatDurationMs((durationMs - effectivePosition).coerceAtLeast(0))}"
+                } else {
+                    formatDurationMs(durationMs)
+                },
                 style = PixelTypography.mono,
                 color = dimColor,
             )

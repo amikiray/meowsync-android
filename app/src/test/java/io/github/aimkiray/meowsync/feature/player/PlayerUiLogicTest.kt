@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.player
 
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
+import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -221,6 +222,44 @@ class PlayerUiLogicTest {
         val e = centerError(offset = -s, size = 96, vpH = 800, beforePad = 400)
         assertEquals(-2, e)
         assertEquals(0, centerError(offset = -(s + e), size = 96, vpH = 800, beforePad = 400))
+    }
+
+    // ── progressOwnerPosition / pairedLyricPosition（R5-03 末道比对真决策）──
+
+    @Test
+    fun `progressOwnerPosition - 戳相符透传 戳不符归0`() {
+        // current=B 而 playback 帧滞留 A 投影（(B, A旧位) 混配窗）→ 0；
+        // B 戳非零帧 → 透传
+        val aStamped = PlaybackUiState(positionMs = 180_000, progressOwnerQueueId = 1L)
+        assertEquals(0L, progressOwnerPosition(aStamped, itemQueueId = 2L))
+        val bStamped = PlaybackUiState(positionMs = 42_000, progressOwnerQueueId = 2L)
+        assertEquals(42_000L, progressOwnerPosition(bStamped, itemQueueId = 2L))
+        // 双双 null（空队/IDLE）亦算相符——该帧 positionMs 本即投影 0
+        assertEquals(0L, progressOwnerPosition(PlaybackUiState.IDLE, itemQueueId = null))
+    }
+
+    @Test
+    fun `pairedLyricPosition - 样本属主与所呈词表属主配对`() {
+        // 词表呈 B（linesOwnerQueueId=B）而样本戳 A → 0；B 戳样本 → 透传
+        assertEquals(0L, pairedLyricPosition(LyricPosition(180_000, 1L), 2L))
+        assertEquals(42_000L, pairedLyricPosition(LyricPosition(42_000, 2L), 2L))
+        // 双双 null 亦算匹配
+        assertEquals(0L, pairedLyricPosition(LyricPosition(0L, null), null))
+    }
+
+    // ── finishSeekTarget（R6-04 SeekBar finish 提交目标真决策）──
+
+    @Test
+    fun `finishSeekTarget - NaN 拒提交 有值按 fraction 换算`() {
+        // 键控重置后松手/空 finish 帧（dragValue=NaN）→ null 不 seek
+        assertEquals(null, finishSeekTarget(Float.NaN, 240_000))
+        // 有值 → fraction * durationMs（a11y setProgress 活读路径同口径）
+        assertEquals(120_000L, finishSeekTarget(0.5f, 240_000))
+        assertEquals(0L, finishSeekTarget(0f, 240_000))
+        assertEquals(240_000L, finishSeekTarget(1f, 240_000))
+        // 残余记档：finish 回调「活读 dragValue」语义本身无纯函可钉——
+        // 病灶在组合期 dragging 快照与活读的差异，需 compose-ui-test 才
+        // 能按 codex 原案 pin setProgress；本仓无该依赖（见 R6 报告）
     }
 
     // ── queueFailureMessage ──

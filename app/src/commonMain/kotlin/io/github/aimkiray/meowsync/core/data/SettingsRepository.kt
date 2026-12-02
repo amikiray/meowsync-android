@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 
 /** DataStore preferences; URL and token use the same synchronous KV as the transport. */
 class SettingsRepository internal constructor(
@@ -92,6 +93,18 @@ class SettingsRepository internal constructor(
         const val DEFAULT_THEME_ID = THEME_ID_PIXEL
         /** 钉形白名单（D8 严形——脏值更严自愈）；packId 取值域引 themepack 包单一事实源 */
         val THEME_ID_PATTERN = Regex("^pack:(${PACK_ID_PATTERN.pattern})$")
+
+        // ── 界面 chrome（与 theme_mode / theme_id 正交；ipod 不是 theme_id） ──
+        val KEY_UI_CHROME = stringPreferencesKey("ui_chrome")
+        val KEY_DEVICE_COLOR = stringPreferencesKey("device_color")
+        const val UI_CHROME_PIXEL = "pixel"
+        const val UI_CHROME_IPOD = "ipod"
+        const val DEFAULT_UI_CHROME = UI_CHROME_PIXEL
+        const val DEVICE_COLOR_SILVER = "silver"
+        const val DEVICE_COLOR_BLACK = "black"
+        const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
+        val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
+        val DEVICE_COLORS = setOf(DEVICE_COLOR_SILVER, DEVICE_COLOR_BLACK)
     }
 
     private val kvRevision = MutableStateFlow(0L)
@@ -223,6 +236,19 @@ class SettingsRepository internal constructor(
         } ?: DEFAULT_THEME_ID
     }.distinctUntilChanged()
 
+    /**
+     * `ui_chrome`：`pixel` | `ipod`。缺席读默认；脏值（含大小写）读默认并
+     * 在事务里回写修复——回写前复核当前 raw，避免盖掉并发的合法选择。
+     */
+    val uiChrome: Flow<String> = repairedStringPref(
+        KEY_UI_CHROME, UI_CHROMES, DEFAULT_UI_CHROME,
+    )
+
+    /** `device_color`：`silver` | `black`。形制同 [uiChrome]；隐藏时仍持久化。 */
+    val deviceColor: Flow<String> = repairedStringPref(
+        KEY_DEVICE_COLOR, DEVICE_COLORS, DEFAULT_DEVICE_COLOR,
+    )
+
     suspend fun setServerUrl(raw: String) {
         val normalized = raw.trim().takeIf { it.isNotBlank() && isHttpUrl(it) }
         // Invalidate the only legacy URL source before a user write/clear can supersede it.
@@ -303,4 +329,43 @@ class SettingsRepository internal constructor(
         }
         dataStore.edit { it[KEY_THEME_ID] = id }
     }
+
+    suspend fun setUiChrome(value: String) {
+        require(value in UI_CHROMES) { "unsupported uiChrome: $value" }
+        dataStore.edit { it[KEY_UI_CHROME] = value }
+    }
+
+    suspend fun setDeviceColor(value: String) {
+        require(value in DEVICE_COLORS) { "unsupported deviceColor: $value" }
+        dataStore.edit { it[KEY_DEVICE_COLOR] = value }
+    }
+
+    /**
+     * 白名单字符串偏好：缺席 → 默认（不eager写）；在场但不在白名单 → 发射默认
+     * 并在同一 DataStore 事务里回写默认，且只动本键。
+     */
+    private fun repairedStringPref(
+        key: Preferences.Key<String>,
+        allowed: Set<String>,
+        default: String,
+    ): Flow<String> = appearancePrefs
+        .map { it[key] }
+        .distinctUntilChanged()
+        .transform { raw ->
+            when {
+                raw == null -> emit(default)
+                raw in allowed -> emit(raw)
+                else -> {
+                    dataStore.edit { prefs ->
+                        if (prefs[key] == raw) prefs[key] = default
+                    }
+                    emit(default)
+                }
+            }
+        }
+        .distinctUntilChanged()
+
+    /** Test seam: raw backing value after self-heal, not the Flow default. */
+    internal suspend fun peekString(key: Preferences.Key<String>): String? =
+        dataStore.data.first()[key]
 }

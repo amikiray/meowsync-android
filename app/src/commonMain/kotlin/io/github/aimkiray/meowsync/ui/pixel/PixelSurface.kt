@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,11 +28,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §4.3/5.4/5.15 面板容器族：描边+切角+硬投影。
@@ -127,6 +139,22 @@ fun PixelListItem(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
+    if (isIpodChrome()) {
+        IpodListItem(
+            headline = headline,
+            modifier = modifier,
+            supporting = supporting,
+            supportingMaxLines = supportingMaxLines,
+            leading = leading,
+            trailing = trailing,
+            selected = selected,
+            marqueeHeadline = marqueeHeadline,
+            minHeight = minHeight,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+        return
+    }
     val accent = PixelColors.pxPrimary
     val clickMod = if (onClick != null || onLongClick != null) {
         Modifier.combinedClickable(
@@ -145,6 +173,7 @@ fun PixelListItem(
             .fillMaxWidth()
             .heightIn(min = minHeight)
             .then(clickMod)
+            .semantics { this.selected = selected }
             .drawBehind {
                 if (selected) {
                     drawRect(accent, size = Size(3.dp.toPx(), size.height))
@@ -214,6 +243,125 @@ fun PixelListItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IpodListItem(
+    headline: String,
+    modifier: Modifier,
+    supporting: String?,
+    supportingMaxLines: Int,
+    leading: (@Composable () -> Unit)?,
+    trailing: (@Composable RowScope.() -> Unit)?,
+    selected: Boolean,
+    marqueeHeadline: Boolean,
+    minHeight: Dp,
+    onClick: (() -> Unit)?,
+    onLongClick: (() -> Unit)?,
+) {
+    val lcd = LocalIpodColors.current
+    val clickMod = if (onClick != null || onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            enabled = true,
+            role = Role.Button,
+            onClick = onClick ?: {},
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier
+    }
+    val fg = if (selected) lcd.selectedForeground else lcd.text
+    val fgDim = if (selected) lcd.selectedForeground else lcd.textSecondary
+    Column(modifier.fillMaxWidth()) {
+        CompositionLocalProvider(LocalContentColor provides fg) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = minHeight.coerceAtLeast(48.dp))
+                .then(clickMod)
+                .semantics { this.selected = selected }
+                .then(
+                    if (selected) {
+                        Modifier
+                            .background(lcd.selectedBrush)
+                            .drawBehind {
+                                val top = 1.dp.toPx()
+                                val bot = 1.dp.toPx()
+                                drawRect(
+                                    lcd.selectedBorderTop,
+                                    size = Size(size.width, top),
+                                )
+                                drawRect(
+                                    lcd.selectedBorderBottom,
+                                    topLeft = Offset(0f, size.height - bot),
+                                    size = Size(size.width, bot),
+                                )
+                            }
+                    } else {
+                        Modifier.background(lcd.background)
+                    },
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                val headlineStyle = IpodTypography.body.copy(fontFamily = FontFamily.SansSerif)
+                if (marqueeHeadline) {
+                    Text(
+                        text = headline,
+                        style = headlineStyle,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 2000,
+                            initialDelayMillis = 1200,
+                            velocity = 28.dp,
+                        ),
+                    )
+                } else {
+                    Text(
+                        text = headline,
+                        style = headlineStyle,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (supporting != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = supporting,
+                        style = IpodTypography.bodySm.copy(fontFamily = FontFamily.SansSerif),
+                        color = fgDim,
+                        maxLines = supportingMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            }
+        }
+        }
+        if (!selected) {
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(lcd.divider),
+            )
+        }
+    }
+}
+
 /**
  * §5.15 分割线：`thickness` 高 `pxBorder` 横线；
  * `dashed` = 4dp 实 4dp 空的分段虚线。
@@ -224,11 +372,11 @@ fun PixelListItem(
 @Composable
 fun PixelDivider(
     modifier: Modifier = Modifier,
-    color: Color = PixelColors.pxBorder,
+    color: Color = if (isIpodChrome()) LocalIpodColors.current.divider else PixelColors.pxBorder,
     thickness: Dp = 1.dp,
     dashed: Boolean = false,
 ) {
-    val dashColor = if (LocalPixelDecor.current.mainBgPath != null) {
+    val dashColor = if (!isIpodChrome() && LocalPixelDecor.current.mainBgPath != null) {
         color.copy(alpha = color.alpha * 0.45f)
     } else {
         color

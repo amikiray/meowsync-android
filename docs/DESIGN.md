@@ -11,6 +11,7 @@
 ## 1. 设计原则
 
 1. **硬边一切**：无圆角、无渐变羽化阴影、无模糊边框。转角一律阶梯切角。
+   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。选中行不透明白字对渐变两端对比度 ≥ 4.5:1；LCD `error` 令牌独立于 `selectedBottom`，对 `background` 同样 ≥ 4.5:1。
 2. **有限调色板**：深底 + 荧光绿主色，状态色仅 4 个（info/warn/error/playing）。
 3. **像素字体双轨**：正文走 CJK 像素体（Fusion Pixel 12px），拉丁数字展示走街机体
    （Silkscreen——§7 已锁定）。一个 `FontFamily` 内按字形自动回退。
@@ -865,3 +866,61 @@ val path = PathParser().parsePathString("M15 11h-2V9h2z…").toPath()
 4. **网格/列表切换**：LibraryTab 新增 viewMode 属"新增小交互"（remember 态，不动 VM），
    若严格零新功能可砍。
 5. **播放器来源两行标题**：若 `QueueItem` 无来源名则保持单行「正在播放」。
+
+---
+
+## 12. iPod chrome device shell
+
+`ui_chrome=ipod` wraps framed routes in a ClassiPod-style device column
+(`IpodDeviceFrame`). Auth (onboarding/login) stays unframed Pixel. Finish is
+`device_color` `silver` | `black`, independent of theme packs.
+
+### Column and compact rule
+
+Usable viewport is measured **after system insets, before device padding**.
+Padding is `L20 / T30 / R20 / B20` dp. The inner content column is capped at
+`450×960` dp.
+
+```
+columnW = min(usableW - 40, 450)
+columnH = min(usableH - 50, 960)
+preferredDiameter = (columnW + 40) × 0.61
+fittedDiameter = min(preferredDiameter, columnW, columnH - 310 - 8)
+showWheel = usableH ≥ 520 && fittedDiameter ≥ 152
+selectDiameter = fittedDiameter × (0.2175 / 0.61)
+lcdHeight = showWheel ? 310 : min(310, columnH)
+```
+
+Compact ≡ `!showWheel`. Height is the compact breakpoint; width only scales the
+wheel. A `152` dp fit floor omits a wheel that cannot host two `48` dp side
+targets plus the center disc. MIX Flip inner `332×720` is full (LCD `310`, wheel
+≈ `203`). Fold cover `372×428` is compact (LCD `310`, no wheel). Non-positive
+space is no-draw.
+
+Full layout: LCD is a **fixed `310` dp** window (includes `5` dp black bezel,
+`8` dp outer corners), no `weight`. Remaining height around the wheel is
+ClassiPod's `2:1` gaps (LCD-to-wheel : wheel-to-bottom), ≥ `8` dp total at the
+tightest full fit. Compact: no wheel/gaps; LCD stays `310` when it fits, else
+`columnH`, centered in the column. MiniPlayer ticker is shown only while compact
+(or Pixel); the click wheel replaces it in full iPod mode.
+
+### Body, noise, wheel, Now Playing
+
+The outer surround is black. The body paints `chrome.bodyBrush` plus vendored
+`ipod_noise.webp` (alpha `1` silver / `0.3` black), clipped to the body — bitmap
+only, no procedural noise. The click wheel is a circular `fittedDiameter`
+surface: bold `16` sp `MENU` (a11y 菜单), translated Previous/Next (`20×10`) and
+PlayPause (`26×12`) painters (triangle **and** both pause bars in every playback
+state), and a recessed select disc (`selectDiameter`, noise + inner gradient +
+`1` dp border). Hits are ≥ `48` dp and non-overlapping. No rotate, no hold-seek,
+no `positionMs` on the wheel.
+
+iPod Now Playing is artwork-left / metadata-right: art region up to `150×200`
+with a tilted cover and short faded reflection from the **same** loaded image
+(`ipod_default_cover` if missing). Art scales down on a narrow LCD; text wraps;
+the page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+
+Vendored ClassiPod files and the BSD-4-Clause notice: `docs/THIRD_PARTY_CLASSIPOD.md`
+and `composeResources/files/classipod_notice.txt`. Helvetica is not bundled;
+LCD type is `FontFamily.SansSerif`.
+

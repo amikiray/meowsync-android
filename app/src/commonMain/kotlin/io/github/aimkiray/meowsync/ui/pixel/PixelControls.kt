@@ -9,6 +9,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -32,7 +34,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -53,11 +57,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -97,10 +105,20 @@ fun PixelTextField(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     val borderColor = when {
-        isError -> PixelColors.pxError
-        focused -> PixelColors.pxPrimary
-        else -> PixelColors.pxBorder
+        isError -> if (ipod) lcd!!.error else PixelColors.pxError
+        focused -> if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
+        else -> if (ipod) lcd!!.divider else PixelColors.pxBorder
+    }
+    val fieldBg = lcd?.surface ?: PixelColors.pxSurface
+    val fieldFg = lcd?.text ?: PixelColors.pxText
+    val fieldDim = lcd?.textSecondary ?: PixelColors.pxTextDim
+    val fieldStyle = if (ipod) {
+        IpodTypography.body.copy(color = fieldFg, fontFamily = FontFamily.SansSerif)
+    } else {
+        PixelTypography.body.copy(color = PixelColors.pxText)
     }
     // 参数名与 SemanticsPropertyReceiver.contentType 撞名——semantics 域内
     // 裸名恒解析到接收域属性（读出为 null 的自赋值死码），出域捕获再写入
@@ -112,7 +130,16 @@ fun PixelTextField(
     // supporting 亦不再并入（外层 Column 不 merge）。
     Column(modifier) {
         label?.let {
-            PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
+            if (ipod) {
+                Text(
+                    text = it,
+                    style = IpodTypography.caption,
+                    color = fieldDim,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            } else {
+                PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
+            }
             Spacer(Modifier.height(4.dp))
         }
         // 字段 + trailing 锚定层（仅包 BasicTextField，label/supporting 不计入）
@@ -129,13 +156,13 @@ fun PixelTextField(
                         if (autofillType != null) this.contentType = autofillType
                     },
                 enabled = enabled,
-                textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
+                textStyle = fieldStyle,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 singleLine = singleLine,
                 visualTransformation = visualTransformation,
                 interactionSource = interactionSource,
-                cursorBrush = SolidColor(PixelColors.pxPrimary),
+                cursorBrush = SolidColor(if (ipod) fieldFg else PixelColors.pxPrimary),
                 decorationBox = { inner ->
                     // 像素帧+内边距留在 decorationBox：end 让位 52dp（trailing
                     // 4+40+8）——文本/光标不拖到图标底下
@@ -143,11 +170,25 @@ fun PixelTextField(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = if (dense) 40.dp else 48.dp)
-                            .pixelFrame(
-                                shape = PixelCornerShape(steps = 2, step = 2.dp),
-                                backgroundColor = PixelColors.pxSurface,
-                                borderColor = borderColor,
-                                borderWidth = 2.dp,
+                            .then(
+                                if (ipod) {
+                                    Modifier
+                                        .background(fieldBg)
+                                        .drawBehind {
+                                            drawRect(
+                                                borderColor,
+                                                topLeft = Offset(0f, size.height - 1.dp.toPx()),
+                                                size = Size(size.width, 1.dp.toPx()),
+                                            )
+                                        }
+                                } else {
+                                    Modifier.pixelFrame(
+                                        shape = PixelCornerShape(steps = 2, step = 2.dp),
+                                        backgroundColor = PixelColors.pxSurface,
+                                        borderColor = borderColor,
+                                        borderWidth = 2.dp,
+                                    )
+                                },
                             )
                             .padding(
                                 start = 12.dp,
@@ -160,8 +201,8 @@ fun PixelTextField(
                         if (value.isEmpty() && placeholder != null) {
                             PixelText(
                                 text = placeholder,
-                                style = PixelTypography.body,
-                                color = PixelColors.pxTextDim,
+                                style = if (ipod) IpodTypography.body else PixelTypography.body,
+                                color = fieldDim,
                                 maxLines = 1,
                                 // v5 §0#11-A：focused 时让位 2dp——光标（2dp 宽）落在
                                 // 12dp 内垫起点，不劈占位首字
@@ -191,8 +232,12 @@ fun PixelTextField(
             Spacer(Modifier.height(4.dp))
             PixelText(
                 text = it,
-                style = PixelTypography.caption,
-                color = if (isError) PixelColors.pxError else PixelColors.pxTextDim,
+                style = if (ipod) IpodTypography.caption else PixelTypography.caption,
+                color = if (isError) {
+                    if (ipod) lcd!!.error else PixelColors.pxError
+                } else {
+                    fieldDim
+                },
             )
         }
     }
@@ -311,6 +356,33 @@ fun PixelRadio(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val accent = if (enabled) LocalContentColor.current else lcd.textSecondary
+        Box(
+            modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(18.dp)
+                    .border(2.dp, if (selected) accent else lcd.divider),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(Modifier.size(8.dp).background(accent))
+                }
+            }
+        }
+        return
+    }
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -493,6 +565,8 @@ fun PixelSlider(
     enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     // v4 §0#10：非拖描边 pxShadow（脏灰）→ pxBorderHi，与拖动态并轨为常量
     val thumbBorder = PixelColors.pxBorderHi
     val thumbBg = if (enabled) PixelColors.pxPrimary else PixelColors.pxSurfaceHi
@@ -501,11 +575,20 @@ fun PixelSlider(
     val fillColor = if (enabled) PixelColors.pxPrimary else PixelColors.pxTextDim
     // v5 C-7：`seek_thumb` 预筛自原 thumb 槽上提（门控判定原样搬入）——
     // Success → 22dp 装饰图 thumb；Loading/Error/无包 → 10×22 像素回落块
-    val thumbPainter = LocalPixelDecor.current.seekThumbPath
-        ?.let { rememberDecorPainter(it) }
+    // iPod 不用包装饰：LCD 细轨 + 实心指示条，Slider 手势/语义不变
+    val thumbPainter = if (lcd == null) {
+        LocalPixelDecor.current.seekThumbPath?.let { rememberDecorPainter(it) }
+    } else {
+        null
+    }
     val thumbActive = thumbPainter != null &&
         thumbPainter.state.collectAsState().value is AsyncImagePainter.State.Success
-    val thumbW = if (thumbActive) 22.dp else 10.dp
+    val thumbW = when {
+        lcd != null -> 4.dp
+        thumbActive -> 22.dp
+        else -> 10.dp
+    }
+    val thumbH = if (lcd != null) 12.dp else 22.dp
     // 与 track lambda 内同口径的填充分数——覆盖层 thumb 定位用
     val span = valueRange.endInclusive - valueRange.start
     val fraction = if (span > 0f) {
@@ -526,25 +609,43 @@ fun PixelSlider(
                 Spacer(Modifier.size(1.dp))
             },
             track = { state: SliderState ->
-                Canvas(Modifier.fillMaxWidth().height(8.dp)) {
-                    val pitch = 8.dp.toPx()
-                    val segW = 6.dp.toPx()
-                    val n = resolveSegments(size.width, pitch, 0)
-                    val range = state.valueRange.endInclusive - state.valueRange.start
-                    val f = if (range > 0f) {
-                        ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val filled = f * n
-                    drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
-                        val segFill = (filled - i).coerceIn(0f, 1f)
-                        if (segFill > 0f) {
+                if (lcd != null) {
+                    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                        val range = state.valueRange.endInclusive - state.valueRange.start
+                        val f = if (range > 0f) {
+                            ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        drawRect(lcd.progressTrack)
+                        if (f > 0f) {
                             drawRect(
-                                fillColor,
-                                Offset(i * pitch, 0f),
-                                Size(w * segFill, size.height),
+                                lcd.progressBrush,
+                                size = Size(size.width * f, size.height),
                             )
+                        }
+                    }
+                } else {
+                    Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+                        val pitch = 8.dp.toPx()
+                        val segW = 6.dp.toPx()
+                        val n = resolveSegments(size.width, pitch, 0)
+                        val range = state.valueRange.endInclusive - state.valueRange.start
+                        val f = if (range > 0f) {
+                            ((state.value - state.valueRange.start) / range).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val filled = f * n
+                        drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
+                            val segFill = (filled - i).coerceIn(0f, 1f)
+                            if (segFill > 0f) {
+                                drawRect(
+                                    fillColor,
+                                    Offset(i * pitch, 0f),
+                                    Size(w * segFill, size.height),
+                                )
+                            }
                         }
                     }
                 }
@@ -563,27 +664,35 @@ fun PixelSlider(
             Box(
                 Modifier
                     .offset { IntOffset(x, 0) }
-                    .size(thumbW, 22.dp),
+                    .size(thumbW, thumbH),
             ) {
-                val activePainter = if (thumbActive) thumbPainter else null
-                if (activePainter != null) {
-                    Image(
-                        painter = activePainter,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        contentScale = ContentScale.Fit,
-                    )
-                } else {
+                if (lcd != null) {
                     Box(
                         Modifier
-                            .size(10.dp, 22.dp)
-                            .pixelFrame(
-                                shape = PixelCornerShape(steps = 2, step = 1.dp),
-                                backgroundColor = thumbBg,
-                                borderColor = thumbBorder,
-                                borderWidth = 2.dp,
-                            ),
+                            .size(thumbW, thumbH)
+                            .background(if (enabled) lcd.text else lcd.textSecondary),
                     )
+                } else {
+                    val activePainter = if (thumbActive) thumbPainter else null
+                    if (activePainter != null) {
+                        Image(
+                            painter = activePainter,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .size(10.dp, 22.dp)
+                                .pixelFrame(
+                                    shape = PixelCornerShape(steps = 2, step = 1.dp),
+                                    backgroundColor = thumbBg,
+                                    borderColor = thumbBorder,
+                                    borderWidth = 2.dp,
+                                ),
+                        )
+                    }
                 }
             }
         }
@@ -603,6 +712,7 @@ fun PixelSettingTile(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val dim = if (isIpodChrome()) LocalIpodColors.current.textSecondary else PixelColors.pxTextDim
     PixelListItem(
         headline = headline,
         modifier = modifier,
@@ -613,7 +723,17 @@ fun PixelSettingTile(
         onClick = onClick,
         trailing = {
             if (value != null) {
-                PixelText(value, style = PixelTypography.bodySm, color = PixelColors.pxTextDim)
+                if (isIpodChrome()) {
+                    Text(
+                        text = value,
+                        style = IpodTypography.bodySm,
+                        color = dim,
+                        fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                    )
+                } else {
+                    PixelText(value, style = PixelTypography.bodySm, color = dim)
+                }
                 Spacer(Modifier.width(8.dp))
             }
             when {
@@ -621,7 +741,7 @@ fun PixelSettingTile(
                 onClick != null -> Icon(
                     imageVector = PixelIcons.ChevronRight,
                     contentDescription = null,
-                    tint = PixelColors.pxTextDim,
+                    tint = dim,
                     modifier = Modifier.size(16.dp),
                 )
             }
