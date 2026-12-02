@@ -91,6 +91,9 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlin.time.TimeSource
@@ -259,7 +262,6 @@ fun AppScaffold(
             val queueLatest = rememberUpdatedState(queue)
             val routeLatest = rememberUpdatedState(routeBaseNow)
             val playbackLatest = rememberUpdatedState(playbackController)
-            val playbackUi by playbackController.playback.collectAsStateWithLifecycle()
             CompositionLocalProvider(
                 LocalUiChrome provides if (unframed && persistedIpod) {
                     UiChrome.Pixel
@@ -272,9 +274,9 @@ fun AppScaffold(
                     showWheel = showWheel,
                     deviceColor = deviceColor,
                     wheel = {
-                        IpodClickWheel(
+                        IpodWheelPlayingSlot(
                             deviceColor = deviceColor,
-                            playing = playbackUi.playingIntent,
+                            playback = playbackController.playback,
                             onMenuClick = {
                                 val nav = navLatest.value
                                 val prev = routeBase(
@@ -289,7 +291,7 @@ fun AppScaffold(
                                 if (routeBase(nav.currentBackStackEntry?.destination?.route) ==
                                     "home"
                                 ) {
-                                    return@IpodClickWheel
+                                    return@IpodWheelPlayingSlot
                                 }
                                 nav.navigate(Routes.Home) {
                                     popUpTo(Routes.Home) { inclusive = false }
@@ -707,6 +709,36 @@ internal class PlaybackErrorDedup(
  * 持有者（v4 单持有者 Any? 会被新写入覆盖丢旧 holder）；集合回落空集当帧
  * chrome 回归。
  */
+/**
+ * Isolates [PlaybackUiState.playingIntent] so the 500ms position heartbeat
+ * recomposes only the wheel, not AppScaffold / NavHost.
+ */
+@Composable
+private fun IpodWheelPlayingSlot(
+    deviceColor: String,
+    playback: StateFlow<PlaybackUiState>,
+    onMenuClick: () -> Unit,
+    onMenuLongClick: () -> Unit,
+    onSelectClick: () -> Unit,
+    onPlayPauseClick: () -> Unit,
+    onPreviousClick: () -> Unit,
+    onNextClick: () -> Unit,
+) {
+    val playing by remember(playback) {
+        playback.map { it.playingIntent }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    IpodClickWheel(
+        deviceColor = deviceColor,
+        playing = playing,
+        onMenuClick = onMenuClick,
+        onMenuLongClick = onMenuLongClick,
+        onSelectClick = onSelectClick,
+        onPlayPauseClick = onPlayPauseClick,
+        onPreviousClick = onPreviousClick,
+        onNextClick = onNextClick,
+    )
+}
+
 internal val LocalSheetChromeSuppressed =
     compositionLocalOf<MutableState<Set<Any>>?> { null }
 

@@ -25,9 +25,11 @@ internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
     width < 400.dp || height < 520.dp
 
 /**
- * Presentation-only shell wrapper. Disabled = full-size passthrough (no cap,
- * padding, bezel, or wheel). Enabled = centered ≤450.dp column: LCD sibling
- * above the click wheel.
+ * Presentation-only shell wrapper. One [content] call site in both modes so
+ * Scaffold/NavHost identity survives Pixel↔iPod and auth↔Home. Disabled =
+ * the same column with cap/padding/bezel/wheel off. Enabled = centered
+ * ≤450.dp LCD sibling above the click wheel. Compact/roomy only toggles
+ * [showWheel].
  */
 @Composable
 fun IpodDeviceFrame(
@@ -37,34 +39,40 @@ fun IpodDeviceFrame(
     wheel: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    if (!enabled) {
-        Box(Modifier.fillMaxSize()) { content() }
-        return
-    }
-    val chrome = ipodDeviceChrome(deviceColor)
-    val lcd = LocalIpodColors.current
+    val chrome = if (enabled) ipodDeviceChrome(deviceColor) else null
+    val lcd = if (enabled) LocalIpodColors.current else null
     Box(
         Modifier
             .fillMaxSize()
-            .background(chrome.bodyBrush),
-        contentAlignment = Alignment.Center,
+            .then(if (chrome != null) Modifier.background(chrome.bodyBrush) else Modifier),
+        contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
     ) {
         Column(
             Modifier
-                .widthIn(max = IpodFrameMaxWidth)
+                .then(if (enabled) Modifier.widthIn(max = IpodFrameMaxWidth) else Modifier)
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .then(
+                    if (enabled) Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                    else Modifier,
+                ),
         ) {
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black)
-                    .padding(7.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(lcd.background),
+                    .then(
+                        if (lcd != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black)
+                                .padding(7.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(lcd.background)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 content()
             }
