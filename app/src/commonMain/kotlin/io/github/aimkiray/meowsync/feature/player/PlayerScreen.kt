@@ -113,11 +113,14 @@ import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodProgressRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
@@ -1483,148 +1486,122 @@ private fun IpodNowPlaying(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Feature-action callbacks intentionally are not rows in the iPod composition;
+    // upstream Now Playing is fixed metadata/artwork plus progress controls only.
+    queue; quality; downloadState; onTogglePlayPause; onPrev; onNext; onSpeedClick
+    onQualityClick; onQueueClick; onLyricsClick; onDownloadClick; onDownloadedClick; onMoreClick
+
     val lcd = LocalIpodColors.current
     val track = item.track
-    val playerScroll = rememberSaveable(track.id, saver = ScrollState.Saver) { ScrollState(0) }
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(playerScroll)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        val artW = 128.dp
-            val reflectionH = artW * (50f / 150f)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                IpodReflectiveCover(
-                    track = track,
-                    coverSize = artW,
-                    reflectionHeight = reflectionH,
-                    modifier = Modifier.size(artW, artW + reflectionH),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    IpodText(
-                        text = track.name.ifBlank { "(未命名)" },
-                        style = IpodTypography.nowPlayingTitle,
-                        color = lcd.text,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    IpodText(
-                        text = track.artistsText,
-                        style = IpodTypography.nowPlayingMeta,
-                        color = lcd.textSecondary,
-                    )
-                    val album = track.albumName
-                    if (!album.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        IpodText(
-                            text = album,
-                            style = IpodTypography.nowPlayingMeta,
-                            color = lcd.textSecondary,
-                        )
-                    }
-                    if (failureHint != null) {
-                        Spacer(Modifier.height(8.dp))
-                        IpodText(
-                            text = failureHint,
-                            style = IpodTypography.caption,
-                            color = lcd.error,
-                        )
-                    }
-                }
+    var scrubbing by rememberSaveable(item.queueId) { mutableStateOf(false) }
+    var scrubTimeMs by rememberSaveable(item.queueId) { mutableStateOf(ownedPositionMs) }
+    var pendingScrubMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(ownedPositionMs, scrubbing, item.queueId) {
+        if (!scrubbing) scrubTimeMs = ownedPositionMs
+    }
+    LaunchedEffect(pendingScrubMs) {
+        val target = pendingScrubMs ?: return@LaunchedEffect
+        delay(300)
+        onSeek(target, item.queueId)
+        if (pendingScrubMs == target) pendingScrubMs = null
+    }
+    IpodMenuTarget(
+        onStep = { delta ->
+            if (scrubbing && playback.durationMs > 0L) {
+                // Wheel velocity affects list skip counts, not upstream scrub granularity:
+                // every raw tick is one second; only the direction is consumed here.
+                val direction = if (delta > 0) 1 else -1
+                scrubTimeMs = (scrubTimeMs + direction * 1_000L).coerceIn(0L, playback.durationMs)
+                pendingScrubMs = scrubTimeMs
             }
-        Spacer(Modifier.height(16.dp))
-        SeekBar(
-            queueId = item.queueId,
-            positionMs = ownedPositionMs,
-            durationMs = playback.durationMs,
-            onSeek = onSeek,
-            dimColor = lcd.textSecondary,
-        )
-        Spacer(Modifier.height(8.dp))
+            // Non-scrub rotation is volume upstream; this playback layer has no volume API yet.
+        },
+        onActivate = {
+            scrubbing = if (scrubbing) {
+                pendingScrubMs?.let { onSeek(it, item.queueId) }
+                pendingScrubMs = null
+                false
+            } else {
+                scrubTimeMs = ownedPositionMs
+                true
+            }
+        },
+    )
+
+    val shownPosition = if (scrubbing) scrubTimeMs else ownedPositionMs
+    val duration = playback.durationMs
+    Column(modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier
+                .weight(7f)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PixelIconButton(
-                icon = PixelIcons.SkipPrevious,
-                onClick = onPrev,
-                contentDescription = "上一曲",
-                boxed = false,
+            IpodReflectiveCover(
+                track = track,
+                coverSize = 128.dp,
+                reflectionHeight = 128.dp,
+                modifier = Modifier.size(128.dp),
             )
-            PixelIconButton(
-                icon = if (playback.playingIntent) PixelIcons.Pause else PixelIcons.Play,
-                onClick = onTogglePlayPause,
-                contentDescription = if (playback.playingIntent) "暂停" else "播放",
-                boxed = false,
-                size = 56.dp,
-            )
-            PixelIconButton(
-                icon = PixelIcons.SkipNext,
-                onClick = onNext,
-                contentDescription = "下一曲",
-                boxed = false,
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                IpodText(
+                    text = track.name.ifBlank { "(未命名)" },
+                    style = IpodTypography.nowPlayingTitle,
+                    color = lcd.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                IpodText(
+                    text = track.artistsText,
+                    style = IpodTypography.nowPlayingMeta,
+                    color = lcd.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val album = track.albumName
+                if (!album.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    IpodText(
+                        text = album,
+                        style = IpodTypography.nowPlayingMeta,
+                        color = lcd.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (failureHint != null) {
+                    Spacer(Modifier.height(4.dp))
+                    IpodText(
+                        text = failureHint,
+                        style = IpodTypography.caption,
+                        color = lcd.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .weight(3f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            IpodProgressRow(
+                elapsed = formatDurationMs(shownPosition),
+                remaining = if (duration > 0L) {
+                    "−${formatDurationMs((duration - shownPosition).coerceAtLeast(0L))}"
+                } else {
+                    "--:--"
+                },
+                fraction = ipodProgressFraction(shownPosition, duration),
+                scrubbing = scrubbing,
             )
         }
-        Spacer(Modifier.height(8.dp))
-        PixelListItem(
-            headline = "歌词",
-            marqueeHeadline = false,
-            onClick = onLyricsClick,
-            trailing = { IpodNowPlayingChevron() },
-        )
-        PixelListItem(
-            headline = "播放队列",
-            supporting = "${queue.items.size} 首",
-            marqueeHeadline = false,
-            onClick = onQueueClick,
-            trailing = { IpodNowPlayingChevron() },
-        )
-        when {
-            isDownloading(downloadState) -> PixelListItem(
-                headline = "下载中",
-                marqueeHeadline = false,
-            )
-            isDownloaded(downloadState) -> PixelListItem(
-                headline = "已下载",
-                marqueeHeadline = false,
-                onClick = onDownloadedClick,
-                trailing = { IpodNowPlayingChevron() },
-            )
-            else -> PixelListItem(
-                headline = "下载到本机",
-                marqueeHeadline = false,
-                onClick = onDownloadClick,
-                trailing = { IpodNowPlayingChevron() },
-            )
-        }
-        PixelListItem(
-            headline = "音质",
-            supporting = qualityLabel(quality),
-            marqueeHeadline = false,
-            onClick = onQualityClick,
-            trailing = { IpodNowPlayingChevron() },
-        )
-        PixelListItem(
-            headline = "倍速",
-            supporting = speedLabel(playback.speed),
-            marqueeHeadline = false,
-            onClick = onSpeedClick,
-            trailing = { IpodNowPlayingChevron() },
-        )
-        PixelListItem(
-            headline = "音源",
-            supporting = queue.source?.name ?: "默认",
-            marqueeHeadline = false,
-            onClick = onMoreClick,
-            trailing = { IpodNowPlayingChevron() },
-        )
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1669,11 +1646,14 @@ private fun IpodReflectiveCover(
         },
     )
     val painter = if (missing) defaultPainter else asyncPainter
-    Column(
+    Box(
         modifier.graphicsLayer {
             rotationY = 35f
+            // Upstream metadata perspective is 1000px for a 128px cover (7.8125×);
+            // the existing 8× density camera is the nearest RenderNode equivalent.
             cameraDistance = 8f * density
             transformOrigin = TransformOrigin(0.5f, 0.5f)
+            clip = false
         },
     ) {
         Image(
@@ -1686,6 +1666,8 @@ private fun IpodReflectiveCover(
         )
         Box(
             Modifier
+                .align(Alignment.TopStart)
+                .graphicsLayer { translationY = coverSize.toPx() }
                 .width(coverSize)
                 .height(reflectionHeight)
                 .clipToBounds(),
@@ -1694,9 +1676,12 @@ private fun IpodReflectiveCover(
                 painter = painter,
                 contentDescription = null,
                 modifier = Modifier
-                    .wrapContentSize(unbounded = true, align = Alignment.TopCenter)
                     .size(coverSize)
-                    .graphicsLayer { scaleY = -1f },
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        scaleY = -1f
+                        alpha = 0.2f
+                    },
                 contentScale = ContentScale.Fit,
             )
             Box(
@@ -1704,10 +1689,9 @@ private fun IpodReflectiveCover(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(
-                                lcd.background.copy(alpha = 0.35f),
-                                lcd.background,
-                            ),
+                            0f to lcd.background,
+                            0.7f to lcd.background,
+                            1f to lcd.background.copy(alpha = 0.8f),
                         ),
                     ),
             )

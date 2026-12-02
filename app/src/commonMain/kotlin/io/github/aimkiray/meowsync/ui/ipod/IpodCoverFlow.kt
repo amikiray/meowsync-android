@@ -45,13 +45,15 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal val CoverFlowArt = 128.dp
-internal val CoverFlowReflect = CoverFlowArt * 0.4f
-internal val CoverFlowOverlap = 20.dp
+internal val CoverFlowReflect = CoverFlowArt
 internal val CoverFlowGap = 48.dp
 internal val CoverFlowPadTop = 20.dp
-internal const val CoverFlowInactiveAngle = 65f
-internal const val CoverFlowVisible = 8
-private const val CoverFlowAnimMs = 250
+internal const val CoverFlowInactiveAngle = 70f
+internal const val CoverFlowVisible = 14
+internal const val CoverFlowInactiveAnimMs = 250
+internal const val CoverFlowActiveAnimMs = 300
+internal const val CoverFlowSelectedAnimMs = 500
+internal const val CoverFlowFadeAnimMs = 350
 
 /**
  * RenderNode (API 29+) takes [androidx.compose.ui.graphics.GraphicsLayerScope.cameraDistance]
@@ -60,29 +62,28 @@ private const val CoverFlowAnimMs = 250
  * puts a 65° hinge behind the camera and crushes covers into strips.
  * 1.25× the cover's pixel width matches tannerv `perspective: 500px` on 8em.
  */
-internal const val CoverFlowCameraMul = 1.25f
+internal const val CoverFlowCameraMul = 500f / 128f
 
 internal fun coverFlowCameraDistancePx(artPx: Float): Float =
     (artPx * CoverFlowCameraMul).coerceAtLeast(1f)
 
-/**
- * Layout left of the 128 dp square. Active is centered. Neighbors hinge on
- * the inner edge and fan outward (Compose has no CSS `preserve-3d`).
- */
-internal fun coverFlowOffsetX(
-    delta: Int,
-    midpoint: Float,
-    art: Float,
-    overlap: Float,
-    gap: Float,
-): Float {
-    if (delta == 0) return midpoint - art / 2f
-    if (delta > 0) {
-        return midpoint + art / 2f - overlap + (delta - 1) * gap
-    }
-    val hinge = midpoint - art / 2f + overlap - (-delta - 1) * gap
-    return hinge - art
+/** CSS perspective scale equivalence for translateZ(z) at a 500px camera. */
+internal fun coverFlowPerspectiveScale(zPx: Float, perspectivePx: Float = 500f): Float =
+    perspectivePx / (perspectivePx - zPx)
+
+internal const val CoverFlowTranslateZInactive = -65f
+internal const val CoverFlowTranslateZActive = 20f
+internal const val CoverFlowInactiveScaleBase = 1.1f
+
+/** Exact upstream inactive x transform formula (zero offset is handled by the active transform). */
+internal fun coverFlowOffsetX(offset: Int, midpoint: Float): Float {
+    if (offset == 0) return 0f
+    val valBeforeSide = midpoint - 46f + offset * 48f
+    return valBeforeSide + if (offset < 0) -48f else 24f
 }
+
+/** Active upstream transform is translate3d(midpoint.x - 60px, 4px, 20px). */
+internal fun coverFlowActiveX(midpoint: Float): Float = midpoint - 60f
 
 @Composable
 fun IpodCoverFlow(
@@ -135,15 +136,13 @@ fun IpodCoverFlow(
             val widthPx = with(density) { maxWidth.toPx() }
             val midX = widthPx / 2f
             val artPx = with(density) { CoverFlowArt.toPx() }
-            val overlap = with(density) { CoverFlowOverlap.toPx() }
-            val gap = with(density) { CoverFlowGap.toPx() }
             val top = with(density) { CoverFlowPadTop.roundToPx() }
             val from = (index - CoverFlowVisible).coerceAtLeast(0)
             val to = (index + CoverFlowVisible).coerceAtMost(items.lastIndex)
             val order = (from..to).sortedByDescending { abs(it - index) }
             for (i in order) {
                 val delta = i - index
-                val left = coverFlowOffsetX(delta, midX, artPx, overlap, gap)
+                val left = if (delta == 0) coverFlowActiveX(midX) else coverFlowOffsetX(delta, midX)
                 val item = items[i]
                 key(item.playlistId) {
                     CoverFlowCard(
@@ -152,7 +151,7 @@ fun IpodCoverFlow(
                         modifier = Modifier
                             .zIndex((CoverFlowVisible - abs(delta)).toFloat())
                             .offset { IntOffset(left.roundToInt(), top) }
-                            .size(CoverFlowArt, CoverFlowArt + CoverFlowReflect)
+                            .size(CoverFlowArt)
                             .clickable(
                                 interactionSource = remember(item.playlistId) {
                                     MutableInteractionSource()
@@ -209,28 +208,29 @@ private fun CoverFlowCard(
             delta < 0 -> CoverFlowInactiveAngle
             else -> -CoverFlowInactiveAngle
         },
-        animationSpec = tween(CoverFlowAnimMs),
+        animationSpec = tween(if (active) CoverFlowActiveAnimMs else CoverFlowInactiveAnimMs),
         label = "cfRot",
     )
     val lift by animateFloatAsState(
         targetValue = if (active) 4.dp.value else 0f,
-        animationSpec = tween(CoverFlowAnimMs),
+        animationSpec = tween(if (active) CoverFlowActiveAnimMs else CoverFlowInactiveAnimMs),
         label = "cfLift",
     )
-    val originX = when {
-        active -> 0.5f
-        delta < 0 -> 1f
-        else -> 0f
+    val zScale = if (active) {
+        coverFlowPerspectiveScale(CoverFlowTranslateZActive)
+    } else {
+        CoverFlowInactiveScaleBase * coverFlowPerspectiveScale(CoverFlowTranslateZInactive)
     }
-    val originY = (CoverFlowArt / (CoverFlowArt + CoverFlowReflect)) * 0.5f
-    Column(
+    Box(
         modifier.graphicsLayer {
             rotationY = rot
             translationY = lift * density
+            scaleX = zScale
+            scaleY = zScale
             cameraDistance = coverFlowCameraDistancePx(
                 if (size.width > 1f) size.width else CoverFlowArt.toPx(),
             )
-            transformOrigin = TransformOrigin(originX, originY)
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
             clip = false
         },
     ) {
@@ -242,8 +242,12 @@ private fun CoverFlowCard(
             showBorder = false,
             contentDescription = item.title,
         )
+        // Full-height -webkit-box-reflect analogue: outside layout, transparent
+        // through 70%, and only rgba(240,240,240,0.2) at the far edge.
         Box(
             Modifier
+                .align(Alignment.TopStart)
+                .graphicsLayer { translationY = CoverFlowArt.toPx() }
                 .width(CoverFlowArt)
                 .height(CoverFlowReflect)
                 .clipToBounds(),
@@ -255,6 +259,7 @@ private fun CoverFlowCard(
                     .align(Alignment.TopCenter)
                     .graphicsLayer {
                         scaleY = -1f
+                        alpha = 0.2f
                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                     },
                 steps = 0,
@@ -267,9 +272,9 @@ private fun CoverFlowCard(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to lcd.background.copy(alpha = 0.45f),
-                            0.55f to lcd.background.copy(alpha = 0.82f),
-                            1f to lcd.background,
+                            0f to lcd.background,
+                            0.7f to lcd.background,
+                            1f to lcd.background.copy(alpha = 0.8f),
                         ),
                     ),
             )

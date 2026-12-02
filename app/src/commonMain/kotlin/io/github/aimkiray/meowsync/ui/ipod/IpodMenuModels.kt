@@ -215,6 +215,20 @@ fun coverFlowItems(
         )
     }
 
+fun previewCoverUrls(
+    playlists: List<LibraryPlaylistBrief>,
+    recent: List<Track>,
+    base: ServerUrlProvider? = null,
+    sizePx: Int = IPOD_COVER_THUMB_PX,
+): List<String> = buildList {
+    playlists.forEach { playlist ->
+        playlist.coverImgUrl?.takeIf { it.isNotBlank() }?.let { coverThumbUrl(it, sizePx, base)?.let(::add) }
+    }
+    recent.forEach { track ->
+        track.picUrl?.takeIf { it.isNotBlank() }?.let { coverThumbUrl(it, sizePx, base)?.let(::add) }
+    }
+}.distinct()
+
 fun previewCoverUrl(
     playlists: List<LibraryPlaylistBrief>,
     recent: List<Track>,

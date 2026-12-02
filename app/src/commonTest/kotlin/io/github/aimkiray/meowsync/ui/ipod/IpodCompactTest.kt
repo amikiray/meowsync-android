@@ -4,33 +4,79 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class IpodCompactTest {
     @Test
-    fun mixFlip_332x720_fullWheel() {
+    fun standardViewport_usesFixed220x90Wheel() {
         val layout = ipodShellLayout(332.dp, 720.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
-        assertDpNear(layout.lcdHeight, 260.dp, 0.5.dp)
-        assertDpNear(layout.wheelDiameter, 203.dp, 1.dp)
-        assertDpNear(layout.selectDiameter, 72.dp, 1.dp)
+        assertDpNear(layout.lcdHeight, 260.dp, 0.01.dp)
+        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
         assertFitsColumn(layout)
     }
 
     @Test
-    fun foldCover_372x428_isCompact() {
+    fun centerRatio_isExactForNormalAndSmallWheels() {
+        assertNear(90f / 220f, ipodCenterRatio(220.dp))
+        assertNear(90f / 176f, ipodCenterRatio(176.dp))
+        assertEquals(220.dp, ipodWheelDiameter(301.dp))
+        assertEquals(176.dp, ipodWheelDiameter(300.dp))
+    }
+
+    @Test
+    fun smallWidthBreakpoint_usesFixed176WheelButFixed90Center() {
+        val layout = ipodShellLayout(300.dp, 720.dp)
+        assertFalse(layout.compact)
+        assertDpNear(layout.wheelDiameter, 176.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
+    }
+
+    @Test
+    fun narrow240_stillFitsSmallFixedWheel() {
+        val layout = ipodShellLayout(240.dp, 720.dp)
+        assertFalse(layout.compact)
+        assertTrue(layout.showWheel)
+        assertDpNear(layout.wheelDiameter, 176.dp, 0.01.dp)
+    }
+
+    @Test
+    fun widthBelowSmallWheel_isPhysicalCompactFallback() {
+        val layout = ipodShellLayout(150.dp, 720.dp)
+        assertTrue(layout.compact)
+        assertFalse(layout.showWheel)
+        assertDpNear(layout.wheelDiameter, 0.dp, 0.dp)
+    }
+
+    @Test
+    fun foldCover_372x428_isCompactBecauseFixedWheelCannotFitVertically() {
         val layout = ipodShellLayout(372.dp, 428.dp)
         assertTrue(layout.compact)
         assertFalse(layout.showWheel)
-        assertDpNear(layout.lcdHeight, 260.dp, 0.5.dp)
-        assertDpNear(layout.wheelDiameter, 0.dp, 0.dp)
+        assertDpNear(layout.lcdHeight, 260.dp, 0.01.dp)
         assertTrue(isIpodCompact(372.dp, 428.dp))
     }
 
     @Test
-    fun narrow_399x700_isFull_noLegacyWidthCutoff() {
+    fun verticalFitBoundary_exactlyLcdPlusWheelPlusTopMargin() {
+        // usableHeight 496 → column height 480 after the 16 dp top margin;
+        // 260 LCD + 220 wheel fits exactly.
+        val layout = ipodShellLayout(450.dp, 496.dp)
+        assertFalse(layout.compact)
+        assertTrue(layout.showWheel)
+        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
+
+        val shorter = ipodShellLayout(450.dp, 495.dp)
+        assertTrue(shorter.compact)
+        assertFalse(shorter.showWheel)
+    }
+
+    @Test
+    fun narrow399_isFull_noLegacyWidthCutoff() {
         val layout = ipodShellLayout(399.dp, 700.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
@@ -38,40 +84,10 @@ class IpodCompactTest {
     }
 
     @Test
-    fun short_450x519_isCompact() {
-        val layout = ipodShellLayout(450.dp, 519.dp)
-        assertTrue(layout.compact)
-        assertFalse(layout.showWheel)
-        assertTrue(isIpodCompact(450.dp, 519.dp))
-    }
-
-    @Test
-    fun roomy_400x520_fullMinWheel() {
-        val layout = ipodShellLayout(400.dp, 520.dp)
-        assertFalse(layout.compact)
-        assertTrue(layout.showWheel)
-        assertDpNear(layout.wheelDiameter, 202.dp, 0.5.dp)
-        assertTrue(layout.selectDiameter >= 48.dp)
-        assertFitsColumn(layout)
-        val side = (layout.wheelDiameter - layout.selectDiameter) / 2
-        assertTrue(side >= 48.dp - 1.dp, "side target $side")
-        assertFalse(isIpodCompact(400.dp, 520.dp))
-    }
-
-    @Test
     fun wideButShort_isCompact() {
         val layout = ipodShellLayout(800.dp, 400.dp)
         assertTrue(layout.compact)
         assertFalse(layout.showWheel)
-        assertTrue(isIpodCompact(800.dp, 400.dp))
-    }
-
-    @Test
-    fun narrow_240x720_compactTooNarrowForTargets() {
-        val layout = ipodShellLayout(240.dp, 720.dp)
-        assertTrue(layout.compact)
-        assertFalse(layout.showWheel)
-        assertTrue(layout.wheelDiameter == 0.dp)
     }
 
     @Test
@@ -79,12 +95,9 @@ class IpodCompactTest {
         val layout = ipodShellLayout(332.dp, 300.dp)
         assertTrue(layout.compact)
         assertFalse(layout.showWheel)
-        assertTrue(layout.lcdHeight <= 250.dp)
-        assertTrue(layout.lcdHeight >= 0.dp)
+        assertDpNear(layout.lcdHeight, 260.dp, 0.01.dp)
         assertTrue(layout.columnWidth >= 0.dp)
         assertTrue(layout.columnHeight >= 0.dp)
-        assertTrue(layout.wheelDiameter >= 0.dp)
-        assertTrue(layout.selectDiameter >= 0.dp)
     }
 
     @Test
@@ -102,24 +115,24 @@ class IpodCompactTest {
         assertTrue(layout.columnWidth >= 0.dp)
         assertTrue(layout.columnHeight >= 0.dp)
         assertTrue(layout.lcdHeight >= 0.dp)
-        assertTrue(layout.wheelDiameter >= 0.dp)
         assertFalse(layout.showWheel)
     }
 
     private fun assertFitsColumn(layout: IpodShellLayout) {
         assertTrue(layout.showWheel)
-        val used = layout.lcdHeight + layout.wheelDiameter + IpodMinGap
+        val used = layout.lcdHeight + layout.wheelDiameter
         assertTrue(
-            used <= layout.columnHeight + 0.5.dp,
-            "LCD+wheel+gap $used > column ${layout.columnHeight}",
+            used <= layout.columnHeight + 0.01.dp,
+            "fixed LCD+wheel $used > column ${layout.columnHeight}",
         )
     }
 
     private fun assertDpNear(actual: Dp, expected: Dp, tol: Dp) {
         val delta = abs(actual.value - expected.value)
-        assertTrue(
-            delta <= tol.value + 0.0001f,
-            "expected $expected ± $tol, got $actual",
-        )
+        assertTrue(delta <= tol.value + 0.0001f, "expected $expected ± $tol, got $actual")
+    }
+
+    private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
+        assertTrue(abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }
 }

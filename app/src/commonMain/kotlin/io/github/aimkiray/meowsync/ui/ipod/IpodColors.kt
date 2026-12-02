@@ -95,9 +95,9 @@ val IpodDarkColors = IpodColors(
     text = Color(0xFFE8EAED),
     textSecondary = Color(0xFFB0B6C0),
     divider = Color(0xFF2A3038),
-    selectedTop = Color(0xFF245F95),
-    selectedMiddle = Color(0xFF1E5385),
-    selectedBottom = Color(0xFF194775),
+    selectedTop = Color(0xFF3CB8FF),
+    selectedMiddle = Color(0xFF347AB5),
+    selectedBottom = Color(0xFF347AB5),
     selectedForeground = Color(0xFFFFFFFF),
     selectedBorderTop = Color(0xFF4A8FBF),
     selectedBorderBottom = Color(0xFF0E2A48),
@@ -216,7 +216,7 @@ object IpodTypography {
     val caption = lcdStyle(FontWeight.Normal, 12.sp, 14.4.sp)
 
     /** Menu / settings label — h3 14px / 700. */
-    val menu = lcdStyle(FontWeight.Bold, 14.sp, 16.8.sp)
+    val menu = lcdStyle(FontWeight.Bold, 14.sp, 18.67.sp)
 
     /** Status bar title — h3 13px / 700. */
     val statusTitle = lcdStyle(FontWeight.Bold, 13.sp, 15.6.sp)
@@ -228,7 +228,7 @@ object IpodTypography {
     val mediaSubtitle = lcdStyle(FontWeight.Normal, 12.sp, 14.4.sp)
 
     /** Now Playing title — 0.92rem / 600. */
-    val nowPlayingTitle = lcdStyle(FontWeight.SemiBold, 15.sp, 18.sp)
+    val nowPlayingTitle = lcdStyle(FontWeight.SemiBold, 14.72.sp, 17.664.sp)
 
     /** Now Playing artist/album — 0.75rem / 600. */
     val nowPlayingMeta = lcdStyle(FontWeight.SemiBold, 12.sp, 14.4.sp)

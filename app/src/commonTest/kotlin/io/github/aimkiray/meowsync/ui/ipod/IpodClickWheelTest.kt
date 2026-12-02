@@ -1,7 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,43 +9,82 @@ import kotlin.test.assertTrue
 
 class IpodClickWheelTest {
     @Test
-    fun angleDelta_wrapsToShortestArc() {
-        assertNear(0f, wheelAngleDelta(0f, 0f))
-        assertNear(0.2f, wheelAngleDelta(1f, 1.2f))
-        val pi = PI.toFloat()
-        val prev = pi - 0.1f
-        val next = -pi + 0.1f
-        val delta = wheelAngleDelta(prev, next)
-        assertTrue(delta > 0f, "crossing +π → −π should be a short positive step, was $delta")
-        assertNear(0.2f, delta, 0.02f)
-        val back = wheelAngleDelta(next, prev)
-        assertTrue(back < 0f)
-        assertNear(-0.2f, back, 0.02f)
-    }
-
-    @Test
-    fun rotateTicks_oneStepAndRemainder() {
-        val step = wheelStepRadians(WHEEL_POINTER_STEP_DEG)
-        val (acc0, tick0) = wheelRotateTicks(0f, step * 0.5f, step)
-        assertEquals(0, tick0)
-        assertNear(step * 0.5f, acc0)
-        val (acc1, tick1) = wheelRotateTicks(acc0, step * 0.6f, step)
-        assertEquals(1, tick1)
-        assertNear(step * 0.1f, acc1, 0.001f)
-        val (accN, tickN) = wheelRotateTicks(0f, -step, step)
-        assertEquals(-1, tickN)
-        assertNear(0f, accN)
-        val (held, none) = wheelRotateTicks(1f, 1f, 0f)
-        assertEquals(0, none)
-        assertNear(2f, held)
-        assertTrue(wheelStepRadians(WHEEL_TOUCH_STEP_DEG) > step)
-    }
-
-    @Test
-    fun stepDegrees_matchTannervThresholds() {
+    fun constants_matchUpstreamInputModel() {
         assertEquals(15f, WHEEL_POINTER_STEP_DEG)
         assertEquals(23f, WHEEL_TOUCH_STEP_DEG)
-        assertEquals(400, WHEEL_MENU_LONG_PRESS_MS)
+        assertEquals(5f, WHEEL_CLICK_SLOP_PX)
+        assertEquals(15f, WHEEL_TOUCH_CLICK_SLOP_PX)
+        assertEquals(500, WHEEL_LONG_PRESS_MS)
+        assertEquals(500, WHEEL_MENU_LONG_PRESS_MS)
+        assertEquals(250L, WHEEL_VELOCITY_TIMEOUT_MS)
+        assertEquals(50L, WHEEL_CLICK_SUPPRESS_RESET_MS)
+    }
+
+    @Test
+    fun roundedAngles_matchCssCoordinateConvention() {
+        val center = Offset(110f, 110f)
+        assertEquals(0, wheelAngleDegrees(Offset(210f, 110f), center))
+        assertEquals(90, wheelAngleDegrees(Offset(110f, 210f), center))
+        assertEquals(-90, wheelAngleDegrees(Offset(110f, 10f), center))
+        assertEquals(180, wheelAngleDegrees(Offset(10f, 110f), center))
+    }
+
+    @Test
+    fun scrollDirection_normalAndWraparound() {
+        assertEquals(1, wheelScrollDirection(17, WHEEL_POINTER_STEP_DEG))
+        assertEquals(-1, wheelScrollDirection(-17, WHEEL_POINTER_STEP_DEG))
+        // Deltas larger than 2×threshold are circular wraparound artifacts and reverse.
+        assertEquals(-1, wheelScrollDirection(179, WHEEL_POINTER_STEP_DEG))
+        assertEquals(1, wheelScrollDirection(-179, WHEEL_POINTER_STEP_DEG))
+    }
+
+    @Test
+    fun velocityTiers_matchRockboxUpstream() {
+        assertEquals(1, wheelVelocitySkip(0f))
+        assertEquals(1, wheelVelocitySkip(5.99f))
+        assertEquals(3, wheelVelocitySkip(6f))
+        assertEquals(3, wheelVelocitySkip(9.99f))
+        assertEquals(5, wheelVelocitySkip(10f))
+        assertEquals(5, wheelVelocitySkip(13.99f))
+        assertEquals(8, wheelVelocitySkip(14f))
+    }
+
+    @Test
+    fun velocitySmoothing_matchesUpstreamFormulaAndResets() {
+        var now = 0L
+        val tracker = WheelVelocityTracker { now }
+        assertEquals(0f, tracker.tick(1))
+
+        now = 100
+        assertNear(0.625f, tracker.tick(1))
+        now = 200
+        assertNear((15f * 0.625f + 10f) / 16f, tracker.tick(1))
+
+        now = 300
+        assertEquals(0f, tracker.tick(-1), "direction reversal resets velocity")
+        now = 551
+        assertEquals(0f, tracker.tick(-1), "gap over 250 ms resets velocity")
+    }
+
+    @Test
+    fun hitboxes_arePaddedRectanglesNotRingSectors() {
+        val boxes = wheelHitboxes(220f, 90f)
+        assertNear(69f, boxes.menu.right - boxes.menu.left)
+        assertNear(41f, boxes.menu.bottom - boxes.menu.top)
+        assertNear(49f, boxes.previous.right - boxes.previous.left)
+        assertNear(40f, boxes.previous.bottom - boxes.previous.top)
+        assertNear(49f, boxes.next.right - boxes.next.left)
+        assertNear(40f, boxes.next.bottom - boxes.next.top)
+        assertNear(51f, boxes.playPause.right - boxes.playPause.left)
+        assertNear(39f, boxes.playPause.bottom - boxes.playPause.top)
+
+        assertEquals(WheelRegion.Menu, wheelPointerRegion(110f, 20f, 220f, 90f))
+        assertEquals(WheelRegion.Previous, wheelPointerRegion(48f, 90f, 220f, 90f))
+        assertEquals(WheelRegion.None, wheelPointerRegion(50f, 90f, 220f, 90f))
+        assertEquals(WheelRegion.Next, wheelPointerRegion(210f, 110f, 220f, 90f))
+        assertEquals(WheelRegion.PlayPause, wheelPointerRegion(110f, 210f, 220f, 90f))
+        assertEquals(WheelRegion.Center, wheelPointerRegion(110f, 110f, 220f, 90f))
+        assertEquals(WheelRegion.None, wheelPointerRegion(221f, 110f, 220f, 90f))
     }
 
     @Test
@@ -60,24 +99,6 @@ class IpodClickWheelTest {
         val (inkW, inkH) = wheelSvgMeetSize(45f, 17f, 61f, 17f)
         assertEquals(45f, inkW)
         assertNear(45f * 17f / 61f, inkH, 0.001f)
-        val rewind = IpodClickWheelIcons.Rewind
-        assertEquals(rewind.viewportWidth / rewind.viewportHeight, rewind.defaultWidth.value / rewind.defaultHeight.value)
-        val play = IpodClickWheelIcons.PlayPause
-        assertEquals(play.viewportWidth / play.viewportHeight, play.defaultWidth.value / play.defaultHeight.value)
-    }
-
-    @Test
-    fun regions_centerRingAndOutside() {
-        val outer = 100f
-        val inner = 40f
-        assertEquals(WheelRegion.Center, wheelPointerRegion(0f, 0f, outer, inner))
-        assertEquals(WheelRegion.None, wheelPointerRegion(0f, 120f, outer, inner))
-        assertEquals(WheelRegion.None, wheelPointerRegion(10f, 10f, 0f, 0f))
-        assertEquals(WheelRegion.Next, wheelPointerRegion(80f, 0f, outer, inner))
-        assertEquals(WheelRegion.Previous, wheelPointerRegion(-80f, 0f, outer, inner))
-        assertEquals(WheelRegion.PlayPause, wheelPointerRegion(0f, 80f, outer, inner))
-        assertEquals(WheelRegion.Menu, wheelPointerRegion(0f, -80f, outer, inner))
-        assertEquals(WheelRegion.Center, wheelPointerRegion(30f, 0f, outer, inner))
     }
 
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {

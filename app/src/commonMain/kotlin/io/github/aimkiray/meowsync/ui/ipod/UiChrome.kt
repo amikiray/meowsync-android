@@ -18,7 +18,7 @@ val LocalDeviceColor = staticCompositionLocalOf { "silver" }
 internal fun isIpodChrome(): Boolean = LocalUiChrome.current == UiChrome.Ipod
 
 internal val IpodStatusBarHeight = 20.dp
-internal val IpodMenuRowHeight = 24.dp
+internal val IpodMenuRowHeight = 26.67.dp
 internal val IpodMediaRowHeight = 48.dp
 
 /** tannerv LeftPanel `box-shadow: 0 0 24px black` onto the preview. */
@@ -31,7 +31,7 @@ internal fun kenBurnsSquareSide(paneHeight: Dp): Dp = paneHeight
 internal fun kenBurnsUnderMenu(paneWidth: Dp, paneHeight: Dp): Dp =
     (paneHeight - paneWidth).coerceAtLeast(0.dp)
 
-/** LCD list-row floor; menu rows are 24 dp and media rows 48 dp. */
+/** LCD list-row floor. Menu rows are intrinsic; this is the measured 26.67 CSS px ordinary-row reference. */
 internal val IpodLcdRowMinHeight = IpodMenuRowHeight
 
 /** Frame every route when persisted chrome is iPod, including onboarding/login. */

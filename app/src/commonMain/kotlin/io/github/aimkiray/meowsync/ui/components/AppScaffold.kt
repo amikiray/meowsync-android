@@ -82,7 +82,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodMenuController
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
-import io.github.aimkiray.meowsync.ui.ipod.WheelStepGate
+import io.github.aimkiray.meowsync.ui.ipod.wheelVelocitySkip
 import io.github.aimkiray.meowsync.ui.ipod.ipodFrameEnabled
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.uiChromeForRoute
@@ -283,10 +283,6 @@ fun AppScaffold(
             val homePageHolder = rememberSaveable(saver = IpodHomePageHolder.Saver) {
                 IpodHomePageHolder()
             }
-            val rotateGate = remember {
-                val mark = TimeSource.Monotonic.markNow()
-                WheelStepGate(75L) { mark.elapsedNow().inWholeMilliseconds }
-            }
             val menuLatest = rememberUpdatedState(menuController)
             val homeHolderLatest = rememberUpdatedState(homePageHolder)
             CompositionLocalProvider(
@@ -316,11 +312,13 @@ fun AppScaffold(
                                 }
                             },
                             onMenuLongClick = {
-                                homeHolderLatest.value.resetToMain()
                                 val nav = navLatest.value
-                                if (routeBase(nav.currentBackStackEntry?.destination?.route) ==
-                                    "home"
-                                ) {
+                                val route = routeBase(nav.currentBackStackEntry?.destination?.route)
+                                if (!longMenuHomeAllowed(route, sessionManager.state.value, startDestination)) {
+                                    return@IpodWheelPlayingSlot
+                                }
+                                homeHolderLatest.value.resetToMain()
+                                if (route == "home") {
                                     return@IpodWheelPlayingSlot
                                 }
                                 nav.navigate(Routes.Home) {
@@ -331,8 +329,13 @@ fun AppScaffold(
                             onSelectClick = {
                                 menuLatest.value.activate()
                             },
-                            onRotate = { delta ->
-                                if (rotateGate.tryAccept()) menuLatest.value.step(delta)
+                            onSelectLongClick = {
+                                menuLatest.value.longActivate()
+                            },
+                            onRotate = { rotation ->
+                                menuLatest.value.step(
+                                    rotation.direction * wheelVelocitySkip(rotation.velocity),
+                                )
                             },
                             onPlayPauseClick = {
                                 wheelScope.launch { playbackLatest.value.togglePlayPause() }
@@ -762,10 +765,11 @@ private fun IpodWheelPlayingSlot(
     onMenuClick: () -> Unit,
     onMenuLongClick: () -> Unit,
     onSelectClick: () -> Unit,
+    onSelectLongClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
-    onRotate: (Int) -> Unit = {},
+    onRotate: (io.github.aimkiray.meowsync.ui.ipod.IpodWheelRotation) -> Unit = {},
 ) {
     val playing by remember(playback) {
         playback.map { it.playingIntent }.distinctUntilChanged()
@@ -778,12 +782,21 @@ private fun IpodWheelPlayingSlot(
         onMenuClick = onMenuClick,
         onMenuLongClick = onMenuLongClick,
         onSelectClick = onSelectClick,
+        onSelectLongClick = onSelectLongClick,
         onPlayPauseClick = onPlayPauseClick,
         onPreviousClick = onPreviousClick,
         onNextClick = onNextClick,
         onRotate = onRotate,
     )
 }
+
+/** Long-MENU may return Home only when the current route and the normal auth gate allow Home. */
+internal fun longMenuHomeAllowed(
+    route: String?,
+    state: SessionManager.SessionState,
+    startDestination: Any,
+): Boolean =
+    route !in setOf("login", "onboarding") && shouldDeliverPending(state, startDestination)
 
 internal val LocalSheetChromeSuppressed =
     compositionLocalOf<MutableState<Set<Any>>?> { null }

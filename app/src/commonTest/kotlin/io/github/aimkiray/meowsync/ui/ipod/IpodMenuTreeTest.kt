@@ -129,29 +129,16 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun coverFlow_offsetFansFromInnerEdge() {
+    fun coverFlow_offsetsMatchUpstream() {
         val mid = 157f
-        val art = 128f
-        val overlap = 20f
-        val gap = 48f
-        assertEquals(mid - art / 2f, coverFlowOffsetX(0, mid, art, overlap, gap))
-        assertEquals(mid + art / 2f - overlap, coverFlowOffsetX(1, mid, art, overlap, gap))
-        assertEquals(
-            mid + art / 2f - overlap + gap,
-            coverFlowOffsetX(2, mid, art, overlap, gap),
-        )
-        assertEquals(
-            mid - art / 2f + overlap - art,
-            coverFlowOffsetX(-1, mid, art, overlap, gap),
-        )
-        assertEquals(
-            mid - art / 2f + overlap - gap - art,
-            coverFlowOffsetX(-2, mid, art, overlap, gap),
-        )
+        assertEquals(97f, coverFlowActiveX(mid))
+        assertEquals(183f, coverFlowOffsetX(1, mid))
+        assertEquals(231f, coverFlowOffsetX(2, mid))
+        assertEquals(15f, coverFlowOffsetX(-1, mid))
+        assertEquals(-33f, coverFlowOffsetX(-2, mid))
         assertEquals(128.dp, CoverFlowArt)
-        assertEquals(48.dp, CoverFlowGap)
-        assertEquals(65f, CoverFlowInactiveAngle)
-        assertEquals(160f, coverFlowCameraDistancePx(128f))
+        assertEquals(70f, CoverFlowInactiveAngle)
+        assertEquals(500f, coverFlowCameraDistancePx(128f))
         assertEquals(1f, coverFlowCameraDistancePx(0f))
     }
 

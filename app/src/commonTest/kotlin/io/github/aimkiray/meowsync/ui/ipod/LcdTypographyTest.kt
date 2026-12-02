@@ -48,7 +48,7 @@ class LcdTypographyTest {
     @Test
     fun menuStatusMedia_matchTannervMetrics() {
         assertEquals(14.sp, IpodTypography.menu.fontSize)
-        assertEquals(16.8.sp, IpodTypography.menu.lineHeight)
+        assertEquals(18.67.sp, IpodTypography.menu.lineHeight)
         assertEquals(FontWeight.Bold, IpodTypography.menu.fontWeight)
         assertEquals(13.sp, IpodTypography.statusTitle.fontSize)
         assertEquals(FontWeight.Bold, IpodTypography.statusTitle.fontWeight)
@@ -56,7 +56,7 @@ class LcdTypographyTest {
         assertEquals(FontWeight.Bold, IpodTypography.mediaTitle.fontWeight)
         assertEquals(12.sp, IpodTypography.mediaSubtitle.fontSize)
         assertEquals(FontWeight.Normal, IpodTypography.mediaSubtitle.fontWeight)
-        assertEquals(15.sp, IpodTypography.nowPlayingTitle.fontSize)
+        assertEquals(14.72.sp, IpodTypography.nowPlayingTitle.fontSize)
         assertEquals(FontWeight.SemiBold, IpodTypography.nowPlayingTitle.fontWeight)
         assertEquals(12.sp, IpodTypography.nowPlayingMeta.fontSize)
         assertEquals(FontWeight.SemiBold, IpodTypography.nowPlayingMeta.fontWeight)

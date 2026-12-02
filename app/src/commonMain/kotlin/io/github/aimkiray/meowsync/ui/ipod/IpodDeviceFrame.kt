@@ -47,14 +47,29 @@ internal val IpodFrameMaxWidth = 450.dp
 internal val IpodFrameMaxHeight = 960.dp
 internal val IpodLcdHeight = 260.dp
 internal val IpodLcdBezel = 4.dp
-internal val IpodPadH = 20.dp
-internal val IpodPadT = 30.dp
-internal val IpodPadB = 20.dp
-internal val IpodMinFullHeight = 520.dp
-internal val IpodMinWheelDiameter = 152.dp
-internal val IpodMinGap = 8.dp
-internal const val IpodWheelRatio = 0.61f
-internal const val IpodSelectRatio = 0.2175f
+
+/** Mobile ScreenContainer margins: `1rem` (=16 CSS px); top safe inset is added by layout. */
+internal val IpodLcdMarginH = 16.dp
+internal val IpodLcdMarginT = 16.dp
+
+/** Upstream ClickWheel is fixed at 220 CSS px, shrinking to 176 only at viewport width ≤300. */
+internal val IpodWheelDiameter = 220.dp
+internal val IpodWheelSmallDiameter = 176.dp
+internal val IpodWheelSmallViewportWidth = 300.dp
+
+/** CenterButton is a fixed 90 CSS px circle in both wheel sizes. */
+internal val IpodCenterDiameter = 90.dp
+
+internal fun ipodWheelDiameter(viewportWidth: Dp): Dp =
+    if (viewportWidth <= IpodWheelSmallViewportWidth) {
+        IpodWheelSmallDiameter
+    } else {
+        IpodWheelDiameter
+    }
+
+/** Exact upstream center ratio: 90/220 normally and 90/176 below the width breakpoint. */
+internal fun ipodCenterRatio(wheelDiameter: Dp): Float =
+    if (wheelDiameter > 0.dp) IpodCenterDiameter / wheelDiameter else 0f
 
 /**
  * Device-column geometry from the usable viewport (after system insets,
@@ -75,20 +90,20 @@ data class IpodShellLayout(
 fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
     val width = usableWidth.coerceAtLeast(0.dp)
     val height = usableHeight.coerceAtLeast(0.dp)
-    val columnW = minOf(width - IpodPadH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
-    val columnH = minOf(height - IpodPadT - IpodPadB, IpodFrameMaxHeight).coerceAtLeast(0.dp)
-    val preferred = (columnW + IpodPadH * 2) * IpodWheelRatio
-    val heightRoom = (columnH - IpodLcdHeight - IpodMinGap).coerceAtLeast(0.dp)
-    val fitted = minOf(preferred, columnW, heightRoom).coerceAtLeast(0.dp)
-    val showWheel = height >= IpodMinFullHeight && fitted >= IpodMinWheelDiameter
-    val select = if (fitted > 0.dp) fitted * (IpodSelectRatio / IpodWheelRatio) else 0.dp
+    val columnW = minOf(width - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
+    val columnH = minOf(height - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
+    val wheel = ipodWheelDiameter(width)
+    val verticalRoom = (columnH - IpodLcdHeight).coerceAtLeast(0.dp)
+    // Compact is strictly a physical-fit fallback (not a continuous resizing model):
+    // tiny cover screens that cannot contain the fixed upstream wheel omit it.
+    val showWheel = wheel <= width && verticalRoom >= wheel
     val lcd = if (showWheel) IpodLcdHeight else minOf(IpodLcdHeight, columnH)
     return IpodShellLayout(
         columnWidth = columnW,
         columnHeight = columnH,
         lcdHeight = lcd.coerceAtLeast(0.dp),
-        wheelDiameter = if (showWheel) fitted else 0.dp,
-        selectDiameter = if (showWheel) select else 0.dp,
+        wheelDiameter = if (showWheel) wheel else 0.dp,
+        selectDiameter = if (showWheel) IpodCenterDiameter else 0.dp,
         showWheel = showWheel,
     )
 }
@@ -141,10 +156,8 @@ fun IpodDeviceFrame(
                 .then(
                     if (enabled) {
                         Modifier
-                            .windowInsetsPadding(WindowInsets.systemBars)
-                            .consumeWindowInsets(WindowInsets.systemBars)
-                            .widthIn(max = IpodFrameMaxWidth + IpodPadH * 2)
-                            .heightIn(max = IpodFrameMaxHeight + IpodPadT + IpodPadB)
+                            .widthIn(max = IpodFrameMaxWidth + IpodLcdMarginH * 2)
+                            .heightIn(max = IpodFrameMaxHeight + IpodLcdMarginT)
                     } else {
                         Modifier
                     },
@@ -179,12 +192,17 @@ fun IpodDeviceFrame(
                     .fillMaxSize()
                     .then(
                         if (enabled) {
-                            Modifier.padding(
-                                start = IpodPadH,
-                                top = IpodPadT,
-                                end = IpodPadH,
-                                bottom = IpodPadB,
-                            )
+                            // Body paint above stays behind system bars; insets affect only
+                            // content placement, exactly once. The extra 16 dp is upstream's
+                            // mobile LCD margin (`calc(1rem + env(safe-area-inset-top))`).
+                            Modifier
+                                .windowInsetsPadding(WindowInsets.systemBars)
+                                .consumeWindowInsets(WindowInsets.systemBars)
+                                .padding(
+                                    start = IpodLcdMarginH,
+                                    top = IpodLcdMarginT,
+                                    end = IpodLcdMarginH,
+                                )
                         } else {
                             Modifier
                         },
@@ -226,7 +244,8 @@ fun IpodDeviceFrame(
                     content()
                 }
                 if (showWheel) {
-                    Spacer(Modifier.weight(2f))
+                    // ClickWheelContainer is `margin: auto`: equal free space above and below.
+                    Spacer(Modifier.weight(1f))
                     Box(
                         Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center,

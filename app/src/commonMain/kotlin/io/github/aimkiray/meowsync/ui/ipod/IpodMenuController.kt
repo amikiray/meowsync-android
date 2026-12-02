@@ -32,6 +32,11 @@ class IpodMenuController {
         owner?.onActivate?.invoke()
     }
 
+    /** Center long-press is a first-class owner action (upstream centerlongclick). */
+    fun longActivate() {
+        owner?.onLongActivate?.invoke()
+    }
+
     /** @return true if a local child page consumed MENU/Back. */
     fun localBack(): Boolean = owner?.onLocalBack?.invoke() == true
 
@@ -42,6 +47,7 @@ class IpodMenuOwner(
     val onStep: (Int) -> Unit,
     val onActivate: () -> Unit,
     val onLocalBack: () -> Boolean,
+    val onLongActivate: () -> Unit = {},
 )
 
 val LocalIpodMenuController = staticCompositionLocalOf<IpodMenuController?> { null }
@@ -77,11 +83,13 @@ fun IpodMenuTarget(
     onStep: (Int) -> Unit,
     onActivate: () -> Unit,
     onLocalBack: () -> Boolean = { false },
+    onLongActivate: () -> Unit = {},
 ) {
     val controller = LocalIpodMenuController.current
     val step = rememberUpdatedState(onStep)
     val activate = rememberUpdatedState(onActivate)
     val back = rememberUpdatedState(onLocalBack)
+    val longActivate = rememberUpdatedState(onLongActivate)
     DisposableEffect(controller, enabled) {
         if (controller == null || !enabled) {
             return@DisposableEffect onDispose { }
@@ -90,6 +98,7 @@ fun IpodMenuTarget(
             onStep = { step.value(it) },
             onActivate = { activate.value() },
             onLocalBack = { back.value() },
+            onLongActivate = { longActivate.value() },
         )
         val unregister = controller.register(owner)
         onDispose { unregister() }

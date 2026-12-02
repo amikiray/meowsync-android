@@ -88,8 +88,8 @@ fun IpodHomeMenu(
     val playlists = (library as? ScreenState.Ready)?.data.orEmpty()
     val base = LocalServerUrlProvider.current
     val covers = remember(playlists, base) { coverFlowItems(playlists, base) }
-    val previewUrl = remember(playlists, recent, base) {
-        previewCoverUrl(playlists, recent, base)
+    val previewUrls = remember(playlists, recent, base) {
+        previewCoverUrls(playlists, recent, base)
     }
     val mainItems = IpodMenuTree.mainItems(nowPlayingEnabled, shuffleEnabled)
     val musicItems = IpodMenuTree.musicItems()
@@ -113,11 +113,11 @@ fun IpodHomeMenu(
                     val forward = ipodHomeDepth(targetState) >= ipodHomeDepth(initialState)
                     val dir = if (forward) 1 else -1
                     (
-                        slideInHorizontally(tween(300, easing = LinearEasing)) { full -> dir * full } +
-                            fadeIn(tween(300, easing = LinearEasing))
+                        slideInHorizontally(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase)) { full -> dir * full } +
+                            fadeIn(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase))
                         ) togetherWith (
-                        slideOutHorizontally(tween(300, easing = LinearEasing)) { full -> -dir * full } +
-                            fadeOut(tween(300, easing = LinearEasing))
+                        slideOutHorizontally(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase)) { full -> -dir * full } +
+                            fadeOut(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase))
                         )
                 },
                 label = "ipodHomePage",
@@ -245,7 +245,7 @@ fun IpodHomeMenu(
             }
         },
         preview = {
-            val item = previewItem
+            val item = rememberDebouncedPreview(previewItem) { it != null }
             if (page == IpodHomePage.Main &&
                 item != null &&
                 (
@@ -257,7 +257,11 @@ fun IpodHomeMenu(
                 val (icon, labelValue) = mainPreviewKind(mainItems)(item)
                 IpodSettingsPreview(icon = icon, label = labelValue.first, value = labelValue.second)
             } else {
-                IpodKenBurnsPreview(coverUrl = previewUrl, visible = true)
+                IpodKenBurnsPreview(
+                    coverUrl = previewUrls.firstOrNull(),
+                    visible = true,
+                    coverUrls = previewUrls,
+                )
             }
         },
     )

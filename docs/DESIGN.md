@@ -880,31 +880,30 @@ content uses LCD styles (`FontFamily.Default` = tannerv `-apple-system, Segoe UI
 ### Column and compact rule
 
 Usable viewport is measured **after system insets, before device padding**.
-Padding is `L20 / T30 / R20 / B20` dp. The inner content column is capped at
-`450×960` dp.
+Padding is upstream mobile `L16 / T16 / R16 / B0` dp after system insets
+(body paint still extends behind system bars). The inner content column is
+capped at `450×960` dp.
 
 ```
-columnW = min(usableW - 40, 450)
-columnH = min(usableH - 50, 960)
-preferredDiameter = (columnW + 40) × 0.61
-fittedDiameter = min(preferredDiameter, columnW, columnH - 260 - 8)
-showWheel = usableH ≥ 520 && fittedDiameter ≥ 152
-selectDiameter = fittedDiameter × (0.2175 / 0.61)
+columnW = min(usableW - 32, 450)
+columnH = min(usableH - 16, 960)
+wheelDiameter = usableW ≤ 300 ? 176 : 220
+showWheel = wheelDiameter ≤ usableW && columnH - 260 ≥ wheelDiameter
+selectDiameter = 90
 lcdHeight = showWheel ? 260 : min(260, columnH)
 ```
 
-Compact ≡ `!showWheel`. Height is the compact breakpoint; width only scales the
-wheel. A `152` dp fit floor omits a wheel that cannot host two `48` dp side
-targets plus the center disc. MIX Flip inner `332×720` is full (LCD `260`, wheel
-≈ `203`). Fold cover `372×428` is compact (usable height `428` < `520`, no
-wheel). A `400×520` full fit is about `202` dp, not the old `152` floor.
-Non-positive space is no-draw.
+Compact ≡ `!showWheel`, a physical-fit fallback rather than continuous wheel
+scaling. The wheel is fixed `220` dp (`176` dp only at viewport width ≤ `300`)
+and center is fixed `90` dp; ratios are exactly `90/220` and `90/176`. MIX Flip
+inner `332×720` is full (LCD `260`, wheel `220`, center `90`). Fold cover
+`372×428` is compact because the fixed wheel cannot fit vertically. Width below
+`176` dp also falls back to compact. Non-positive space is no-draw.
 
 Full layout: LCD is a **fixed `260` dp** window (includes `4` dp black bezel,
 `8` dp outer corners, `3` dp inner corners), no `weight`. It fades from black
-once (`500` ms) when the frame is enabled. Remaining height around the wheel is
-a `2:1` gap (LCD-to-wheel : wheel-to-bottom), ≥ `8` dp total at the tightest
-full fit. Compact: no wheel/gaps; LCD stays `260` when it fits, else `columnH`,
+once (`500` ms) when the frame is enabled. Remaining height around the wheel is split equally above and below, matching
+upstream `margin: auto`; there is no bottom LCD margin. Compact: no wheel/gaps; LCD stays `260` when it fits, else `columnH`,
 centered in the column. MiniPlayer ticker is shown only while compact (or
 Pixel); the click wheel replaces it in full iPod mode.
 
@@ -913,28 +912,32 @@ Pixel); the click wheel replaces it in full iPod mode.
 When `ui_chrome=ipod`, the LCD is hierarchical menus, not a restyle of Pixel
 Home. Status bar is **20 dp** (`#FEFFFF` → `#B1B6B9`, bottom border `#7995A3`,
 title **13 sp / 700**, cyan play/pause `#3DC4F1` at 12 dp, battery **24×12** with
-a **2×4** cap). Menu and settings rows are **24 dp** (label **14 sp / 700**,
-4 dp pad). Track/playlist media rows are **48 dp** with a **48 dp** square
+a **2×4** cap). Menu and settings rows are intrinsic browser rows, measured about **26.67 dp**
+(label **14 sp / 700**, browser-normal line height, 4 dp vertical pad). Track/playlist media rows are **48 dp** with a **48 dp** square
 cover and a 4 dp gap; subtitle is **12 sp / 400** `#646464`. Android extra
-font padding is off so 13/14/16 match the web LCD. Selected row is
-the 2-stop fill `#3CB8FF` → `#347AB5` with a chevron only while selected.
-主菜单 / 音乐 / 设置 use a 50/50 split (**350 ms** linear) and a Ken Burns or
-settings preview. The menu pane sits **on top** of the preview (`z-index: 1`)
+font padding is off so 13/14/16 match the web LCD. Selected row is exactly `rgb(60,184,255)` → `rgb(52,122,181)` (`#3CB8FF` →
+`#347AB5`) with no extra selection border. A selected row always shows the
+chevron; otherwise the currently-playing row shows the volume marker. Labels
+ellipsize; selection never enables marquee. Selection reveal is nearest-edge
+(`scrollIntoView({block:"nearest"})`), not jump-to-top.
+主菜单 / 音乐 / 设置 use a 50/50 split (**350 ms**, CSS default ease) and a Ken
+Burns or settings preview. Preview changes are debounced **750 ms** and options
+without previews leave the previous preview in place. The menu pane sits **on top** of the preview (`z-index: 1`)
 with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover). Ken
-Burns is a height-filling square, `right: 0`, overflowing under the menu, then
-`translateX(0 → 10%)` over **20 s**, with a **2 s** opacity crossfade when the
-cover URL changes. No 1 dp cover stroke on that square. Player, playlist songs,
+Burns is a height-filling square, `right: 0`, overflowing under the menu.
+Artwork cycles every **5 s**; outgoing art fades for **2 s** while incoming art
+pans `translateX(0 → 10%)` over **20 s** and does not snap back to origin. No 1 dp cover stroke on that square. Player, playlist songs,
 search, Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one
 `IpodSplitPane` and one `AnimatedContent(page)` (**300 ms**): depth Main `0`,
 Music `1`, Cover Flow / 我的歌单 / 已下载 `2`.
 
-Cover Flow covers are **128 dp** squares. Neighbors hinge on the inner edge
-(`transformOrigin` left/right) and `rotateY(±65°)`. The active cover faces
-forward and is lifted `4` dp. Camera distance is **1.25 × cover width in
-pixels** (RenderNode units; not `N × density`) so a 65° face stays a trapezoid
-instead of a crushed strip. Hinges sit `20` dp onto the active edge and step
-`48` dp outward (tannerv's 48 px). A same-plane reflection (`40%` height) sits
-under each cover. Title and count (**16 sp / 700**) overlay the bottom of the
+Cover Flow covers are **128 dp** squares. Inactive covers use center transform
+origin, `scale(1.1)`, `translateZ(-65px)` equivalence, then `rotateY(+70°)` on
+the left / `-70°` on the right. Camera distance is exactly `500/128 = 3.90625×`
+cover width. Active transform is `translate3d(midpoint.x - 60px, 4px, 20px)`.
+Inactive x is `midpoint - 46 + offset*48`, plus `-48` left or `+24` right;
+same-side neighbors step `48`. Visible window is active ±14. Reflection is
+full-height and subtle: transparent through 70%, ending `rgba(240,240,240,0.2)`. Title and count (**16 sp / 700**) overlay the bottom of the
 LCD above the carousel (`padding-top` `20` dp).
 
 Menu tree (Chinese labels, display order):
@@ -942,10 +945,12 @@ Menu tree (Chinese labels, display order):
 - 主菜单: 音乐 | 设置 | 随机播放 | 正在播放
 - 音乐: Cover Flow | 我的歌单 | 已下载 | 播放历史 | 本机下载 | 搜索
 
-Wheel rotate (pointer angle on the ring) steps the highlight with a 75 ms
-leading-edge debounce. Center activates the selected row. MENU unwinds a local
-child page then pops the route; long MENU (≥ 400 ms) returns to 主菜单 and does
-not also tap. IME and dialog overlays keep the wheel owner registered: center
+Wheel rotate emits raw direction plus upstream velocity; menus convert
+`>=0/6/10/14` ticks/s to `1/3/5/8` row skips, with no fixed 75 ms debounce.
+Center activates the selected row and center long press is a first-class owner
+action. MENU unwinds a local child page then pops the route; long MENU
+(≥ **500 ms**) returns to 主菜单 only outside login/onboarding when the normal
+auth/session gate allows Home, and does not also tap. IME and dialog overlays keep the wheel owner registered: center
 and rotate no-op while the overlay owns input; MENU/Back dismisses the overlay.
 Search LCD tap still activates a suggestion or hot keyword while IME is up.
 Home local pages live in one saveable frame holder; long MENU writes 主菜单
@@ -964,27 +969,33 @@ reads as a lit metal face. An inset vignette is CSS `inset 0 0 2.4em #555`
 (black chrome: black): gaussian half-plane, edge α ≈ 0.5 (σ = blur/2), not
 an opaque linear frame. `noiseAlpha` is `0` (the vendored bitmap is not drawn).
 
-The click wheel is one circular `fittedDiameter` surface filled with
+The click wheel is one fixed circular `220` dp surface (`176` dp below the width breakpoint) filled with
 `chrome.wheel` and a `1` dp `controlBorder` (`#B9B9B9` silver / `#1A1A1A`
-black). Glyphs are tannerv SVG `ImageVector`s scaled from a 220 dp reference,
-inset `12` dp × scale: MENU CSS box `45×17` (not text; SVG viewBox `61×17`
+black). Glyphs are tannerv SVG `ImageVector`s at fixed upstream size, inset `12` dp: MENU CSS box `45×17` (not text; SVG viewBox `61×17`
 with `meet` so letterforms keep their path proportion), Rewind and Fast Forward
 `25×16` (viewBox `33×16`), PlayPause `27×15` (viewBox `39×18`) with the triangle
 **and** both pause bars in every playback state. Icon color is `#AFAFAF` silver /
-`#FFFFFF` black. The center
-disc is `align(Center)` + `size(selectDiameter)` (ratio unchanged, MIX Flip
-about `72` dp) with an inset shadow (`rgb(191,191,191)` silver,
-`rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the
-ring: touch steps at **23°**, other pointers at **15°**; a rotate step
-suppresses the up-click. Hits are ≥ `48` dp and non-overlapping. No hold-seek
-and no `positionMs` on the wheel.
+`#FFFFFF` black. The center disc is fixed `90` dp and centered in both wheel sizes with an inset shadow (`rgb(191,191,191)` silver,
+`rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the wheel root (rotation may begin anywhere, including center
+or glyph areas): touch steps at **23°**, other pointers at **15°**. Edge clicks
+use padded rectangular glyph hitboxes (MENU about `69×41`, skip `49×40`,
+play/pause `51×39`), not ring sectors. Pan click thresholds are `5 px` non-touch
+/ `15 px` touch; a rotating gesture suppresses the up-click for **50 ms**.
+Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
+or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
 iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
 `rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
-and the existing short reflection from the **same** loaded image
-(`ipod_default_cover` if missing). Title is **15 sp / 600** (0.92rem); artist is
-**12 sp / 600** (0.75rem) secondary. Settings preview is **16/14 sp / 500**.
-The page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+and the subtle full-height reflection style used by Cover Flow
+(`ipod_default_cover` if missing). Title is **14.72 sp / 600** (`0.92rem`);
+artist/album are **12 sp / 600** (`0.75rem`) secondary, clamped to two lines.
+Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
+fixed/non-scrolling in a 70%/30% metadata/controls split. Progress is a
+`40 dp / flexible / 40 dp` elapsed/bar/negative-remaining row, `16 dp` high,
+with no persistent rectangular thumb. Center toggles scrub ownership; scrub is
+one second per raw wheel tick with 300 ms trailing seek debounce. Non-scrub
+volume ownership remains unavailable because playback exposes no volume API.
+Pixel artwork is unchanged.
 
 Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
 `docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not

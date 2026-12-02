@@ -1,11 +1,11 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -32,8 +32,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import io.github.aimkiray.meowsync.ui.components.CoverImage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun IpodStatusBar(
@@ -170,7 +175,6 @@ fun IpodMenuRow(
     Row(
         modifier
             .fillMaxWidth()
-            .height(IpodMenuRowHeight)
             .then(ipodSelectedFill(selected, lcd))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -179,7 +183,7 @@ fun IpodMenuRow(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .semantics {
                 this.selected = selected
                 if (!enabled) disabled()
@@ -200,7 +204,7 @@ fun IpodMenuRow(
                 imageVector = IpodIcons.ChevronRight,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
     }
@@ -225,7 +229,6 @@ fun IpodSettingsRow(
     Row(
         modifier
             .fillMaxWidth()
-            .height(IpodMenuRowHeight)
             .then(ipodSelectedFill(selected, lcd))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -234,7 +237,7 @@ fun IpodSettingsRow(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .semantics {
                 this.selected = selected
                 contentDescription = if (value != null) "$label，$value" else label
@@ -263,7 +266,7 @@ fun IpodSettingsRow(
                 imageVector = IpodIcons.ChevronRight,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
     }
@@ -294,21 +297,7 @@ fun IpodMediaRow(
     Row(
         modifier
             .fillMaxWidth()
-            .height(IpodMediaRowHeight)
-            .then(
-                if (selected) {
-                    ipodSelectedFill(true, lcd)
-                } else {
-                    Modifier.drawBehind {
-                        val h = 1.dp.toPx()
-                        drawRect(
-                            lcd.divider,
-                            topLeft = Offset(0f, size.height - h),
-                            size = Size(size.width, h),
-                        )
-                    }
-                },
-            )
+            .then(ipodSelectedFill(selected, lcd))
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
@@ -364,8 +353,15 @@ fun IpodMediaRow(
         }
         if (selected) {
             Icon(
-                imageVector = if (playing) IpodIcons.Volume else IpodIcons.ChevronRight,
-                contentDescription = if (playing) "正在播放" else null,
+                imageVector = IpodIcons.ChevronRight,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(24.dp),
+            )
+        } else if (playing) {
+            Icon(
+                imageVector = IpodIcons.Volume,
+                contentDescription = "正在播放",
                 tint = fg,
                 modifier = Modifier.size(16.dp),
             )
@@ -399,15 +395,38 @@ fun IpodMenuList(
     }
 }
 
+/** Positive scroll delta needed to reveal the nearest occluded edge; zero when fully visible. */
+internal fun nearestEdgeScrollDeltaPx(
+    itemStart: Float,
+    itemEnd: Float,
+    viewportStart: Float,
+    viewportEnd: Float,
+): Float = when {
+    itemStart >= viewportStart && itemEnd <= viewportEnd -> 0f
+    itemStart < viewportStart -> itemStart - viewportStart
+    itemEnd > viewportEnd -> itemEnd - viewportEnd
+    else -> 0f
+}
+
 suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
     if (index < 0) return
     val visible = layoutInfo.visibleItemsInfo
-    val fully = visible.any {
-        it.index == index &&
-            it.offset >= 0 &&
-            it.offset + it.size <= layoutInfo.viewportEndOffset
+    val item = visible.firstOrNull { it.index == index }
+    if (item != null) {
+        val delta = nearestEdgeScrollDeltaPx(
+            itemStart = item.offset.toFloat(),
+            itemEnd = (item.offset + item.size).toFloat(),
+            viewportStart = layoutInfo.viewportStartOffset.toFloat(),
+            viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
+        )
+        if (delta != 0f) dispatchRawDelta(delta)
+        return
     }
-    if (!fully) scrollToItem(index)
+    // Off-screen targets have no measured height yet. Align above-targets to the
+    // start; for below-targets first materialize, then nearest-edge correction above
+    // applies on the next selection pass. This never intentionally jumps a partially
+    // visible row back to the top.
+    scrollToItem(index)
 }
 
 @Composable
@@ -524,7 +543,7 @@ fun IpodSplitPane(
     LaunchedEffect(split) {
         fraction.animateTo(
             if (split) 0.5f else 1f,
-            tween(350, easing = LinearEasing),
+            tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase),
         )
     }
     Box(modifier.fillMaxSize()) {
@@ -579,43 +598,67 @@ fun IpodKenBurnsPreview(
     coverUrl: String?,
     modifier: Modifier = Modifier,
     visible: Boolean = true,
+    coverUrls: List<String> = listOfNotNull(coverUrl),
 ) {
     val lcd = LocalIpodColors.current
-    var shown by remember { mutableStateOf(coverUrl) }
-    var outgoing by remember { mutableStateOf<String?>(null) }
-    val fade = remember { Animatable(1f) }
-    val shift = remember { Animatable(0f) }
-    LaunchedEffect(visible) {
-        if (!visible) return@LaunchedEffect
-        while (true) {
-            shift.snapTo(0f)
-            shift.animateTo(0.10f, tween(20_000, easing = LinearEasing))
-        }
+    val urls = coverUrls.filter { it.isNotBlank() }.distinct()
+    var stack by remember { mutableStateOf(urls) }
+    var transitioning by remember { mutableStateOf(false) }
+    val outgoingFade = remember { Animatable(1f) }
+    LaunchedEffect(urls) {
+        stack = urls
+        transitioning = false
+        outgoingFade.snapTo(1f)
     }
-    LaunchedEffect(coverUrl) {
-        if (coverUrl == shown) return@LaunchedEffect
-        outgoing = shown
-        shown = coverUrl
-        fade.snapTo(0f)
-        fade.animateTo(1f, tween(2_000, easing = LinearEasing))
-        outgoing = null
+    LaunchedEffect(visible, stack) {
+        if (!visible || stack.size < 2) return@LaunchedEffect
+        while (stack.size >= 2) {
+            delay(5_000)
+            transitioning = true
+            outgoingFade.snapTo(1f)
+            outgoingFade.animateTo(0f, tween(2_000))
+            val current = stack
+            stack = current.drop(1) + current.first()
+            transitioning = false
+        }
     }
     Box(modifier.fillMaxSize().background(lcd.background)) {
-        val previous = outgoing
-        if (previous != null) {
-            KenBurnsFrame(url = previous, alpha = 1f - fade.value, shift = shift.value)
+        val front = stack.firstOrNull()
+        val next = stack.getOrNull(1)
+        if (next != null) {
+            // Incoming artwork is revealed underneath and starts its one-way 20 s pan
+            // as soon as the outgoing fade begins.
+            key(next) {
+                KenBurnsFrame(url = next, alpha = 1f, pan = transitioning)
+            }
         }
-        KenBurnsFrame(
-            url = shown,
-            alpha = if (previous != null) fade.value else 1f,
-            shift = shift.value,
-        )
+        if (front != null) {
+            key(front) {
+                KenBurnsFrame(
+                    url = front,
+                    alpha = if (transitioning) outgoingFade.value else 1f,
+                    pan = true,
+                )
+            }
+        }
     }
 }
 
-/** Height-filling square, right-aligned; overflows under the 50% menu. */
+/** Height-filling square, right-aligned. Pan holds at the end instead of snapping home. */
 @Composable
-private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
+private fun KenBurnsFrame(url: String?, alpha: Float, pan: Boolean) {
+    val shift = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var panJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(pan) {
+        // The upstream CSS animation continues after the 2 s crossfade state ends;
+        // do not let that boolean flip cancel the 20 s incoming pan.
+        if (pan && panJob == null && shift.value == 0f) {
+            panJob = scope.launch {
+                shift.animateTo(0.10f, tween(20_000, easing = LinearEasing))
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val side = kenBurnsSquareSide(maxHeight)
         Box(
@@ -623,7 +666,7 @@ private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
                 .align(Alignment.CenterEnd)
                 .requiredSize(side)
                 .graphicsLayer {
-                    translationX = size.width * shift
+                    translationX = size.width * shift.value
                     this.alpha = alpha
                     clip = false
                 },
@@ -640,6 +683,26 @@ private fun KenBurnsFrame(url: String?, alpha: Float, shift: Float) {
     }
 }
 
+internal const val IPOD_PREVIEW_DEBOUNCE_MS = 750L
+internal const val IPOD_SPLIT_ANIMATION_MS = 350
+/** CSS default `ease`: cubic-bezier(0.25, 0.1, 0.25, 1), not linear. */
+internal val IpodCssEase = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+
+/** Debounced sticky split-preview value: options without a preview leave the prior one intact. */
+@Composable
+internal fun <T> rememberDebouncedPreview(
+    value: T,
+    hasPreview: (T) -> Boolean = { true },
+): T? {
+    var shown by remember { mutableStateOf<T?>(null) }
+    LaunchedEffect(value) {
+        if (!hasPreview(value)) return@LaunchedEffect
+        delay(IPOD_PREVIEW_DEBOUNCE_MS)
+        shown = value
+    }
+    return shown
+}
+
 @Composable
 fun IpodSettingsPreview(
     icon: ImageVector,
@@ -647,12 +710,16 @@ fun IpodSettingsPreview(
     value: String?,
     modifier: Modifier = Modifier,
 ) {
+    val shown = rememberDebouncedPreview(Triple(icon, label, value))
+    val shownIcon = shown?.first ?: icon
+    val shownLabel = shown?.second ?: label
+    val shownValue = shown?.third ?: value
     Box(
         modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF9BA7B4), Color(0xFF4C5258)),
+                    listOf(Color(0xFFB1B5C0), Color(0xFF686E7A)),
                 ),
             )
             .padding(12.dp),
@@ -662,24 +729,24 @@ fun IpodSettingsPreview(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
-                imageVector = lcdGlyph(icon),
+                imageVector = lcdGlyph(shownIcon),
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(64.dp),
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = label,
+                text = shownLabel,
                 color = Color.White,
                 style = IpodTypography.title,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (value != null) {
+            if (shownValue != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = value,
+                    text = shownValue,
                     color = Color.White.copy(alpha = 0.85f),
                     style = IpodTypography.previewValue,
                     textAlign = TextAlign.Center,
@@ -700,43 +767,18 @@ private fun IpodMarqueeText(
     modifier: Modifier = Modifier,
     textAlign: TextAlign = TextAlign.Start,
 ) {
+    selected // selection never enables marquee upstream; all labels truncate.
     Text(
         text = text,
-        modifier = modifier.then(
-            if (selected) {
-                Modifier.basicMarquee(
-                    iterations = Int.MAX_VALUE,
-                    repeatDelayMillis = 2000,
-                    initialDelayMillis = 1200,
-                    velocity = 28.dp,
-                )
-            } else {
-                Modifier
-            },
-        ),
+        modifier = modifier,
         color = color,
         style = style,
         maxLines = 1,
-        overflow = if (selected) TextOverflow.Clip else TextOverflow.Ellipsis,
+        overflow = TextOverflow.Ellipsis,
         textAlign = textAlign,
     )
 }
 
 private fun ipodSelectedFill(selected: Boolean, lcd: IpodColors): Modifier =
-    if (!selected) {
-        Modifier
-    } else {
-        Modifier
-            .background(lcd.selectedBrush)
-            .drawBehind {
-                val top = 1.dp.toPx()
-                val bot = 1.dp.toPx()
-                drawRect(lcd.selectedBorderTop, size = Size(size.width, top))
-                drawRect(
-                    lcd.selectedBorderBottom,
-                    topLeft = Offset(0f, size.height - bot),
-                    size = Size(size.width, bot),
-                )
-            }
-    }
+    if (selected) Modifier.background(lcd.selectedBrush) else Modifier
 
