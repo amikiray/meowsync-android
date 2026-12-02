@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -189,6 +190,12 @@ class MainActivity : ComponentActivity() {
                 .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_SCANLINES)
             val pixelDither by settings.pixelDither
                 .collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
+            val uiChrome by produceState<String?>(null, settings) {
+                settings.uiChrome.collect { value = it }
+            }
+            val deviceColor by produceState<String?>(null, settings) {
+                settings.deviceColor.collect { value = it }
+            }
             val dest by startDestination.collectAsState()
             // LocalThemePackSource 的消费者是 MeowSyncTheme 本体——provider 须包到
             // 其外侧（CompositionLocal 只向下游可见；挂进 content 块则主题层读到
@@ -197,8 +204,11 @@ class MainActivity : ComponentActivity() {
                 MeowSyncTheme(
                     themeMode = themeMode,
                     themeId = themeId,
+                    uiChrome = uiChrome ?: SettingsRepository.DEFAULT_UI_CHROME,
+                    deviceColor = deviceColor ?: SettingsRepository.DEFAULT_DEVICE_COLOR,
                     scanlinesEnabled = pixelScanlines,
                     ditherEnabled = pixelDither,
+                    applyPack = uiChrome == SettingsRepository.UI_CHROME_PIXEL,
                 ) {
                     CompositionLocalProvider(
                         // common 读口（ServerUrlStore IS-A ServerUrlProvider 透传，

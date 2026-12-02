@@ -27,6 +27,8 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
@@ -54,6 +56,8 @@ fun TrackRow(
     isPlaying: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     PixelListItem(
         headline = track.name.ifBlank { "(未命名)" },
         modifier = modifier,
@@ -70,7 +74,7 @@ fun TrackRow(
                 // 封面贴齐 12dp 行缘，消除常设槽 28dp 空白缩进
                 if (index != null) {
                     Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (isCurrent) {
+                        if (isCurrent && !ipod) {
                             val on = rememberBlink()
                             Icon(
                                 imageVector = PixelIcons.Waveform,
@@ -84,7 +88,7 @@ fun TrackRow(
                             PixelText(
                                 text = index.toString(),
                                 style = PixelTypography.mono,
-                                color = PixelColors.pxTextDim,
+                                color = lcd?.textSecondary ?: PixelColors.pxTextDim,
                                 maxLines = 1,
                             )
                         }
@@ -96,11 +100,11 @@ fun TrackRow(
                         track = track,
                         sizePx = 96,
                         modifier = Modifier.size(44.dp),
-                        corner = 5.dp,
+                        corner = if (ipod) 2.dp else 5.dp,
                         contentDescription = null,
-                        steps = 2,
+                        steps = if (ipod) 0 else 2,
                     )
-                    if (isCurrent && index == null) {
+                    if (isCurrent && index == null && !ipod) {
                         // 半透 scrim（PixelColors.pxScrim 0x9E000000/62%——既有
                         // 遮罩令牌，主题包可覆写，与 PixelOverlays 遮罩同族）+ 中心
                         // Waveform；切角与 TrackCover 显式同形（steps=2, step=2）
@@ -130,13 +134,13 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceBadge(track)
-                if (track.isVip) PixelTag("VIP", color = PixelColors.pxWarn)
+                if (!ipod) SourceBadge(track)
+                if (track.isVip && !ipod) PixelTag("VIP", color = PixelColors.pxWarn)
                 if (track.durationMs > 0) {
                     PixelText(
                         text = formatDurationMs(track.durationMs),
                         style = PixelTypography.mono,
-                        color = PixelColors.pxTextDim,
+                        color = lcd?.textSecondary ?: PixelColors.pxTextDim,
                         maxLines = 1,
                     )
                 }

@@ -95,6 +95,8 @@ class SettingsViewModel(
         val loopMode: String = SettingsRepository.DEFAULT_LOOP_MODE,
         /** themepack-A §5.3 `theme_id`：`pixel`（内置）| `pack:<packId>`（脏值读口已自愈回落） */
         val themeId: String = SettingsRepository.DEFAULT_THEME_ID,
+        val uiChrome: String = SettingsRepository.DEFAULT_UI_CHROME,
+        val deviceColor: String = SettingsRepository.DEFAULT_DEVICE_COLOR,
         /** 主题包导入在飞态——Sheet「导入主题包」钮据此禁用（AtomicBoolean 不入重组，镜像入 UiState） */
         val themePackImporting: Boolean = false,
     )
@@ -113,6 +115,13 @@ class SettingsViewModel(
         val dither: Boolean,
         val loopMode: String,
         val themeId: String,
+        val uiChrome: String,
+        val deviceColor: String,
+    )
+
+    private data class ChromePrefs(
+        val uiChrome: String,
+        val deviceColor: String,
     )
 
     private data class Ephemeral(
@@ -139,13 +148,21 @@ class SettingsViewModel(
         settings.downloadToken,
     ) { url, quality, wifi, theme, token -> Prefs(url, quality, wifi, theme, token) }
 
+    private val chromePrefsFlow = combine(
+        settings.uiChrome,
+        settings.deviceColor,
+        ::ChromePrefs,
+    )
+
     private val miscPrefsFlow = combine(
         settings.pixelScanlines,
         settings.pixelDither,
         settings.loopMode,
         settings.themeId,
-        ::MiscPrefs,
-    )
+        chromePrefsFlow,
+    ) { scan, dither, loop, themeId, chrome ->
+        MiscPrefs(scan, dither, loop, themeId, chrome.uiChrome, chrome.deviceColor)
+    }
 
     val uiState: StateFlow<UiState> = combine(
         prefsFlow, sessionManager.state, _account, _ephemeral, miscPrefsFlow,
@@ -170,6 +187,8 @@ class SettingsViewModel(
             pixelDither = misc.dither,
             loopMode = misc.loopMode,
             themeId = misc.themeId,
+            uiChrome = misc.uiChrome,
+            deviceColor = misc.deviceColor,
             themePackImporting = ep.themePackImporting,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
@@ -277,6 +296,14 @@ class SettingsViewModel(
      */
     fun setThemeId(id: String) {
         viewModelScope.launch { runCatching { settings.setThemeId(id) } }
+    }
+
+    fun setUiChrome(value: String) {
+        viewModelScope.launch { runCatching { settings.setUiChrome(value) } }
+    }
+
+    fun setDeviceColor(value: String) {
+        viewModelScope.launch { runCatching { settings.setDeviceColor(value) } }
     }
 
     /**

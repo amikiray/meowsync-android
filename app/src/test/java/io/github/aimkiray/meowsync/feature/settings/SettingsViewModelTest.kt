@@ -296,6 +296,53 @@ class SettingsViewModelTest {
             job.cancel()
         }
 
+    @Test
+    fun `setUiChrome pixel ipod pixel leaves theme pack mode and effects`() =
+        runTest(scheduler) {
+            val zip = writeFixturePack("10006048.zip")
+            vm.importThemePack(zip, "10006048.zip")
+            advanceUntilIdle()
+            awaitRealCondition { vm.themePacks.value.isNotEmpty() }
+
+            vm.setThemeId("pack:qq10006048")
+            vm.setThemeMode("dark")
+            vm.setPixelDither(true)
+            advanceUntilIdle()
+
+            val seen = mutableListOf<SettingsViewModel.UiState>()
+            val job = launch { vm.uiState.collect { seen += it } }
+            advanceUntilIdle()
+            assertEquals("pixel", seen.last().uiChrome)
+            assertEquals("pack:qq10006048", seen.last().themeId)
+            assertEquals("dark", seen.last().themeMode)
+            assertTrue(seen.last().pixelDither)
+
+            vm.setUiChrome("ipod")
+            advanceUntilIdle()
+            assertEquals("ipod", seen.last().uiChrome)
+            assertEquals("pack:qq10006048", seen.last().themeId)
+            assertEquals("dark", seen.last().themeMode)
+            assertTrue(seen.last().pixelDither)
+            assertEquals(
+                SettingsRepository.DEFAULT_PIXEL_SCANLINES,
+                seen.last().pixelScanlines,
+            )
+
+            vm.setUiChrome("pixel")
+            advanceUntilIdle()
+            assertEquals("pixel", seen.last().uiChrome)
+            assertEquals("pack:qq10006048", seen.last().themeId)
+            assertEquals("dark", seen.last().themeMode)
+            assertTrue(seen.last().pixelDither)
+
+            vm.setDeviceColor("black")
+            advanceUntilIdle()
+            assertEquals("black", seen.last().deviceColor)
+            assertEquals("black", settings.deviceColor.first())
+
+            job.cancel()
+        }
+
     /** 复用同一 appScope / 真实 PingRepository，仅替换 settings 源（S1 故障注入用） */
     private fun newVm(
         settings: SettingsRepository,

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -53,11 +55,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -97,10 +103,20 @@ fun PixelTextField(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
     val borderColor = when {
-        isError -> PixelColors.pxError
-        focused -> PixelColors.pxPrimary
-        else -> PixelColors.pxBorder
+        isError -> if (ipod) lcd!!.selectedBottom else PixelColors.pxError
+        focused -> if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
+        else -> if (ipod) lcd!!.divider else PixelColors.pxBorder
+    }
+    val fieldBg = lcd?.surface ?: PixelColors.pxSurface
+    val fieldFg = lcd?.text ?: PixelColors.pxText
+    val fieldDim = lcd?.textSecondary ?: PixelColors.pxTextDim
+    val fieldStyle = if (ipod) {
+        IpodTypography.body.copy(color = fieldFg, fontFamily = FontFamily.SansSerif)
+    } else {
+        PixelTypography.body.copy(color = PixelColors.pxText)
     }
     // 参数名与 SemanticsPropertyReceiver.contentType 撞名——semantics 域内
     // 裸名恒解析到接收域属性（读出为 null 的自赋值死码），出域捕获再写入
@@ -112,7 +128,16 @@ fun PixelTextField(
     // supporting 亦不再并入（外层 Column 不 merge）。
     Column(modifier) {
         label?.let {
-            PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
+            if (ipod) {
+                Text(
+                    text = it,
+                    style = IpodTypography.caption,
+                    color = fieldDim,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            } else {
+                PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
+            }
             Spacer(Modifier.height(4.dp))
         }
         // 字段 + trailing 锚定层（仅包 BasicTextField，label/supporting 不计入）
@@ -129,13 +154,13 @@ fun PixelTextField(
                         if (autofillType != null) this.contentType = autofillType
                     },
                 enabled = enabled,
-                textStyle = PixelTypography.body.copy(color = PixelColors.pxText),
+                textStyle = fieldStyle,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 singleLine = singleLine,
                 visualTransformation = visualTransformation,
                 interactionSource = interactionSource,
-                cursorBrush = SolidColor(PixelColors.pxPrimary),
+                cursorBrush = SolidColor(if (ipod) fieldFg else PixelColors.pxPrimary),
                 decorationBox = { inner ->
                     // 像素帧+内边距留在 decorationBox：end 让位 52dp（trailing
                     // 4+40+8）——文本/光标不拖到图标底下
@@ -143,11 +168,25 @@ fun PixelTextField(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = if (dense) 40.dp else 48.dp)
-                            .pixelFrame(
-                                shape = PixelCornerShape(steps = 2, step = 2.dp),
-                                backgroundColor = PixelColors.pxSurface,
-                                borderColor = borderColor,
-                                borderWidth = 2.dp,
+                            .then(
+                                if (ipod) {
+                                    Modifier
+                                        .background(fieldBg)
+                                        .drawBehind {
+                                            drawRect(
+                                                borderColor,
+                                                topLeft = Offset(0f, size.height - 1.dp.toPx()),
+                                                size = Size(size.width, 1.dp.toPx()),
+                                            )
+                                        }
+                                } else {
+                                    Modifier.pixelFrame(
+                                        shape = PixelCornerShape(steps = 2, step = 2.dp),
+                                        backgroundColor = PixelColors.pxSurface,
+                                        borderColor = borderColor,
+                                        borderWidth = 2.dp,
+                                    )
+                                },
                             )
                             .padding(
                                 start = 12.dp,
@@ -160,8 +199,8 @@ fun PixelTextField(
                         if (value.isEmpty() && placeholder != null) {
                             PixelText(
                                 text = placeholder,
-                                style = PixelTypography.body,
-                                color = PixelColors.pxTextDim,
+                                style = if (ipod) IpodTypography.body else PixelTypography.body,
+                                color = fieldDim,
                                 maxLines = 1,
                                 // v5 §0#11-A：focused 时让位 2dp——光标（2dp 宽）落在
                                 // 12dp 内垫起点，不劈占位首字
@@ -191,8 +230,12 @@ fun PixelTextField(
             Spacer(Modifier.height(4.dp))
             PixelText(
                 text = it,
-                style = PixelTypography.caption,
-                color = if (isError) PixelColors.pxError else PixelColors.pxTextDim,
+                style = if (ipod) IpodTypography.caption else PixelTypography.caption,
+                color = if (isError) {
+                    if (ipod) lcd!!.selectedBottom else PixelColors.pxError
+                } else {
+                    fieldDim
+                },
             )
         }
     }
@@ -603,6 +646,7 @@ fun PixelSettingTile(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val dim = if (isIpodChrome()) LocalIpodColors.current.textSecondary else PixelColors.pxTextDim
     PixelListItem(
         headline = headline,
         modifier = modifier,
@@ -613,7 +657,17 @@ fun PixelSettingTile(
         onClick = onClick,
         trailing = {
             if (value != null) {
-                PixelText(value, style = PixelTypography.bodySm, color = PixelColors.pxTextDim)
+                if (isIpodChrome()) {
+                    Text(
+                        text = value,
+                        style = IpodTypography.bodySm,
+                        color = dim,
+                        fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                    )
+                } else {
+                    PixelText(value, style = PixelTypography.bodySm, color = dim)
+                }
                 Spacer(Modifier.width(8.dp))
             }
             when {
@@ -621,7 +675,7 @@ fun PixelSettingTile(
                 onClick != null -> Icon(
                     imageVector = PixelIcons.ChevronRight,
                     contentDescription = null,
-                    tint = PixelColors.pxTextDim,
+                    tint = dim,
                     modifier = Modifier.size(16.dp),
                 )
             }

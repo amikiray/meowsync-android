@@ -36,7 +36,10 @@ import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
+import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
@@ -64,6 +67,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun HomeScreen(
     tab: HomeTab,
+    onSelectHomeTab: (HomeTab) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -115,12 +119,22 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
-            QuickActionsRow(
-                downloadedTotal = downloadedTotal,
-                onOpenDownloads = onOpenDownloads,
-                onOpenHistory = onOpenHistory,
-            )
+            if (isIpodChrome()) {
+                IpodHomeChooser(
+                    tab = tab,
+                    downloadedTotal = downloadedTotal,
+                    onSelectHomeTab = onSelectHomeTab,
+                    onOpenHistory = onOpenHistory,
+                    onOpenDownloads = onOpenDownloads,
+                )
+            } else {
+                // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
+                QuickActionsRow(
+                    downloadedTotal = downloadedTotal,
+                    onOpenDownloads = onOpenDownloads,
+                    onOpenHistory = onOpenHistory,
+                )
+            }
             if (tab == HomeTab.LIBRARY && localPushBlocks.isNotEmpty()) {
                 val reasons = localPushBlocks.values.toSet().map {
                     when (it) {
@@ -169,6 +183,54 @@ fun HomeScreen(
             },
         )
     }
+}
+
+@Composable
+private fun IpodHomeChooser(
+    tab: HomeTab,
+    downloadedTotal: Int,
+    onSelectHomeTab: (HomeTab) -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        PixelListItem(
+            headline = "我的歌单",
+            selected = tab == HomeTab.LIBRARY,
+            marqueeHeadline = false,
+            onClick = { onSelectHomeTab(HomeTab.LIBRARY) },
+            trailing = { IpodRowChevron() },
+        )
+        PixelListItem(
+            headline = "已下载",
+            selected = tab == HomeTab.ARCHIVES,
+            marqueeHeadline = false,
+            onClick = { onSelectHomeTab(HomeTab.ARCHIVES) },
+            trailing = { IpodRowChevron() },
+        )
+        PixelListItem(
+            headline = "播放历史",
+            marqueeHeadline = false,
+            onClick = onOpenHistory,
+            trailing = { IpodRowChevron() },
+        )
+        PixelListItem(
+            headline = downloadsQuickLabel(downloadedTotal),
+            marqueeHeadline = false,
+            onClick = onOpenDownloads,
+            trailing = { IpodRowChevron() },
+        )
+    }
+}
+
+@Composable
+private fun IpodRowChevron() {
+    Icon(
+        imageVector = PixelIcons.ChevronRight,
+        contentDescription = null,
+        tint = LocalIpodColors.current.textSecondary,
+        modifier = Modifier.size(16.dp),
+    )
 }
 
 /** 下载卡 label：N>0 显示「本机下载 · N」，否则「本机下载」（JVM 直测，S-02） */

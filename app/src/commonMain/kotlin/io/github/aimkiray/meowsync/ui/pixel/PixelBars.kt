@@ -46,6 +46,10 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §5.9/5.11/5.16 条栏族：TopBar / TabRow / NavBar / SnackbarHost。
@@ -75,6 +79,50 @@ fun PixelTopBar(
     actions: (@Composable RowScope.() -> Unit)? = null,
     windowInsets: WindowInsets = WindowInsets.statusBars,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            modifier
+                .fillMaxWidth()
+                .background(lcd.headerBrush),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(windowInsets)
+                    .height(48.dp)
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (navigationIcon != null && onNavigation != null) {
+                    PixelIconButton(
+                        icon = navigationIcon,
+                        onClick = onNavigation,
+                        contentDescription = navigationContentDescription,
+                        boxed = false,
+                    )
+                } else {
+                    Spacer(Modifier.width(16.dp))
+                }
+                IpodText(
+                    text = title,
+                    style = IpodTypography.title,
+                    color = lcd.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                actions?.invoke(this)
+            }
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(lcd.divider),
+            )
+        }
+        return
+    }
     val transparentBar = LocalPixelDecor.current.mainBgPath != null
     Column(
         modifier

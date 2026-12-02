@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -95,6 +96,8 @@ fun LibraryTab(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     var viewMode by rememberSaveable { mutableStateOf(LibraryViewMode.List) }
+    val effectiveViewMode = if (isIpodChrome()) LibraryViewMode.List else viewMode
+    val showViewToggle = !isIpodChrome()
     val refreshState = rememberPullToRefreshState()
     val recentCardWidth = if (LocalWindowWidthClass.current == WindowWidthClass.Compact) 112.dp else 128.dp
     PullToRefreshBox(
@@ -140,7 +143,7 @@ fun LibraryTab(
             }
             is ScreenState.Ready -> {
                 val list = s.data
-                when (viewMode) {
+                when (effectiveViewMode) {
                 LibraryViewMode.List -> LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -153,7 +156,8 @@ fun LibraryTab(
                         // libraryHeader 以 @Composable lambda 双站点复用，避免双份 body。
                         val libraryHeader: @Composable () -> Unit = {
                             LibrarySectionHeader(
-                                viewMode = viewMode,
+                                viewMode = effectiveViewMode,
+                                showViewToggle = showViewToggle,
                                 onToggle = {
                                     viewMode = if (viewMode == LibraryViewMode.Grid) {
                                         LibraryViewMode.List
@@ -255,7 +259,8 @@ fun LibraryTab(
                         // 所有 item 的 span={GridItemSpan(maxLineSpan)} 属性随行不变
                         val libraryHeader: @Composable () -> Unit = {
                             LibrarySectionHeader(
-                                viewMode = viewMode,
+                                viewMode = effectiveViewMode,
+                                showViewToggle = showViewToggle,
                                 onToggle = {
                                     viewMode = if (viewMode == LibraryViewMode.Grid) {
                                         LibraryViewMode.List
@@ -341,22 +346,25 @@ private fun LibrarySectionHeader(
     viewMode: LibraryViewMode,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    showViewToggle: Boolean = true,
 ) {
     HomeSectionHeader(
         title = "我的歌单",
         caption = "Web 端歌单库 · 下拉同步",
         modifier = modifier,
     ) {
-        val toGrid = viewMode == LibraryViewMode.List
-        PixelIconButton(
-            icon = if (toGrid) PixelIcons.Grid2x2 else PixelIcons.BulletList,
-            onClick = onToggle,
-            contentDescription = if (toGrid) "切换为网格视图" else "切换为列表视图",
-            // 右移其内 14dp 空白边（48 盒内 20 图标居中）——图标右缘对齐
-            // 节头 12dp 内容右缘，与标题左间距相同；透明盒越界不可见
-            modifier = Modifier.offset(x = 14.dp),
-            boxed = false,
-        )
+        if (showViewToggle) {
+            val toGrid = viewMode == LibraryViewMode.List
+            PixelIconButton(
+                icon = if (toGrid) PixelIcons.Grid2x2 else PixelIcons.BulletList,
+                onClick = onToggle,
+                contentDescription = if (toGrid) "切换为网格视图" else "切换为列表视图",
+                // 右移其内 14dp 空白边（48 盒内 20 图标居中）——图标右缘对齐
+                // 节头 12dp 内容右缘，与标题左间距相同；透明盒越界不可见
+                modifier = Modifier.offset(x = 14.dp),
+                boxed = false,
+            )
+        }
     }
 }
 

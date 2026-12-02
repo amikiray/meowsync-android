@@ -166,6 +166,12 @@ private fun IosAppRoot(deps: IosShellDeps) {
     val pixelDither by key(appearanceRevision) {
         deps.settings.pixelDither.collectAsState(initial = SettingsRepository.DEFAULT_PIXEL_DITHER)
     }
+    val uiChrome by produceState<String?>(null, deps, appearanceRevision) {
+        deps.settings.uiChrome.collect { value = it }
+    }
+    val deviceColor by produceState<String?>(null, deps, appearanceRevision) {
+        deps.settings.deviceColor.collect { value = it }
+    }
     var startupAttempt by remember { mutableStateOf(0) }
     val dest by produceState<Any?>(initialValue = null, deps, startupAttempt) {
         value = null
@@ -187,8 +193,11 @@ private fun IosAppRoot(deps: IosShellDeps) {
         MeowSyncTheme(
             themeMode = themeMode,
             themeId = themeId,
+            uiChrome = uiChrome ?: SettingsRepository.DEFAULT_UI_CHROME,
+            deviceColor = deviceColor ?: SettingsRepository.DEFAULT_DEVICE_COLOR,
             scanlinesEnabled = pixelScanlines,
             ditherEnabled = pixelDither,
+            applyPack = uiChrome == SettingsRepository.UI_CHROME_PIXEL,
         ) {
             CompositionLocalProvider(
                 // S8 本地封面索引与 server provider 同缝（trackCoverUrls 消费面）

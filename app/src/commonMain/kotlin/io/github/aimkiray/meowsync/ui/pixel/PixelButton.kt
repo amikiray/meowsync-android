@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -29,11 +30,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Text
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §5.1–5.3/5.12/5.16 按钮族。
@@ -76,6 +81,18 @@ fun PixelButton(
      * `pxPrimary`（pressed 反底仍保 `pxOnPrimary`）；Filled/Danger 已在 accent 色、忽略。 */
     active: Boolean = false,
 ) {
+    if (isIpodChrome() && variant == PixelButtonVariant.Filled) {
+        IpodFilledButton(
+            label = label,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            contentDescription = contentDescription,
+            fillWidth = fillWidth,
+            icon = icon,
+        )
+        return
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val shape = PixelCornerShape(steps = 2, step = 2.dp)
@@ -220,6 +237,37 @@ fun PixelIconButton(
     /** 图标位附加修饰（缓冲态自旋等——`graphicsLayer` 旋转由调用方喂入） */
     iconModifier: Modifier = Modifier,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val iconTint = when {
+            !enabled -> lcd.textSecondary
+            active -> lcd.selectedBottom
+            else -> lcd.text
+        }
+        Box(
+            modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics { this.contentDescription = contentDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier
+                    .size(if (size >= 56.dp) 28.dp else 20.dp)
+                    .then(iconModifier),
+            )
+        }
+        return
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val translatePx = with(LocalDensity.current) { 2.dp.toPx() }
@@ -486,6 +534,63 @@ fun PixelSegmented(
                         },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun IpodFilledButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    contentDescription: String?,
+    fillWidth: Boolean,
+    icon: ImageVector?,
+) {
+    val lcd = LocalIpodColors.current
+    val fg = if (enabled) lcd.selectedForeground else lcd.textSecondary
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { this.contentDescription = contentDescription ?: label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .heightIn(min = 48.dp)
+                .then(
+                    if (enabled) Modifier.background(lcd.selectedBrush)
+                    else Modifier.background(lcd.surface),
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = label,
+                style = IpodTypography.body,
+                color = fg,
+                fontFamily = FontFamily.SansSerif,
+                maxLines = 1,
+            )
         }
     }
 }

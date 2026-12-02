@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +54,7 @@ import io.github.aimkiray.meowsync.core.network.ServerReachability
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
+import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.home.HomeNavRail
 import io.github.aimkiray.meowsync.feature.home.HomeTab
 import io.github.aimkiray.meowsync.feature.home.HomeTabBar
@@ -64,6 +68,13 @@ import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 import io.github.aimkiray.meowsync.ui.nav.Routes
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.nav.shouldDeliverPending
+import io.github.aimkiray.meowsync.ui.ipod.IpodClickWheel
+import io.github.aimkiray.meowsync.ui.ipod.IpodDeviceFrame
+import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
+import io.github.aimkiray.meowsync.ui.ipod.UiChrome
+import io.github.aimkiray.meowsync.ui.ipod.isIpodCompact
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
@@ -233,6 +244,79 @@ fun AppScaffold(
         LocalWindowWidthClass provides widthClass,
         LocalSheetChromeSuppressed provides sheetChromeSuppressed,
     ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val routeBaseNow = routeBase(currentRoute)
+            val compact = isIpodCompact(maxWidth, maxHeight)
+            val persistedIpod = LocalUiChrome.current == UiChrome.Ipod
+            val deviceColor = LocalDeviceColor.current
+            val unframed = routeBaseNow == null ||
+                routeBaseNow == "onboarding" ||
+                routeBaseNow == "login"
+            val framed = persistedIpod && !unframed
+            val showWheel = framed && !compact
+            val wheelScope = rememberCoroutineScope()
+            val navLatest = rememberUpdatedState(navController)
+            val queueLatest = rememberUpdatedState(queue)
+            val routeLatest = rememberUpdatedState(routeBaseNow)
+            val playbackLatest = rememberUpdatedState(playbackController)
+            val playbackUi by playbackController.playback.collectAsStateWithLifecycle()
+            CompositionLocalProvider(
+                LocalUiChrome provides if (unframed && persistedIpod) {
+                    UiChrome.Pixel
+                } else {
+                    LocalUiChrome.current
+                },
+            ) {
+                IpodDeviceFrame(
+                    enabled = framed,
+                    showWheel = showWheel,
+                    deviceColor = deviceColor,
+                    wheel = {
+                        IpodClickWheel(
+                            deviceColor = deviceColor,
+                            playing = playbackUi.playingIntent,
+                            onMenuClick = {
+                                val nav = navLatest.value
+                                val prev = routeBase(
+                                    nav.previousBackStackEntry?.destination?.route,
+                                )
+                                if (prev != null && prev !in setOf("login", "onboarding")) {
+                                    nav.popBackStack()
+                                }
+                            },
+                            onMenuLongClick = {
+                                val nav = navLatest.value
+                                if (routeBase(nav.currentBackStackEntry?.destination?.route) ==
+                                    "home"
+                                ) {
+                                    return@IpodClickWheel
+                                }
+                                nav.navigate(Routes.Home) {
+                                    popUpTo(Routes.Home) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSelectClick = {
+                                if (routeLatest.value != "player" &&
+                                    queueLatest.value.current != null
+                                ) {
+                                    navLatest.value.navigate(Routes.Player) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onPlayPauseClick = {
+                                wheelScope.launch { playbackLatest.value.togglePlayPause() }
+                            },
+                            onPreviousClick = {
+                                wheelScope.launch { playbackLatest.value.previous() }
+                            },
+                            onNextClick = {
+                                wheelScope.launch { playbackLatest.value.next() }
+                            },
+                        )
+                    },
+                ) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
@@ -250,15 +334,19 @@ fun AppScaffold(
             Spacer(
                 Modifier
                     .matchParentSize()
-                    .background(PixelColors.pxBg)
+                    .background(
+                        if (framed) LocalIpodColors.current.background else PixelColors.pxBg,
+                    )
                     .then(
-                        if (mainBgPainter != null) {
+                        if (!framed && mainBgPainter != null) {
                             Modifier.pixelDecorBackdrop(mainBgPainter)
                         } else {
                             Modifier
                         },
                     )
-                    .then(if (!mainBgActive) Modifier.pixelScanline() else Modifier),
+                    .then(
+                        if (!framed && !mainBgActive) Modifier.pixelScanline() else Modifier,
+                    ),
             )
             // 差量 chrome（TabBar/NavRail）显隐按 v5 C-5 拆分语义应用：
             // 挂载（want→true）仍闸栈顶 RESUMED——路由在 pop/push 开始帧即
@@ -271,9 +359,12 @@ fun AppScaffold(
             // TabBar 遮底）。
             val navIdle = backStackEntry
                 ?.lifecycle?.currentStateAsState()?.value == Lifecycle.State.RESUMED
-            val routeBaseNow = routeBase(currentRoute)
-            val wantDeltaChrome = showsHomeTabBar(routeBaseNow, widthClass) to
-                showsHomeNavRail(routeBaseNow, widthClass)
+            val wantDeltaChrome = if (framed) {
+                false to false
+            } else {
+                showsHomeTabBar(routeBaseNow, widthClass) to
+                    showsHomeNavRail(routeBaseNow, widthClass)
+            }
             var appliedDeltaChrome by remember { mutableStateOf(wantDeltaChrome) }
             LaunchedEffect(wantDeltaChrome, navIdle) {
                 // 防御复检：navIdle 为组合期快照，协程内再读 currentState——
@@ -330,7 +421,7 @@ fun AppScaffold(
                     // 与 navpad 条件块全删——底图/底色归内层各带自持
                     Column(Modifier.fillMaxWidth()) {
                         AnimatedVisibility(
-                            visible = !sheetActive,
+                            visible = !sheetActive && !(framed && showWheel),
                             enter = fadeIn(tween(CHROME_RETURN_MS)) +
                                 expandVertically(tween(CHROME_RETURN_MS), expandFrom = Alignment.Bottom),
                             exit = ExitTransition.None,
@@ -499,6 +590,7 @@ fun AppScaffold(
                             navController = navController,
                             startDestination = startDestination,
                             homeTab = homeTab,
+                            onSelectHomeTab = { homeTabName = it.name },
                             // banner 已占状态栏区（垫在染色内）→ 条件消费
                             // statusBars：各屏顶栏 statusBarsPadding/
                             // windowInsetsPadding 量到 0，顶栏内容直接落
@@ -518,6 +610,9 @@ fun AppScaffold(
                                 ),
                         )
                     }
+                }
+            }
+        }
                 }
             }
         }

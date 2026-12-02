@@ -11,6 +11,7 @@
 ## 1. 设计原则
 
 1. **硬边一切**：无圆角、无渐变羽化阴影、无模糊边框。转角一律阶梯切角。
+   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。
 2. **有限调色板**：深底 + 荧光绿主色，状态色仅 4 个（info/warn/error/playing）。
 3. **像素字体双轨**：正文走 CJK 像素体（Fusion Pixel 12px），拉丁数字展示走街机体
    （Silkscreen——§7 已锁定）。一个 `FontFamily` 内按字形自动回退。

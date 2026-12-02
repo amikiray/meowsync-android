@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +64,10 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
@@ -221,6 +227,59 @@ private fun MiniPlayerBody(
         pendingSeekFromMs = null
     }
 
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val bufferingSpinner = playback.buffering && playback.playingIntent
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(lcd.selectedBrush)
+                .combinedClickable(
+                    onClick = onExpand,
+                    onLongClick = { menuTrack = item.track },
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                IpodText(
+                    text = item.track.name,
+                    style = IpodTypography.body,
+                    color = lcd.selectedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IpodText(
+                    text = item.track.artistsText,
+                    style = IpodTypography.caption,
+                    color = lcd.selectedForeground.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PixelIconButton(
+                icon = when {
+                    bufferingSpinner -> PixelIcons.Loader
+                    playback.playingIntent -> PixelIcons.Pause
+                    else -> PixelIcons.Play
+                },
+                iconModifier = if (bufferingSpinner) {
+                    val degrees = rememberSpinDegrees()
+                    Modifier.graphicsLayer { rotationZ = degrees }
+                } else {
+                    Modifier
+                },
+                onClick = { vm.togglePlayPause() },
+                contentDescription = when {
+                    bufferingSpinner -> "缓冲中"
+                    playback.playingIntent -> "暂停"
+                    else -> "播放"
+                },
+                boxed = false,
+            )
+        }
+    } else {
     // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
     // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56→64
     //（行高加高 8dp，帽半径 24→28、封面 40→48 同步重锚——链见文件底常量），
@@ -503,6 +562,7 @@ private fun MiniPlayerBody(
                 contentScale = ContentScale.Fit,
             )
         }
+    }
     }
 
     menuTrack?.let { track ->
