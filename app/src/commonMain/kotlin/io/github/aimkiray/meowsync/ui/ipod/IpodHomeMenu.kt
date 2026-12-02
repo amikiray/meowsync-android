@@ -378,6 +378,13 @@ private fun IpodArchivesPage(
     LaunchedEffect(optionsId, rows) {
         if (optionsId != null && optionsPlaylist == null) optionsId = null
     }
+    val ids = listOf("import") + rows.map { it.id.toString() }
+    val enabled = List(ids.size) { index ->
+        if (index == 0) !archivesBusy else true
+    }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val listState = rememberLazyListState()
     if (optionsPlaylist != null) {
         BackHandler { optionsId = null }
         ArchiveOptionsPage(
@@ -406,13 +413,6 @@ private fun IpodArchivesPage(
         )
         return
     }
-    val ids = listOf("import") + rows.map { it.id.toString() }
-    val enabled = List(ids.size) { index ->
-        if (index == 0) !archivesBusy else true
-    }
-    var selectedId by rememberSaveable { mutableStateOf(ids.first()) }
-    val selectedIndex = preserveSelection(ids, enabled, selectedId)
-    val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
         listState.jumpToSelectedIfHidden(selectedIndex)
     }

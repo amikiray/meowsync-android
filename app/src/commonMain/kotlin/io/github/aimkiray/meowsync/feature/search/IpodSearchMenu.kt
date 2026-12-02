@@ -294,6 +294,16 @@ private fun ResultsPage(
         songList.firstOrNull { "tr:${songList.indexOf(it)}:${it.id}" == key }
             ?: songList.firstOrNull { it.id == key }
     }
+    val resultIds = if (tabIndex == 0) {
+        songList.mapIndexed { i, t -> "tr:$i:${t.id}" }
+    } else {
+        playlistList.map { "pl:${it.id}" }
+    }
+    val ids = searchResultWheelIds(resultIds)
+    val enabled = List(ids.size) { true }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val listState = rememberLazyListState()
     if (trackOptionsKey != null && optionsTrack != null) {
         BackHandler { trackOptionsKey = null }
         IpodTrackDownloadOptions(
@@ -307,18 +317,6 @@ private fun ResultsPage(
         )
         return
     }
-    val resultIds = if (tabIndex == 0) {
-        songList.mapIndexed { i, t -> "tr:$i:${t.id}" }
-    } else {
-        playlistList.map { "pl:${it.id}" }
-    }
-    val ids = searchResultWheelIds(resultIds)
-    val enabled = List(ids.size) { true }
-    var selectedId by rememberSaveable {
-        mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled)))
-    }
-    val selectedIndex = preserveSelection(ids, enabled, selectedId)
-    val listState = rememberLazyListState()
     val base = LocalServerUrlProvider.current
     val wheelLocked = imeWheelLocked(inputLocked) || overlayOpen
     LaunchedEffect(selectedIndex) {

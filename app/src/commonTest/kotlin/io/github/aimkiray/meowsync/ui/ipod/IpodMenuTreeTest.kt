@@ -365,6 +365,18 @@ class IpodSelectionTest {
         assertEquals(-1, preserveSelection(ids, listOf(false, false, false), "b"))
         assertEquals(0, preserveSelection(ids, listOf(true, true, true), null))
     }
+
+    @Test
+    fun preserveSelection_keepsRowAfterOptionsChild() {
+        val archives = listOf("import", "42", "99")
+        val archivesOn = List(archives.size) { true }
+        assertEquals(1, preserveSelection(archives, archivesOn, "42"))
+        assertEquals(0, preserveSelection(archives, archivesOn, null))
+        val search = searchResultWheelIds(listOf("tr:0:a", "tr:1:b"))
+        val searchOn = List(search.size) { true }
+        assertEquals(3, preserveSelection(search, searchOn, "tr:1:b"))
+        assertEquals(0, preserveSelection(search, searchOn, null))
+    }
 }
 
 class IpodMenuControllerTest {
