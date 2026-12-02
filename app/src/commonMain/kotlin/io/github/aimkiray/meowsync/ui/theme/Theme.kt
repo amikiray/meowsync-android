@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -270,6 +271,7 @@ fun MeowSyncTheme(
             LocalUiChrome provides chrome,
             LocalIpodColors provides ipodColors,
             LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
+            LocalContentColor provides if (ipodOn) ipodColors.text else LocalContentColor.current,
         ) {
             MaterialTheme(
                 colorScheme = m3,

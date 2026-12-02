@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -230,6 +232,7 @@ private fun MiniPlayerBody(
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
         val bufferingSpinner = playback.buffering && playback.playingIntent
+        CompositionLocalProvider(LocalContentColor provides lcd.selectedForeground) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -278,6 +281,7 @@ private fun MiniPlayerBody(
                 },
                 boxed = false,
             )
+        }
         }
     } else {
     // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
