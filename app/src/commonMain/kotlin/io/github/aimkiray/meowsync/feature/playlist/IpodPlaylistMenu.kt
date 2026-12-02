@@ -17,6 +17,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
+import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
@@ -26,11 +28,16 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
+import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
-import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 
@@ -46,33 +53,75 @@ internal fun IpodPlaylistLcd(
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
     onPlayAt: (Int) -> Unit,
+    downloadedCount: Int = 0,
+    onDeleteDownloaded: (() -> Unit)? = null,
+    downloadStates: Map<String, DownloadState> = emptyMap(),
+    overlayOpen: Boolean = false,
+    onDismissOverlay: () -> Unit = {},
+    onDownloadTrack: (Track) -> Unit = {},
+    onDeleteTrackDownload: (Track) -> Unit = {},
 ) {
     val playing = LocalIpodPlaying.current
     var showOptions by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showOptions) { showOptions = false }
+    var songsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var optionsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val tracks = (state as? ScreenState.Ready)?.data?.tracks.orEmpty()
+    val optionsTrack = trackOptionsKey?.let { key ->
+        val i = key.substringBefore(':').toIntOrNull() ?: return@let null
+        tracks.getOrNull(i)?.takeIf { key == "$i:${it.id}" }
+    }
+    BackHandler(enabled = overlayOpen || showOptions || trackOptionsKey != null) {
+        when {
+            overlayOpen -> onDismissOverlay()
+            trackOptionsKey != null -> trackOptionsKey = null
+            else -> showOptions = false
+        }
+    }
     Scaffold(
         containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
         padding
-        if (showOptions) {
-            OptionsPage(
+        when {
+            optionsTrack != null -> IpodTrackDownloadOptions(
+                downloaded = downloadStates[optionsTrack.id] != null,
                 playing = playing,
+                overlayOpen = overlayOpen,
+                onDismissOverlay = onDismissOverlay,
+                onDownload = { onDownloadTrack(optionsTrack); trackOptionsKey = null },
+                onDelete = { onDeleteTrackDownload(optionsTrack); trackOptionsKey = null },
+                onBack = { trackOptionsKey = null; true },
+            )
+            showOptions -> OptionsPage(
+                playing = playing,
+                selectedId = optionsSelectedId,
+                onSelectedId = { optionsSelectedId = it },
+                downloadedCount = downloadedCount,
+                overlayOpen = overlayOpen,
+                onDismissOverlay = onDismissOverlay,
                 onPlayAll = { onPlayAll(); showOptions = false },
                 onPlayShuffled = { onPlayShuffled(); showOptions = false },
                 onDownloadAll = { onDownloadAll(); showOptions = false },
+                onDeleteDownloaded = onDeleteDownloaded?.let { del ->
+                    { del(); showOptions = false }
+                },
                 onBack = { showOptions = false },
             )
-        } else {
-            state.Render(onRetry = onRetry) { detail ->
+            else -> state.Render(onRetry = onRetry) { detail ->
                 PlaylistSongsPage(
                     detail = detail,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     playingGlyph = playing,
+                    selectedId = songsSelectedId,
+                    onSelectedId = { songsSelectedId = it },
+                    overlayOpen = overlayOpen,
+                    onDismissOverlay = onDismissOverlay,
                     onPlayAll = onPlayAll,
                     onOpenOptions = { showOptions = true },
                     onPlayAt = onPlayAt,
+                    onOpenTrackOptions = { trackOptionsKey = it },
                 )
             }
         }
@@ -82,41 +131,43 @@ internal fun IpodPlaylistLcd(
 @Composable
 private fun OptionsPage(
     playing: Boolean,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    downloadedCount: Int,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onPlayAll: () -> Unit,
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
+    onDeleteDownloaded: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    val labels = listOf(
-        IpodMenuTree.PLAY_TITLE,
-        IpodMenuTree.SHUFFLE_PLAY_TITLE,
-        IpodMenuTree.DOWNLOAD_TITLE,
-    )
-    val actions = listOf(onPlayAll, onPlayShuffled, onDownloadAll)
-    val enabled = List(labels.size) { true }
-    var selectedId by rememberSaveable { mutableStateOf(labels.first()) }
-    val selectedIndex = preserveSelection(labels, enabled, selectedId)
-    IpodMenuTarget(
-        onStep = { delta ->
-            selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, delta)) ?: selectedId
-        },
-        onActivate = { actions.getOrNull(selectedIndex)?.invoke() },
-        onLocalBack = { onBack(); true },
-    )
-    Column(Modifier.fillMaxSize()) {
-        IpodStatusBar(title = IpodMenuTree.OPTIONS_TITLE, playing = playing)
-        LazyColumn(Modifier.fillMaxSize()) {
-            itemsIndexed(labels, key = { _, label -> label }) { index, label ->
-                IpodMenuRow(
-                    label = label,
-                    selected = index == selectedIndex,
-                    centered = true,
-                    navigable = false,
-                    onClick = { actions[index]() },
-                )
-            }
+    val labels = buildList {
+        add(IpodMenuTree.PLAY_TITLE)
+        add(IpodMenuTree.SHUFFLE_PLAY_TITLE)
+        add(IpodMenuTree.DOWNLOAD_TITLE)
+        if (downloadedCount > 0 && onDeleteDownloaded != null) {
+            add(IpodMenuTree.DELETE_DOWNLOAD_TITLE)
         }
     }
+    IpodOptionsList(
+        title = IpodMenuTree.OPTIONS_TITLE,
+        labels = labels,
+        playing = playing,
+        selectedId = selectedId,
+        onSelectedId = onSelectedId,
+        overlayOpen = overlayOpen,
+        onDismissOverlay = onDismissOverlay,
+        onActivate = { index ->
+            when (labels.getOrNull(index)) {
+                IpodMenuTree.PLAY_TITLE -> onPlayAll()
+                IpodMenuTree.SHUFFLE_PLAY_TITLE -> onPlayShuffled()
+                IpodMenuTree.DOWNLOAD_TITLE -> onDownloadAll()
+                IpodMenuTree.DELETE_DOWNLOAD_TITLE -> onDeleteDownloaded?.invoke()
+            }
+        },
+        onLocalBack = { onBack(); true },
+    )
 }
 
 @Composable
@@ -125,35 +176,44 @@ private fun PlaylistSongsPage(
     currentTrackId: String?,
     isPlaying: Boolean,
     playingGlyph: Boolean,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onPlayAll: () -> Unit,
     onOpenOptions: () -> Unit,
     onPlayAt: (Int) -> Unit,
+    onOpenTrackOptions: (String) -> Unit,
 ) {
     val commands = listOf(IpodMenuTree.PLAY_TITLE, IpodMenuTree.OPTIONS_TITLE)
     val tracks = detail.tracks
     val ids = commands + tracks.mapIndexed { i, t -> "$i:${t.id}" }
     val enabled = List(ids.size) { true }
-    var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
-    LaunchedEffect(selectedIndex) {
-        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+    LaunchedEffect(selectedIndex, ids) {
+        onSelectedId(ids.getOrNull(selectedIndex))
+        listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
         onStep = { delta ->
-            selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta))
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+            }
         },
         onActivate = {
-            when (selectedIndex) {
-                0 -> onPlayAll()
-                1 -> onOpenOptions()
-                else -> {
-                    val trackIndex = selectedIndex - commands.size
-                    if (trackIndex in tracks.indices) onPlayAt(trackIndex)
+            wheelActivateIfUnlocked(overlayOpen) {
+                when (selectedIndex) {
+                    0 -> onPlayAll()
+                    1 -> onOpenOptions()
+                    else -> {
+                        val trackIndex = selectedIndex - commands.size
+                        if (trackIndex in tracks.indices) onPlayAt(trackIndex)
+                    }
                 }
             }
         },
-        onLocalBack = { false },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
     val base = LocalServerUrlProvider.current
     Column(Modifier.fillMaxSize()) {
@@ -164,7 +224,8 @@ private fun PlaylistSongsPage(
                     label = IpodMenuTree.PLAY_TITLE,
                     selected = selectedIndex == 0,
                     onClick = {
-                        selectedId = commands[0]
+                        if (overlayOpen) return@IpodMenuRow
+                        onSelectedId(commands[0])
                         onPlayAll()
                     },
                 )
@@ -172,7 +233,8 @@ private fun PlaylistSongsPage(
                     label = IpodMenuTree.OPTIONS_TITLE,
                     selected = selectedIndex == 1,
                     onClick = {
-                        selectedId = commands[1]
+                        if (overlayOpen) return@IpodMenuRow
+                        onSelectedId(commands[1])
                         onOpenOptions()
                     },
                 )
@@ -189,7 +251,8 @@ private fun PlaylistSongsPage(
                         label = label,
                         selected = index == selectedIndex,
                         onClick = {
-                            selectedId = commands[index]
+                            if (overlayOpen) return@IpodMenuRow
+                            onSelectedId(commands[index])
                             if (index == 0) onPlayAll() else onOpenOptions()
                         },
                     )
@@ -203,8 +266,14 @@ private fun PlaylistSongsPage(
                         coverUrl = coverThumbUrl(track.picUrl, 160, base),
                         playing = track.id == currentTrackId && isPlaying,
                         onClick = {
-                            selectedId = ids[rowIndex]
+                            if (overlayOpen) return@IpodMediaRow
+                            onSelectedId(ids[rowIndex])
                             onPlayAt(i)
+                        },
+                        onLongClick = {
+                            if (overlayOpen) return@IpodMediaRow
+                            onSelectedId(ids[rowIndex])
+                            onOpenTrackOptions(ids[rowIndex])
                         },
                     )
                 }

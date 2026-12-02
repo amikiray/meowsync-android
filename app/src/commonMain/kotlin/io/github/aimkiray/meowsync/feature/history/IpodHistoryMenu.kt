@@ -15,6 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.ExperimentalComposeUiApi
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.ui.components.EmptyState
@@ -23,11 +26,16 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 
@@ -37,6 +45,7 @@ private sealed class HistoryRow {
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun IpodHistoryLcd(
     tracks: List<Track>,
     playlists: List<HistoryDocCodec.PlaylistEntry>,
@@ -45,6 +54,11 @@ internal fun IpodHistoryLcd(
     snackbarHostState: SnackbarHostState,
     onOpenPlaylist: (String) -> Unit,
     onPlayAt: (Int) -> Unit,
+    downloadStates: Map<String, DownloadState> = emptyMap(),
+    overlayOpen: Boolean = false,
+    onDismissOverlay: () -> Unit = {},
+    onDownloadTrack: (Track) -> Unit = {},
+    onDeleteDownload: (Track) -> Unit = {},
 ) {
     val playing = LocalIpodPlaying.current
     val rows = buildList {
@@ -59,11 +73,16 @@ internal fun IpodHistoryLcd(
     }
     val enabled = List(ids.size) { true }
     var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
+    var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val optionsTrack = trackOptionsKey?.let { key ->
+        val i = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
+        tracks.getOrNull(i ?: -1)?.takeIf { key == "tr:$i:${it.id}" }
+    }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
     val base = LocalServerUrlProvider.current
     LaunchedEffect(selectedIndex) {
-        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+        listState.jumpToSelectedIfHidden(selectedIndex)
     }
     fun activate(index: Int) {
         when (val row = rows.getOrNull(index)) {
@@ -72,11 +91,31 @@ internal fun IpodHistoryLcd(
             null -> Unit
         }
     }
+    BackHandler(enabled = overlayOpen || trackOptionsKey != null) {
+        if (overlayOpen) onDismissOverlay() else trackOptionsKey = null
+    }
+    if (optionsTrack != null) {
+        IpodTrackDownloadOptions(
+            downloaded = downloadStates[optionsTrack.id] != null,
+            playing = playing,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
+            onDownload = { onDownloadTrack(optionsTrack); trackOptionsKey = null },
+            onDelete = { onDeleteDownload(optionsTrack); trackOptionsKey = null },
+            onBack = { trackOptionsKey = null; true },
+        )
+        return
+    }
     IpodMenuTarget(
         onStep = { delta ->
-            selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta))
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+            }
         },
-        onActivate = { activate(selectedIndex) },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+        },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
     Scaffold(
         containerColor = Color.Transparent,
@@ -107,6 +146,7 @@ internal fun IpodHistoryLcd(
                                 selected = index == selectedIndex,
                                 coverUrl = coverThumbUrl(row.entry.coverImgUrl, 160, base),
                                 onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
                                     selectedId = ids[index]
                                     onOpenPlaylist(row.entry.id)
                                 },
@@ -118,8 +158,14 @@ internal fun IpodHistoryLcd(
                                 coverUrl = coverThumbUrl(row.track.picUrl, 160, base),
                                 playing = row.track.id == currentTrackId && isPlaying,
                                 onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
                                     selectedId = ids[index]
                                     onPlayAt(row.index)
+                                },
+                                onLongClick = {
+                                    if (overlayOpen) return@IpodMediaRow
+                                    selectedId = ids[index]
+                                    trackOptionsKey = ids[index]
                                 },
                             )
                         }

@@ -61,6 +61,16 @@ object IpodMenuTree {
     const val OPTIONS_TITLE = "选项"
     const val SHUFFLE_PLAY_TITLE = "乱序"
     const val DOWNLOAD_TITLE = "下载"
+    const val OPEN_TITLE = "打开"
+    const val REFRESH_TITLE = "刷新"
+    const val DELETE_TITLE = "删除"
+    const val CANCEL_TITLE = "取消"
+    const val PAUSE_TITLE = "暂停"
+    const val RESUME_TITLE = "继续"
+    const val RETRY_TITLE = "重试"
+    const val DELETE_DOWNLOAD_TITLE = "删除已下载"
+    const val SEARCH_TAB_SONGS = "tab:0"
+    const val SEARCH_TAB_PLAYLISTS = "tab:1"
 
     fun mainItems(nowPlayingEnabled: Boolean, shuffleEnabled: Boolean): List<IpodMenuItem> = listOf(
         IpodMenuItem(IpodMenuId.Music, MUSIC_TITLE),
@@ -183,8 +193,13 @@ fun coverFlowItems(
     base: ServerUrlProvider? = null,
     sizePx: Int = IPOD_COVER_THUMB_PX,
 ): List<CoverFlowItem> =
-    playlists.map {
-        CoverFlowItem(it.playlistId, it.name, coverThumbUrl(it.coverImgUrl, sizePx, base))
+    playlists.mapNotNull { playlist ->
+        val raw = playlist.coverImgUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        CoverFlowItem(
+            playlistId = playlist.playlistId,
+            title = playlist.name,
+            coverUrl = coverThumbUrl(raw, sizePx, base),
+        )
     }
 
 fun previewCoverUrl(
@@ -236,12 +251,32 @@ fun stepCoverIndex(count: Int, current: Int, delta: Int): Int {
     return (current.coerceIn(0, count - 1) + delta).coerceIn(0, count - 1)
 }
 
-fun ipodShuffleTracks(recent: List<Track>, queueTracks: List<Track>): List<Track> = when {
-    recent.isNotEmpty() -> recent
-    queueTracks.isNotEmpty() -> queueTracks
-    else -> emptyList()
-}
-
 fun playlistCountLabel(count: Int): String = "$count 首"
 
 fun onOffLabel(on: Boolean): String = if (on) "开" else "关"
+
+/** Open Player after shuffle only while 主菜单 is still the visible Home page. */
+fun shuffleOpensPlayer(page: IpodHomePage): Boolean = page == IpodHomePage.Main
+
+fun searchResultWheelIds(resultIds: List<String>): List<String> =
+    listOf(IpodMenuTree.SEARCH_TAB_SONGS, IpodMenuTree.SEARCH_TAB_PLAYLISTS) + resultIds
+
+fun downloadsWheelIds(
+    loaded: Boolean,
+    hasRetryableFailed: Boolean,
+    inFlightCount: Int,
+    rowIds: List<String>,
+): List<String> {
+    if (!loaded) return emptyList()
+    return buildList {
+        add("wifi")
+        if (hasRetryableFailed) add("retry")
+        if (inFlightCount > 0) add("cancel_all")
+        addAll(rowIds)
+    }
+}
+
+fun ipodTrackOptionLabels(downloaded: Boolean): List<String> = buildList {
+    add(IpodMenuTree.DOWNLOAD_TITLE)
+    if (downloaded) add(IpodMenuTree.DELETE_DOWNLOAD_TITLE)
+}

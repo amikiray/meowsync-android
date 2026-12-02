@@ -37,10 +37,14 @@ import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
+import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomeMenu
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.shuffleOpensPlayer
 import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
@@ -93,9 +97,11 @@ fun HomeScreen(
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingArchiveDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     val nowPlayingEnabled by viewModel.hasNowPlaying.collectAsStateWithLifecycle()
     val shuffleEnabled by viewModel.canShuffle.collectAsStateWithLifecycle()
     val homeScope = rememberCoroutineScope()
+    val homePageHolder = LocalIpodHomePageHolder.current
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
@@ -117,8 +123,11 @@ fun HomeScreen(
             archivesBusy = busy,
             nowPlayingEnabled = nowPlayingEnabled,
             shuffleEnabled = shuffleEnabled,
-            overlayOpen = showImportDialog,
-            onDismissOverlay = { showImportDialog = false },
+            overlayOpen = showImportDialog || pendingArchiveDeleteId != null,
+            onDismissOverlay = {
+                showImportDialog = false
+                pendingArchiveDeleteId = null
+            },
             onOpenPlaylist = onOpenPlaylist,
             onOpenSearch = onOpenSearch,
             onOpenHistory = onOpenHistory,
@@ -127,11 +136,17 @@ fun HomeScreen(
             onOpenPlayer = onOpenPlayer,
             onShuffle = {
                 homeScope.launch {
-                    if (viewModel.shuffleAll()) onOpenPlayer()
+                    val ok = viewModel.shuffleAll()
+                    if (ok && shuffleOpensPlayer(homePageHolder?.page ?: IpodHomePage.Main)) {
+                        onOpenPlayer()
+                    }
                 }
             },
             onImport = { showImportDialog = true },
             onRetryArchives = viewModel::refreshArchives,
+            onRefreshArchive = viewModel::refreshServerPlaylist,
+            onDownloadArchive = viewModel::downloadServerPlaylist,
+            onRequestDeleteArchive = { pendingArchiveDeleteId = it.id },
         )
         }
         if (showImportDialog) {
@@ -143,6 +158,26 @@ fun HomeScreen(
                     viewModel.importPlaylist(input)
                 },
             )
+        }
+        pendingArchiveDeleteId?.let { id ->
+            val p = (archives as? ScreenState.Ready)?.data?.firstOrNull { it.id == id }
+            if (p == null) {
+                LaunchedEffect(id) { pendingArchiveDeleteId = null }
+            } else {
+                PixelDialog(
+                    title = "删除歌单",
+                    text = archivesDeleteDialogText(p),
+                    icon = PixelIcons.WarningDiamond,
+                    confirmLabel = "删除",
+                    onConfirm = {
+                        viewModel.deleteServerPlaylist(p)
+                        pendingArchiveDeleteId = null
+                    },
+                    dismissLabel = "取消",
+                    onDismiss = { pendingArchiveDeleteId = null },
+                    confirmDestructive = true,
+                )
+            }
         }
         return
     }

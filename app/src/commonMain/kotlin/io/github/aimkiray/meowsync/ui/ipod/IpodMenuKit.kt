@@ -3,10 +3,12 @@ package io.github.aimkiray.meowsync.ui.ipod
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -252,6 +256,7 @@ fun IpodSettingsRow(
         if (value != null) {
             Text(
                 text = value,
+                modifier = Modifier.weight(1f, fill = false),
                 color = valueFg,
                 style = IpodTypography.menu,
                 fontFamily = FontFamily.SansSerif,
@@ -269,6 +274,7 @@ fun IpodSettingsRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IpodMediaRow(
     title: String,
@@ -280,6 +286,7 @@ fun IpodMediaRow(
     coverUrls: List<String>? = null,
     playing: Boolean = false,
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val lcd = LocalIpodColors.current
@@ -307,12 +314,25 @@ fun IpodMediaRow(
                     }
                 },
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                },
             )
             .padding(horizontal = 4.dp)
             .semantics {
@@ -371,15 +391,7 @@ fun IpodMenuList(
     navigable: Boolean = true,
 ) {
     LaunchedEffect(selectedIndex, items.size) {
-        if (selectedIndex in items.indices) {
-            val visible = state.layoutInfo.visibleItemsInfo
-            val fully = visible.any {
-                it.index == selectedIndex &&
-                    it.offset >= 0 &&
-                    it.offset + it.size <= state.layoutInfo.viewportEndOffset
-            }
-            if (!fully) state.scrollToItem(selectedIndex)
-        }
+        state.jumpToSelectedIfHidden(selectedIndex)
     }
     LazyColumn(modifier.fillMaxSize(), state = state) {
         itemsIndexed(items, key = { _, item -> item.id.name }) { index, item ->
@@ -392,6 +404,101 @@ fun IpodMenuList(
             )
         }
     }
+}
+
+suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
+    if (index < 0) return
+    val visible = layoutInfo.visibleItemsInfo
+    val fully = visible.any {
+        it.index == index &&
+            it.offset >= 0 &&
+            it.offset + it.size <= layoutInfo.viewportEndOffset
+    }
+    if (!fully) scrollToItem(index)
+}
+
+@Composable
+fun IpodOptionsList(
+    title: String,
+    labels: List<String>,
+    playing: Boolean,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    onActivate: (Int) -> Unit,
+    onLocalBack: () -> Boolean,
+    modifier: Modifier = Modifier,
+    enabled: List<Boolean> = List(labels.size) { true },
+    overlayOpen: Boolean = false,
+    onDismissOverlay: () -> Unit = {},
+) {
+    val selectedIndex = preserveSelection(labels, enabled, selectedId)
+    LaunchedEffect(selectedIndex, labels) {
+        onSelectedId(labels.getOrNull(selectedIndex))
+    }
+    IpodMenuTarget(
+        onStep = { delta ->
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                onSelectedId(labels.getOrNull(stepSelection(enabled, selectedIndex, it)))
+            }
+        },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                if (selectedIndex in labels.indices && enabled.getOrElse(selectedIndex) { false }) {
+                    onActivate(selectedIndex)
+                }
+            }
+        },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
+    )
+    Column(modifier.fillMaxSize()) {
+        IpodStatusBar(title = title, playing = playing)
+        LazyColumn(Modifier.fillMaxSize()) {
+            itemsIndexed(labels, key = { _, label -> label }) { index, label ->
+                IpodMenuRow(
+                    label = label,
+                    selected = index == selectedIndex,
+                    enabled = enabled.getOrElse(index) { true },
+                    centered = true,
+                    navigable = false,
+                    onClick = {
+                        if (overlayOpen) return@IpodMenuRow
+                        onSelectedId(label)
+                        if (enabled.getOrElse(index) { false }) onActivate(index)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun IpodTrackDownloadOptions(
+    downloaded: Boolean,
+    playing: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+    onBack: () -> Boolean,
+) {
+    val labels = ipodTrackOptionLabels(downloaded)
+    var selectedId by rememberSaveable { mutableStateOf<String?>(labels.firstOrNull()) }
+    IpodOptionsList(
+        title = IpodMenuTree.OPTIONS_TITLE,
+        labels = labels,
+        playing = playing,
+        selectedId = selectedId,
+        onSelectedId = { selectedId = it },
+        overlayOpen = overlayOpen,
+        onDismissOverlay = onDismissOverlay,
+        onActivate = { index ->
+            when (labels.getOrNull(index)) {
+                IpodMenuTree.DOWNLOAD_TITLE -> onDownload()
+                IpodMenuTree.DELETE_DOWNLOAD_TITLE -> onDelete()
+            }
+        },
+        onLocalBack = onBack,
+    )
 }
 
 fun LazyListScope.ipodCommandRows(

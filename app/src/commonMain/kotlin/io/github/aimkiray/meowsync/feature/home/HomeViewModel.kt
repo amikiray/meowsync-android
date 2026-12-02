@@ -19,8 +19,9 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackController
 import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
-import io.github.aimkiray.meowsync.ui.ipod.ipodShuffleTracks
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.components.AppNotices
@@ -247,24 +248,34 @@ class HomeViewModel(
         ipodShuffleTracks(recent, queue.items.map { it.track }).isNotEmpty()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    @OptIn(ExperimentalAtomicApi::class)
+    private val shuffleInFlight = AtomicBoolean(false)
+
     /**
      * 随机播放：用已加载的最近播放或当前队列建队。成功且已有 current 时返回 true。
+     * CAS 占位防连点双发；失败/空源不导航。
      */
+    @OptIn(ExperimentalAtomicApi::class)
     suspend fun shuffleAll(): Boolean {
-        val tracks = ipodShuffleTracks(
-            recentTracks.value,
-            controller.queueState.value.items.map { it.track },
-        )
-        if (tracks.isEmpty()) return false
-        return runCatching {
-            controller.playQueue(
-                tracks,
-                0,
-                QueueSource(QueueItemSourceType.HISTORY, null, "随机播放"),
-                PlaybackOrder.SHUFFLED,
+        if (!shuffleInFlight.compareAndSet(false, true)) return false
+        try {
+            val tracks = ipodShuffleTracks(
+                recentTracks.value,
+                controller.queueState.value.items.map { it.track },
             )
-            controller.queueState.value.current != null
-        }.onFailure { AppNotices.post(it.userMessage()) }.getOrDefault(false)
+            if (tracks.isEmpty()) return false
+            return runCatching {
+                controller.playQueue(
+                    tracks,
+                    0,
+                    QueueSource(QueueItemSourceType.HISTORY, null, "随机播放"),
+                    PlaybackOrder.SHUFFLED,
+                )
+                controller.queueState.value.current != null
+            }.onFailure { AppNotices.post(it.userMessage()) }.getOrDefault(false)
+        } finally {
+            shuffleInFlight.store(false)
+        }
     }
 
     // ── archives tab 动作 ──
@@ -537,4 +548,11 @@ class HomeViewModel(
          */
         internal const val SYNC_TIMEOUT_MS = 330_000L
     }
+}
+
+/** Recent tracks if present, else the current queue; empty when neither has items. */
+internal fun ipodShuffleTracks(recent: List<Track>, queueTracks: List<Track>): List<Track> = when {
+    recent.isNotEmpty() -> recent
+    queueTracks.isNotEmpty() -> queueTracks
+    else -> emptyList()
 }

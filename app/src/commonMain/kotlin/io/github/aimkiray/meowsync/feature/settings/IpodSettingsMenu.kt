@@ -31,7 +31,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodSplitPane
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
-import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
@@ -96,6 +96,7 @@ internal fun IpodSettingsMenu(
         }
     }
 
+    var rootSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val overlayOpen = showToken || showLogout || showClear || showAbout
     fun dismissOverlay() {
         showToken = false
@@ -117,6 +118,8 @@ internal fun IpodSettingsMenu(
                 playing = playing,
                 overlayOpen = overlayOpen,
                 onDismissOverlay = { dismissOverlay() },
+                selectedId = rootSelectedId,
+                onSelectedId = { rootSelectedId = it },
                 onAction = { action ->
                     when (action) {
                         SettingAction.ToggleWifi -> viewModel.setWifiOnly(!uiState.wifiOnly)
@@ -244,21 +247,23 @@ private fun SettingsRootList(
     playing: Boolean,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
     onAction: (SettingAction) -> Unit,
 ) {
     val ids = rows.map { it.id }
     val enabled = rows.map { it.enabled }
-    var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val selected = rows.getOrNull(selectedIndex)
     val listState = rememberLazyListState()
-    LaunchedEffect(selectedIndex) {
-        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+    LaunchedEffect(selectedIndex, ids) {
+        onSelectedId(ids.getOrNull(selectedIndex))
+        listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
             }
         },
         onActivate = {
@@ -281,7 +286,7 @@ private fun SettingsRootList(
                             selected = index == selectedIndex,
                             enabled = row.enabled,
                             onClick = {
-                                selectedId = row.id
+                                onSelectedId(row.id)
                                 if (row.enabled) onAction(row.action)
                             },
                         )

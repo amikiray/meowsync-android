@@ -222,6 +222,20 @@ fun PlaylistScreen(
             onPlayShuffled = viewModel::playShuffled,
             onDownloadAll = viewModel::downloadAll,
             onPlayAt = viewModel::playAt,
+            downloadedCount = downloadMenu.downloaded,
+            onDeleteDownloaded = if (downloadMenu.downloaded > 0) {
+                { confirmDeleteDownloads = true }
+            } else {
+                null
+            },
+            downloadStates = downloadStates,
+            overlayOpen = confirmDeleteDownloads || deleteTrackCandidate != null,
+            onDismissOverlay = {
+                confirmDeleteDownloads = false
+                deleteTrackCandidate = null
+            },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteTrackDownload = { deleteTrackCandidate = it },
         )
     } else {
     Scaffold(

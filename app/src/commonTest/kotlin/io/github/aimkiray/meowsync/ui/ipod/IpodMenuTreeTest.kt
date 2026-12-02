@@ -4,6 +4,9 @@ import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.feature.home.ipodShuffleTracks
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -106,6 +109,83 @@ class IpodMenuTreeTest {
         assertEquals(1, covers.size)
         assertEquals(0, stepCoverIndex(1, 0, 1))
         assertEquals(0, stepCoverIndex(1, 0, -1))
+    }
+
+    @Test
+    fun coverFlow_skipsBlankCoverUrl() {
+        assertEquals(
+            emptyList(),
+            coverFlowItems(
+                listOf(
+                    LibraryPlaylistBrief("lib_1", "A", null, 3, 0L),
+                    LibraryPlaylistBrief("lib_2", "B", "  ", 1, 0L),
+                    LibraryPlaylistBrief("lib_3", "C", "", 2, 0L),
+                ),
+            ),
+        )
+        val mixed = coverFlowItems(
+            listOf(
+                LibraryPlaylistBrief("lib_1", "A", null, 3, 0L),
+                LibraryPlaylistBrief("lib_2", "B", "http://cover", 1, 0L),
+            ),
+        )
+        assertEquals(listOf("lib_2"), mixed.map { it.playlistId })
+    }
+
+    @Test
+    fun shuffleOpensPlayer_onlyOnMain() {
+        assertTrue(shuffleOpensPlayer(IpodHomePage.Main))
+        assertFalse(shuffleOpensPlayer(IpodHomePage.Music))
+        assertFalse(shuffleOpensPlayer(IpodHomePage.CoverFlow))
+        assertFalse(shuffleOpensPlayer(IpodHomePage.Playlists))
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    @Test
+    fun shuffleInFlight_casRejectsSecondStart() {
+        val inFlight = AtomicBoolean(false)
+        assertTrue(inFlight.compareAndSet(false, true))
+        assertFalse(inFlight.compareAndSet(false, true))
+        inFlight.store(false)
+        assertTrue(inFlight.compareAndSet(false, true))
+    }
+
+    @Test
+    fun searchResultWheelIds_putTabsFirst() {
+        val ids = searchResultWheelIds(listOf("tr:0:a", "tr:1:b"))
+        assertEquals(IpodMenuTree.SEARCH_TAB_SONGS, ids[0])
+        assertEquals(IpodMenuTree.SEARCH_TAB_PLAYLISTS, ids[1])
+        assertEquals(listOf("tr:0:a", "tr:1:b"), ids.drop(2))
+        assertEquals(1, ids.indexOf(IpodMenuTree.SEARCH_TAB_PLAYLISTS))
+    }
+
+    @Test
+    fun downloadsWheelIds_emptyUntilLoaded() {
+        assertEquals(
+            emptyList(),
+            downloadsWheelIds(
+                loaded = false,
+                hasRetryableFailed = true,
+                inFlightCount = 2,
+                rowIds = listOf("t1"),
+            ),
+        )
+        assertEquals(
+            listOf("wifi", "retry", "cancel_all", "t1"),
+            downloadsWheelIds(
+                loaded = true,
+                hasRetryableFailed = true,
+                inFlightCount = 1,
+                rowIds = listOf("t1"),
+            ),
+        )
+        assertEquals(-1, preserveSelection(emptyList(), emptyList(), "wifi"))
+    }
+
+    @Test
+    fun trackOptions_includeDeleteWhenDownloaded() {
+        assertEquals(listOf("下载"), ipodTrackOptionLabels(downloaded = false))
+        assertEquals(listOf("下载", "删除已下载"), ipodTrackOptionLabels(downloaded = true))
     }
 
     @Test

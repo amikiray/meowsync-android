@@ -174,6 +174,11 @@ fun SearchScreen(
             onRetry = viewModel::retry,
             onPlayAt = viewModel::playAt,
             onOpenPlaylist = onOpenPlaylist,
+            downloadStates = downloadStates,
+            overlayOpen = deleteTrackCandidate != null,
+            onDismissOverlay = { deleteTrackCandidate = null },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteDownload = { deleteTrackCandidate = it },
         )
     } else {
     Scaffold(

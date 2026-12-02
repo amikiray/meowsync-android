@@ -914,8 +914,9 @@ Pixel Home. Status bar is **30 dp** (`#FAFAFA` / `#D1D1D1` / `#ABABAB` at
 settings rows are **30 dp**; track/playlist media rows are **54 dp**. Selected
 row uses the 3-stop fill `#3EABE3` / `#339CDD` / `#1584D3` at `0 / 0.4 / 1`
 with a chevron only while selected. 主菜单 / 音乐 / 设置 use a 50/50 split
-(300 ms) and Ken Burns or settings preview; Player, playlist songs, search, and
-Cover Flow are full-width.
+(300 ms) and Ken Burns or settings preview; Player, playlist songs, search,
+Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one `IpodSplitPane`
+so 音乐 → Cover Flow/我的歌单/已下载 animates the split closed.
 
 Menu tree (Chinese labels, display order):
 
@@ -930,7 +931,9 @@ overlay owns input; MENU/Back dismisses the overlay. Search LCD tap still
 activates a suggestion or hot keyword while IME is up. Home local pages live in
 one saveable frame holder; long MENU writes 主菜单 synchronously. Compact omits
 the wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
-已下载 is 30 dp 导入 plus 54 dp media rows bound to the highlight.
+已下载 is 30 dp 导入 plus 54 dp media rows bound to the highlight; center opens
+a 30 dp centered options child (打开/刷新/下载/删除). Playlist/history/search
+tracks long-press to 下载/删除已下载. 本机下载 in-flight rows open 暂停/继续/取消.
 
 ### Body, noise, wheel, Now Playing
 

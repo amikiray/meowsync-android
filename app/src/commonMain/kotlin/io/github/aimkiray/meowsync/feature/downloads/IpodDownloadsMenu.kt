@@ -22,10 +22,12 @@ import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
+import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
-import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
+import io.github.aimkiray.meowsync.ui.ipod.downloadsWheelIds
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
@@ -51,19 +53,24 @@ internal fun IpodDownloadsLcd(
     onCancel: (String) -> Unit,
 ) {
     val playing = LocalIpodPlaying.current
-    val commands = buildList {
-        add("wifi")
-        if (uiState.hasRetryableFailed) add("retry")
-        if (uiState.inFlightCount > 0) add("cancel_all")
-    }
     val rows = uiState.rows
-    val ids = commands + rows.map { it.trackId }
+    var optionsTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val optionsRow = optionsTrackId?.let { id -> rows.firstOrNull { it.trackId == id } }
+    LaunchedEffect(optionsTrackId, rows) {
+        if (optionsTrackId != null && optionsRow == null) optionsTrackId = null
+    }
+    val ids = downloadsWheelIds(
+        loaded = uiState.loaded,
+        hasRetryableFailed = uiState.hasRetryableFailed,
+        inFlightCount = uiState.inFlightCount,
+        rowIds = rows.map { it.trackId },
+    )
     val enabled = List(ids.size) { true }
-    var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
-        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+        listState.jumpToSelectedIfHidden(selectedIndex)
     }
     fun activate(index: Int) {
         val id = ids.getOrNull(index) ?: return
@@ -73,16 +80,30 @@ internal fun IpodDownloadsLcd(
             "cancel_all" -> onCancelAll()
             else -> {
                 val row = rows.firstOrNull { it.trackId == id } ?: return
-                when (row.state) {
-                    DownloadState.COMPLETED -> onPlay(row)
-                    DownloadState.RUNNING, DownloadState.QUEUED -> onPause(row.trackId)
-                    DownloadState.PAUSED -> onResume(row.trackId)
-                    DownloadState.FAILED -> if (row.retryable) onResume(row.trackId) else onCancel(row.trackId)
+                if (row.state == DownloadState.COMPLETED) {
+                    onPlay(row)
+                } else {
+                    optionsTrackId = row.trackId
                 }
             }
         }
     }
-    BackHandler(enabled = overlayOpen) { onDismissOverlay() }
+    BackHandler(enabled = overlayOpen || optionsTrackId != null) {
+        if (overlayOpen) onDismissOverlay() else optionsTrackId = null
+    }
+    if (optionsRow != null) {
+        DownloadTaskOptions(
+            row = optionsRow,
+            playing = playing,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
+            onPause = { onPause(optionsRow.trackId); optionsTrackId = null },
+            onResume = { onResume(optionsRow.trackId); optionsTrackId = null },
+            onCancel = { onCancel(optionsRow.trackId); optionsTrackId = null },
+            onBack = { optionsTrackId = null; true },
+        )
+        return
+    }
     IpodMenuTarget(
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
@@ -171,6 +192,11 @@ internal fun IpodDownloadsLcd(
                                     selectedId = row.trackId
                                     activate(ids.indexOf(row.trackId))
                                 },
+                                onLongClick = {
+                                    if (overlayOpen) return@IpodMediaRow
+                                    selectedId = row.trackId
+                                    optionsTrackId = row.trackId
+                                },
                             )
                         }
                     }
@@ -178,4 +204,50 @@ internal fun IpodDownloadsLcd(
             }
         }
     }
+}
+
+@Composable
+private fun DownloadTaskOptions(
+    row: DownloadRowUi,
+    playing: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onBack: () -> Boolean,
+) {
+    val labels = when (row.state) {
+        DownloadState.RUNNING, DownloadState.QUEUED -> listOf(
+            IpodMenuTree.PAUSE_TITLE,
+            IpodMenuTree.CANCEL_TITLE,
+        )
+        DownloadState.PAUSED -> listOf(
+            IpodMenuTree.RESUME_TITLE,
+            IpodMenuTree.CANCEL_TITLE,
+        )
+        DownloadState.FAILED -> buildList {
+            if (row.retryable) add(IpodMenuTree.RETRY_TITLE)
+            add(IpodMenuTree.DELETE_TITLE)
+        }
+        DownloadState.COMPLETED -> listOf(IpodMenuTree.DELETE_TITLE)
+    }
+    var selectedId by rememberSaveable { mutableStateOf(labels.firstOrNull()) }
+    IpodOptionsList(
+        title = IpodMenuTree.OPTIONS_TITLE,
+        labels = labels,
+        playing = playing,
+        selectedId = selectedId,
+        onSelectedId = { selectedId = it },
+        overlayOpen = overlayOpen,
+        onDismissOverlay = onDismissOverlay,
+        onActivate = { index ->
+            when (labels.getOrNull(index)) {
+                IpodMenuTree.PAUSE_TITLE -> onPause()
+                IpodMenuTree.RESUME_TITLE, IpodMenuTree.RETRY_TITLE -> onResume()
+                IpodMenuTree.CANCEL_TITLE, IpodMenuTree.DELETE_TITLE -> onCancel()
+            }
+        },
+        onLocalBack = onBack,
+    )
 }

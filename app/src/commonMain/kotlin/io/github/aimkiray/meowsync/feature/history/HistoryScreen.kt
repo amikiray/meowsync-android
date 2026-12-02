@@ -106,6 +106,11 @@ fun HistoryScreen(
             snackbarHostState = snackbarHostState,
             onOpenPlaylist = viewModel::openPlaylistEntry,
             onPlayAt = viewModel::playAt,
+            downloadStates = downloadStates,
+            overlayOpen = deleteTrackCandidate != null,
+            onDismissOverlay = { deleteTrackCandidate = null },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteDownload = { deleteTrackCandidate = it },
         )
     } else {
     Scaffold(
