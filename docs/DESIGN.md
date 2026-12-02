@@ -924,8 +924,12 @@ Menu tree (Chinese labels, display order):
 
 Wheel rotate (pointer angle on the ring) steps the highlight with a 75 ms
 leading-edge debounce. Center activates the selected row. MENU unwinds a local
-child page then pops the route; long MENU returns to 主菜单. Compact omits the
-wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
+child page then pops the route; long MENU returns to 主菜单. IME and dialog
+overlays keep the wheel owner registered: center and rotate no-op while the
+overlay owns input; MENU/Back dismisses the overlay. Home local pages live in
+one saveable frame holder; long MENU writes 主菜单 synchronously. Compact omits
+the wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
+已下载 is 30 dp 导入 plus 54 dp media rows bound to the highlight.
 
 ### Body, noise, wheel, Now Playing
 

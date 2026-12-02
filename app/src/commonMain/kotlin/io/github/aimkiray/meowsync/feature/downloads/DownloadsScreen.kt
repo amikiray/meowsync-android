@@ -94,8 +94,14 @@ fun DownloadsScreen(
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
     if (isIpodChrome()) {
+        val overlayOpen = showClearAllDialog || deleteCandidate != null
         IpodDownloadsLcd(
             uiState = uiState,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = {
+                showClearAllDialog = false
+                deleteCandidate = null
+            },
             onSetWifiOnly = viewModel::setWifiOnly,
             onRetryFailed = viewModel::retryFailed,
             onCancelAll = { showClearAllDialog = true },

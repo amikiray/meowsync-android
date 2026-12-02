@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 
@@ -54,6 +55,17 @@ class IpodHomePageHolder(
 
     fun resetToMain() {
         page = IpodHomePage.Main
+    }
+
+    companion object {
+        val Saver: Saver<IpodHomePageHolder, String> = Saver(
+            save = { it.page.name },
+            restore = { name ->
+                IpodHomePageHolder(
+                    IpodHomePage.entries.firstOrNull { it.name == name } ?: IpodHomePage.Main,
+                )
+            },
+        )
     }
 }
 

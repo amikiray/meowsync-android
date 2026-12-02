@@ -74,7 +74,6 @@ import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.nav.shouldDeliverPending
 import io.github.aimkiray.meowsync.ui.ipod.IpodClickWheel
 import io.github.aimkiray.meowsync.ui.ipod.IpodDeviceFrame
-import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuController
 import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
@@ -281,14 +280,8 @@ fun AppScaffold(
             val navLatest = rememberUpdatedState(navController)
             val playbackLatest = rememberUpdatedState(playbackController)
             val menuController = remember { IpodMenuController() }
-            var homePageName by rememberSaveable { mutableStateOf(IpodHomePage.Main.name) }
-            val homePageHolder = remember {
-                IpodHomePageHolder(
-                    IpodHomePage.entries.firstOrNull { it.name == homePageName } ?: IpodHomePage.Main,
-                )
-            }
-            LaunchedEffect(homePageHolder.page) {
-                homePageName = homePageHolder.page.name
+            val homePageHolder = rememberSaveable(saver = IpodHomePageHolder.Saver) {
+                IpodHomePageHolder()
             }
             val rotateGate = remember {
                 val mark = TimeSource.Monotonic.markNow()

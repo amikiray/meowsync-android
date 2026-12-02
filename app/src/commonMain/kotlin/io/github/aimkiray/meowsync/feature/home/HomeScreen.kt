@@ -115,9 +115,10 @@ fun HomeScreen(
             downloadedCounts = downloadedCounts,
             tombstonedIds = tombstonedIds,
             archivesBusy = busy,
-            archivesRefreshing = archivesRefreshing,
             nowPlayingEnabled = nowPlayingEnabled,
             shuffleEnabled = shuffleEnabled,
+            overlayOpen = showImportDialog,
+            onDismissOverlay = { showImportDialog = false },
             onOpenPlaylist = onOpenPlaylist,
             onOpenSearch = onOpenSearch,
             onOpenHistory = onOpenHistory,
@@ -130,11 +131,7 @@ fun HomeScreen(
                 }
             },
             onImport = { showImportDialog = true },
-            onPullRefreshArchives = viewModel::pullRefreshArchives,
             onRetryArchives = viewModel::refreshArchives,
-            onRefreshArchiveRow = viewModel::refreshServerPlaylist,
-            onDeleteArchiveRow = viewModel::deleteServerPlaylist,
-            onDownloadArchive = viewModel::downloadServerPlaylist,
         )
         }
         if (showImportDialog) {

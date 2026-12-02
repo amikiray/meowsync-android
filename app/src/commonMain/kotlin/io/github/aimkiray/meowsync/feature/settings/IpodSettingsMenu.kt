@@ -35,6 +35,9 @@ import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
@@ -85,7 +88,6 @@ internal fun IpodSettingsMenu(
     var showAbout by rememberSaveable { mutableStateOf(false) }
     val playing = LocalIpodPlaying.current
     val rows = settingsRows(uiState)
-    BackHandler(enabled = page != SettingsLeaf.Root) { setPage(SettingsLeaf.Root) }
 
     LaunchedEffect(uiState.notice) {
         uiState.notice?.let {
@@ -95,6 +97,15 @@ internal fun IpodSettingsMenu(
     }
 
     val overlayOpen = showToken || showLogout || showClear || showAbout
+    fun dismissOverlay() {
+        showToken = false
+        showLogout = false
+        showClear = false
+        showAbout = false
+    }
+    BackHandler(enabled = overlayOpen || page != SettingsLeaf.Root) {
+        if (overlayOpen) dismissOverlay() else setPage(SettingsLeaf.Root)
+    }
     Scaffold(
         containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
@@ -104,7 +115,8 @@ internal fun IpodSettingsMenu(
             SettingsLeaf.Root -> SettingsRootList(
                 rows = rows,
                 playing = playing,
-                inputLocked = overlayOpen,
+                overlayOpen = overlayOpen,
+                onDismissOverlay = { dismissOverlay() },
                 onAction = { action ->
                     when (action) {
                         SettingAction.ToggleWifi -> viewModel.setWifiOnly(!uiState.wifiOnly)
@@ -230,7 +242,8 @@ internal fun IpodSettingsMenu(
 private fun SettingsRootList(
     rows: List<SettingRow>,
     playing: Boolean,
-    inputLocked: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onAction: (SettingAction) -> Unit,
 ) {
     val ids = rows.map { it.id }
@@ -243,10 +256,17 @@ private fun SettingsRootList(
         if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
     }
     IpodMenuTarget(
-        enabled = !inputLocked,
-        onStep = { delta -> selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta)) },
-        onActivate = { rows.getOrNull(selectedIndex)?.let { if (it.enabled) onAction(it.action) } },
-        onLocalBack = { false },
+        onStep = { delta ->
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+            }
+        },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                rows.getOrNull(selectedIndex)?.let { if (it.enabled) onAction(it.action) }
+            }
+        },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
     IpodSplitPane(
         split = true,

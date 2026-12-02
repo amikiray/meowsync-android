@@ -2,9 +2,12 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class IpodMenuTreeTest {
@@ -112,6 +115,102 @@ class IpodMenuTreeTest {
         assertEquals(recent, ipodShuffleTracks(recent, queue))
         assertEquals(queue, ipodShuffleTracks(emptyList(), queue))
         assertEquals(emptyList(), ipodShuffleTracks(emptyList(), emptyList()))
+    }
+
+    @Test
+    fun previewAndCoverFlow_useThumbSizedUrl() {
+        val noBase: ServerUrlProvider? = null
+        val raw = "https://p1.music.126.net/cover.jpg"
+        val expected = coverThumbUrl(raw, IPOD_COVER_THUMB_PX, noBase)
+        val items = coverFlowItems(
+            listOf(LibraryPlaylistBrief("lib_1", "A", raw, 3, 0L)),
+            base = noBase,
+        )
+        assertEquals(expected, items.single().coverUrl)
+        assertNotEquals(raw, items.single().coverUrl)
+        assertEquals(
+            expected,
+            previewCoverUrl(
+                listOf(LibraryPlaylistBrief("lib_1", "A", raw, 3, 0L)),
+                emptyList(),
+                base = noBase,
+            ),
+        )
+        val trackRaw = "https://p1.music.126.net/track.jpg"
+        assertEquals(
+            coverThumbUrl(trackRaw, IPOD_COVER_THUMB_PX, noBase),
+            previewCoverUrl(
+                emptyList(),
+                listOf(Track(id = "t", picUrl = trackRaw)),
+                base = noBase,
+            ),
+        )
+    }
+}
+
+class WheelOverlayLockTest {
+
+    @Test
+    fun activate_noOpWhileImeOwnsFocus() {
+        var count = 0
+        wheelActivateIfUnlocked(blocked = true) { count++ }
+        assertEquals(0, count)
+        wheelActivateIfUnlocked(blocked = false) { count++ }
+        assertEquals(1, count)
+    }
+
+    @Test
+    fun step_noOpWhileLocked() {
+        var stepped = 0
+        wheelStepIfUnlocked(blocked = true, delta = 1) { stepped += it }
+        assertEquals(0, stepped)
+        wheelStepIfUnlocked(blocked = false, delta = 2) { stepped += it }
+        assertEquals(2, stepped)
+    }
+
+    @Test
+    fun localBack_dismissesOverlayThenFallsBack() {
+        var dismissed = 0
+        var fallback = 0
+        assertTrue(
+            wheelLocalBackOverlay(overlayOpen = true, dismissOverlay = { dismissed++ }) {
+                fallback++
+                true
+            },
+        )
+        assertEquals(1, dismissed)
+        assertEquals(0, fallback)
+        assertTrue(
+            wheelLocalBackOverlay(overlayOpen = false, dismissOverlay = { dismissed++ }) {
+                fallback++
+                true
+            },
+        )
+        assertEquals(1, dismissed)
+        assertEquals(1, fallback)
+        assertFalse(wheelLocalBackOverlay(overlayOpen = false, dismissOverlay = { dismissed++ }))
+    }
+}
+
+class IpodHomePageHolderTest {
+
+    @Test
+    fun resetToMain_writesPageSynchronously() {
+        val holder = IpodHomePageHolder(IpodHomePage.Archives)
+        assertEquals(IpodHomePage.Archives, holder.page)
+        holder.resetToMain()
+        assertEquals(IpodHomePage.Main, holder.page)
+        holder.page = IpodHomePage.Music
+        holder.resetToMain()
+        assertEquals(IpodHomePage.Main, holder.page)
+    }
+
+    @Test
+    fun saver_restoresNamedPage() {
+        val archives = IpodHomePageHolder.Saver.restore("Archives")
+        assertEquals(IpodHomePage.Archives, archives?.page)
+        val unknown = IpodHomePageHolder.Saver.restore("Nope")
+        assertEquals(IpodHomePage.Main, unknown?.page)
     }
 }
 

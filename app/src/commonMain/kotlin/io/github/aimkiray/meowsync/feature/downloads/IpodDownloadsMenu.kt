@@ -12,7 +12,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.ui.components.EmptyState
@@ -27,13 +29,19 @@ import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoader
 import io.github.aimkiray.meowsync.ui.pixel.PixelLoaderStyle
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun IpodDownloadsLcd(
     uiState: DownloadsViewModel.DownloadsUiState,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onRetryFailed: () -> Unit,
     onCancelAll: () -> Unit,
@@ -74,11 +82,17 @@ internal fun IpodDownloadsLcd(
             }
         }
     }
+    BackHandler(enabled = overlayOpen) { onDismissOverlay() }
     IpodMenuTarget(
         onStep = { delta ->
-            selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta))
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+            }
         },
-        onActivate = { activate(selectedIndex) },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+        },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
     val covers = LocalDownloadedCovers.current
     Scaffold(containerColor = Color.Transparent) { padding ->
@@ -98,6 +112,7 @@ internal fun IpodDownloadsLcd(
                             value = onOffLabel(uiState.wifiOnly),
                             selected = selectedId == "wifi",
                             onClick = {
+                                if (overlayOpen) return@IpodSettingsRow
                                 selectedId = "wifi"
                                 onSetWifiOnly(!uiState.wifiOnly)
                             },
@@ -109,6 +124,7 @@ internal fun IpodDownloadsLcd(
                                 label = "重试失败",
                                 selected = selectedId == "retry",
                                 onClick = {
+                                    if (overlayOpen) return@IpodSettingsRow
                                     selectedId = "retry"
                                     onRetryFailed()
                                 },
@@ -121,6 +137,7 @@ internal fun IpodDownloadsLcd(
                                 label = "全部取消",
                                 selected = selectedId == "cancel_all",
                                 onClick = {
+                                    if (overlayOpen) return@IpodSettingsRow
                                     selectedId = "cancel_all"
                                     onCancelAll()
                                 },
@@ -150,6 +167,7 @@ internal fun IpodDownloadsLcd(
                                 coverUrl = covers?.coverUri(row.trackId),
                                 playing = false,
                                 onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
                                     selectedId = row.trackId
                                     activate(ids.indexOf(row.trackId))
                                 },

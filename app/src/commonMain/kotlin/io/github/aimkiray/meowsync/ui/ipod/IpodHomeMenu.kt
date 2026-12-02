@@ -21,9 +21,10 @@ import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
-import io.github.aimkiray.meowsync.feature.home.ArchivesTab
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.components.EmptyState
+import io.github.aimkiray.meowsync.ui.components.ErrorState
+import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -37,9 +38,10 @@ fun IpodHomeMenu(
     downloadedCounts: Map<String, Int>,
     tombstonedIds: Set<String>,
     archivesBusy: Boolean,
-    archivesRefreshing: Boolean,
     nowPlayingEnabled: Boolean,
     shuffleEnabled: Boolean,
+    overlayOpen: Boolean = false,
+    onDismissOverlay: () -> Unit = {},
     onOpenPlaylist: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -48,30 +50,32 @@ fun IpodHomeMenu(
     onOpenPlayer: () -> Unit,
     onShuffle: () -> Unit,
     onImport: () -> Unit,
-    onPullRefreshArchives: () -> Unit,
     onRetryArchives: () -> Unit,
-    onRefreshArchiveRow: (ServerPlaylist) -> Unit,
-    onDeleteArchiveRow: (ServerPlaylist) -> Unit,
-    onDownloadArchive: (ServerPlaylist) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val holder = LocalIpodHomePageHolder.current
-    var localPage by rememberSaveable { mutableStateOf(IpodHomePage.Main.name) }
-    val page = holder?.page ?: (IpodHomePage.entries.find { it.name == localPage } ?: IpodHomePage.Main)
+    val page = holder?.page ?: IpodHomePage.Main
     fun setPage(next: IpodHomePage) {
         holder?.page = next
-        localPage = next.name
     }
     val playing = LocalIpodPlaying.current
-    BackHandler(enabled = page != IpodHomePage.Main) {
-        setPage(when (page) {
-            IpodHomePage.CoverFlow, IpodHomePage.Playlists, IpodHomePage.Archives -> IpodHomePage.Music
-            else -> IpodHomePage.Main
-        })
+    BackHandler(enabled = overlayOpen || page != IpodHomePage.Main) {
+        if (overlayOpen) onDismissOverlay() else {
+            setPage(
+                when (page) {
+                    IpodHomePage.CoverFlow, IpodHomePage.Playlists, IpodHomePage.Archives ->
+                        IpodHomePage.Music
+                    else -> IpodHomePage.Main
+                },
+            )
+        }
     }
     val playlists = (library as? ScreenState.Ready)?.data.orEmpty()
-    val covers = remember(playlists) { coverFlowItems(playlists) }
-    val previewUrl = previewCoverUrl(page, playlists, recent)
+    val base = LocalServerUrlProvider.current
+    val covers = remember(playlists, base) { coverFlowItems(playlists, base) }
+    val previewUrl = remember(playlists, recent, base) {
+        previewCoverUrl(playlists, recent, base)
+    }
     when (page) {
         IpodHomePage.Main -> IpodSplitMenu(
             title = IpodMenuTree.MAIN_TITLE,
@@ -79,6 +83,8 @@ fun IpodHomeMenu(
             playing = playing,
             previewUrl = previewUrl,
             previewKind = mainPreviewKind(IpodMenuTree.mainItems(nowPlayingEnabled, shuffleEnabled)),
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
             onActivate = { id ->
                 when (val action = IpodMenuTree.activateMain(id, nowPlayingEnabled)) {
                     is IpodMenuAction.OpenHomePage -> setPage(action.page)
@@ -97,6 +103,8 @@ fun IpodHomeMenu(
             playing = playing,
             previewUrl = previewUrl,
             previewKind = { PixelIcons.Music to (it.label to null) },
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
             onActivate = { id ->
                 when (val action = IpodMenuTree.activateMusic(id)) {
                     is IpodMenuAction.OpenHomePage -> setPage(action.page)
@@ -122,14 +130,20 @@ fun IpodHomeMenu(
             }
             IpodMenuTarget(
                 onStep = { delta ->
-                    coverIndex = stepCoverIndex(covers.size, coverIndex, delta)
+                    wheelStepIfUnlocked(overlayOpen, delta) {
+                        coverIndex = stepCoverIndex(covers.size, coverIndex, it)
+                    }
                 },
                 onActivate = {
-                    covers.getOrNull(safeIndex)?.let { onOpenPlaylist(it.playlistId) }
+                    wheelActivateIfUnlocked(overlayOpen) {
+                        covers.getOrNull(safeIndex)?.let { onOpenPlaylist(it.playlistId) }
+                    }
                 },
                 onLocalBack = {
-                    setPage(IpodHomePage.Music)
-                    true
+                    wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
+                        setPage(IpodHomePage.Music)
+                        true
+                    }
                 },
             )
             Column(modifier.fillMaxSize()) {
@@ -137,8 +151,8 @@ fun IpodHomeMenu(
                 IpodCoverFlow(
                     items = covers,
                     selectedIndex = safeIndex,
-                    onSelectIndex = { coverIndex = it },
-                    onOpen = { onOpenPlaylist(it.playlistId) },
+                    onSelectIndex = { if (!overlayOpen) coverIndex = it },
+                    onOpen = { if (!overlayOpen) onOpenPlaylist(it.playlistId) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -148,6 +162,8 @@ fun IpodHomeMenu(
             tombstonedIds = tombstonedIds,
             downloadedCounts = downloadedCounts,
             playing = playing,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
             onOpenPlaylist = onOpenPlaylist,
             onLocalBack = {
                 setPage(IpodHomePage.Music)
@@ -155,42 +171,21 @@ fun IpodHomeMenu(
             },
             modifier = modifier,
         )
-        IpodHomePage.Archives -> {
-            var selected by rememberSaveable { mutableIntStateOf(0) }
-            val rows = (archives as? ScreenState.Ready)?.data.orEmpty()
-            val commandCount = 1
-            val total = commandCount + rows.size
-            val enabled = List(total) { true }
-            IpodMenuTarget(
-                onStep = { delta -> selected = stepSelection(enabled, selected, delta) },
-                onActivate = {
-                    if (selected == 0) onImport()
-                    else rows.getOrNull(selected - 1)?.let {
-                        onOpenPlaylist(PlaylistIdCodec.encodeSrv(it.id))
-                    }
-                },
-                onLocalBack = {
-                    setPage(IpodHomePage.Music)
-                    true
-                },
-            )
-            Column(modifier.fillMaxSize()) {
-                IpodStatusBar(title = IpodMenuTree.ARCHIVES_TITLE, playing = playing)
-                ArchivesTab(
-                    state = archives,
-                    downloadedCounts = downloadedCounts,
-                    busy = archivesBusy,
-                    pullRefreshing = archivesRefreshing,
-                    onPullRefresh = onPullRefreshArchives,
-                    onImport = onImport,
-                    onOpenPlaylist = onOpenPlaylist,
-                    onRetry = onRetryArchives,
-                    onRefreshRow = onRefreshArchiveRow,
-                    onDeleteRow = onDeleteArchiveRow,
-                    onDownloadAll = onDownloadArchive,
-                )
-            }
-        }
+        IpodHomePage.Archives -> IpodArchivesPage(
+            archives = archives,
+            archivesBusy = archivesBusy,
+            playing = playing,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = onDismissOverlay,
+            onImport = onImport,
+            onOpenPlaylist = onOpenPlaylist,
+            onRetryArchives = onRetryArchives,
+            onLocalBack = {
+                setPage(IpodHomePage.Music)
+                true
+            },
+            modifier = modifier,
+        )
     }
 }
 
@@ -201,6 +196,8 @@ private fun IpodSplitMenu(
     playing: Boolean,
     previewUrl: String?,
     previewKind: (IpodMenuItem) -> Pair<ImageVector, Pair<String, String?>>,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onActivate: (IpodMenuId) -> Unit,
     onLocalBack: () -> Boolean,
     modifier: Modifier = Modifier,
@@ -215,14 +212,18 @@ private fun IpodSplitMenu(
     val selectedItem = items.getOrNull(selectedIndex)
     IpodMenuTarget(
         onStep = { delta ->
-            val next = stepSelection(enabled, selectedIndex, delta)
-            selectedId = ids.getOrNull(next)
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                val next = stepSelection(enabled, selectedIndex, it)
+                selectedId = ids.getOrNull(next)
+            }
         },
         onActivate = {
-            val item = items.getOrNull(selectedIndex)
-            if (item != null && item.enabled) onActivate(item.id)
+            wheelActivateIfUnlocked(overlayOpen) {
+                val item = items.getOrNull(selectedIndex)
+                if (item != null && item.enabled) onActivate(item.id)
+            }
         },
-        onLocalBack = onLocalBack,
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
     IpodSplitPane(
         split = true,
@@ -234,6 +235,7 @@ private fun IpodSplitMenu(
                     items = items,
                     selectedIndex = selectedIndex,
                     onSelect = { index ->
+                        if (overlayOpen) return@IpodMenuList
                         selectedId = ids.getOrNull(index)
                         val item = items.getOrNull(index)
                         if (item != null && item.enabled) onActivate(item.id)
@@ -272,6 +274,8 @@ private fun IpodPlaylistCollection(
     tombstonedIds: Set<String>,
     downloadedCounts: Map<String, Int>,
     playing: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onLocalBack: () -> Boolean,
     modifier: Modifier = Modifier,
@@ -294,13 +298,17 @@ private fun IpodPlaylistCollection(
     }
     IpodMenuTarget(
         onStep = { delta ->
-            val next = stepSelection(enabled, selectedIndex, delta)
-            selectedId = ids.getOrNull(next)
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                val next = stepSelection(enabled, selectedIndex, it)
+                selectedId = ids.getOrNull(next)
+            }
         },
         onActivate = {
-            ids.getOrNull(selectedIndex)?.let(onOpenPlaylist)
+            wheelActivateIfUnlocked(overlayOpen) {
+                ids.getOrNull(selectedIndex)?.let(onOpenPlaylist)
+            }
         },
-        onLocalBack = onLocalBack,
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
     Column(modifier.fillMaxSize()) {
         IpodStatusBar(title = IpodMenuTree.PLAYLISTS_TITLE, playing = playing)
@@ -323,8 +331,9 @@ private fun IpodPlaylistCollection(
                         title = p.name.ifBlank { "(未命名)" },
                         subtitle = count,
                         selected = index == selectedIndex,
-                        coverUrl = coverThumbUrl(p.coverImgUrl, 160, base),
+                        coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                         onClick = {
+                            if (overlayOpen) return@IpodMediaRow
                             selectedId = p.playlistId
                             onOpenPlaylist(p.playlistId)
                         },
@@ -335,12 +344,103 @@ private fun IpodPlaylistCollection(
     }
 }
 
-private fun previewCoverUrl(
-    page: IpodHomePage,
-    playlists: List<LibraryPlaylistBrief>,
-    recent: List<Track>,
-): String? {
-    playlists.firstOrNull { !it.coverImgUrl.isNullOrBlank() }?.coverImgUrl?.let { return it }
-    recent.firstOrNull { !it.picUrl.isNullOrBlank() }?.picUrl?.let { return it }
-    return null
+@Composable
+private fun IpodArchivesPage(
+    archives: ScreenState<List<ServerPlaylist>>,
+    archivesBusy: Boolean,
+    playing: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
+    onImport: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onRetryArchives: () -> Unit,
+    onLocalBack: () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val rows = (archives as? ScreenState.Ready)?.data.orEmpty()
+    val ids = listOf("import") + rows.map { it.id.toString() }
+    val enabled = List(ids.size) { index ->
+        if (index == 0) !archivesBusy else true
+    }
+    var selectedId by rememberSaveable { mutableStateOf(ids.first()) }
+    val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val listState = rememberLazyListState()
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+    }
+    fun activate(index: Int) {
+        if (index == 0) {
+            if (!archivesBusy) onImport()
+        } else {
+            rows.getOrNull(index - 1)?.let {
+                onOpenPlaylist(PlaylistIdCodec.encodeSrv(it.id))
+            }
+        }
+    }
+    IpodMenuTarget(
+        onStep = { delta ->
+            wheelStepIfUnlocked(overlayOpen, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId
+            }
+        },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+        },
+        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
+    )
+    val base = LocalServerUrlProvider.current
+    Column(modifier.fillMaxSize()) {
+        IpodStatusBar(title = IpodMenuTree.ARCHIVES_TITLE, playing = playing)
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            item(key = "import") {
+                IpodMenuRow(
+                    label = "导入",
+                    selected = selectedIndex == 0,
+                    enabled = !archivesBusy,
+                    onClick = {
+                        if (overlayOpen) return@IpodMenuRow
+                        selectedId = "import"
+                        if (!archivesBusy) onImport()
+                    },
+                )
+            }
+            when (val state = archives) {
+                ScreenState.Loading -> item(key = "loading") {
+                    LoadingBox()
+                }
+                is ScreenState.Error -> item(key = "error") {
+                    ErrorState(
+                        message = state.message,
+                        onRetry = if (state.retryable) onRetryArchives else null,
+                    )
+                }
+                is ScreenState.Ready -> {
+                    if (rows.isEmpty()) {
+                        item(key = "empty") {
+                            EmptyState(
+                                icon = PixelIcons.Archive,
+                                title = "还没有已下载歌单",
+                                subtitle = "导入网易云歌单，或下载时自动建立镜像",
+                            )
+                        }
+                    } else {
+                        itemsIndexed(rows, key = { _, p -> p.id }) { index, p ->
+                            val rowIndex = index + 1
+                            IpodMediaRow(
+                                title = p.name.ifBlank { "(未命名)" },
+                                subtitle = playlistCountLabel(p.trackCount),
+                                selected = selectedIndex == rowIndex,
+                                coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
+                                onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
+                                    selectedId = p.id.toString()
+                                    onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

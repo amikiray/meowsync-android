@@ -112,7 +112,7 @@ internal fun IpodSearchLcd(
                 fieldFocused && query.isNotBlank() -> SuggestPage(
                     query = query,
                     suggestions = suggestions,
-                    inputLocked = false,
+                    inputLocked = fieldFocused,
                     onPick = { kw ->
                         onSubmit(kw)
                         fieldFocused = false

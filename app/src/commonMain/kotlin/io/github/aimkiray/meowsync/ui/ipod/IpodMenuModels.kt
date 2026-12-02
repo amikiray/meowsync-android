@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 
 /** Saveable Home pages that are not public routes. */
 enum class IpodHomePage {
@@ -167,14 +169,60 @@ class WheelStepGate(
     }
 }
 
+/** iPod list/preview thumbs — same 160 px request as 54 dp media rows. */
+internal const val IPOD_COVER_THUMB_PX = 160
+
 data class CoverFlowItem(
     val playlistId: String,
     val title: String,
     val coverUrl: String?,
 )
 
-fun coverFlowItems(playlists: List<LibraryPlaylistBrief>): List<CoverFlowItem> =
-    playlists.map { CoverFlowItem(it.playlistId, it.name, it.coverImgUrl) }
+fun coverFlowItems(
+    playlists: List<LibraryPlaylistBrief>,
+    base: ServerUrlProvider? = null,
+    sizePx: Int = IPOD_COVER_THUMB_PX,
+): List<CoverFlowItem> =
+    playlists.map {
+        CoverFlowItem(it.playlistId, it.name, coverThumbUrl(it.coverImgUrl, sizePx, base))
+    }
+
+fun previewCoverUrl(
+    playlists: List<LibraryPlaylistBrief>,
+    recent: List<Track>,
+    base: ServerUrlProvider? = null,
+    sizePx: Int = IPOD_COVER_THUMB_PX,
+): String? {
+    playlists.firstOrNull { !it.coverImgUrl.isNullOrBlank() }?.coverImgUrl?.let {
+        return coverThumbUrl(it, sizePx, base)
+    }
+    recent.firstOrNull { !it.picUrl.isNullOrBlank() }?.picUrl?.let {
+        return coverThumbUrl(it, sizePx, base)
+    }
+    return null
+}
+
+/** Keep the wheel owner registered; skip activate/step while IME or a dialog owns input. */
+fun wheelActivateIfUnlocked(blocked: Boolean, activate: () -> Unit) {
+    if (!blocked) activate()
+}
+
+fun wheelStepIfUnlocked(blocked: Boolean, delta: Int, step: (Int) -> Unit) {
+    if (!blocked) step(delta)
+}
+
+/** Overlay consumes MENU/Back; otherwise the page fallback runs. */
+fun wheelLocalBackOverlay(
+    overlayOpen: Boolean,
+    dismissOverlay: () -> Unit,
+    fallback: () -> Boolean = { false },
+): Boolean {
+    if (overlayOpen) {
+        dismissOverlay()
+        return true
+    }
+    return fallback()
+}
 
 fun stepCoverIndex(count: Int, current: Int, delta: Int): Int {
     if (count <= 0) return -1
@@ -191,10 +239,3 @@ fun ipodShuffleTracks(recent: List<Track>, queueTracks: List<Track>): List<Track
 fun playlistCountLabel(count: Int): String = "$count 首"
 
 fun onOffLabel(on: Boolean): String = if (on) "开" else "关"
-
-class IpodHomePageState(initial: IpodHomePage = IpodHomePage.Main) {
-    var page: IpodHomePage = initial
-    fun resetToMain() {
-        page = IpodHomePage.Main
-    }
-}
