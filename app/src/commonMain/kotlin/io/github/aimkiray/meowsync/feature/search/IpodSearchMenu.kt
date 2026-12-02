@@ -20,7 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -48,10 +50,14 @@ import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun IpodSearchLcd(
     query: String,
@@ -74,6 +80,11 @@ internal fun IpodSearchLcd(
     val focusRequester = remember { FocusRequester() }
     var fieldFocused by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    fun dismissIme() {
+        fieldFocused = false
+        focusManager.clearFocus()
+    }
+    BackHandler(enabled = fieldFocused) { dismissIme() }
     LaunchedEffect(Unit) {
         if (query.isEmpty() && !searched) focusRequester.requestFocus()
     }
@@ -103,8 +114,7 @@ internal fun IpodSearchLcd(
                 keyboardActions = KeyboardActions(
                     onSearch = {
                         onSubmit(query)
-                        fieldFocused = false
-                        focusManager.clearFocus()
+                        dismissIme()
                     },
                 ),
             )
@@ -113,19 +123,19 @@ internal fun IpodSearchLcd(
                     query = query,
                     suggestions = suggestions,
                     inputLocked = fieldFocused,
+                    onDismissIme = { dismissIme() },
                     onPick = { kw ->
                         onSubmit(kw)
-                        fieldFocused = false
-                        focusManager.clearFocus()
+                        dismissIme()
                     },
                 )
                 !searched -> HotPage(
                     hot = hot,
                     inputLocked = fieldFocused,
+                    onDismissIme = { dismissIme() },
                     onPick = { kw ->
                         onSubmit(kw)
-                        fieldFocused = false
-                        focusManager.clearFocus()
+                        dismissIme()
                     },
                 )
                 else -> ResultsPage(
@@ -136,6 +146,7 @@ internal fun IpodSearchLcd(
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     inputLocked = fieldFocused,
+                    onDismissIme = { dismissIme() },
                     onRetry = onRetry,
                     onPlayAt = onPlayAt,
                     onOpenPlaylist = onOpenPlaylist,
@@ -150,6 +161,7 @@ private fun SuggestPage(
     query: String,
     suggestions: List<SuggestItem>,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onPick: (String) -> Unit,
 ) {
     val rows = buildList {
@@ -159,6 +171,7 @@ private fun SuggestPage(
     WheelLabelList(
         labels = rows.map { it.first },
         inputLocked = inputLocked,
+        onDismissIme = onDismissIme,
         onActivate = { index -> rows.getOrNull(index)?.let { onPick(it.second) } },
     )
 }
@@ -167,10 +180,15 @@ private fun SuggestPage(
 private fun HotPage(
     hot: List<SearchHotItem>,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onPick: (String) -> Unit,
 ) {
     if (hot.isEmpty()) {
-        IpodMenuTarget(enabled = !inputLocked, onStep = {}, onActivate = {})
+        IpodMenuTarget(
+            onStep = {},
+            onActivate = {},
+            onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
+        )
         EmptyState(
             icon = PixelIcons.Music,
             title = "输入关键词搜索",
@@ -183,6 +201,7 @@ private fun HotPage(
     WheelLabelList(
         labels = labels,
         inputLocked = inputLocked,
+        onDismissIme = onDismissIme,
         onActivate = { index -> labels.getOrNull(index)?.let(onPick) },
     )
 }
@@ -191,6 +210,7 @@ private fun HotPage(
 private fun WheelLabelList(
     labels: List<String>,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onActivate: (Int) -> Unit,
 ) {
     val enabled = List(labels.size) { true }
@@ -201,11 +221,17 @@ private fun WheelLabelList(
         if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
     }
     IpodMenuTarget(
-        enabled = !inputLocked,
         onStep = { delta ->
-            selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, delta))
+            wheelStepIfUnlocked(inputLocked, delta) {
+                selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, it))
+            }
         },
-        onActivate = { if (selectedIndex >= 0) onActivate(selectedIndex) },
+        onActivate = {
+            wheelActivateIfUnlocked(inputLocked) {
+                if (selectedIndex >= 0) onActivate(selectedIndex)
+            }
+        },
+        onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
     )
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         itemsIndexed(labels, key = { i, label -> "$i:$label" }) { index, label ->
@@ -213,6 +239,7 @@ private fun WheelLabelList(
                 label = label,
                 selected = index == selectedIndex,
                 onClick = {
+                    if (inputLocked) return@IpodMenuRow
                     selectedId = label
                     onActivate(index)
                 },
@@ -230,6 +257,7 @@ private fun ResultsPage(
     currentTrackId: String?,
     isPlaying: Boolean,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onRetry: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onOpenPlaylist: (String) -> Unit,
@@ -250,6 +278,7 @@ private fun ResultsPage(
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     inputLocked = inputLocked,
+                    onDismissIme = onDismissIme,
                     onPlayAt = onPlayAt,
                 )
             }
@@ -258,6 +287,7 @@ private fun ResultsPage(
                 PlaylistResults(
                     playlists = list,
                     inputLocked = inputLocked,
+                    onDismissIme = onDismissIme,
                     onOpenPlaylist = onOpenPlaylist,
                 )
             }
@@ -271,10 +301,15 @@ private fun TrackResults(
     currentTrackId: String?,
     isPlaying: Boolean,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onPlayAt: (Int) -> Unit,
 ) {
     if (tracks.isEmpty()) {
-        IpodMenuTarget(enabled = !inputLocked, onStep = {}, onActivate = {})
+        IpodMenuTarget(
+            onStep = {},
+            onActivate = {},
+            onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
+        )
         EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌曲")
         return
     }
@@ -288,13 +323,17 @@ private fun TrackResults(
         if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
     }
     IpodMenuTarget(
-        enabled = !inputLocked,
         onStep = { delta ->
-            selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta))
+            wheelStepIfUnlocked(inputLocked, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+            }
         },
         onActivate = {
-            if (selectedIndex in tracks.indices) onPlayAt(selectedIndex)
+            wheelActivateIfUnlocked(inputLocked) {
+                if (selectedIndex in tracks.indices) onPlayAt(selectedIndex)
+            }
         },
+        onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
     )
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         itemsIndexed(tracks, key = { i, t -> "$i:${t.id}" }) { i, track ->
@@ -305,6 +344,7 @@ private fun TrackResults(
                 coverUrl = coverThumbUrl(track.picUrl, 160, base),
                 playing = track.id == currentTrackId && isPlaying,
                 onClick = {
+                    if (inputLocked) return@IpodMediaRow
                     selectedId = ids[i]
                     onPlayAt(i)
                 },
@@ -317,10 +357,15 @@ private fun TrackResults(
 private fun PlaylistResults(
     playlists: List<NeteasePlaylistBrief>,
     inputLocked: Boolean,
+    onDismissIme: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
     if (playlists.isEmpty()) {
-        IpodMenuTarget(enabled = !inputLocked, onStep = {}, onActivate = {})
+        IpodMenuTarget(
+            onStep = {},
+            onActivate = {},
+            onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
+        )
         EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌单")
         return
     }
@@ -334,15 +379,19 @@ private fun PlaylistResults(
         if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
     }
     IpodMenuTarget(
-        enabled = !inputLocked,
         onStep = { delta ->
-            selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, delta))
-        },
-        onActivate = {
-            playlists.getOrNull(selectedIndex)?.let {
-                onOpenPlaylist(PlaylistIdCodec.encodeNc(it.id))
+            wheelStepIfUnlocked(inputLocked, delta) {
+                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
             }
         },
+        onActivate = {
+            wheelActivateIfUnlocked(inputLocked) {
+                playlists.getOrNull(selectedIndex)?.let {
+                    onOpenPlaylist(PlaylistIdCodec.encodeNc(it.id))
+                }
+            }
+        },
+        onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
     )
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         itemsIndexed(playlists, key = { _, p -> p.id }) { index, pl ->
@@ -352,6 +401,7 @@ private fun PlaylistResults(
                 selected = index == selectedIndex,
                 coverUrl = coverThumbUrl(pl.coverImgUrl, 160, base),
                 onClick = {
+                    if (inputLocked) return@IpodMediaRow
                     selectedId = pl.id
                     onOpenPlaylist(PlaylistIdCodec.encodeNc(pl.id))
                 },

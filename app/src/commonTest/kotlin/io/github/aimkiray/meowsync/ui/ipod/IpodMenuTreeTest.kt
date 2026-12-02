@@ -190,6 +190,39 @@ class WheelOverlayLockTest {
         assertEquals(1, fallback)
         assertFalse(wheelLocalBackOverlay(overlayOpen = false, dismissOverlay = { dismissed++ }))
     }
+
+    @Test
+    fun imeFocused_keepsOwner_localBackConsumesMenu() {
+        val controller = IpodMenuController()
+        val fieldFocused = true
+        var imeDismissed = 0
+        var routePopped = 0
+        var activated = 0
+        var stepped = 0
+        controller.register(
+            IpodMenuOwner(
+                onStep = { delta ->
+                    wheelStepIfUnlocked(fieldFocused, delta) { stepped += it }
+                },
+                onActivate = { wheelActivateIfUnlocked(fieldFocused) { activated++ } },
+                onLocalBack = {
+                    wheelLocalBackOverlay(fieldFocused, { imeDismissed++ }) {
+                        routePopped++
+                        false
+                    }
+                },
+            ),
+        )
+        controller.step(1)
+        controller.activate()
+        val consumed = controller.localBack()
+        assertTrue(controller.hasOwner)
+        assertEquals(0, stepped)
+        assertEquals(0, activated)
+        assertTrue(consumed)
+        assertEquals(1, imeDismissed)
+        assertEquals(0, routePopped)
+    }
 }
 
 class IpodHomePageHolderTest {
