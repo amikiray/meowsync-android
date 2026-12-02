@@ -657,6 +657,7 @@ private fun PlaylistHeader(
  */
 @Composable
 private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
+    val ipod = isIpodChrome()
     CoverImage(
         urls = coverThumbUrlCandidates(
             detail.coverImgUrl,
@@ -665,12 +666,19 @@ private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
         ),
         modifier = Modifier
             .size(size)
-            .pixelShadow(
-                offset = 4.dp,
-                color = PixelColors.pxShadow,
-                shape = PixelCornerShape(steps = 3, step = 2.dp),
+            .then(
+                if (ipod) {
+                    Modifier
+                } else {
+                    Modifier.pixelShadow(
+                        offset = 4.dp,
+                        color = PixelColors.pxShadow,
+                        shape = PixelCornerShape(steps = 3, step = 2.dp),
+                    )
+                },
             ),
-        steps = 3,
+        steps = if (ipod) 0 else 3,
+        shape = if (ipod) RectangleShape else null,
         contentDescription = detail.title,
     )
 }
@@ -723,6 +731,7 @@ private fun PlaylistActionRow(
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ipod = isIpodChrome()
     Row(modifier.fillMaxWidth()) {
         PixelButton(
             label = "播放",
@@ -730,7 +739,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Filled,
-            icon = PixelIcons.Play,
+            icon = if (ipod) null else PixelIcons.Play,
             flat = true,
             fillWidth = true,
         )
@@ -741,7 +750,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Shuffle,
+            icon = if (ipod) null else PixelIcons.Shuffle,
             fillWidth = true,
         )
         Spacer(Modifier.width(8.dp))
@@ -751,7 +760,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Download,
+            icon = if (ipod) null else PixelIcons.Download,
             fillWidth = true,
         )
     }
@@ -766,6 +775,7 @@ private fun PlaylistSidePane(
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
 ) {
+    val ipod = isIpodChrome()
     PlaylistCover(detail, coverSize)
     Spacer(Modifier.height(12.dp))
     PlaylistMeta(detail, titleMaxLines = 2, descriptionMaxLines = 4)
@@ -776,7 +786,7 @@ private fun PlaylistSidePane(
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Filled,
-        icon = PixelIcons.Play,
+        icon = if (ipod) null else PixelIcons.Play,
         flat = true,
         fillWidth = true,
     )
@@ -787,18 +797,18 @@ private fun PlaylistSidePane(
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
-        icon = PixelIcons.Shuffle,
+        icon = if (ipod) null else PixelIcons.Shuffle,
         fillWidth = true,
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
-        // 与 PlaylistActionRow 同口径：label 定死「下载」+ 图标恒挂（S-03）
+        // 与 PlaylistActionRow 同口径：Pixel 恒挂图标；iPod 3-up/fillWidth 让出 CJK
         label = "下载",
         onClick = onDownloadAll,
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
-        icon = PixelIcons.Download,
+        icon = if (ipod) null else PixelIcons.Download,
         fillWidth = true,
     )
 }

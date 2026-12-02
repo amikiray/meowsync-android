@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Serialized as `pixel` / `ipod` in SettingsRepository; converted at the theme boundary. */
@@ -53,3 +54,16 @@ internal fun startupSurface(
     !startupReady(destination, chromeResolved) -> StartupSurface.Loading
     else -> StartupSurface.Scaffold
 }
+
+/**
+ * Auth form compact vs the LCD/content slot, not the window.
+ * LCD 310 and Pixel fold cover 428 are compact; Pixel MIX Flip 720 is not.
+ */
+internal fun authFormCompact(slotHeight: Dp): Boolean = slotHeight < 500.dp
+
+/** iPod frame already consumed system bars; Pixel auth still pads them. */
+internal fun authFormAppliesStatusBarsPadding(ipodChrome: Boolean): Boolean = !ipodChrome
+
+/** Extra-tight vertical pad so 登录 / 连接并保存 fit the 310 dp LCD. */
+internal fun authFormVerticalPadding(ipodChrome: Boolean, compact: Boolean): Dp =
+    if (ipodChrome && compact) 8.dp else 16.dp

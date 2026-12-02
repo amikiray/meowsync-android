@@ -638,6 +638,24 @@ fun PixelSegmented(
     }
 }
 
+/** Medium fillWidth 3-up LCD rows drop the 20 dp icon so CJK labels fit. */
+internal fun ipodButtonShowsIcon(
+    hasIcon: Boolean,
+    size: PixelButtonSize,
+    fillWidth: Boolean,
+): Boolean = hasIcon &&
+    size != PixelButtonSize.Small &&
+    !(size == PixelButtonSize.Medium && fillWidth)
+
+internal fun ipodButtonHorizontalPadding(
+    size: PixelButtonSize,
+    fillWidth: Boolean,
+): Dp = when {
+    size == PixelButtonSize.Small -> 12.dp
+    size == PixelButtonSize.Medium && fillWidth -> 8.dp
+    else -> 16.dp
+}
+
 @Composable
 private fun IpodButton(
     label: String,
@@ -652,6 +670,8 @@ private fun IpodButton(
     active: Boolean,
 ) {
     val lcd = LocalIpodColors.current
+    val resolvedIcon = if (ipodButtonShowsIcon(icon != null, size, fillWidth)) icon else null
+    val hPad = ipodButtonHorizontalPadding(size, fillWidth)
     val filled = variant == PixelButtonVariant.Filled || variant == PixelButtonVariant.Danger
     val fg = when {
         !enabled -> lcd.textSecondary
@@ -698,13 +718,13 @@ private fun IpodButton(
                 .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .heightIn(min = if (size == PixelButtonSize.Small) 32.dp else 48.dp)
                 .then(bgMod)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = hPad, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null && size != PixelButtonSize.Small) {
+            if (resolvedIcon != null) {
                 Icon(
-                    imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(icon),
+                    imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(resolvedIcon),
                     contentDescription = null,
                     tint = fg,
                     modifier = Modifier.size(20.dp),

@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.onboarding
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,8 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -35,7 +34,11 @@ import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
+import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
+import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -126,22 +129,27 @@ private fun OnboardingContent(
     onSubmit: () -> Unit,
 ) {
     val normalized = uiState.normalized
-    // §6.1 小屏（372×428 外屏）：hero 降 title 档、横 padding 28→16；
-    // 竖直滚动 + imePadding 兜底小视口可用性（D-7）。
-    // 视口高取 LocalWindowInfo.containerSize（跟随窗口，折叠外屏正确——
-    // LocalConfiguration 报的是整屏配置，lint ConfigurationScreenWidthHeight）
-    val viewportHeightDp = with(LocalDensity.current) {
-        LocalWindowInfo.current.containerSize.height.toDp()
-    }
-    val compact = viewportHeightDp < 500.dp
+    // Compact vs the form slot (LCD 310), not the window.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val ipod = isIpodChrome()
+    val compact = authFormCompact(maxHeight)
+    val tight = ipod && compact
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // v5 C-2 补遗：表单屏内容列自持顶垫——小视口滚动内容不探入半透明状态栏
-            .statusBarsPadding()
+            .then(
+                if (authFormAppliesStatusBarsPadding(ipod)) {
+                    Modifier.statusBarsPadding()
+                } else {
+                    Modifier
+                },
+            )
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (compact) 16.dp else 28.dp,
+                vertical = authFormVerticalPadding(ipod, compact),
+            )
             .centeredMaxWidth(AdaptiveWidths.Form),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -150,22 +158,22 @@ private fun OnboardingContent(
         Icon(
             imageVector = chromeIcon(PixelIcons.Server),
             contentDescription = null,
-            tint = chromeColor(PixelColors.pxPrimary),
+            tint = chromeColor(PixelColors.pxText),
             modifier = Modifier.size(if (compact) 32.dp else 48.dp),
         )
-        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+        Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 12.dp))
         PixelText(
             text = "MEOWSYNC",
             style = if (compact) PixelTypography.title else PixelTypography.display,
-            color = PixelColors.pxPrimary,
+            color = PixelColors.pxText,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (tight) 4.dp else 8.dp))
         PixelText(
             text = "连接你的 MeowSync 服务器",
             style = PixelTypography.bodySm,
             color = PixelColors.pxTextDim,
         )
-        Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
+        Spacer(Modifier.height(if (tight) 12.dp else if (compact) 20.dp else 32.dp))
 
         PixelTextField(
             value = uiState.input,
@@ -210,7 +218,7 @@ private fun OnboardingContent(
             }
         }
 
-        Spacer(Modifier.height(if (compact) 16.dp else 28.dp))
+        Spacer(Modifier.height(if (tight) 8.dp else if (compact) 16.dp else 28.dp))
         PixelButton(
             label = if (uiState.checking) "正在连接…" else "连接并保存",
             onClick = onSubmit,
@@ -228,5 +236,6 @@ private fun OnboardingContent(
             style = PixelTypography.bodySm,
             color = PixelColors.pxTextDim,
         )
+    }
     }
 }
