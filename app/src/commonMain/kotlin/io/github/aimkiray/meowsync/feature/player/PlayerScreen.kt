@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -1654,23 +1655,21 @@ private fun IpodReflectiveCover(
     val defaultPainter = painterResource(Res.drawable.ipod_default_cover)
     val urls = trackCoverUrls(track, coverRequestPx(coverSize))
     var urlIndex by remember(urls) { mutableIntStateOf(0) }
+    var missing by remember(urls) { mutableStateOf(urls.isEmpty()) }
     val url = urls.getOrNull(urlIndex)
     val asyncPainter = rememberAsyncImagePainter(
         model = ImageRequest.Builder(LocalPlatformContext.current)
             .data(url)
             .build(),
         onError = {
-            if (urlIndex < urls.lastIndex) urlIndex++
+            if (urlIndex < urls.lastIndex) {
+                urlIndex++
+            } else {
+                missing = true
+            }
         },
     )
-    val asyncState by asyncPainter.state.collectAsState()
-    val lastFailed = asyncState is AsyncImagePainter.State.Error &&
-        urlIndex >= urls.lastIndex
-    val painter = if (urls.isEmpty() || lastFailed) {
-        defaultPainter
-    } else {
-        asyncPainter
-    }
+    val painter = if (missing) defaultPainter else asyncPainter
     Column(
         modifier.graphicsLayer {
             rotationY = -6.875f
@@ -1694,7 +1693,7 @@ private fun IpodReflectiveCover(
                 painter = painter,
                 contentDescription = null,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .wrapContentSize(unbounded = true, align = Alignment.TopCenter)
                     .size(coverSize)
                     .graphicsLayer { scaleY = -1f },
                 contentScale = ContentScale.Fit,
