@@ -102,9 +102,10 @@ internal fun ipodReflectionLayoutGeometry(
  * maximum of 20% alpha becomes the strongest alpha at the seam. Do not add a
  * second 0.2 multiplier here — the mask already supplies that maximum.
  */
-private fun Modifier.ipodReflectionMask(): Modifier =
+private fun Modifier.ipodReflectionMask(alpha: Float): Modifier =
     graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
+        this.alpha = alpha
         scaleY = -1f
         transformOrigin = TransformOrigin(0.5f, 0.5f)
         clip = false
@@ -120,6 +121,17 @@ private fun Modifier.ipodReflectionMask(): Modifier =
         )
     }
 
+/** Apply opacity only inside a subtree whose measured bounds exactly contain it. */
+private fun Modifier.ipodExactBoundsAlpha(alpha: Float): Modifier =
+    if (alpha == 1f) {
+        this
+    } else {
+        graphicsLayer {
+            this.alpha = alpha
+            clip = false
+        }
+    }
+
 /**
  * Shared iPod artwork plus CSS-style reflection. The painter is supplied by the
  * caller exactly once and the same painter object is drawn by both halves, so
@@ -131,9 +143,15 @@ private fun Modifier.ipodReflectionMask(): Modifier =
  * replica is measured full height and placed at `source.height`, it neither
  * changes layout nor intercepts input.
  *
- * [alpha] multiplies the entire artwork container and its reflection together,
- * matching the way CSS opacity on the reflected element would be captured by
- * `-webkit-box-reflect` (Cover Flow uses this for `frontAlpha`).
+ * [alpha] multiplies the artwork and reflection by the same factor, matching
+ * the way CSS opacity on the reflected element would be captured by
+ * `-webkit-box-reflect` (Cover Flow uses this for its combined card/front
+ * alpha). It is deliberately not applied to this source-sized [Layout]: in
+ * Compose, fractional alpha promotes that ancestor to an offscreen layer whose
+ * measured bounds omit the deliberately out-of-bounds replica even when
+ * `clip = false`. Instead the source and replica each receive the alpha in
+ * exact-bounds leaf layers. They are adjacent rather than overlapping, so
+ * compositing the halves separately is visually equivalent to group opacity.
  */
 @Composable
 internal fun IpodReflectedCover(
@@ -148,27 +166,21 @@ internal fun IpodReflectedCover(
     borderWidth: Dp = 0.dp,
     borderColor: Color = Color.Unspecified,
 ) {
-    val alphaModifier = if (alpha == 1f) {
-        Modifier
-    } else {
-        Modifier.graphicsLayer {
-            this.alpha = alpha
-            clip = false
-        }
-    }
     Layout(
-        modifier = modifier.then(alphaModifier),
+        modifier = modifier,
         content = {
-            IpodCoverVisual(
-                painter = painter,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                showPlaceholder = showPlaceholder,
-                borderWidth = borderWidth,
-                borderColor = borderColor,
-            )
+            Box(Modifier.ipodExactBoundsAlpha(alpha)) {
+                IpodCoverVisual(
+                    painter = painter,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    showPlaceholder = showPlaceholder,
+                    borderWidth = borderWidth,
+                    borderColor = borderColor,
+                )
+            }
             if (reflectionVisible) {
-                Box(Modifier.ipodReflectionMask()) {
+                Box(Modifier.ipodReflectionMask(alpha)) {
                     IpodCoverVisual(
                         painter = painter,
                         contentDescription = null,
@@ -221,6 +233,15 @@ private fun IpodCoverVisual(
 }
 
 /**
+ * Whether a Coil error belongs to the candidate URL that currently owns the
+ * fallback cursor. Errors from superseded requests must not advance the chain.
+ */
+internal fun ipodCoverCandidateErrorMatches(
+    failedRequestData: Any?,
+    candidateUrl: String?,
+): Boolean = failedRequestData == candidateUrl
+
+/**
  * iPod-scoped shared cover loader. Unlike `rememberAsyncImagePainter` with an
  * unsized request, the request carries explicit pixel dimensions derived from
  * the fixed cover size, so Coil does not fall back to original-size decoding;
@@ -252,11 +273,13 @@ internal fun rememberIpodCoverPainter(
     }
     val asyncPainter = rememberAsyncImagePainter(
         model = model,
-        onError = {
-            if (candidateIndex < candidates.lastIndex) {
-                candidateIndex++
-            } else {
-                exhausted = true
+        onError = { state ->
+            if (ipodCoverCandidateErrorMatches(state.result.request.data, url)) {
+                if (candidateIndex < candidates.lastIndex) {
+                    candidateIndex++
+                } else {
+                    exhausted = true
+                }
             }
         },
         contentScale = contentScale,

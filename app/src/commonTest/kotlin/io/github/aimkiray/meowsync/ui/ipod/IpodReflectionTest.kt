@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class IpodReflectionTest {
@@ -75,6 +76,15 @@ class IpodReflectionTest {
                 color.red == lcd.red && color.green == lcd.green && color.blue == lcd.blue
             }
         })
+    }
+
+    @Test
+    fun candidateErrorCorrelation_acceptsOnlyTheOwningRequestData() {
+        assertTrue(ipodCoverCandidateErrorMatches("cover-a", "cover-a"))
+        assertFalse(ipodCoverCandidateErrorMatches("cover-b", "cover-a"))
+        assertFalse(ipodCoverCandidateErrorMatches(null, "cover-a"))
+        assertFalse(ipodCoverCandidateErrorMatches("cover-a", null))
+        assertTrue(ipodCoverCandidateErrorMatches(null, null))
     }
 
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {

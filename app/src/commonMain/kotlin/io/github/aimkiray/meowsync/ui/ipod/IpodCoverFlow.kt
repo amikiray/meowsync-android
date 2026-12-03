@@ -210,7 +210,9 @@ internal fun coverFlowCardTarget(
         translateY = CoverFlowPlayingY,
         cardAlpha = 1f,
         frontAlpha = 1f,
-        reflectionVisible = true,
+        // Upstream's selected cascade removes `-webkit-box-reflect`; the
+        // playing cascade overrides transform/opacity but never restores it.
+        reflectionVisible = false,
     )
     active && selected -> CoverFlowCardTarget(
         rotationY = CoverFlowSelectedRotation,
@@ -237,6 +239,14 @@ internal fun coverFlowCardTarget(
         reflectionVisible = true,
     )
 }
+
+/**
+ * Product opacity applied inside the reflected cover's exact-bounds leaf layers.
+ * It must not be re-applied to the card ancestor: fractional ancestor alpha
+ * creates an offscreen layer bounded by the source cover and clips the replica.
+ */
+internal fun coverFlowReflectedCoverAlpha(cardAlpha: Float, frontAlpha: Float): Float =
+    cardAlpha * frontAlpha
 
 internal fun coverFlowBacksideRowCount(result: CoverFlowBacksideResult?): Int = when (result) {
     is CoverFlowBacksideResult.Ready -> if (result.tracks.isEmpty()) 1 else result.tracks.size
@@ -480,7 +490,6 @@ private fun CoverFlowCard(
             translationY = lift * density
             scaleX = zScale
             scaleY = zScale
-            alpha = cardAlpha
             cameraDistance = coverFlowCameraDistancePx(
                 if (size.width > 1f) size.width else CoverFlowArt.toPx(),
             )
@@ -494,7 +503,7 @@ private fun CoverFlowCard(
             contentDescription = item.title,
             contentScale = ContentScale.Crop,
             reflectionVisible = target.reflectionVisible,
-            alpha = frontAlpha,
+            alpha = coverFlowReflectedCoverAlpha(cardAlpha, frontAlpha),
             showPlaceholder = true,
         )
         AnimatedVisibility(

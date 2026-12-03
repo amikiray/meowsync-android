@@ -962,15 +962,24 @@ same-side neighbors step `48`. Midpoint and every transform constant are logical
 CSS px/dp values, never physical pixels; Compose converts the final dp x offset
 to px once at placement so geometry is density-invariant. Visible window is active ±14.
 Reflections use the shared `IpodReflectedCover` primitive: one hoisted Coil painter
-(with explicit fixed-pixel sizing, crossfade, and candidate fallback) is shared by
-source and replica. The CSS mask stops are transparent at 0 and 70%, ending
+(with explicit fixed-pixel sizing, crossfade, and candidate fallback correlated to
+the URL that owns the fallback cursor) is shared by source and replica. The CSS
+mask stops are transparent at 0 and 70%, ending
 `rgba(240,240,240,0.2)`; the mask is evaluated in unflipped replica coordinates in
 an offscreen `DstIn` layer, then the full-height zero-gap replica is flipped with
 `scaleY=-1`. Visible alpha is therefore strongest at 20% at the seam and zero by
 30% seam distance. The custom layout reports only source dimensions, and the
-replica is non-interactive. Cover Flow reflects its placeholder-bearing unbordered
-rectangle. Title and count (**16 sp / 700**) overlay the bottom of the
-LCD above the carousel (`padding-top` `20` dp).
+replica is non-interactive. Fractional alpha must not be applied to any ancestor
+whose measured bounds exclude that replica: Compose promotes such a layer to an
+intermediate offscreen buffer bounded by the source box and omits out-of-bounds
+content even with `clip = false`. Cover Flow therefore passes the product
+`cardAlpha * frontAlpha` into the primitive, which applies the same alpha inside
+exact-bounds source and replica leaf layers; because those halves are adjacent
+rather than overlapping, this is visually equivalent to CSS group opacity. The
+backside composes only in states whose `cardAlpha` is exactly 1, so no backside
+frame requires fractional card alpha. Cover Flow reflects its
+placeholder-bearing unbordered rectangle. Title and count (**16 sp / 700**)
+overlay the bottom of the LCD above the carousel (`padding-top` `20` dp).
 
 Menu tree (Chinese labels, display order):
 
@@ -1081,10 +1090,13 @@ selected active rotation is `-180°`; playing active rotation is `+35°` with x 
 The selected card's backface target carries the upstream appended `translateY(25%)` term (`32 dp` for
 `128 dp` art); rendering appends it after the active `4 dp` lift because CSS transform order cannot be
 represented exactly by `graphicsLayer`. Backside uses explicit front-alpha `0` plus a counter-rotated
-`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and non-active
-cards fade out in Playing. The panel is `256×212.48 dp` for `128 dp` art, inset `-64 dp` horizontally and
-`-35.84 dp` vertically, with `1 dp #D3D3D3` border, white/LCD body, `#6585AD → #789AB3` header and
-`#6D87A3` bottom border. Product data has no playlist artist, so the header is playlist title plus `n 首`.
+`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and also in
+embedded Playing. That Playing absence matches the upstream cascade: selection sets
+`-webkit-box-reflect: none`, and the later playing rule overrides transform/opacity without restoring
+the reflection. Non-active cards fade out in Playing. The panel is `256×212.48 dp` for `128 dp` art,
+inset `-64 dp` horizontally and `-35.84 dp` vertically, with `1 dp #D3D3D3` border, white/LCD body,
+`#6585AD → #789AB3` header and `#6D87A3` bottom border. Product data has no playlist artist, so the header
+is playlist title plus `n 首`.
 The panel size is real measured layout via `requiredSize` (ordinary `size` is coerced back to the `128 dp`
 card constraints); Compose hit testing recurses into overflow children whenever no ancestor clips — the
 card layer is unclipped and the fade+scale enter/exit adds no clip — so backside rows are hit-testable at

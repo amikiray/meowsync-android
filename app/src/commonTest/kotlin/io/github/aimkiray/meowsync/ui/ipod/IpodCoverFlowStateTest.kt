@@ -268,6 +268,7 @@ class IpodCoverFlowStateTest {
         assertEquals(35f, playing.rotationY)
         assertEquals(8.dp, playing.translateY)
         assertEquals(1f, playing.frontAlpha)
+        assertFalse(playing.reflectionVisible)
 
         val inactivePlaying = coverFlowCardTarget(active = false, selected = false, playing = true, delta = 1)
         assertEquals(0f, inactivePlaying.cardAlpha)
@@ -277,6 +278,62 @@ class IpodCoverFlowStateTest {
         assertEquals(212.48.dp, coverFlowBacksideHeight(128.dp))
         assertEquals(500, CoverFlowSelectedAnimMs)
         assertEquals(300, CoverFlowBacksideExitAnimMs)
+    }
+
+    @Test
+    fun backsideVisibleStatesAlwaysHaveOpaqueCardAlpha() {
+        // CoverFlowBackside is composed by `selected && !playing`. In every
+        // such target the outer card alpha is exactly 1, so moving cardAlpha
+        // inside the reflected cover cannot strand an unfaded backside.
+        for (active in listOf(false, true)) {
+            for (selected in listOf(false, true)) {
+                for (playing in listOf(false, true)) {
+                    val target = coverFlowCardTarget(
+                        active = active,
+                        selected = selected,
+                        playing = playing,
+                        delta = if (active) 0 else 1,
+                    )
+                    if (selected && !playing) {
+                        assertEquals(
+                            1f,
+                            target.cardAlpha,
+                            "backside state active=$active selected=$selected playing=$playing",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun reflectedCoverAlphaIsExactCardFrontProduct() {
+        assertEquals(1f, coverFlowReflectedCoverAlpha(cardAlpha = 1f, frontAlpha = 1f))
+        assertEquals(0.125f, coverFlowReflectedCoverAlpha(cardAlpha = 0.5f, frontAlpha = 0.25f))
+        assertEquals(0f, coverFlowReflectedCoverAlpha(cardAlpha = 0f, frontAlpha = 1f))
+        assertEquals(0f, coverFlowReflectedCoverAlpha(cardAlpha = 1f, frontAlpha = 0f))
+    }
+
+    @Test
+    fun playingModeRequiresAndPreservesSelectedPlaylist() {
+        assertEquals(
+            CoverFlowMode.Browse,
+            CoverFlowSelectionState(activeIndex = 1, playing = true).mode,
+        )
+        assertEquals(
+            CoverFlowMode.Playing,
+            CoverFlowSelectionState(activeIndex = 1, selectedPlaylistId = "b", playing = true).mode,
+        )
+
+        val selected = reduce(CoverFlowSelectionState(activeIndex = 1), CoverFlowEvent.Center).state
+        val playing = reduce(
+            selected,
+            CoverFlowEvent.PlaybackAccepted,
+            rows = 4,
+            playable = true,
+        ).state
+        assertEquals("b", playing.selectedPlaylistId)
+        assertEquals(CoverFlowMode.Playing, playing.mode)
     }
 
     @Test
