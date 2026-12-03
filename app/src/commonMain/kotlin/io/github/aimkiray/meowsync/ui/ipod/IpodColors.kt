@@ -6,7 +6,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -184,7 +183,7 @@ private val LcdLineHeightStyle = LineHeightStyle(
     trim = LineHeightStyle.Trim.None,
 )
 
-/** CSS `normal` ≈ 1.2; Android extra font padding is off so 13/14/16 match the web LCD. */
+/** CSS `normal` ≈ 1.2; lineHeight is explicit so 13/14/16 match the web LCD. */
 private fun lcdStyle(
     weight: FontWeight,
     size: TextUnit,
@@ -195,7 +194,6 @@ private fun lcdStyle(
     fontSize = size,
     lineHeight = lineHeight,
     letterSpacing = 0.sp,
-    platformStyle = PlatformTextStyle(includeFontPadding = false),
     lineHeightStyle = LcdLineHeightStyle,
 )
 

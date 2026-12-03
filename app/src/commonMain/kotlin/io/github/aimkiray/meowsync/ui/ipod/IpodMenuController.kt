@@ -8,39 +8,41 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * Frame-scoped wheel target. Visible LCD screens register; feature VMs
  * do not know about the wheel. Stale [unregister] must not clear a newer owner.
  */
+@OptIn(ExperimentalAtomicApi::class)
 class IpodMenuController {
-    @Volatile
-    private var owner: IpodMenuOwner? = null
+    private val owner = AtomicReference<IpodMenuOwner?>(null)
 
     fun register(next: IpodMenuOwner): () -> Unit {
-        owner = next
+        owner.store(next)
         return {
-            if (owner === next) owner = null
+            owner.compareAndSet(next, null)
         }
     }
 
     fun step(rotation: IpodWheelRotation) {
-        owner?.onStep?.invoke(rotation)
+        owner.load()?.onStep?.invoke(rotation)
     }
 
     fun activate() {
-        owner?.onActivate?.invoke()
+        owner.load()?.onActivate?.invoke()
     }
 
     /** Center long-press is a first-class owner action (upstream centerlongclick). */
     fun longActivate() {
-        owner?.onLongActivate?.invoke()
+        owner.load()?.onLongActivate?.invoke()
     }
 
     /** @return true if a local child page consumed MENU/Back. */
-    fun localBack(): Boolean = owner?.onLocalBack?.invoke() == true
+    fun localBack(): Boolean = owner.load()?.onLocalBack?.invoke() == true
 
-    val hasOwner: Boolean get() = owner != null
+    val hasOwner: Boolean get() = owner.load() != null
 }
 
 class IpodMenuOwner(
