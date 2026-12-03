@@ -314,6 +314,17 @@ open class PlaybackControllerCore(
         settings.setPlaybackSpeed(speed)
     }
 
+    /**
+     * 归一化 player-media volume：先写 QueueManager 标量/挂接播放器，再写偏好。
+     * 不 `ensureServiceUp`——detach 期音量是偏好/标量，下一次 attach 重放；
+     * 不为一次音量调整单独拉起媒体服务。
+     */
+    suspend fun setVolume(volume: Float) {
+        val clamped = clampPlaybackVolume(volume)
+        onPlayerThread { queueManager.setVolume(clamped) }
+        settings.setPlaybackVolume(clamped)
+    }
+
     /** 清错误出口：QueueManager 源（合一流的 error 字段由其镜像供——单清源即够） */
     fun clearError() {
         runOnPlayerThread { queueManager.clearPlaybackError() }

@@ -113,6 +113,7 @@ class SettingsRepositoryTest {
         assertTrue(repo.wifiOnly.first())
         assertEquals("system", repo.themeMode.first())
         assertEquals(1.0f, repo.playbackSpeed.first())
+        assertEquals(0.5f, repo.playbackVolume.first(), 0.000001f)
         assertNull(repo.downloadToken.first())
         assertEquals(false, repo.qqLoggedIn.first())
         assertEquals(1.0f, repo.lyricFontScale.first())
@@ -236,6 +237,17 @@ class SettingsRepositoryTest {
         assertEquals(false, repo.pixelScanlines.first())
         repo.setPixelDither(true)
         assertEquals(true, repo.pixelDither.first())
+    }
+
+    @Test
+    fun `playbackVolume 默认 0_5 写读回并钳制 0_1 域`() = runTest {
+        assertEquals(0.5f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(0.54f)
+        assertEquals(0.54f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(-0.2f)
+        assertEquals(0f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(1.2f)
+        assertEquals(1f, repo.playbackVolume.first(), 0.000001f)
     }
 
     @Test

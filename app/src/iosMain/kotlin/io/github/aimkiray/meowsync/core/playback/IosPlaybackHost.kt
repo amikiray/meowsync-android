@@ -109,6 +109,9 @@ class IosPlaybackHost(
             // §8.2 倍速持久化恢复（service 侧 exoPlayer.setPlaybackSpeed 同位）
             runCatching { queueManager.setSpeed(settings.playbackSpeed.first()) }
                 .onFailure { platformLogWarn(TAG, "倍速恢复失败", it) }
+            // player-media volume 持久化恢复——经 QueueManager 同步标量+投影
+            runCatching { queueManager.setVolume(settings.playbackVolume.first()) }
+                .onFailure { platformLogWarn(TAG, "音量恢复失败", it) }
         }
         // 登记收尾：全链挂接落定才可见——上方任一步抛错则保持 null 待重试
         this.player = player

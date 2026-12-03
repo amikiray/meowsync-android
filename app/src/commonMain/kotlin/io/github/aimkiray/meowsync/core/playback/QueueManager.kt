@@ -67,6 +67,12 @@ class QueueManager(
     private var lastPositionMs = 0L
     private var activePositionPollMs = 0L
 
+    /**
+     * 音量标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
+     * `SettingsRepository.playbackVolume`（QueueManager 自身不写队列快照）。
+     */
+    private var playbackVolume: Float = PLAYBACK_VOLUME_DEFAULT
+
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
 
     /** `_queueState` 持有壳：锁内 `store.state` 直写、锁外 `store.update`/`mutate` CAS */
@@ -217,6 +223,19 @@ class QueueManager(
             refreshPlayback()
             schedulePersist()
         }
+
+        /**
+         * 外部控制器直写 player-media volume 的回写链。命令路径在写播放器前已
+         * 先更新 [playbackVolume]，同值事件在此短路吸收；异值才持久化——不调度
+         * 队列快照（音量不是 queue snapshot 载荷），也不重断言播放器以保外部写。
+         */
+        override fun onVolumeChanged(volume: Float) {
+            val clamped = clampPlaybackVolume(volume)
+            if (playbackVolume == clamped) return
+            playbackVolume = clamped
+            scope.launch { runCatching { settings.setPlaybackVolume(clamped) } }
+            refreshPlayback()
+        }
     }
 
     /**
@@ -229,6 +248,7 @@ class QueueManager(
         lastReadyQueueId = null
         player.listener = playerListener
         player.repeatMode = repeatModeFor(store.state.loopMode)
+        player.volume = playbackVolume
         val s = store.state
         if (s.items.isNotEmpty() && s.currentIndex >= 0) {
             player.setQueue(s.items, s.currentIndex, lastPositionMs)
@@ -501,6 +521,17 @@ class QueueManager(
 
     suspend fun setSpeed(speed: Float) = mutex.withLock {
         player?.setSpeed(speed)
+        refreshPlayback()
+    }
+
+    /**
+     * 归一化 player-media volume 命令：mutex 串行（与 setSpeed 同口径）；detach
+     * 期只更新标量镜像并在下次 attach 重放。音量不是队列快照载荷——本路径绝不
+     * `schedulePersist()`，持久化由 `PlaybackControllerCore` 写 SettingsRepository。
+     */
+    suspend fun setVolume(volume: Float) = mutex.withLock {
+        playbackVolume = clampPlaybackVolume(volume)
+        player?.volume = playbackVolume
         refreshPlayback()
     }
 
@@ -1018,7 +1049,7 @@ class QueueManager(
             // 防 detach 后 UI 残留陈旧 state/duration/speed。
             // pWR 镜像写 shouldBePlaying：意图存活显 ⏸，与 toggle 判据
             //（未挂接期落 shouldBePlaying 记账位）同口径——图标与意图不漂移
-            projection.refreshDetached(shouldBePlaying, lastPositionMs)
+            projection.refreshDetached(shouldBePlaying, lastPositionMs, playbackVolume)
             return
         }
         // F1：repeatMode = queueState.loopMode 的派生投影——对账即重断言，

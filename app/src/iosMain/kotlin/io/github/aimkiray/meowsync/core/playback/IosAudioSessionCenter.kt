@@ -17,7 +17,8 @@ import platform.darwin.NSObjectProtocol
  * - `setCategory(.playback)` + `setActive(true)`：后台音频与锁屏控制的前提
  *   （另须宿主工程 Info.plist 声明 `UIBackgroundModes=audio`）。
  * - interruption：began → 记录播放意图并 `pause`（`AUDIOFOCUS_LOSS_TRANSIENT`
- *   语义；duck 降音量分支 v1 不落——`QueuePlayer` 接口无 volume 通道）；
+ *   语义；duck 降音量分支 v1 仍不落——`QueuePlayer` 现有 volume 通道，
+ *   但打断 ducking 策略不在本次通道实现范围内）；
  *   ended + `ShouldResume` → `reactivate()` 重建会话后 `play`
  *   （对齐 handleAudioFocus 的自动续播）。
  * - `MediaServicesWereReset` → 复位 `active` 并按播放意图重建会话续播。

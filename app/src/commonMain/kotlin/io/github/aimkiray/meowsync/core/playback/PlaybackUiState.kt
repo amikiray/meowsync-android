@@ -12,6 +12,8 @@ data class PlaybackUiState(
     val durationMs: Long = 0,
     val bufferedMs: Long = 0,
     val speed: Float = 1f,
+    /** 归一化 player-media 音量镜像（[0,1]，非硬件 stream volume） */
+    val volume: Float = PLAYBACK_VOLUME_DEFAULT,
     val error: String? = null,
     /**
      * R3-01 投影基准戳——`positionMs`/`bufferedMs` 投影所见的

@@ -35,6 +35,7 @@ import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.timeControlStatus
+import platform.AVFoundation.volume
 import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
@@ -282,6 +283,16 @@ class IosQueuePlayer(
 
     override val playWhenReady: Boolean get() = playWhenReadyFlag
     override val speed: Float get() = speedValue
+
+    /**
+     * AVPlayer 的 player-media volume（非系统 stream volume）。写音量不影响
+     * rate/timeControlStatus/playWhenReady——与 setSpeed 的 paused-rate 陷阱无关。
+     */
+    override var volume: Float
+        get() = player.volume
+        set(value) {
+            player.volume = value.coerceIn(PLAYBACK_VOLUME_MIN, PLAYBACK_VOLUME_MAX)
+        }
 
     /**
      * ExoPlayer/FakeQueuePlayer 同口径：`repeatMode` 仅边沿上抛

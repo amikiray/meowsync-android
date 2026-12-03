@@ -25,7 +25,7 @@ internal class PlaybackProjection {
      * 存活显 ⏸，与 toggle 判据（未挂接期落 shouldBePlaying 记账位）同口径
      * ——图标与意图不漂移。
      */
-    fun refreshDetached(shouldBePlaying: Boolean, positionMs: Long) {
+    fun refreshDetached(shouldBePlaying: Boolean, positionMs: Long, volume: Float) {
         _playback.value = _playback.value.copy(
             isPlaying = false,
             playWhenReady = shouldBePlaying,
@@ -34,6 +34,7 @@ internal class PlaybackProjection {
             durationMs = 0,
             bufferedMs = 0,
             speed = 1f,
+            volume = volume,
         )
     }
 
@@ -47,6 +48,7 @@ internal class PlaybackProjection {
             durationMs = p.durationMs,
             bufferedMs = p.bufferedPositionMs,
             speed = p.speed,
+            volume = p.volume,
         )
     }
 

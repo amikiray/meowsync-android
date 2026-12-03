@@ -994,18 +994,26 @@ and the subtle full-height reflection style used by Cover Flow
 (`ipod_default_cover` if missing). Title is **14.72 sp / 600** (`0.92rem`);
 artist/album are **12 sp / 600** (`0.75rem`) secondary, clamped to two lines.
 Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
-fixed/non-scrolling in a 70%/30% metadata/controls split. Progress is a
-`40 dp / flexible / 40 dp` elapsed/bar/negative-remaining row, `16 dp` high,
-with no persistent rectangular thumb. Center toggles scrub ownership; scrub is
-one second per raw wheel tick with 300 ms trailing seek debounce. Center long
-press opens an iPod-native 选项 child exposing 队列 / 歌词 / 下载 / 更多 / 倍速 /
+fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
+one overlap of normal progress, volume, and scrub progress; lanes remain
+composed through their `300 ms` CSS-ease horizontal exits (normal exits `-110%`,
+volume/scrub `+110%`). Progress is a `40 dp / flexible / 40 dp`
+elapsed/bar/negative-remaining row, `16 dp` high, with no persistent
+rectangular thumb. Center toggles scrub ownership; scrub is one second per raw
+wheel tick with 300 ms trailing seek debounce. Scrubbing disables and hides
+volume; exiting scrub re-enables it without resurrecting the lane. Non-scrub,
+non-actions rotation is volume ownership. It uses normalized player-media
+volume (never hardware stream volume), default/persisted `0.5`, and exactly
+`±0.04` per raw tick: forward clamps at `1`, backward clamps at wheel floor
+`0.01`, and velocity never multiplies a step. Even boundary rotations reveal
+the transient volume lane; it hides exactly `3 s` after the latest interaction.
+The volume row is mute icon / flexible glossy bar / full icon, `16 dp` high and
+thumb-free. Center long press opens an iPod-native 选项 child exposing 队列 / 歌词 / 下载 / 更多 / 倍速 /
 音质. That child temporarily replaces the page while open, uses normal row-selection
 velocity skips, center activates, and MENU/Back unwinds it before the route;
 product sheets opened from it own input, so wheel center/rotate are gated and
 MENU/Back dismisses the top sheet first. The default page remains fixed/non-scrolling
-in the 70%/30% split with no action rows or transport buttons. Non-scrub
-volume ownership remains unavailable because playback exposes no volume API.
-Pixel artwork is unchanged.
+in the 70%/30% split with no action rows or transport buttons. Pixel artwork is unchanged.
 
 Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
 `docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not

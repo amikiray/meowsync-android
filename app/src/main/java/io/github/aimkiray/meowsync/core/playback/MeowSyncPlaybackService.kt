@@ -218,6 +218,8 @@ class MeowSyncPlaybackService : MediaSessionService() {
             runCatching { queueManager.restoreSnapshot() }
             // §8.2 playbackParameters.speed 持久化恢复
             runCatching { exoPlayer.setPlaybackSpeed(settings.playbackSpeed.first()) }
+            // player-media volume 持久化恢复——经 QueueManager 同步标量+投影（非裸 player 写）
+            runCatching { queueManager.setVolume(settings.playbackVolume.first()) }
         }
     }
 

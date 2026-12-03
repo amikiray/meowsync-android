@@ -1792,4 +1792,60 @@ class QueueManagerTest {
         assertEquals(1, snap.nextUpCount)
         assertEquals(searchSrc, snap.items[snap.currentIndex].source) // 条目级来源随快照
     }
+
+    @Test
+    fun `setVolume - exact value reaches fake player and playback mirror`() = runTest {
+        qm = newManager()
+        qm.setVolume(0.74f)
+        assertEquals(0.74f, player.volume, 0.000001f)
+        assertEquals(0.74f, qm.playback.value.volume, 0.000001f)
+        assertTrue(player.ops.any { it == "setVolume(0.74)" })
+
+        qm.setVolume(1.4f)
+        assertEquals(1f, player.volume, 0.000001f)
+        assertEquals(1f, qm.playback.value.volume, 0.000001f)
+    }
+
+    @Test
+    fun `setVolume - never schedules queue snapshot`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("v", 2), 0, src)
+        flushSnapshot()
+        val writes = dao.saveCount
+        qm.setVolume(0.36f)
+        flushSnapshot()
+        qm.setVolume(0.72f)
+        flushSnapshot()
+        assertEquals(writes, dao.saveCount)
+    }
+
+    @Test
+    fun `volume scalar survives detach and is replayed on attach`() = runTest {
+        qm = newManager()
+        qm.setVolume(0.23f)
+        qm.detachPlayer()
+        assertEquals(0.23f, qm.playback.value.volume, 0.000001f)
+
+        val nextPlayer = FakeQueuePlayer()
+        qm.attachPlayer(nextPlayer)
+        assertEquals(0.23f, nextPlayer.volume, 0.000001f)
+        assertEquals(0.23f, qm.playback.value.volume, 0.000001f)
+        assertTrue(nextPlayer.ops.any { it == "setVolume(0.23)" })
+    }
+
+    @Test
+    fun `external volume edge writes back mirror and preference without queue snapshot`() = runTest {
+        val settings = testSettingsRepository()
+        qm = newManager(settings)
+        qm.playQueue(tracks("w", 1), 0, src)
+        flushSnapshot()
+        val writes = dao.saveCount
+
+        player.volume = 0.82f
+        runCurrent()
+        assertEquals(0.82f, qm.playback.value.volume, 0.000001f)
+        assertEquals(0.82f, settings.playbackVolume.first(), 0.000001f)
+        flushSnapshot()
+        assertEquals(writes, dao.saveCount)
+    }
 }
