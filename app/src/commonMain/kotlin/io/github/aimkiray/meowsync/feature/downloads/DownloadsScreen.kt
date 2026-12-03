@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,7 +51,7 @@ import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
-import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -92,6 +93,7 @@ fun DownloadsScreen(
 ) {
     // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val playScope = rememberCoroutineScope()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -107,7 +109,12 @@ fun DownloadsScreen(
             onSetWifiOnly = viewModel::setWifiOnly,
             onRetryFailed = viewModel::retryFailed,
             onCancelAll = { showClearAllDialog = true },
-            onPlay = { row -> ipodListPlay(play = { viewModel.playDownloaded(row) }, openPlayer = onOpenPlayer) },
+            onPlay = { row ->
+                playScope.launchIpodListPlay(
+                    play = { viewModel.playDownloadedAccepted(row) },
+                    openPlayer = onOpenPlayer,
+                )
+            },
             onPause = viewModel::pause,
             onResume = viewModel::resume,
             onCancel = { deleteCandidate = it },

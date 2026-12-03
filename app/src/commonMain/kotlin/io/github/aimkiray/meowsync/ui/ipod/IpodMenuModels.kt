@@ -4,8 +4,10 @@ import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
-import io.github.aimkiray.meowsync.core.util.coverUrl
+import io.github.aimkiray.meowsync.core.util.coverUrls
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /** Saveable Home pages that are not public routes. */
 enum class IpodHomePage {
@@ -243,40 +245,47 @@ fun coverFlowItems(
         )
     }
 
+fun previewCoverChains(
+    playlists: List<LibraryPlaylistBrief>,
+    recent: List<Track>,
+    base: ServerUrlProvider? = null,
+    sizePx: Int = IPOD_COVER_THUMB_PX,
+    downloadedCoverUri: (String) -> String? = { null },
+): List<List<String>> = buildList {
+    playlists.forEach { playlist ->
+        playlist.coverImgUrl?.takeIf { it.isNotBlank() }?.let { raw ->
+            coverThumbUrl(raw, sizePx, base)?.let { add(listOf(it)) }
+        }
+    }
+    recent.forEach { track ->
+        // Canonical trackCoverUrls chain: downloaded file:// head, file_ artifact,
+        // picUrl ?: al.picUrl, ytimg degradation. Each track is one Ken Burns
+        // frame whose CoverImage walks the candidates; playlist covers stay
+        // a single coverThumbUrl.
+        val chain = buildList {
+            downloadedCoverUri(track.id)?.takeIf { it.isNotBlank() }?.let(::add)
+            addAll(coverUrls(track, base, sizePx))
+        }.distinct()
+        if (chain.isNotEmpty()) add(chain)
+    }
+}
+
 fun previewCoverUrls(
     playlists: List<LibraryPlaylistBrief>,
     recent: List<Track>,
     base: ServerUrlProvider? = null,
     sizePx: Int = IPOD_COVER_THUMB_PX,
-): List<String> = buildList {
-    playlists.forEach { playlist ->
-        playlist.coverImgUrl?.takeIf { it.isNotBlank() }?.let { coverThumbUrl(it, sizePx, base)?.let(::add) }
-    }
-    recent.forEach { track ->
-        // Canonical chain: netease tracks carry no top-level picUrl — their
-        // artwork lives exclusively in al.picUrl, so picUrl-only resolution
-        // dropped every netease recent track from the preview rotation.
-        coverUrl(track, base, sizePx)?.let(::add)
-    }
-}.distinct()
+    downloadedCoverUri: (String) -> String? = { null },
+): List<String> = previewCoverChains(playlists, recent, base, sizePx, downloadedCoverUri)
+    .mapNotNull { it.firstOrNull() }
 
 fun previewCoverUrl(
     playlists: List<LibraryPlaylistBrief>,
     recent: List<Track>,
     base: ServerUrlProvider? = null,
     sizePx: Int = IPOD_COVER_THUMB_PX,
-): String? {
-    playlists.firstOrNull { !it.coverImgUrl.isNullOrBlank() }?.coverImgUrl?.let {
-        return coverThumbUrl(it, sizePx, base)
-    }
-    // Canonical chain per track (album fallback + file_ artifact): netease
-    // recent tracks carry artwork exclusively in al.picUrl. First resolvable
-    // wins; tracks whose chain is empty are skipped.
-    recent.forEach { track ->
-        coverUrl(track, base, sizePx)?.let { return it }
-    }
-    return null
-}
+    downloadedCoverUri: (String) -> String? = { null },
+): String? = previewCoverUrls(playlists, recent, base, sizePx, downloadedCoverUri).firstOrNull()
 
 /** Wheel center/rotate while the search field owns focus. */
 fun imeWheelLocked(fieldFocused: Boolean): Boolean = fieldFocused
@@ -336,16 +345,23 @@ fun listPlayOpensPlayer(surface: IpodPlaySurface): Boolean =
     surface == IpodPlaySurface.List
 
 /**
- * Start the queue then open Now Playing immediately — do not wait for the
- * async play coroutine. Used only at iPod list-play call sites.
+ * Start the queue then open Now Playing only if the play command is accepted.
+ * Used only at iPod list-play call sites. Cover Flow backside stays embedded.
  */
-fun ipodListPlay(
-    play: () -> Unit,
+suspend fun ipodListPlay(
+    play: suspend () -> Boolean,
     openPlayer: () -> Unit,
     surface: IpodPlaySurface = IpodPlaySurface.List,
 ) {
-    play()
-    if (listPlayOpensPlayer(surface)) openPlayer()
+    if (play() && listPlayOpensPlayer(surface)) openPlayer()
+}
+
+fun CoroutineScope.launchIpodListPlay(
+    play: suspend () -> Boolean,
+    openPlayer: () -> Unit,
+    surface: IpodPlaySurface = IpodPlaySurface.List,
+) {
+    launch { ipodListPlay(play, openPlayer, surface) }
 }
 
 fun searchResultWheelIds(resultIds: List<String>): List<String> =

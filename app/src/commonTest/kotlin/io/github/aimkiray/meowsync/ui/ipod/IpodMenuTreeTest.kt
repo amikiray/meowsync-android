@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 
 class IpodMenuTreeTest {
 
@@ -181,11 +182,11 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun ipodListPlay_songTapPlayAllAndShuffleOpenPlayerImmediately() {
+    fun ipodListPlay_songTapPlayAllAndShuffleOpenPlayerImmediately() = runTest {
         for (action in listOf("songTap", "playAll", "shufflePlay")) {
             val order = mutableListOf<String>()
             ipodListPlay(
-                play = { order += "play:$action" },
+                play = { order += "play:$action"; true },
                 openPlayer = { order += "open:$action" },
             )
             assertEquals(listOf("play:$action", "open:$action"), order)
@@ -193,11 +194,21 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun ipodListPlay_coverFlowBacksideStaysEmbedded() {
+    fun ipodListPlay_rejectedPlayDoesNotOpenPlayer() = runTest {
+        var opened = false
+        ipodListPlay(
+            play = { false },
+            openPlayer = { opened = true },
+        )
+        assertFalse(opened)
+    }
+
+    @Test
+    fun ipodListPlay_coverFlowBacksideStaysEmbedded() = runTest {
         var opened = false
         var played = false
         ipodListPlay(
-            play = { played = true },
+            play = { played = true; true },
             openPlayer = { opened = true },
             surface = IpodPlaySurface.CoverFlowBackside,
         )
@@ -325,6 +336,16 @@ class IpodMenuTreeTest {
         // Tracks with no artwork anywhere contribute nothing, never a null entry.
         assertEquals(emptyList(), previewCoverUrls(emptyList(), listOf(Track(id = "x")), base = noBase))
         assertEquals(null, previewCoverUrl(emptyList(), listOf(Track(id = "x")), base = noBase))
+        val local = "file:///covers/33894312.cover"
+        assertEquals(
+            listOf(local, coverThumbUrl(alRaw, IPOD_COVER_THUMB_PX, noBase)),
+            previewCoverChains(
+                emptyList(),
+                listOf(neteaseTrack),
+                base = noBase,
+                downloadedCoverUri = { if (it == "33894312") local else null },
+            ).single(),
+        )
     }
 
     @Test
@@ -513,6 +534,34 @@ class IpodSelectionTest {
         assertEquals(-1, firstEnabledIndex(listOf(false, false)))
         assertEquals(-1, stepSelection(listOf(false, false), 0, 1))
         assertEquals(-1, stepSelection(emptyList(), 0, 1))
+    }
+
+    @Test
+    fun emptyPlaylistPlayRow_isDisabledAndSkipped() {
+        val ids = listOf(IpodMenuTree.PLAY_TITLE, IpodMenuTree.OPTIONS_TITLE)
+        val enabled = listOf(false, true)
+        assertEquals(1, preserveSelection(ids, enabled, null))
+        assertEquals(1, preserveSelection(ids, enabled, IpodMenuTree.PLAY_TITLE))
+    }
+
+    @Test
+    fun downloadsResolvedId_nullAndMissingRetryFallBackToWifi() {
+        val withRetry = downloadsWheelIds(
+            loaded = true,
+            hasRetryableFailed = true,
+            inFlightCount = 0,
+            rowIds = listOf("t1"),
+        )
+        val enabled = List(withRetry.size) { true }
+        assertEquals("wifi", withRetry.getOrNull(preserveSelection(withRetry, enabled, null)))
+        val noRetry = downloadsWheelIds(
+            loaded = true,
+            hasRetryableFailed = false,
+            inFlightCount = 0,
+            rowIds = listOf("t1"),
+        )
+        val noRetryOn = List(noRetry.size) { true }
+        assertEquals("wifi", noRetry.getOrNull(preserveSelection(noRetry, noRetryOn, "retry")))
     }
 
     @Test

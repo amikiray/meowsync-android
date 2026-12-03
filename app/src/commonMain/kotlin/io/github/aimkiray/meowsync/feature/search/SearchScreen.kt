@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,8 +70,8 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
-import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
@@ -124,6 +125,7 @@ fun SearchScreen(
     val sourceVm: SourcePickerViewModel = koinViewModel()
     val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val playScope = rememberCoroutineScope()
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
@@ -174,7 +176,9 @@ fun SearchScreen(
             onQueryChange = viewModel::onQueryChange,
             onSubmit = { kw -> viewModel.submit(kw) },
             onRetry = viewModel::retry,
-            onPlayAt = { i -> ipodListPlay(play = { viewModel.playAt(i) }, openPlayer = onOpenPlayer) },
+            onPlayAt = { i ->
+                playScope.launchIpodListPlay(play = { viewModel.playAtAccepted(i) }, openPlayer = onOpenPlayer)
+            },
             onOpenPlaylist = onOpenPlaylist,
             downloadStates = downloadStates,
             overlayOpen = deleteTrackCandidate != null,

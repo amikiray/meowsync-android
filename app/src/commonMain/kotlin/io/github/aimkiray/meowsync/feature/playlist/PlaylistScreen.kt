@@ -70,8 +70,8 @@ import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
-import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -220,10 +220,16 @@ fun PlaylistScreen(
             isPlaying = isPlaying,
             snackbarHostState = snackbarHostState,
             onRetry = viewModel::reload,
-            onPlayAll = { ipodListPlay(play = viewModel::playAll, openPlayer = onOpenPlayer) },
-            onPlayShuffled = { ipodListPlay(play = viewModel::playShuffled, openPlayer = onOpenPlayer) },
+            onPlayAll = {
+                coroutineScope.launchIpodListPlay(play = viewModel::playAllAccepted, openPlayer = onOpenPlayer)
+            },
+            onPlayShuffled = {
+                coroutineScope.launchIpodListPlay(play = viewModel::playShuffledAccepted, openPlayer = onOpenPlayer)
+            },
             onDownloadAll = viewModel::downloadAll,
-            onPlayAt = { i -> ipodListPlay(play = { viewModel.playAt(i) }, openPlayer = onOpenPlayer) },
+            onPlayAt = { i ->
+                coroutineScope.launchIpodListPlay(play = { viewModel.playAtAccepted(i) }, openPlayer = onOpenPlayer)
+            },
             downloadedCount = downloadMenu.downloaded,
             onDeleteDownloaded = if (downloadMenu.downloaded > 0) {
                 { confirmDeleteDownloads = true }

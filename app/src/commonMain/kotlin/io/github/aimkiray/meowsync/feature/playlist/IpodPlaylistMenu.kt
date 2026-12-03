@@ -188,7 +188,8 @@ private fun PlaylistSongsPage(
     val commands = listOf(IpodMenuTree.PLAY_TITLE, IpodMenuTree.OPTIONS_TITLE)
     val tracks = detail.tracks
     val ids = commands + tracks.mapIndexed { i, t -> "$i:${t.id}" }
-    val enabled = List(ids.size) { true }
+    val playEnabled = tracks.isNotEmpty()
+    val enabled = List(ids.size) { index -> index != 0 || playEnabled }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
@@ -204,7 +205,7 @@ private fun PlaylistSongsPage(
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
                 when (selectedIndex) {
-                    0 -> onPlayAll()
+                    0 -> if (playEnabled) onPlayAll()
                     1 -> onOpenOptions()
                     else -> {
                         val trackIndex = selectedIndex - commands.size
@@ -222,8 +223,9 @@ private fun PlaylistSongsPage(
                 IpodMenuRow(
                     label = IpodMenuTree.PLAY_TITLE,
                     selected = selectedIndex == 0,
+                    enabled = playEnabled,
                     onClick = {
-                        if (overlayOpen) return@IpodMenuRow
+                        if (overlayOpen || !playEnabled) return@IpodMenuRow
                         onSelectedId(commands[0])
                         onPlayAll()
                     },

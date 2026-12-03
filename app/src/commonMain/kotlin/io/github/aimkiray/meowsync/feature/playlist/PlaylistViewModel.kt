@@ -384,23 +384,32 @@ class PlaylistViewModel(
         )
     }
 
-    fun playAt(index: Int) = launch {
-        val tracks = currentTracks()
-        if (tracks.isEmpty()) return@launch
-        runCatching {
-            controller.playQueue(tracks, index.coerceIn(0, tracks.size - 1), queueSource())
-        }.onFailure { notify(it.userMessage()) }
-    }
+    fun playAt(index: Int) = launch { playAtAccepted(index) }
 
     fun playAll() = playAt(0)
 
     /** 乱序播放：建队即 SHUFFLED（§9.4 乱序=整列重排，首曲锚定头位，order 参数原子落） */
-    fun playShuffled() = launch {
+    fun playShuffled() = launch { playShuffledAccepted() }
+
+    /** @return true if the queue command was accepted. Empty/failed play does not navigate. */
+    suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = currentTracks()
-        if (tracks.isEmpty()) return@launch
-        runCatching {
+        if (tracks.isEmpty()) return false
+        return runCatching {
+            controller.playQueue(tracks, index.coerceIn(0, tracks.size - 1), queueSource())
+            true
+        }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
+    }
+
+    suspend fun playAllAccepted(): Boolean = playAtAccepted(0)
+
+    suspend fun playShuffledAccepted(): Boolean {
+        val tracks = currentTracks()
+        if (tracks.isEmpty()) return false
+        return runCatching {
             controller.playQueue(tracks, 0, queueSource(), PlaybackOrder.SHUFFLED)
-        }.onFailure { notify(it.userMessage()) }
+            true
+        }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
     }
 
     fun addNext(track: Track) = launch {
