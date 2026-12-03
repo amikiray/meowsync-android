@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.core.playback
 
 /** Normalized player-media volume domain (not the hardware stream volume). */
 const val PLAYBACK_VOLUME_DEFAULT = 0.5f
+/** Pixel chrome unset default — native full gain. iPod unset stays [PLAYBACK_VOLUME_DEFAULT]. */
+const val PIXEL_PLAYBACK_VOLUME_DEFAULT = 1.0f
 const val PLAYBACK_VOLUME_MIN = 0f
 const val PLAYBACK_VOLUME_MAX = 1f
 

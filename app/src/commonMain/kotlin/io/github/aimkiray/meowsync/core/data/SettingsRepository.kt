@@ -58,7 +58,9 @@ class SettingsRepository internal constructor(
         const val DEFAULT_AUDIO_QUALITY = 320000
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_SPEED = 1.0f
+        /** iPod chrome unset default (DESIGN §12). Pixel unset is [DEFAULT_PLAYBACK_VOLUME_PIXEL]. */
         const val DEFAULT_PLAYBACK_VOLUME = 0.5f
+        const val DEFAULT_PLAYBACK_VOLUME_PIXEL = 1.0f
         const val DEFAULT_LYRIC_FONT_SCALE = 1.0f
         const val DEFAULT_LYRIC_DISPLAY_MODE = "dual"
         const val DEFAULT_PIXEL_SCANLINES = true
@@ -107,6 +109,13 @@ class SettingsRepository internal constructor(
         const val DEVICE_COLOR_BLACK = "black"
         const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
         val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
+
+        /**
+         * Unset [KEY_PLAYBACK_VOLUME] default: Pixel 1.0, iPod 0.5.
+         * A persisted key always wins, including across chrome switches.
+         */
+        fun defaultPlaybackVolume(uiChrome: String?): Float =
+            if (uiChrome == UI_CHROME_IPOD) DEFAULT_PLAYBACK_VOLUME else DEFAULT_PLAYBACK_VOLUME_PIXEL
         val DEVICE_COLORS = setOf(DEVICE_COLOR_SILVER, DEVICE_COLOR_BLACK)
     }
 
@@ -193,12 +202,12 @@ class SettingsRepository internal constructor(
         it[KEY_PLAYBACK_SPEED]?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
     }
 
-    /** 归一化 player-media volume（0–1，默认 0.5；非硬件 stream volume） */
-    val playbackVolume: Flow<Float> = dataStore.data.map {
-        it[KEY_PLAYBACK_VOLUME]
+    /** 归一化 player-media volume（0–1；未写键时 Pixel=1.0 / iPod=0.5；非硬件 stream volume） */
+    val playbackVolume: Flow<Float> = dataStore.data.map { prefs ->
+        prefs[KEY_PLAYBACK_VOLUME]
             ?.takeUnless { v -> v.isNaN() }
             ?.coerceIn(PLAYBACK_VOLUME_RANGE)
-            ?: DEFAULT_PLAYBACK_VOLUME
+            ?: defaultPlaybackVolume(prefs[KEY_UI_CHROME])
     }.distinctUntilChanged()
 
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */

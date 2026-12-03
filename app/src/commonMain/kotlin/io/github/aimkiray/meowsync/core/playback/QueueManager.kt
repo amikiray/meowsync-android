@@ -71,7 +71,7 @@ class QueueManager(
      * 音量标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
      * `SettingsRepository.playbackVolume`（QueueManager 自身不写队列快照）。
      */
-    private var playbackVolume: Float = PLAYBACK_VOLUME_DEFAULT
+    private var playbackVolume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
 
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
 
