@@ -981,6 +981,14 @@ easeIn cubic (0.42, 0, 1, 1) when a cover first enters composition. Covers carry
 no border. Artwork fit is `ContentScale.Inside` aligned bottom-center — the exact
 equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square art is
 contained, never cropped, never upscaled.
+The flipped copy is cover-sized inside a strip-height clip window, so its
+measurement violates the incoming height constraint; it is measured and placed
+through a custom `Modifier.layout` (exact square constraints, strip-conforming
+reported size, explicit top-edge placement) because the framework auto-centers
+constraint-violating children regardless of `align` — `requiredSize` +
+`align(TopCenter)` rendered the copy half an overflow too high and the strip
+mirrored the artwork's upper middle instead of its bottom edge (device-verified
+regression, fixed in the reflection-occlusion pass).
 Cover Flow and Ken Burns playlist artwork is density-aware: the measured dynamic
 cover edge is reported upward once laid out (falling back to the former 128 dp
 edge until then), converted to physical px,

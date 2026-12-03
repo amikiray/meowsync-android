@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -29,7 +28,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
@@ -135,10 +136,31 @@ internal fun IpodReflectedCover(
                     // vertically about its own center, so the cover's bottom
                     // edge content lands exactly at the seam. The visible strip
                     // is the mirror of the cover's bottom 25%.
+                    //
+                    // The measurement/placement MUST NOT rely on how the
+                    // framework aligns constraint-violating children: the copy
+                    // is strip-width x cover-height, taller than the strip, and
+                    // requiredSize+align(TopCenter) empirically centers such an
+                    // oversized child vertically instead of pinning its top —
+                    // device-verified on 520dpi hardware, where the copy sat
+                    // (coverHeight-stripHeight)/2 above its intended position
+                    // and the strip mirrored the artwork's upper middle rather
+                    // than its bottom edge. This custom layout instead measures
+                    // the copy at exactly the cover square, reports a
+                    // strip-conforming size so no constraint is ever violated,
+                    // and pins the copy top edge to the seam with explicit
+                    // placement — correct by construction.
                     Box(
                         Modifier
-                            .requiredSize(coverSize, coverSize)
-                            .align(Alignment.TopCenter)
+                            .layout { measurable, constraints ->
+                                val coverEdgePx = constraints.maxWidth
+                                val placeable = measurable.measure(
+                                    Constraints.fixed(coverEdgePx, coverEdgePx),
+                                )
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    placeable.place(0, 0)
+                                }
+                            }
                             .graphicsLayer {
                                 scaleY = -1f
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
