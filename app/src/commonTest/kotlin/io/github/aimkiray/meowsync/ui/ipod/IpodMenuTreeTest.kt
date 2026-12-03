@@ -3,6 +3,8 @@ package io.github.aimkiray.meowsync.ui.ipod
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.feature.home.ipodShuffleTracks
@@ -257,6 +259,30 @@ class IpodMenuTreeTest {
                 base = noBase,
             ),
         )
+    }
+
+    @Test
+    fun previewTrackArt_resolvesNeteaseAlbumFallback() {
+        // Netease tracks never carry top-level picUrl — the recent-track
+        // preview branches must resolve through al.picUrl via the canonical
+        // chain, or every netease recent track drops out of the rotation.
+        val noBase: ServerUrlProvider? = null
+        val alRaw = "https://p1.music.126.net/album.jpg"
+        val neteaseTrack = Track(
+            id = "33894312",
+            al = buildJsonObject { put("picUrl", alRaw) },
+        )
+        assertEquals(
+            coverThumbUrl(alRaw, IPOD_COVER_THUMB_PX, noBase),
+            previewCoverUrl(emptyList(), listOf(neteaseTrack), base = noBase),
+        )
+        assertEquals(
+            listOf(coverThumbUrl(alRaw, IPOD_COVER_THUMB_PX, noBase)),
+            previewCoverUrls(emptyList(), listOf(neteaseTrack), base = noBase),
+        )
+        // Tracks with no artwork anywhere contribute nothing, never a null entry.
+        assertEquals(emptyList(), previewCoverUrls(emptyList(), listOf(Track(id = "x")), base = noBase))
+        assertEquals(null, previewCoverUrl(emptyList(), listOf(Track(id = "x")), base = noBase))
     }
 
     @Test

@@ -988,7 +988,12 @@ scaled by **1.25×** magnification headroom, clamped to **320..1024 px**, and
 shared by both surfaces so they hit the same CDN URL/Coil cache key. Large iPod
 artwork uses `FilterQuality.Medium` because upstream relies on normal smooth
 browser scaling and has no `image-rendering` hint; Pixel mosaic filtering stays
-Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails.
+Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails,
+resolved through the canonical `trackCoverUrls` chain (downloaded `file://`
+head, `file_` artifact, `picUrl ?: al.picUrl`, ytimg degradation) — picUrl-only
+resolution never displays anything for netease tracks, whose artwork lives
+exclusively in `al.picUrl`. The Ken Burns recent-track preview branches use
+the same chain.
 The caption (Browse mode only) sits centered directly beneath the assembly: playlist name in bold
 black **16 sp / 700** over the count in smaller regular **14 sp / 400**.
 
@@ -1153,7 +1158,13 @@ cover never flips the wrong playlist. Natural queue-end completion unwinds Playi
 `onHide` on `completed`): the trigger is the rising edge into a non-failure `STATE_ENDED` — repeat modes
 never reach ENDED, mid-queue transitions stay READY/BUFFERING, and iOS failure-derived ENDED
 (`endedIsFailure`, mirrored into `PlaybackUiState`) is an error surface, not completion.
-Embedded Playing keeps the active card visible as artwork, hides the duplicate artwork slot while
+Embedded Playing keeps the active card visible as artwork — but painted with the PLAYING TRACK's own
+cover resolved through the canonical `trackCoverUrls` chain (downloaded `file://` head, `file_` server
+artifact, `picUrl ?: al.picUrl`, ytimg degradation), resolution-matched to the same density-aware
+large-cover policy. This is a deliberate product deviation from Classipod's album-centric spec driven
+by user feedback: playback surfaces show per-track artwork, so the surface follows the actual song and
+crossfades as tracks advance. Browse/Backside keep the playlist cover; empty track chains fall back to
+the playlist cover rather than the placeholder (`coverFlowArtworkUrls`). It hides the duplicate artwork slot while
 preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, and reuses
 `ui/ipod/IpodNowPlayingControls.kt`: center toggles scrub, scrub is exactly one second per raw tick with
 300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Global

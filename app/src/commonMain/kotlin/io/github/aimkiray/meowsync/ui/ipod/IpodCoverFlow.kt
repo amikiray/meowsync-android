@@ -62,10 +62,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
 import io.github.aimkiray.meowsync.ui.components.EmptyState
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import kotlin.math.PI
 import kotlin.math.abs
@@ -225,6 +227,20 @@ internal fun coverFlowBacksideHasPlayableTracks(result: CoverFlowBacksideResult?
     (result as? CoverFlowBacksideResult.Ready)?.tracks?.isNotEmpty() == true
 
 /**
+ * Artwork source for a cover card. Browse/Backside always use the playlist
+ * cover (album-centric carousel per Classipod); the embedded Playing front
+ * surface switches to the PLAYING TRACK's canonical chain — playback surfaces
+ * show per-track artwork, a deliberate product deviation from Classipod's
+ * album-centric spec driven by user feedback. Empty track chains (no picUrl
+ * anywhere, no file artifact) fall back to the playlist cover rather than
+ * rendering the placeholder.
+ */
+internal fun coverFlowArtworkUrls(
+    playlistUrls: List<String>,
+    playingTrackUrls: List<String>,
+): List<String> = playingTrackUrls.ifEmpty { playlistUrls }
+
+/**
  * Lazy row keys must be unique per list instance, but a playlist may contain
  * the same song twice — bare `track.id` keys crash LazyColumn with duplicate
  * key collisions. Every row is keyed by its per-id occurrence ordinal, which
@@ -331,6 +347,7 @@ fun IpodCoverFlow(
                     assemblyTop = assemblyTop,
                     selected = selected,
                     playingActive = playingActive,
+                    playingTrack = currentQueueItem?.track.takeIf { playingActive },
                     neighborFaded = playing && !playingActive,
                     backside = backside.takeIf { selected && !playing },
                     backsideSelectedIndex = backsideSelectedIndex,
@@ -409,6 +426,7 @@ private fun CoverFlowCard(
     assemblyTop: Dp,
     selected: Boolean,
     playingActive: Boolean,
+    playingTrack: Track?,
     neighborFaded: Boolean,
     backside: CoverFlowBacksideResult?,
     backsideSelectedIndex: Int,
@@ -417,8 +435,25 @@ private fun CoverFlowCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Browse/Backside paint the playlist cover; the Playing front surface
+    // paints the playing track's own artwork through the full canonical chain
+    // (downloaded file:// head, file_ server artifact, picUrl ?: al.picUrl,
+    // ytimg degradation). The chain is resolution-matched to the carousel's
+    // density-aware large-cover policy, and rememberIpodCoverPainter's
+    // crossfade carries the artwork gracefully across mode switches and
+    // track advances. The reflection shares this painter by design, so it
+    // always mirrors the same image; the no-reflection-in-playing cascade is
+    // unaffected (reflectionVisible below).
+    val playingTrackUrls = if (playingTrack != null) {
+        trackCoverUrls(
+            playingTrack,
+            ipodLargeCoverRequestPx(with(LocalDensity.current) { coverSize.roundToPx() }),
+        )
+    } else {
+        emptyList()
+    }
     val coverPainter = rememberIpodCoverPainter(
-        urls = listOfNotNull(item.coverUrl),
+        urls = coverFlowArtworkUrls(listOfNotNull(item.coverUrl), playingTrackUrls),
         coverSize = coverSize,
         contentScale = ContentScale.Inside,
         filterQuality = FilterQuality.Medium,

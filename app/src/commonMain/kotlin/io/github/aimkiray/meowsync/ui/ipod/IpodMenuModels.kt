@@ -4,6 +4,7 @@ import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.core.util.coverUrl
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 
 /** Saveable Home pages that are not public routes. */
@@ -252,7 +253,10 @@ fun previewCoverUrls(
         playlist.coverImgUrl?.takeIf { it.isNotBlank() }?.let { coverThumbUrl(it, sizePx, base)?.let(::add) }
     }
     recent.forEach { track ->
-        track.picUrl?.takeIf { it.isNotBlank() }?.let { coverThumbUrl(it, sizePx, base)?.let(::add) }
+        // Canonical chain: netease tracks carry no top-level picUrl — their
+        // artwork lives exclusively in al.picUrl, so picUrl-only resolution
+        // dropped every netease recent track from the preview rotation.
+        coverUrl(track, base, sizePx)?.let(::add)
     }
 }.distinct()
 
@@ -265,8 +269,11 @@ fun previewCoverUrl(
     playlists.firstOrNull { !it.coverImgUrl.isNullOrBlank() }?.coverImgUrl?.let {
         return coverThumbUrl(it, sizePx, base)
     }
-    recent.firstOrNull { !it.picUrl.isNullOrBlank() }?.picUrl?.let {
-        return coverThumbUrl(it, sizePx, base)
+    // Canonical chain per track (album fallback + file_ artifact): netease
+    // recent tracks carry artwork exclusively in al.picUrl. First resolvable
+    // wins; tracks whose chain is empty are skipped.
+    recent.forEach { track ->
+        coverUrl(track, base, sizePx)?.let { return it }
     }
     return null
 }

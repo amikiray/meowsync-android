@@ -329,6 +329,24 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
+    fun playingSurfaceArtwork_prefersTrackChainAndFallsBackToPlaylistCover() {
+        // Product decision: the embedded Playing front surface shows the
+        // PLAYING TRACK's artwork (per-track, follows track advances), while
+        // Browse/Backside keep the playlist cover. Selection logic: non-empty
+        // track chain wins; empty chain (no picUrl anywhere, no file artifact,
+        // or no playing track at all) falls back to the playlist cover rather
+        // than rendering the placeholder.
+        val playlist = listOf("https://cdn.example.com/playlist.jpg")
+        val track = listOf("file:///covers/a.cover", "https://cdn.example.com/track.jpg")
+        assertEquals(track, coverFlowArtworkUrls(playlist, track))
+        assertEquals(playlist, coverFlowArtworkUrls(playlist, emptyList()))
+        // Degenerate both-empty stays empty (placeholder is the correct end state).
+        assertEquals(emptyList(), coverFlowArtworkUrls(emptyList(), emptyList()))
+        // Playlist-empty + track-present still resolves the track artwork.
+        assertEquals(track, coverFlowArtworkUrls(emptyList(), track))
+    }
+
+    @Test
     fun playingActiveX_isMidpointDividedByNine() {
         // The preserved playing transform places the cover's LEFT edge at
         // midpoint / 9; the center-relative carousel placement must reconstruct

@@ -22,6 +22,8 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
@@ -155,7 +157,7 @@ internal fun IpodHistoryLcd(
                                 title = row.track.name.ifBlank { "(未命名)" },
                                 subtitle = row.track.artistsText,
                                 selected = index == selectedIndex,
-                                coverUrl = coverThumbUrl(row.track.picUrl, 160, base),
+                                coverUrls = trackCoverUrls(row.track, IPOD_COVER_THUMB_PX),
                                 playing = row.track.id == currentTrackId && isPlaying,
                                 onClick = {
                                     if (overlayOpen) return@IpodMediaRow

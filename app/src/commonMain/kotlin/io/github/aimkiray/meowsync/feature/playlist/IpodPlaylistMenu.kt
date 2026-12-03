@@ -19,11 +19,11 @@ import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
-import io.github.aimkiray.meowsync.core.util.coverThumbUrl
 import io.github.aimkiray.meowsync.ui.components.EmptyState
-import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.Render
 import io.github.aimkiray.meowsync.ui.components.ScreenState
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
@@ -215,7 +215,6 @@ private fun PlaylistSongsPage(
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
-    val base = LocalServerUrlProvider.current
     Column(Modifier.fillMaxSize()) {
         IpodStatusBar(title = detail.title.ifBlank { "歌单" }, playing = playingGlyph)
         if (tracks.isEmpty()) {
@@ -263,7 +262,7 @@ private fun PlaylistSongsPage(
                         title = track.name.ifBlank { "(未命名)" },
                         subtitle = track.artistsText,
                         selected = rowIndex == selectedIndex,
-                        coverUrl = coverThumbUrl(track.picUrl, 160, base),
+                        coverUrls = trackCoverUrls(track, IPOD_COVER_THUMB_PX),
                         playing = track.id == currentTrackId && isPlaying,
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow

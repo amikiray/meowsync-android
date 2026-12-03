@@ -42,6 +42,8 @@ import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.ScreenState
+import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
@@ -399,7 +401,7 @@ private fun ResultsPage(
                                 title = track.name.ifBlank { "(未命名)" },
                                 subtitle = track.artistsText,
                                 selected = rowIndex == selectedIndex,
-                                coverUrl = coverThumbUrl(track.picUrl, 160, base),
+                                coverUrls = trackCoverUrls(track, IPOD_COVER_THUMB_PX),
                                 playing = track.id == currentTrackId && isPlaying,
                                 onClick = {
                                     if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMediaRow
