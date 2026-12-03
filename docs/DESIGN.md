@@ -1093,19 +1093,18 @@ fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
 one overlap of normal progress, volume, and scrub progress; lanes remain
 composed through their `300 ms` CSS-ease horizontal exits (normal exits `-110%`,
 volume/scrub `+110%`). Progress is a `40 dp / flexible / 40 dp`
-elapsed/bar/negative-remaining row, `16 dp` high, with no persistent
-rectangular thumb; the glossy fill width animates on the upstream
-`transition: width 0.1s` clock. Scrub replication is exact to tannerv
-`Controls/Scrubber.tsx` + `ProgressBar.tsx`: center click TOGGLES scrub mode
-(two states only — there is no rating/artwork step and no auto-exit timeout);
-exactly one second per raw wheel tick clamped `[0, duration]`, boundary ticks
-at the clamp do not re-arm the commit; the seek commits on a 300 ms trailing
-debounce (`leading: false`) while playback keeps running. In scrub mode the
-blue fill renders fully transparent and ONLY the diamond bead marks the scrub
-position — the upstream `scrubber.svg` spec: rounded square rotated 45°
-(corner ratio 23%, intrinsic 13 units inside a 19-unit viewport rendered at
-bar height), radial `#2DD7FF → #18A0EA` at `brightness(0.85)`, centered
-horizontally on the position so half overflows the fill end (`right: -8px`).
+elapsed/bar/negative-remaining row, `16 dp` high. MeowSync progress and volume
+bars are thumb-free (product deviation from tannerv, whose scrubber hides the
+fill and draws a diamond bead): both normal and scrub states keep the glossy
+blue fill + track + gloss overlay, with no diamond, rectangular thumb, or
+bead, so position stays visible after the bead is removed. `scrubbing` only
+selects the `30 dp` vs `40 dp` labels. The glossy fill width animates on the
+upstream `transition: width 0.1s` clock. Scrub interaction still follows
+tannerv `Controls/Scrubber.tsx` + `ProgressBar.tsx`: center click TOGGLES
+scrub mode (two states only — there is no rating/artwork step and no auto-exit
+timeout); exactly one second per raw wheel tick clamped `[0, duration]`,
+boundary ticks at the clamp do not re-arm the commit; the seek commits on a
+300 ms trailing debounce (`leading: false`) while playback keeps running.
 Scrubber labels use narrower `30 dp` columns vs the normal row's `40 dp`, and
 both labels track the scrub position live. Label columns are layout slots only:
 upstream CSS never clips them (no `overflow: hidden`), so wide digit combos
@@ -1121,11 +1120,11 @@ position converges within `1.5 s` (`ipodScrubMirrorMs`). Scrubbing disables
 and hides volume; exiting scrub re-enables it without resurrecting the lane.
 Touch drag is the new LCD capability on the same state machine: finger down on
 either progress lane's bar enters scrub preview in place — the touched lane
-morphs to exact scrub visuals without any lane slide, because a translating
-lane would drift its local x under a stationary finger (`draggingLane` pins
+stays fill-only without any lane slide, because a translating lane would drift
+its local x under a stationary finger (`draggingLane` pins
 `ipodVisibleControlLane`); horizontal drag moves the position linearly with
 the exact bar width (`ipodBarFraction`/`ipodBarDragPositionMs`, clamped at
-both edges) with the fill animation bypassed so the bead tracks 1:1; release
+both edges) with the fill animation bypassed so the fill tracks 1:1; release
 commits the seek immediately with no debounce, cancel commits nothing. The
 gesture is self-contained: a drag that itself entered scrub mode exits it on
 release, while a drag inside an already wheel-scrubbing session leaves scrub

@@ -348,7 +348,7 @@ fun IpodNowPlayingControlLanes(
         pinnedLane = state.draggingLane,
     )
     // Touch drag wiring: either progress lane's bar accepts the finger. The
-    // gesture morphs the touched lane into exact scrub visuals IN PLACE (no
+    // gesture stays IN PLACE with fill-only scrub visuals (no diamond, no
     // lane slide — a translating lane would drift its local x under a
     // stationary finger); the lane pin releases when the gesture ends. The
     // callback instances must be remembered stable: they key the pointerInput

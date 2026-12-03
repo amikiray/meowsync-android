@@ -5,27 +5,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.positionChanged
@@ -43,7 +37,7 @@ internal val IpodProgressScrubLabelWidth = 30.dp
 internal val IpodProgressBarHeight = 16.dp
 internal val IpodProgressBarSpacing = 8.dp
 
-/** Upstream `transition: width 0.1s` on the glossy fill — the diamond rides it. */
+/** Upstream `transition: width 0.1s` on the glossy fill. */
 internal const val IPOD_PROGRESS_FILL_ANIMATION_MS = 100
 
 internal fun ipodProgressFraction(positionMs: Long, durationMs: Long): Float =
@@ -72,16 +66,13 @@ class IpodBarDragCallbacks(
 )
 
 /**
- * Upstream TrackProgress/Scrubber row: elapsed label / flexible glossy bar /
- * remaining label. Exact upstream visual states:
- * - normal: glossy blue fill, no thumb (TrackProgress, 40px labels);
- * - scrubbing: fill transparent, ONLY the blue diamond bead marks the position
- *   (Scrubber, 30px labels — upstream `Progress $isTransparent` + `Diamond`).
- * The diamond is the upstream scrubber.svg spec: rounded square rotated 45°,
- * radial `#2DD7FF → #18A0EA` at brightness(0.85), height = bar height, centered
- * horizontally on the position so half overflows the fill end (`right: -8px`).
- * The fill width animates on the upstream 100 ms CSS transition; touch drags
- * bypass the animation so the bead tracks the finger 1:1.
+ * TrackProgress/Scrubber row: elapsed label / flexible glossy bar / remaining
+ * label. Both states are fill-only (product deviation from tannerv, which
+ * hides the fill and draws a diamond bead while scrubbing): glossy blue fill +
+ * track + gloss overlay, no diamond, rectangular thumb, or bead. `scrubbing`
+ * only selects 30dp vs 40dp labels; callers still pass it. The fill width
+ * animates on the upstream 100 ms CSS transition; touch drags bypass the
+ * animation so the fill tracks the finger 1:1.
  */
 @Composable
 fun IpodProgressRow(
@@ -172,25 +163,21 @@ fun IpodProgressRow(
                     .background(lcd.progressTrack.copy(alpha = 0.35f))
                     .border(1.dp, lcd.textSecondary.copy(alpha = 0.18f), RectangleShape),
             )
-            // Upstream: the blue gloss fill still occupies its width in scrub mode
-            // (the diamond rides its end) but renders fully transparent.
-            if (!scrubbing) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(shownFraction)
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color(0xFF3C94DE),
-                                    0.45f to Color(0xFF17A1E9),
-                                    0.55f to Color(0xFF2DD7FF),
-                                    1f to Color(0xFF18A0EA),
-                                ),
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(shownFraction)
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0f to Color(0xFF3C94DE),
+                                0.45f to Color(0xFF17A1E9),
+                                0.55f to Color(0xFF2DD7FF),
+                                1f to Color(0xFF18A0EA),
                             ),
                         ),
-                )
-            }
+                    ),
+            )
             // gloss-overlay.svg approximation: restrained vertical light/dark glazing.
             Box(
                 Modifier
@@ -206,31 +193,6 @@ fun IpodProgressRow(
                         ),
                     ),
             )
-            if (scrubbing) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // scrubber.svg intrinsic geometry: a 13-unit rounded rect inside
-                    // a 19-unit viewport rendered at bar height — the unrotated
-                    // square side is therefore height × 13/19, not the full height.
-                    val diamond = IpodProgressBarHeight * 13f / 19f
-                    val x = maxWidth * shownFraction - diamond / 2
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterStart)
-                            .offset(x = x)
-                            .size(diamond)
-                            .rotate(45f)
-                            .clip(RoundedCornerShape(percent = 23))
-                            .background(
-                                Brush.radialGradient(
-                                    // brightness(0.85) pre-multiplied onto the
-                                    // upstream #2DD7FF → #18A0EA radial ramp.
-                                    0f to Color(0xFF26B7D9),
-                                    1f to Color(0xFF1488C7),
-                                ),
-                            ),
-                    )
-                }
-            }
         }
         Box(Modifier.width(labelWidth)) {
             Text(
