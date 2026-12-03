@@ -111,6 +111,34 @@ internal val CoverFlowPlayingY = 8.dp
 internal const val CoverFlowPlayingXDivisor = 9f
 internal val CoverFlowPadTop = 20.dp
 internal val CoverFlowCaptionGap = 8.dp
+internal val CoverFlowCaptionTitleLine = 19.2.dp
+internal val CoverFlowCaptionSubtitleLine = 16.8.dp
+
+/** Title + subtitle line heights plus the gap under the assembly. */
+internal fun coverFlowCaptionReserve(): Dp =
+    CoverFlowCaptionGap + CoverFlowCaptionTitleLine + CoverFlowCaptionSubtitleLine
+
+/**
+ * Top of the cover+reflection assembly when captions are reserved beneath it.
+ * Centers the assembly+caption group so both caption lines stay in-bounds.
+ */
+internal fun coverFlowAssemblyTop(
+    carouselHeight: Dp,
+    assemblyHeight: Dp,
+    captionReserve: Dp = coverFlowCaptionReserve(),
+): Dp = ((carouselHeight - assemblyHeight - captionReserve) / 2).coerceAtLeast(0.dp)
+
+/** Shrink the cover when the natural size would leave captions clipped. */
+internal fun coverFlowFittedCoverSize(
+    carouselWidth: Dp,
+    carouselHeight: Dp,
+    captionReserve: Dp = coverFlowCaptionReserve(),
+): Dp {
+    val natural = coverFlowCoverSize(carouselWidth, carouselHeight)
+    val maxAssembly = (carouselHeight - captionReserve).coerceAtLeast(0.dp)
+    val maxCover = maxAssembly / (1f + IPOD_REFLECTION_HEIGHT_FRACTION)
+    return minOf(natural, maxCover).coerceAtLeast(0.dp)
+}
 
 /** `sin(x * pi/2)`: Flutter `Curves.easeOutSine`, not built into Compose. */
 internal val CoverFlowEaseOutSine = Easing { fraction -> sin(fraction * PI / 2).toFloat() }
@@ -313,9 +341,10 @@ fun IpodCoverFlow(
             },
     ) {
         val density = LocalDensity.current
-        val coverSize = coverFlowCoverSize(maxWidth, maxHeight)
+        val captionReserve = coverFlowCaptionReserve()
+        val coverSize = coverFlowFittedCoverSize(maxWidth, maxHeight, captionReserve)
         val assemblyHeight = ipodReflectedAssemblyHeight(coverSize)
-        val assemblyTop = ((maxHeight - assemblyHeight) / 2).coerceAtLeast(0.dp)
+        val assemblyTop = coverFlowAssemblyTop(maxHeight, assemblyHeight, captionReserve)
         val coverPx = with(density) { coverSize.roundToPx() }
         LaunchedEffect(coverPx) {
             if (coverPx > 0) onCoverSizePx(coverPx)

@@ -35,6 +35,23 @@ class IpodCoverFlowGeometryTest {
     }
 
     @Test
+    fun captionsStayInBoundsAtInnerColumnCap() {
+        // 450 dp inner-column cap → carousel ~442×232. Assembly+captions must
+        // fit so the 16sp/14sp lines are not clipped under the assembly.
+        val width = 442.dp
+        val height = 232.dp
+        val reserve = coverFlowCaptionReserve()
+        val cover = coverFlowFittedCoverSize(width, height, reserve)
+        val assembly = ipodReflectedAssemblyHeight(cover)
+        val top = coverFlowAssemblyTop(height, assembly, reserve)
+        assertTrue(top >= 0.dp)
+        assertTrue(top + assembly + reserve <= height + 0.01.dp)
+        assertEquals(8.dp, CoverFlowCaptionGap)
+        assertEquals(19.2.dp, CoverFlowCaptionTitleLine)
+        assertEquals(16.8.dp, CoverFlowCaptionSubtitleLine)
+    }
+
+    @Test
     fun window_isStrictlyLessThanFour() {
         assertTrue(coverFlowInWindow(0f))
         assertTrue(coverFlowInWindow(3.99f))

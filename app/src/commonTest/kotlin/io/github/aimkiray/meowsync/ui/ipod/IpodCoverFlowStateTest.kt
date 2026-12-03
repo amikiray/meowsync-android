@@ -156,6 +156,25 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
+    fun libraryLoading_doesNotClearSavedBackside() {
+        val saved = CoverFlowSelectionState(
+            activeIndex = 2,
+            selectedPlaylistId = "c",
+            playing = true,
+            backsideIndex = 1,
+        )
+        val loading = coverFlowSelectionForLibrary(saved, libraryReady = false, playlistIds = emptyList())
+        assertEquals("c", loading.selectedPlaylistId)
+        assertTrue(loading.playing)
+        val gone = coverFlowSelectionForLibrary(saved, libraryReady = true, playlistIds = listOf("a", "b"))
+        assertEquals(null, gone.selectedPlaylistId)
+        assertFalse(gone.playing)
+        val kept = coverFlowSelectionForLibrary(saved, libraryReady = true, playlistIds = listOf("a", "c"))
+        assertEquals("c", kept.selectedPlaylistId)
+        assertEquals(1, kept.activeIndex)
+    }
+
+    @Test
     fun playbackCompletedUnwindsPlayingToBacksideAndIgnoresOtherModes() {
         val playing = CoverFlowSelectionState(
             activeIndex = 1,

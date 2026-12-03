@@ -121,6 +121,18 @@ fun reduceCoverFlowEvent(
 }
 
 /**
+ * Keep a saved backside identity while the library is still Loading. Normalizing
+ * against the empty-loading list would clear [CoverFlowSelectionState.selectedPlaylistId]
+ * and write Browse back over a surviving saveable restore.
+ */
+fun coverFlowSelectionForLibrary(
+    state: CoverFlowSelectionState,
+    libraryReady: Boolean,
+    playlistIds: List<String>,
+): CoverFlowSelectionState =
+    if (!libraryReady) state else normalizeCoverFlowSelection(state, playlistIds)
+
+/**
  * Clamp/normalize after playlist shrink or ordering changes.
  *
  * The flipped/playing cover is rendered at `activeIndex`, so when the
