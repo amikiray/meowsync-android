@@ -174,6 +174,48 @@ class IpodMenuTreeTest {
         assertFalse(shuffleOpensPlayer(IpodHomePage.Playlists))
     }
 
+    @Test
+    fun listPlayOpensPlayer_listYesCoverFlowNo() {
+        assertTrue(listPlayOpensPlayer(IpodPlaySurface.List))
+        assertFalse(listPlayOpensPlayer(IpodPlaySurface.CoverFlowBackside))
+    }
+
+    @Test
+    fun ipodListPlay_songTapPlayAllAndShuffleOpenPlayerImmediately() {
+        for (action in listOf("songTap", "playAll", "shufflePlay")) {
+            val order = mutableListOf<String>()
+            ipodListPlay(
+                play = { order += "play:$action" },
+                openPlayer = { order += "open:$action" },
+            )
+            assertEquals(listOf("play:$action", "open:$action"), order)
+        }
+    }
+
+    @Test
+    fun ipodListPlay_coverFlowBacksideStaysEmbedded() {
+        var opened = false
+        var played = false
+        ipodListPlay(
+            play = { played = true },
+            openPlayer = { opened = true },
+            surface = IpodPlaySurface.CoverFlowBackside,
+        )
+        assertTrue(played)
+        assertFalse(opened)
+    }
+
+    @Test
+    fun pixelListPlay_isOutsideIpodOpenPolicy() {
+        // Pixel playlist/search/history/downloads call viewModel.playAt /
+        // playDownloaded directly and never ipodListPlay, so MiniPlayer stays
+        // the path. Only List is in the open-player set.
+        assertEquals(
+            listOf(IpodPlaySurface.List),
+            IpodPlaySurface.entries.filter { listPlayOpensPlayer(it) },
+        )
+    }
+
     @OptIn(ExperimentalAtomicApi::class)
     @Test
     fun shuffleInFlight_casRejectsSecondStart() {

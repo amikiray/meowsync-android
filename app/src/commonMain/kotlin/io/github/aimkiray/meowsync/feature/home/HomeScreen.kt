@@ -40,10 +40,12 @@ import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomeMenu
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
+import io.github.aimkiray.meowsync.ui.ipod.IpodPlaySurface
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.listPlayOpensPlayer
 import io.github.aimkiray.meowsync.ui.ipod.shuffleOpensPlayer
 import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
@@ -130,7 +132,14 @@ fun HomeScreen(
             playback = playback,
             queueState = queueState,
             onSelectCoverFlowBackside = viewModel::selectCoverFlowBackside,
-            onPlayCoverFlowBackside = viewModel::playCoverFlowBackside,
+            onPlayCoverFlowBackside = { index, onResult ->
+                viewModel.playCoverFlowBackside(index) { accepted ->
+                    onResult(accepted)
+                    if (accepted && listPlayOpensPlayer(IpodPlaySurface.CoverFlowBackside)) {
+                        onOpenPlayer()
+                    }
+                }
+            },
             onCoverFlowSeek = viewModel::seekCoverFlow,
             onCoverFlowVolume = viewModel::setCoverFlowVolume,
             overlayOpen = showImportDialog || pendingArchiveDeleteId != null,

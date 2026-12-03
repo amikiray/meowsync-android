@@ -46,6 +46,9 @@ fun MeowSyncNavHost(
     onSelectHomeTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val openPlayer: () -> Unit = {
+        navController.navigate(Routes.Player) { launchSingleTop = true }
+    }
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -104,22 +107,27 @@ fun MeowSyncNavHost(
                 onOpenHistory = { navController.navigate(Routes.History) },
                 onOpenDownloads = { navController.navigate(Routes.Downloads) },
                 onOpenSettings = { navController.navigate(Routes.Settings) },
-                onOpenPlayer = { navController.navigate(Routes.Player) { launchSingleTop = true } },
+                onOpenPlayer = openPlayer,
             )
         }
         composable<Routes.Playlist> {
-            PlaylistScreen(onBack = { navController.popBackStack() })
+            PlaylistScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPlayer = openPlayer,
+            )
         }
         composable<Routes.Search> {
             SearchScreen(
                 onBack = { navController.popBackStack() },
                 onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
+                onOpenPlayer = openPlayer,
             )
         }
         composable<Routes.History> {
             HistoryScreen(
                 onBack = { navController.popBackStack() },
                 onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
+                onOpenPlayer = openPlayer,
             )
         }
         // §9/§13.4 player 底部弹层动效（Spotify/Apple Music/Finamp sheet 语义）：
@@ -175,7 +183,10 @@ fun MeowSyncNavHost(
             LyricsScreen(nav = navController)
         }
         composable<Routes.Downloads> {
-            DownloadsScreen(navController = navController)
+            DownloadsScreen(
+                navController = navController,
+                onOpenPlayer = openPlayer,
+            )
         }
         composable<Routes.Settings> {
             SettingsScreen(navController = navController)

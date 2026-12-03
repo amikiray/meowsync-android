@@ -70,6 +70,7 @@ import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -122,6 +123,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun PlaylistScreen(
     onBack: () -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: PlaylistViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -218,10 +220,10 @@ fun PlaylistScreen(
             isPlaying = isPlaying,
             snackbarHostState = snackbarHostState,
             onRetry = viewModel::reload,
-            onPlayAll = viewModel::playAll,
-            onPlayShuffled = viewModel::playShuffled,
+            onPlayAll = { ipodListPlay(play = viewModel::playAll, openPlayer = onOpenPlayer) },
+            onPlayShuffled = { ipodListPlay(play = viewModel::playShuffled, openPlayer = onOpenPlayer) },
             onDownloadAll = viewModel::downloadAll,
-            onPlayAt = viewModel::playAt,
+            onPlayAt = { i -> ipodListPlay(play = { viewModel.playAt(i) }, openPlayer = onOpenPlayer) },
             downloadedCount = downloadMenu.downloaded,
             onDeleteDownloaded = if (downloadMenu.downloaded > 0) {
                 { confirmDeleteDownloads = true }

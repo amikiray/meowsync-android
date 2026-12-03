@@ -69,6 +69,7 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
@@ -100,6 +101,7 @@ import org.koin.compose.viewmodel.koinViewModel
 fun SearchScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: SearchViewModel = koinViewModel(),
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -172,7 +174,7 @@ fun SearchScreen(
             onQueryChange = viewModel::onQueryChange,
             onSubmit = { kw -> viewModel.submit(kw) },
             onRetry = viewModel::retry,
-            onPlayAt = viewModel::playAt,
+            onPlayAt = { i -> ipodListPlay(play = { viewModel.playAt(i) }, openPlayer = onOpenPlayer) },
             onOpenPlaylist = onOpenPlaylist,
             downloadStates = downloadStates,
             overlayOpen = deleteTrackCandidate != null,

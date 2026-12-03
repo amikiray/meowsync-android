@@ -319,6 +319,35 @@ fun onOffLabel(on: Boolean): String = if (on) "开" else "关"
 /** Open Player after shuffle only while 主菜单 is still the visible Home page. */
 fun shuffleOpensPlayer(page: IpodHomePage): Boolean = page == IpodHomePage.Main
 
+/** Where an iPod play action originated. */
+enum class IpodPlaySurface {
+    /** Playlist / search / history / downloads song activate, 播放, 随机播放. */
+    List,
+    /** Cover Flow backside — embedded Now Playing, never the Player route. */
+    CoverFlowBackside,
+}
+
+/**
+ * Classic iPod: selecting a song from a list goes to Now Playing.
+ * Cover Flow backside play stays in the embedded panel.
+ * Pixel chrome does not use this policy (MiniPlayer remains the path).
+ */
+fun listPlayOpensPlayer(surface: IpodPlaySurface): Boolean =
+    surface == IpodPlaySurface.List
+
+/**
+ * Start the queue then open Now Playing immediately — do not wait for the
+ * async play coroutine. Used only at iPod list-play call sites.
+ */
+fun ipodListPlay(
+    play: () -> Unit,
+    openPlayer: () -> Unit,
+    surface: IpodPlaySurface = IpodPlaySurface.List,
+) {
+    play()
+    if (listPlayOpensPlayer(surface)) openPlayer()
+}
+
 fun searchResultWheelIds(resultIds: List<String>): List<String> =
     listOf(IpodMenuTree.SEARCH_TAB_SONGS, IpodMenuTree.SEARCH_TAB_PLAYLISTS) + resultIds
 

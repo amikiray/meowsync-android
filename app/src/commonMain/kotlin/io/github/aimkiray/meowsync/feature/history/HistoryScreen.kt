@@ -40,6 +40,7 @@ import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
@@ -67,6 +68,7 @@ import org.koin.compose.viewmodel.koinViewModel
 fun HistoryScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: HistoryViewModel = koinViewModel(),
 ) {
     val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
@@ -105,7 +107,7 @@ fun HistoryScreen(
             isPlaying = isPlaying,
             snackbarHostState = snackbarHostState,
             onOpenPlaylist = viewModel::openPlaylistEntry,
-            onPlayAt = viewModel::playAt,
+            onPlayAt = { i -> ipodListPlay(play = { viewModel.playAt(i) }, openPlayer = onOpenPlayer) },
             downloadStates = downloadStates,
             overlayOpen = deleteTrackCandidate != null,
             onDismissOverlay = { deleteTrackCandidate = null },

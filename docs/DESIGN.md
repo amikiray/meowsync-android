@@ -945,6 +945,10 @@ not own wheel input. Inside the fixed split half, only 主菜单 ↔ 音乐 use 
 horizontal child-stack `AnimatedContent` (**300 ms**): depth Main `0`, Music `1`.
 The underlying split page remains Music while Cover Flow/full-screen local pages
 are open. Player, playlist songs, and search remain separate full-width routes.
+Selecting a song (or 播放 / 随机播放) on an iPod playlist, search, history, or
+downloads list starts that queue and navigates to the Player route
+(`launchSingleTop`); MENU/Back pops to the list. Cover Flow backside play stays
+embedded and does not take the Player route. Pixel list-play still uses MiniPlayer.
 
 **Spec switch (supersession):** the Cover Flow visual spec is now **Classipod**
 (`cover_flow_carousel.dart`, `cover_flow_motion.dart`, `album_reflective_art.dart`

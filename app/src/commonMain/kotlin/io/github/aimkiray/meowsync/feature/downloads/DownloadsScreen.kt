@@ -50,6 +50,7 @@ import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.ipodListPlay
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -86,6 +87,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun DownloadsScreen(
     navController: NavController,
+    onOpenPlayer: () -> Unit,
     viewModel: DownloadsViewModel = koinViewModel(),
 ) {
     // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
@@ -105,7 +107,7 @@ fun DownloadsScreen(
             onSetWifiOnly = viewModel::setWifiOnly,
             onRetryFailed = viewModel::retryFailed,
             onCancelAll = { showClearAllDialog = true },
-            onPlay = viewModel::playDownloaded,
+            onPlay = { row -> ipodListPlay(play = { viewModel.playDownloaded(row) }, openPlayer = onOpenPlayer) },
             onPause = viewModel::pause,
             onResume = viewModel::resume,
             onCancel = { deleteCandidate = it },
