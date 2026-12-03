@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
@@ -89,11 +90,17 @@ fun IpodHomeMenu(
     val playing = LocalIpodPlaying.current
     val playlists = (library as? ScreenState.Ready)?.data.orEmpty()
     val base = LocalServerUrlProvider.current
+    // Cover Flow cover edge is dynamic (constraints-driven) in the Classipod
+    // spec. The carousel reports its first measured pixel size upward; until
+    // then the previous fixed 128 dp edge seeds the request. Coil cache keys
+    // change at most once per density/layout, so the re-resolve is cheap.
+    val fallbackCoverPx = with(LocalDensity.current) { 128.dp.roundToPx() }
+    var measuredCoverPx by remember { mutableIntStateOf(0) }
     val largeCoverPx = ipodLargeCoverRequestPx(
-        with(LocalDensity.current) { CoverFlowArt.roundToPx() },
+        if (measuredCoverPx > 0) measuredCoverPx else fallbackCoverPx,
     )
     // One density-aware size feeds both large surfaces. The Ken Burns pane is
-    // slightly wider than the 128 dp cover and zooms, but the shared 1.25×
+    // slightly wider than the cover and zooms, but the shared 1.25×
     // headroom covers both; sharing the size also shares Coil cache keys
     // instead of fetching two copies of the same artwork.
     val covers = remember(playlists, base, largeCoverPx) {
@@ -202,6 +209,9 @@ fun IpodHomeMenu(
                 onOpenPlaylist = onOpenPlaylist,
                 onClose = { setPage(IpodHomePage.Music) },
                 wheelEnabled = ipodCoverFlowInputEnabled(page),
+                onCoverSizePx = { px ->
+                    if (px != measuredCoverPx) measuredCoverPx = px
+                },
             )
         }
         IpodSplitScreenLayer(
@@ -363,6 +373,7 @@ private fun IpodCoverFlowPage(
     onOpenPlaylist: (String) -> Unit,
     onClose: () -> Unit,
     wheelEnabled: Boolean,
+    onCoverSizePx: (Int) -> Unit = {},
 ) {
     val playlistIds = covers.map { it.playlistId }
     val latestCoverState = rememberUpdatedState(coverState)
@@ -536,6 +547,7 @@ private fun IpodCoverFlowPage(
                 }
             },
             modifier = Modifier.weight(1f),
+            onCoverSizePx = onCoverSizePx,
         )
     }
 }

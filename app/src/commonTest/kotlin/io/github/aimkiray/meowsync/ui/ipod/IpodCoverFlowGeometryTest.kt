@@ -1,87 +1,148 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/**
+ * Classipod carousel geometry: every expectation is derived from the upstream
+ * Dart sources (`cover_flow_carousel.dart`, `cover_flow_motion.dart`), not from
+ * the retired tannerv web spec.
+ */
 class IpodCoverFlowGeometryTest {
     @Test
-    fun cameraAngleAndVisibility_matchUpstream() {
-        assertEquals(70f, CoverFlowInactiveAngle)
-        assertEquals(14, CoverFlowVisible)
-        assertNear(500f / 128f, CoverFlowCameraMul)
-        assertNear(500f, coverFlowCameraDistancePx(128f))
-        assertEquals(250, CoverFlowInactiveAnimMs)
-        assertEquals(300, CoverFlowActiveAnimMs)
-        assertEquals(500, CoverFlowSelectedAnimMs)
-        assertEquals(350, CoverFlowFadeAnimMs)
+    fun specConstants_matchClassipod() {
+        assertEquals(0.34f, CoverFlowWidthFraction)
+        assertEquals(1.3f, CoverFlowHeightDivisor)
+        assertEquals(4f, CoverFlowVisibleWindow)
+        assertEquals(0.95f, CoverFlowRotationRadians)
+        assertEquals(0.22f, CoverFlowScaleDrop)
+        assertEquals(0.25f, CoverFlowOffsetNearFraction)
+        assertEquals(0.085f, CoverFlowOffsetFarFraction)
+        assertEquals(3f, CoverFlowOffsetFarRange)
+        assertEquals(400, CoverFlowPageAnimMs)
     }
 
     @Test
-    fun inactiveOffsets_matchExactUpstreamLogicalUnitFormula() {
-        val midpoint = 157.dp
-        assertNear(183f, coverFlowOffsetX(1, midpoint).value)
-        assertNear(231f, coverFlowOffsetX(2, midpoint).value)
-        assertNear(15f, coverFlowOffsetX(-1, midpoint).value)
-        assertNear(-33f, coverFlowOffsetX(-2, midpoint).value)
-        assertNear(97f, coverFlowActiveX(midpoint).value)
-        assertNear(
-            48f,
-            (coverFlowOffsetX(2, midpoint) - coverFlowOffsetX(1, midpoint)).value,
-        )
-        assertNear(
-            -48f,
-            (coverFlowOffsetX(-2, midpoint) - coverFlowOffsetX(-1, midpoint)).value,
-        )
+    fun coverSize_isMinOfWidthAndHeightRules() {
+        // Width-bound: 300 * 0.34 = 102 < 240 / 1.3 = 184.6
+        assertNear(102f, coverFlowCoverSize(300.dp, 240.dp).value)
+        // Height-bound: 600 * 0.34 = 204 > 240 / 1.3 = 184.6
+        assertNear(240f / 1.3f, coverFlowCoverSize(600.dp, 240.dp).value)
     }
 
     @Test
-    fun activeCover_centeredCorrectly_atDensity3() {
-        val density = 3f
-        val viewportWidth = 320.dp
-        val activeLeftPx = coverFlowLeftXPx(0, viewportWidth, Density(density))
-        val artPx = CoverFlowArt.value * density
-        val activeCenterPx = activeLeftPx.toFloat() + artPx / 2f
-
-        // The regression was a physical-pixel midpoint (480 px at density 3)
-        // fed into CSS-unit math: it put the left edge at 900 px instead of 300 px.
-        assertEquals(300, activeLeftPx)
-        assertEquals(100, coverFlowLeftXPx(0, viewportWidth, Density(1f)))
-        // Upstream's `midpoint - 60` transform makes the 128 px cover's logical
-        // center midpoint + 4 px; scaling must happen only after that dp math.
-        assertNear((160f + 4f) * density, activeCenterPx)
-        assertNear(164f, activeCenterPx / density)
+    fun window_isStrictlyLessThanFour() {
+        assertTrue(coverFlowInWindow(0f))
+        assertTrue(coverFlowInWindow(3.99f))
+        assertTrue(coverFlowInWindow(-3.99f))
+        assertFalse(coverFlowInWindow(4f))
+        assertFalse(coverFlowInWindow(-4f))
+        assertFalse(coverFlowInWindow(5f))
     }
 
     @Test
-    fun translateZ_isRepresentedAsPerspectiveScale() {
-        assertNear(500f / 480f, coverFlowPerspectiveScale(20f))
-        assertNear(500f / 565f, coverFlowPerspectiveScale(-65f))
-        assertNear(
-            1.1f * 500f / 565f,
-            CoverFlowInactiveScaleBase * coverFlowPerspectiveScale(CoverFlowTranslateZInactive),
-        )
+    fun opacity_isOneInsideThreeAndFadesLinearlyToFour() {
+        assertNear(1f, coverFlowOpacity(0f))
+        assertNear(1f, coverFlowOpacity(1f))
+        assertNear(1f, coverFlowOpacity(2.5f))
+        assertNear(1f, coverFlowOpacity(3f))
+        assertNear(0.5f, coverFlowOpacity(3.5f))
+        assertNear(0.5f, coverFlowOpacity(-3.5f))
+        assertNear(0f, coverFlowOpacity(4f))
+        assertNear(0f, coverFlowOpacity(6f))
     }
 
     @Test
-    fun playingActiveLeftX_replacesActiveTransformX() {
-        val viewportWidth = 320.dp
-        // Playing active x is midpoint.x / 9 = 160/9, replacing midpoint - 60
-        // entirely — the upstream playing transform has no active x term.
-        assertNear(160f / 9f, coverFlowLeftXDp(0, viewportWidth, playingActive = true).value)
-        assertNear(100f, coverFlowLeftXDp(0, viewportWidth, playingActive = false).value)
-        // Nonactive covers never use the playing x, even while Playing.
-        assertEquals(
-            coverFlowLeftXDp(1, viewportWidth, playingActive = false),
-            coverFlowLeftXDp(1, viewportWidth, playingActive = true),
-        )
-        assertEquals(
-            coverFlowLeftXDp(-2, viewportWidth, playingActive = false),
-            coverFlowLeftXDp(-2, viewportWidth, playingActive = true),
-        )
+    fun scale_dropsTwentyTwoPercentOverFirstCoverThenHolds() {
+        assertNear(1f, coverFlowScale(0f))
+        assertNear(1f - 0.11f, coverFlowScale(0.5f))
+        assertNear(0.78f, coverFlowScale(1f))
+        assertNear(0.78f, coverFlowScale(2f))
+        assertNear(0.78f, coverFlowScale(3.7f))
+    }
+
+    @Test
+    fun rotation_clampsAtPlusMinus54Point431Degrees() {
+        val maxDeg = (0.95 * 180.0 / kotlin.math.PI).toFloat()
+        assertNear(54.431f, maxDeg, tol = 0.001f)
+        assertNear(0f, coverFlowRotationY(0f))
+        // Positive pos (right side) rotates negative in the established Compose
+        // mirror convention (right edge receding).
+        assertNear(-maxDeg, coverFlowRotationY(1f))
+        assertNear(maxDeg, coverFlowRotationY(-1f))
+        // Clamped: farther covers never over-rotate.
+        assertNear(-maxDeg, coverFlowRotationY(3.5f))
+        assertNear(maxDeg, coverFlowRotationY(-3.5f))
+        // Fractional positions rotate linearly inside the first cover of travel.
+        assertNear(-maxDeg / 2f, coverFlowRotationY(0.5f))
+    }
+
+    @Test
+    fun offsetFraction_matchesUpstreamPiecewiseFormula() {
+        assertNear(0f, coverFlowOffsetFraction(0f))
+        assertNear(0.25f, coverFlowOffsetFraction(1f))
+        assertNear(-0.25f, coverFlowOffsetFraction(-1f))
+        assertNear(0.125f, coverFlowOffsetFraction(0.5f))
+        // d = 2: 0.25 + 0.085 = 0.335
+        assertNear(0.335f, coverFlowOffsetFraction(2f))
+        // d = 3: 0.25 + 0.17 = 0.42
+        assertNear(0.42f, coverFlowOffsetFraction(3f))
+        // d = 4 clamps the far term at 3: 0.25 + 0.255 = 0.505
+        assertNear(0.505f, coverFlowOffsetFraction(4f))
+        assertNear(0.505f, coverFlowOffsetFraction(10f))
+        assertNear(-0.505f, coverFlowOffsetFraction(-10f))
+    }
+
+    @Test
+    fun offsetX_isProportionalToCarouselWidthNotCoverSize() {
+        assertNear(75f, coverFlowOffsetX(1f, 300.dp).value)
+        assertNear(100.5f, coverFlowOffsetX(2f, 300.dp).value)
+        assertNear(150f, coverFlowOffsetX(1f, 600.dp).value)
+        assertNear(-75f, coverFlowOffsetX(-1f, 300.dp).value)
+    }
+
+    @Test
+    fun cameraDistance_isSizeOver25Point2() {
+        // Derivation: effective pixel depth is 72x the Compose cameraDistance
+        // value (RenderNode inch/pt camera math), and the Flutter perspective
+        // divisor 0.35/sizePx means depth = sizePx / 0.35. Therefore
+        // cameraDistance = sizePx / (0.35 * 72) = sizePx / 25.2.
+        assertNear(1f, CoverFlowPerspectiveFraction * CoverFlowCameraInchPoints / 25.2f)
+        assertNear(300f / 25.2f, coverFlowCameraDistance(300f))
+        assertNear(102f / 25.2f, coverFlowCameraDistance(102f))
+        // Degenerate sizes never produce a zero/negative camera distance.
+        assertTrue(coverFlowCameraDistance(0f) > 0f)
+    }
+
+    @Test
+    fun easeOutSine_isSineCurve() {
+        assertNear(0f, CoverFlowEaseOutSine.transform(0f))
+        assertNear(1f, CoverFlowEaseOutSine.transform(1f), tol = 0.0001f)
+        assertNear(kotlin.math.sin(0.5 * kotlin.math.PI / 2).toFloat(), CoverFlowEaseOutSine.transform(0.5f))
+    }
+
+    @Test
+    fun backsideGeometry_scalesProportionallyWithDynamicArt() {
+        // Fractions are art-relative: width 2x, top inset -28%, bottom +38%.
+        assertNear(204f, coverFlowBacksideWidth(102.dp).value)
+        assertNear(-28.56f, coverFlowBacksideTopInset(102.dp).value)
+        assertNear(38.76f, coverFlowBacksideBottomExtension(102.dp).value)
+        assertNear(102f * 1.66f, coverFlowBacksideHeight(102.dp).value, tol = 0.001f)
+        // y residual is half the asymmetric inset difference: art * 0.05.
+        assertNear(102f * 0.05f, coverFlowBacksideYOffset(102.dp).value, tol = 0.001f)
+        assertNear(128f * 0.05f, coverFlowBacksideYOffset(128.dp).value, tol = 0.001f)
+    }
+
+    @Test
+    fun playingCenterOffsetX_placesLeftEdgeAtMidpointOverNine() {
+        // For width 300, cover 102: midpoint 150, left edge 150/9 = 16.67,
+        // so center offset = 16.67 + 51 - 150 = -82.33.
+        val offset = coverFlowPlayingCenterOffsetX(102.dp, 300.dp)
+        assertNear(150f / 9f + 51f - 150f, offset.value)
     }
 
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {

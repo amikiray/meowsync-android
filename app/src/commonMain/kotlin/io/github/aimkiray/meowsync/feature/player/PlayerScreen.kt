@@ -1676,7 +1676,6 @@ private fun IpodNowPlaying(
             IpodReflectiveCover(
                 track = track,
                 coverSize = 128.dp,
-                modifier = Modifier.size(128.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -1746,9 +1745,10 @@ private fun IpodNowPlayingChevron() {
 }
 
 /**
- * tannerv now-playing art: 128 dp cover, rotateY 35°, short faded reflection
- * from the same painter, 1 dp #F3F3F3 border. Default cover only when artwork
- * is missing. Pixel [TrackCover] / [PlayerCover] paths are unchanged.
+ * Now Playing art: 128 dp cover, rotateY 35°, Classipod strip reflection from
+ * the same painter (proportional `size * 0.25` height, flipped copy plus white
+ * gradient overlay, no border). Default cover only when artwork is missing.
+ * Pixel [TrackCover] / [PlayerCover] paths are unchanged.
  */
 @Composable
 private fun IpodReflectiveCover(
@@ -1761,7 +1761,7 @@ private fun IpodReflectiveCover(
     val painter = rememberIpodCoverPainter(
         urls = urls,
         coverSize = coverSize,
-        contentScale = ContentScale.Fit,
+        contentScale = ContentScale.Inside,
         filterQuality = FilterQuality.Medium,
         fallbackPainter = defaultPainter,
     )
@@ -1777,10 +1777,7 @@ private fun IpodReflectiveCover(
             clip = false
         },
         contentDescription = track.name,
-        contentScale = ContentScale.Fit,
         showPlaceholder = false,
-        borderWidth = 1.dp,
-        borderColor = Color(0xFFF3F3F3),
     )
 }
 

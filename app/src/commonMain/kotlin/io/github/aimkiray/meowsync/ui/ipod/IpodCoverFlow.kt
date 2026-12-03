@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -56,7 +57,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -67,39 +67,131 @@ import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
 
-internal val CoverFlowArt = 128.dp
-internal val CoverFlowGap = 48.dp
-internal val CoverFlowPadTop = 20.dp
-internal const val CoverFlowInactiveAngle = 70f
-internal const val CoverFlowVisible = 14
-internal const val CoverFlowInactiveAnimMs = 250
-internal const val CoverFlowActiveAnimMs = 300
+/**
+ * Classipod Cover Flow spec (`cover_flow_carousel.dart` / `cover_flow_motion.dart`
+ * / `album_reflective_art.dart`, github.com/adeeteya/Classipod). This module
+ * deliberately abandons the earlier tannerv.com/ipod web geometry (70° rotation,
+ * ±14 window, full-height masked reflections); every geometric constant below is
+ * the upstream Flutter value.
+ *
+ * The carousel is driven by a continuous page position animating over
+ * [CoverFlowPageAnimMs] with easeOutSine, matching the upstream PageView
+ * `animateToPage` clock. Per-cover geometry is then a pure function of
+ * `pos = index - page`: x offset proportional to carousel WIDTH, uniform scale,
+ * rotationY clamped at ±0.95 rad, opacity fading over the last unit of the
+ * `|pos| < 4` window. Covers are z-ordered farthest-first so the active cover
+ * draws on top.
+ */
+internal const val CoverFlowWidthFraction = 0.34f
+internal const val CoverFlowHeightDivisor = 1.3f
+internal const val CoverFlowVisibleWindow = 4f
+internal const val CoverFlowRotationRadians = 0.95f
+internal const val CoverFlowScaleDrop = 0.22f
+internal const val CoverFlowOffsetNearFraction = 0.25f
+internal const val CoverFlowOffsetFarFraction = 0.085f
+internal const val CoverFlowOffsetFarRange = 3f
+internal const val CoverFlowPageAnimMs = 400
 internal const val CoverFlowSelectedAnimMs = 500
+internal const val CoverFlowActiveAnimMs = 300
 internal const val CoverFlowBacksideExitAnimMs = 300
 internal const val CoverFlowFadeAnimMs = 350
 
 internal const val CoverFlowSelectedRotation = -180f
 internal const val CoverFlowPlayingRotation = 35f
-internal const val CoverFlowSelectedScale = 0.96f
-internal val CoverFlowSelectedTranslateY = 32.dp
-internal val CoverFlowActiveLift = 4.dp
+internal const val CoverFlowSelectedTranslateYFraction = 0.25f
 internal val CoverFlowPlayingY = 8.dp
 internal const val CoverFlowPlayingXDivisor = 9f
+internal val CoverFlowPadTop = 20.dp
+internal val CoverFlowCaptionGap = 8.dp
+
+/** `sin(x * pi/2)`: Flutter `Curves.easeOutSine`, not built into Compose. */
+internal val CoverFlowEaseOutSine = Easing { fraction -> sin(fraction * PI / 2).toFloat() }
 
 internal const val CoverFlowBacksideHorizontalInsetFraction = 0.50f
 internal const val CoverFlowBacksideTopInsetFraction = 0.28f
 internal const val CoverFlowBacksideBottomInsetFraction = 0.38f
 
 /**
- * Upstream CoverFlow.tsx sibling stacking: AlbumsContainer z-index 2,
- * NowPlayingContainer z-index 1, InfoContainer z-index 0. Higher Compose
- * zIndex draws later (on top), matching the CSS order verbatim.
+ * Sibling stacking: carousel covers above the embedded Now Playing panel above
+ * the caption. Cover z is [CoverFlowAlbumsZ] plus a within-window fraction so
+ * the active cover (smallest |pos|) is always topmost.
  */
 internal const val CoverFlowCaptionZ = 0f
 internal const val CoverFlowNowPlayingZ = 1f
 internal const val CoverFlowAlbumsZ = 2f
+
+/** Upstream cover edge: `min(carouselWidth * 0.34, carouselHeight / 1.3)`. */
+internal fun coverFlowCoverSize(carouselWidth: Dp, carouselHeight: Dp): Dp =
+    minOf(carouselWidth * CoverFlowWidthFraction, carouselHeight / CoverFlowHeightDivisor)
+        .coerceAtLeast(0.dp)
+
+/** Upstream renders only covers with `|pos| < 4`. */
+internal fun coverFlowInWindow(pos: Float): Boolean = abs(pos) < CoverFlowVisibleWindow
+
+/** Upstream opacity `(4 - |pos|).clamp(0, 1)` on the whole cover+reflection assembly. */
+internal fun coverFlowOpacity(pos: Float): Float =
+    (CoverFlowVisibleWindow - abs(pos)).coerceIn(0f, 1f)
+
+/** Upstream uniform scale `1 - 0.22 * min(|pos|, 1)`. */
+internal fun coverFlowScale(pos: Float): Float =
+    1f - CoverFlowScaleDrop * minOf(abs(pos), 1f)
+
+/** Upstream rotation magnitude in degrees: `0.95 rad` clamped at one cover of travel. */
+internal fun coverFlowRotationDegrees(): Float =
+    (CoverFlowRotationRadians * 180.0 / PI).toFloat()
+
+/**
+ * Compose rotationY for the browse carousel. Upstream Flutter rotates by
+ * `clamp(pos, -1, 1) * 0.95 rad`; the sign is inverted here because the
+ * established Compose mirror convention already renders right-side covers with
+ * the right edge receding (negative Compose rotationY for positive pos).
+ */
+internal fun coverFlowRotationY(pos: Float): Float =
+    -pos.coerceIn(-1f, 1f) * coverFlowRotationDegrees()
+
+/**
+ * Upstream horizontal offset as a fraction of carousel WIDTH:
+ * `sign(pos) * (0.25 * min(d, 1) + 0.085 * clamp(d - 1, 0, 3))`.
+ */
+internal fun coverFlowOffsetFraction(pos: Float): Float {
+    val d = abs(pos)
+    return sign(pos) * (
+        CoverFlowOffsetNearFraction * minOf(d, 1f) +
+            CoverFlowOffsetFarFraction * (d - 1f).coerceIn(0f, CoverFlowOffsetFarRange)
+        )
+}
+
+internal fun coverFlowOffsetX(pos: Float, carouselWidth: Dp): Dp =
+    carouselWidth * coverFlowOffsetFraction(pos)
+
+/**
+ * Compose `cameraDistance` for the upstream Flutter perspective
+ * `setEntry(3, 2, 0.35 / sizePx)`, whose effective divisor is
+ * `w = 1 + z * (0.35 / sizePx)` — an effective camera depth of `sizePx / 0.35`.
+ *
+ * Derivation (verified against AOSP + CMP 1.10.2 sources): on Android the
+ * graphics layer value passes verbatim into `RenderNode.setCameraDistance`
+ * (`GraphicsLayerV29.cameraDistance`), which negates it into the native
+ * `Sk3DView.setCameraLocation` — an API documented as taking INCHES and
+ * multiplying by 72 into points (`skia/src/utils/SkCamera.cpp`), while patch
+ * coordinates are raw pixels. The resulting homogeneous divisor is
+ * `w = 1 + z / (72 * cameraDistance)`, so the effective pixel depth is
+ * `72 * cameraDistance` (this is exactly why `DefaultCameraDistance = 8`
+ * reproduces the framework default camera at z = -576pt). The skiko RenderNode
+ * used on iOS/desktop copies the same hwui math. Matching the Flutter divisor
+ * therefore requires `72 * cameraDistance = sizePx / 0.35`, i.e.
+ * `cameraDistance = sizePx / 25.2`.
+ */
+internal const val CoverFlowPerspectiveFraction = 0.35f
+internal const val CoverFlowCameraInchPoints = 72f
+internal fun coverFlowCameraDistance(coverSizePx: Float): Float =
+    (coverSizePx / (CoverFlowPerspectiveFraction * CoverFlowCameraInchPoints)).coerceAtLeast(0.1f)
 
 internal fun coverFlowBacksideWidth(art: Dp): Dp =
     art * (1f + CoverFlowBacksideHorizontalInsetFraction * 2f)
@@ -109,144 +201,24 @@ internal fun coverFlowBacksideHeight(art: Dp): Dp =
     art + (art * CoverFlowBacksideTopInsetFraction) + coverFlowBacksideBottomExtension(art)
 
 /**
- * Residual vertical offset after constraint auto-centering. Centering already
- * overhangs the panel symmetrically by (height - art) / 2 top and bottom, but
- * the upstream insets are asymmetric (28% top, 38% bottom), so the panel must
- * shift down by half the difference: for 128dp art, topInset is -35.84dp and
- * bottomExtension is +48.64dp, making this exactly +6.4dp (positive = down).
+ * Residual vertical offset after constraint auto-centering, proportional to the
+ * now-dynamic cover edge. Centering overhangs the panel symmetrically by
+ * (height - art) / 2 top and bottom, but the panel insets are asymmetric (28%
+ * top, 38% bottom), so the panel must shift down by half the difference.
  */
 internal fun coverFlowBacksideYOffset(art: Dp): Dp =
     (coverFlowBacksideBottomExtension(art) + coverFlowBacksideTopInset(art)) / 2
 
 /**
- * RenderNode camera distance is in pixels. 1.25× the cover width matches the
- * upstream `perspective: 500px` recipe for 128px art.
+ * Center-relative x offset of the embedded-playing active cover. The preserved
+ * transform positions the cover's LEFT edge at `midpoint / 9`; converting to
+ * the center-relative placement used by the carousel adds half the cover edge
+ * and subtracts the midpoint.
  */
-internal const val CoverFlowCameraMul = 500f / 128f
-
-internal fun coverFlowCameraDistancePx(artPx: Float): Float =
-    (artPx * CoverFlowCameraMul).coerceAtLeast(1f)
-
-/** CSS perspective scale equivalence for translateZ(z) at a 500px camera. */
-internal fun coverFlowPerspectiveScale(zPx: Float, perspectivePx: Float = 500f): Float =
-    perspectivePx / (perspectivePx - zPx)
-
-internal const val CoverFlowTranslateZInactive = -65f
-internal const val CoverFlowTranslateZActive = 20f
-internal const val CoverFlowInactiveScaleBase = 1.1f
-
-/** Upstream x transforms are logical CSS-px values; Compose keeps them in dp. */
-internal val CoverFlowInactiveMidX = 46.dp
-internal val CoverFlowInactiveLeftX = (-48).dp
-internal val CoverFlowInactiveRightX = 24.dp
-internal val CoverFlowActiveXInset = 60.dp
-
-internal fun coverFlowOffsetX(offset: Int, midpoint: Dp): Dp {
-    if (offset == 0) return 0.dp
-    val valBeforeSide = midpoint - CoverFlowInactiveMidX + CoverFlowGap * offset.toFloat()
-    return valBeforeSide + if (offset < 0) CoverFlowInactiveLeftX else CoverFlowInactiveRightX
+internal fun coverFlowPlayingCenterOffsetX(coverSize: Dp, carouselWidth: Dp): Dp {
+    val midpoint = carouselWidth / 2
+    return midpoint / CoverFlowPlayingXDivisor + coverSize / 2 - midpoint
 }
-
-/** Active upstream transform is translate3d(midpoint.x - 60px, 4px, 20px). */
-internal fun coverFlowActiveX(midpoint: Dp): Dp = midpoint - CoverFlowActiveXInset
-
-/** Embedded-playing active transform begins at translate(midpoint.x / 9, 8px). */
-internal fun coverFlowPlayingX(midpoint: Dp): Dp = midpoint / CoverFlowPlayingXDivisor
-
-/**
- * Logical (dp) left edge of a cover before density scaling. The playing-active
- * transform replaces the whole active transform upstream, so its x term is
- * `midpoint.x / 9` rather than `midpoint - 60`.
- */
-internal fun coverFlowLeftXDp(
-    offset: Int,
-    viewportWidth: Dp,
-    playingActive: Boolean = false,
-): Dp {
-    val midpoint = viewportWidth / 2
-    return if (playingActive && offset == 0) {
-        coverFlowPlayingX(midpoint)
-    } else if (offset == 0) {
-        coverFlowActiveX(midpoint)
-    } else {
-        coverFlowOffsetX(offset, midpoint)
-    }
-}
-
-internal fun coverFlowLeftXPx(offset: Int, viewportWidth: Dp, density: Density): Int =
-    with(density) { coverFlowLeftXDp(offset, viewportWidth).roundToPx() }
-
-/**
- * Perspective-scale equivalence of the upstream translateZ terms. The playing
- * transform replaces the entire active transform upstream (no translateZ(20px)
- * survives), so the playing-active card renders at its bare scale multiplier.
- */
-internal fun coverFlowZScale(active: Boolean, playingActive: Boolean, scaleMultiplier: Float): Float =
-    when {
-        active && playingActive -> scaleMultiplier
-        active -> coverFlowPerspectiveScale(CoverFlowTranslateZActive) * scaleMultiplier
-        else -> CoverFlowInactiveScaleBase * coverFlowPerspectiveScale(CoverFlowTranslateZInactive)
-    }
-
-internal data class CoverFlowCardTarget(
-    val rotationY: Float,
-    val scaleMultiplier: Float,
-    val translateY: Dp,
-    val cardAlpha: Float,
-    val frontAlpha: Float,
-    val reflectionVisible: Boolean,
-)
-
-/** Final visual targets for the Compose preserve-3d/backface emulation. */
-internal fun coverFlowCardTarget(
-    active: Boolean,
-    selected: Boolean,
-    playing: Boolean,
-    delta: Int,
-): CoverFlowCardTarget = when {
-    active && playing -> CoverFlowCardTarget(
-        rotationY = CoverFlowPlayingRotation,
-        scaleMultiplier = 1f,
-        translateY = CoverFlowPlayingY,
-        cardAlpha = 1f,
-        frontAlpha = 1f,
-        // Upstream's selected cascade removes `-webkit-box-reflect`; the
-        // playing cascade overrides transform/opacity but never restores it.
-        reflectionVisible = false,
-    )
-    active && selected -> CoverFlowCardTarget(
-        rotationY = CoverFlowSelectedRotation,
-        scaleMultiplier = CoverFlowSelectedScale,
-        translateY = CoverFlowSelectedTranslateY,
-        cardAlpha = 1f,
-        frontAlpha = 0f,
-        reflectionVisible = false,
-    )
-    active -> CoverFlowCardTarget(
-        rotationY = 0f,
-        scaleMultiplier = 1f,
-        translateY = CoverFlowActiveLift,
-        cardAlpha = 1f,
-        frontAlpha = 1f,
-        reflectionVisible = true,
-    )
-    else -> CoverFlowCardTarget(
-        rotationY = if (delta < 0) CoverFlowInactiveAngle else -CoverFlowInactiveAngle,
-        scaleMultiplier = 1f,
-        translateY = 0.dp,
-        cardAlpha = if (playing) 0f else 1f,
-        frontAlpha = 1f,
-        reflectionVisible = true,
-    )
-}
-
-/**
- * Product opacity applied inside the reflected cover's exact-bounds leaf layers.
- * It must not be re-applied to the card ancestor: fractional ancestor alpha
- * creates an offscreen layer bounded by the source cover and clips the replica.
- */
-internal fun coverFlowReflectedCoverAlpha(cardAlpha: Float, frontAlpha: Float): Float =
-    cardAlpha * frontAlpha
 
 internal fun coverFlowBacksideRowCount(result: CoverFlowBacksideResult?): Int = when (result) {
     is CoverFlowBacksideResult.Ready -> if (result.tracks.isEmpty()) 1 else result.tracks.size
@@ -288,6 +260,7 @@ fun IpodCoverFlow(
     onActivateBacksideIndex: (Int) -> Unit,
     onSelectBacksideIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onCoverSizePx: (Int) -> Unit = {},
 ) {
     if (items.isEmpty()) {
         EmptyState(
@@ -304,96 +277,92 @@ fun IpodCoverFlow(
     val modeLatest = rememberUpdatedState(mode)
     val lcd = LocalIpodColors.current
     val current = items[index]
-    Box(modifier.fillMaxSize()) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .zIndex(CoverFlowAlbumsZ)
-                .clipToBounds()
-                .semantics { contentDescription = IpodMenuTree.COVER_FLOW_A11Y }
-                .pointerInput(items.size, mode) {
-                    if (modeLatest.value != CoverFlowMode.Browse) return@pointerInput
-                    var acc = 0f
-                    detectDragGestures(
-                        onDragEnd = { acc = 0f },
-                        onDragCancel = { acc = 0f },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        acc += dragAmount.x
-                        if (acc <= -48f) {
-                            acc = 0f
-                            selectLatest.value(stepCoverIndex(items.size, indexLatest.value, 1))
-                        } else if (acc >= 48f) {
-                            acc = 0f
-                            selectLatest.value(stepCoverIndex(items.size, indexLatest.value, -1))
-                        }
+    BoxWithConstraints(
+        modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .semantics { contentDescription = IpodMenuTree.COVER_FLOW_A11Y }
+            .pointerInput(items.size, mode) {
+                if (modeLatest.value != CoverFlowMode.Browse) return@pointerInput
+                var acc = 0f
+                detectDragGestures(
+                    onDragEnd = { acc = 0f },
+                    onDragCancel = { acc = 0f },
+                ) { change, dragAmount ->
+                    change.consume()
+                    acc += dragAmount.x
+                    if (acc <= -48f) {
+                        acc = 0f
+                        selectLatest.value(stepCoverIndex(items.size, indexLatest.value, 1))
+                    } else if (acc >= 48f) {
+                        acc = 0f
+                        selectLatest.value(stepCoverIndex(items.size, indexLatest.value, -1))
                     }
-                },
-        ) {
-            val density = LocalDensity.current
-            val top = with(density) { CoverFlowPadTop.roundToPx() }
-            val from = (index - CoverFlowVisible).coerceAtLeast(0)
-            val to = (index + CoverFlowVisible).coerceAtMost(items.lastIndex)
-            val order = (from..to).sortedByDescending { abs(it - index) }
-            val playing = mode == CoverFlowMode.Playing
-            for (i in order) {
-                val delta = i - index
-                val item = items[i]
-                val selected = item.playlistId == items.getOrNull(index)?.playlistId &&
-                    mode != CoverFlowMode.Browse && delta == 0
-                val playingActive = playing && delta == 0 && selected
-                key(item.playlistId) {
-                    // x is a transform term upstream, so it animates on the same
-                    // clock as rotation/translation instead of jumping layout
-                    // offsets — most visible on playing entry, where the active
-                    // cover glides from midpoint - 60 to midpoint / 9.
-                    val animMs = if (selected) {
-                        CoverFlowSelectedAnimMs
-                    } else if (delta == 0) {
-                        CoverFlowActiveAnimMs
-                    } else {
-                        CoverFlowInactiveAnimMs
-                    }
-                    val leftDp by animateDpAsState(
-                        targetValue = coverFlowLeftXDp(delta, maxWidth, playingActive),
-                        animationSpec = tween(animMs),
-                        label = "cfX",
-                    )
-                    CoverFlowCard(
-                        item = item,
-                        delta = delta,
-                        selected = selected,
-                        playing = playing,
-                        backside = backside.takeIf { selected && !playing },
-                        backsideSelectedIndex = backsideSelectedIndex,
-                        onBacksideRowClick = { row ->
-                            onSelectBacksideIndex(row)
-                            onActivateBacksideIndex(row)
-                        },
-                        modifier = Modifier
-                            .zIndex((CoverFlowVisible - abs(delta)).toFloat())
-                            .offset { IntOffset(leftDp.roundToPx(), top) }
-                            .size(CoverFlowArt)
-                            .clickable(
-                                enabled = mode == CoverFlowMode.Browse,
-                                interactionSource = remember(item.playlistId) {
-                                    MutableInteractionSource()
-                                },
-                                indication = null,
-                            ) {
-                                if (i == index) onSelectActive() else onSelectIndex(i)
-                            },
-                    )
                 }
+            },
+    ) {
+        val density = LocalDensity.current
+        val coverSize = coverFlowCoverSize(maxWidth, maxHeight)
+        val assemblyHeight = ipodReflectedAssemblyHeight(coverSize)
+        val assemblyTop = ((maxHeight - assemblyHeight) / 2).coerceAtLeast(0.dp)
+        val coverPx = with(density) { coverSize.roundToPx() }
+        LaunchedEffect(coverPx) {
+            if (coverPx > 0) onCoverSizePx(coverPx)
+        }
+        // Continuous page position: every per-tick transition runs on the
+        // upstream 400ms easeOutSine clock, and cover geometry is a pure
+        // function of pos = index - page evaluated each frame.
+        val page by animateFloatAsState(
+            targetValue = index.toFloat(),
+            animationSpec = tween(CoverFlowPageAnimMs, easing = CoverFlowEaseOutSine),
+            label = "cfPage",
+        )
+        val playing = mode == CoverFlowMode.Playing
+        for (i in items.indices) {
+            val pos = i - page
+            if (!coverFlowInWindow(pos)) continue
+            val delta = i - index
+            val item = items[i]
+            val selected = item.playlistId == items.getOrNull(index)?.playlistId &&
+                mode != CoverFlowMode.Browse && delta == 0
+            val playingActive = playing && delta == 0 && selected
+            key(item.playlistId) {
+                CoverFlowCard(
+                    item = item,
+                    pos = pos,
+                    coverSize = coverSize,
+                    carouselWidth = maxWidth,
+                    assemblyTop = assemblyTop,
+                    selected = selected,
+                    playingActive = playingActive,
+                    neighborFaded = playing && !playingActive,
+                    backside = backside.takeIf { selected && !playing },
+                    backsideSelectedIndex = backsideSelectedIndex,
+                    onBacksideRowClick = { row ->
+                        onSelectBacksideIndex(row)
+                        onActivateBacksideIndex(row)
+                    },
+                    clickEnabled = mode == CoverFlowMode.Browse,
+                    onClick = {
+                        if (i == index) onSelectActive() else onSelectIndex(i)
+                    },
+                    modifier = Modifier.zIndex(
+                        CoverFlowAlbumsZ +
+                            (CoverFlowVisibleWindow - abs(pos)) / CoverFlowVisibleWindow,
+                    ),
+                )
             }
         }
         if (mode != CoverFlowMode.Playing) {
+            // Classipod caption: centered in the lower area directly beneath the
+            // cover+reflection assembly, bold black album line over a smaller
+            // artist line (here playlist name over track count).
             Column(
                 Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.TopCenter)
+                    .offset(y = assemblyTop + assemblyHeight + CoverFlowCaptionGap)
                     .fillMaxWidth()
-                    .zIndex(CoverFlowCaptionZ)
-                    .padding(bottom = 16.dp),
+                    .zIndex(CoverFlowCaptionZ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -409,7 +378,7 @@ fun IpodCoverFlow(
                     text = current.subtitle,
                     modifier = Modifier.padding(horizontal = 16.dp),
                     color = lcd.text,
-                    style = IpodTypography.coverTitle,
+                    style = IpodTypography.coverSubtitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -420,6 +389,7 @@ fun IpodCoverFlow(
                 item = currentQueueItem,
                 playback = playback,
                 controls = nowPlayingControls,
+                coverSize = coverSize,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxSize()
@@ -433,92 +403,145 @@ fun IpodCoverFlow(
 @Composable
 private fun CoverFlowCard(
     item: CoverFlowItem,
-    delta: Int,
+    pos: Float,
+    coverSize: Dp,
+    carouselWidth: Dp,
+    assemblyTop: Dp,
     selected: Boolean,
-    playing: Boolean,
+    playingActive: Boolean,
+    neighborFaded: Boolean,
     backside: CoverFlowBacksideResult?,
     backsideSelectedIndex: Int,
     onBacksideRowClick: (Int) -> Unit,
+    clickEnabled: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val active = delta == 0
-    val target = coverFlowCardTarget(active, selected, playing, delta)
     val coverPainter = rememberIpodCoverPainter(
         urls = listOfNotNull(item.coverUrl),
-        coverSize = CoverFlowArt,
-        contentScale = ContentScale.Crop,
+        coverSize = coverSize,
+        contentScale = ContentScale.Inside,
         filterQuality = FilterQuality.Medium,
     )
-    val rot by animateFloatAsState(
-        targetValue = target.rotationY,
-        animationSpec = tween(
-            if (selected) CoverFlowSelectedAnimMs else if (active) CoverFlowActiveAnimMs else CoverFlowInactiveAnimMs,
-        ),
-        label = "cfRot",
+    val animMs = if (selected) CoverFlowSelectedAnimMs else CoverFlowActiveAnimMs
+    // Mode-driven corrections compose additively/multiplicatively over the pure
+    // pos-driven browse geometry. Modes lock carousel scrolling, so they only
+    // ever engage at pos == 0 where the browse terms are identity (offset 0,
+    // scale 1, rotation 0), making the composition exact in every reachable
+    // state. rotationY values about one axis add; scale multiplies.
+    val modeRot by animateFloatAsState(
+        targetValue = when {
+            playingActive -> CoverFlowPlayingRotation
+            selected -> CoverFlowSelectedRotation
+            else -> 0f
+        },
+        animationSpec = tween(animMs),
+        label = "cfModeRot",
+    )
+    val modeX by animateDpAsState(
+        targetValue = if (playingActive) {
+            coverFlowPlayingCenterOffsetX(coverSize, carouselWidth)
+        } else {
+            0.dp
+        },
+        animationSpec = tween(animMs),
+        label = "cfModeX",
+    )
+    val modeY by animateDpAsState(
+        targetValue = when {
+            playingActive -> CoverFlowPlayingY
+            selected -> coverSize * CoverFlowSelectedTranslateYFraction
+            else -> 0.dp
+        },
+        animationSpec = tween(animMs),
+        label = "cfModeY",
     )
     val cardAlpha by animateFloatAsState(
-        targetValue = target.cardAlpha,
+        targetValue = if (neighborFaded) 0f else 1f,
         animationSpec = tween(CoverFlowFadeAnimMs),
         label = "cfAlpha",
     )
+    // Front face hides only for the Backside flip; embedded Playing keeps the
+    // active cover visible as the artwork surface (rotated +35°, reflection off).
     val frontAlpha by animateFloatAsState(
-        targetValue = target.frontAlpha,
+        targetValue = if (selected && !playingActive) 0f else 1f,
         animationSpec = tween(CoverFlowSelectedAnimMs),
         label = "cfFrontAlpha",
     )
-    // Upstream's playing transform replaces the entire active transform, so
-    // the translateZ(20px) perspective scale must not survive into Playing.
-    val zScale = coverFlowZScale(active, playingActive = active && playing, target.scaleMultiplier)
-    val renderedTranslateY = if (active && selected && !playing) {
-        // The upstream 25% selected translation is appended to the active
-        // translate3d(..., 4px, ...) transform; the pure visual target keeps
-        // the appended 32dp term separate so transform-order semantics remain explicit.
-        CoverFlowActiveLift + target.translateY
-    } else {
-        target.translateY
-    }
-    val lift by animateFloatAsState(
-        targetValue = renderedTranslateY.value,
-        animationSpec = tween(
-            if (selected) CoverFlowSelectedAnimMs else if (active) CoverFlowActiveAnimMs else CoverFlowInactiveAnimMs,
-        ),
-        label = "cfLift",
-    )
+    // Selection (Backside or Playing) hides the reflection; neighbors and the
+    // browse-active cover keep it. The strip stays in-bounds either way, so the
+    // assembly alpha below never clips it.
+    val reflectionVisible = !selected
     Box(
-        modifier.graphicsLayer {
-            rotationY = rot
-            translationY = lift * density
-            scaleX = zScale
-            scaleY = zScale
-            cameraDistance = coverFlowCameraDistancePx(
-                if (size.width > 1f) size.width else CoverFlowArt.toPx(),
-            )
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-            clip = false
-        },
+        modifier
+            .offset {
+                val centerX = carouselWidth.toPx() / 2f
+                val xPx = centerX + coverFlowOffsetX(pos, carouselWidth).toPx() +
+                    modeX.toPx() - coverSize.toPx() / 2f
+                IntOffset(xPx.roundToInt(), assemblyTop.roundToPx())
+            }
+            .size(width = coverSize, height = ipodReflectedAssemblyHeight(coverSize))
+            .graphicsLayer {
+                rotationY = coverFlowRotationY(pos) + modeRot
+                val totalScale = coverFlowScale(pos)
+                scaleX = totalScale
+                scaleY = totalScale
+                translationY = modeY.toPx()
+                // Frame width in px IS the cover edge in px: the frame is exactly
+                // coverSize wide. See coverFlowCameraDistance for the /25.2 derivation.
+                cameraDistance = coverFlowCameraDistance(size.width)
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                clip = false
+            }
+            .clickable(
+                enabled = clickEnabled,
+                interactionSource = remember(item.playlistId) {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
-        IpodReflectedCover(
-            painter = coverPainter,
-            coverSize = CoverFlowArt,
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
-            reflectionVisible = target.reflectionVisible,
-            alpha = coverFlowReflectedCoverAlpha(cardAlpha, frontAlpha),
-            showPlaceholder = true,
-        )
-        AnimatedVisibility(
-            visible = selected && !playing,
-            enter = fadeIn(tween(CoverFlowSelectedAnimMs)) +
-                scaleIn(tween(CoverFlowSelectedAnimMs), initialScale = 0.3f),
-            exit = fadeOut(tween(CoverFlowBacksideExitAnimMs)) +
-                scaleOut(tween(CoverFlowBacksideExitAnimMs), targetScale = 0.3f),
+        val assemblyAlpha = coverFlowOpacity(pos) * cardAlpha * frontAlpha
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = assemblyAlpha
+                    clip = false
+                },
         ) {
-            CoverFlowBackside(
-                item = item,
-                result = backside,
-                selectedIndex = backsideSelectedIndex,
-                onRowClick = onBacksideRowClick,
+            IpodReflectedCover(
+                painter = coverPainter,
+                coverSize = coverSize,
+                contentDescription = item.title,
+                reflectionVisible = reflectionVisible,
+                showPlaceholder = true,
             )
+        }
+        // The backside panel aligns to the cover square (the top coverSize x
+        // coverSize of the assembly), so the requiredSize centering math is
+        // identical to the fixed-art analysis with art = coverSize.
+        Box(
+            Modifier
+                .size(coverSize)
+                .align(Alignment.TopCenter),
+        ) {
+            AnimatedVisibility(
+                visible = selected && !playingActive,
+                enter = fadeIn(tween(CoverFlowSelectedAnimMs)) +
+                    scaleIn(tween(CoverFlowSelectedAnimMs), initialScale = 0.3f),
+                exit = fadeOut(tween(CoverFlowBacksideExitAnimMs)) +
+                    scaleOut(tween(CoverFlowBacksideExitAnimMs), targetScale = 0.3f),
+            ) {
+                CoverFlowBackside(
+                    item = item,
+                    result = backside,
+                    selectedIndex = backsideSelectedIndex,
+                    onRowClick = onBacksideRowClick,
+                    coverSize = coverSize,
+                )
+            }
         }
     }
 }
@@ -529,55 +552,33 @@ private fun CoverFlowBackside(
     result: CoverFlowBacksideResult?,
     selectedIndex: Int,
     onRowClick: (Int) -> Unit,
+    coverSize: Dp,
 ) {
-    val width = coverFlowBacksideWidth(CoverFlowArt)
-    val height = coverFlowBacksideHeight(CoverFlowArt)
+    val width = coverFlowBacksideWidth(coverSize)
+    val height = coverFlowBacksideHeight(coverSize)
     val title = (result as? CoverFlowBacksideResult.Ready)?.title ?: item.title
     val subtitle = (result as? CoverFlowBacksideResult.Ready)?.subtitle ?: item.subtitle
     Column(
         Modifier
-            .offset(x = 0.dp, y = coverFlowBacksideYOffset(CoverFlowArt))
-            // requiredSize is load-bearing: the card enforces exact 128dp
-            // constraints on its children, so ordinary .size(256dp, 212.48dp)
-            // is coerced back to the 128dp cover box (the geometry defect that
-            // compressed the backside onto the cover). requiredSize ignores
-            // the incoming maximum constraints, making the 256 x 212.48dp
-            // geometry real measured layout.
-            //
-            // The constraint violation also triggers framework auto-centering:
+            .offset(x = 0.dp, y = coverFlowBacksideYOffset(coverSize))
+            // requiredSize is load-bearing: the overlay box enforces exact
+            // cover-size constraints on its children, so ordinary .size() is
+            // coerced back to the cover box. requiredSize ignores the incoming
+            // maximum constraints, making the panel geometry real measured
+            // layout. The constraint violation triggers framework auto-centering:
             // the parent only ever sees the coerced apparent size, and at
             // placement time the real layout is centered on that apparent
-            // space — androidx.compose.ui.layout.Placeable.apparentToRealOffset:
-            // "the real layout will be centered on the space assigned by the
-            // parent, which computed the child's position only seeing its
-            // apparent size". The explicit offset above is therefore only the
-            // residual the centering does not already supply:
-            //
-            // x is exactly zero because the horizontal insets are symmetric
-            // (±50%): centering alone already produces the upstream 64dp
-            // overhang per side. A nonzero x would double-shift, mirrored on
-            // screen by the card's rotationY(-180) because this offset node
-            // sits inside the card frame. y is +(48.64 - 35.84) / 2 = +6.4dp
-            // because centering overhangs a symmetric (212.48 - 128) / 2 =
-            // 42.24dp top and bottom, while upstream wants asymmetric 28% top
-            // (35.84dp) versus 38% bottom (48.64dp); shifting down by half
-            // the difference corrects the asymmetry. rotationY spins about
-            // the vertical axis, so neither the card rotation nor the
-            // counter-rotation below disturbs vertical offsets, and the zero
-            // x offset has no mirror-image sign to worry about.
+            // space — so x is exactly zero because the horizontal insets are
+            // symmetric (±50%), and y is the small residual documented in
+            // coverFlowBacksideYOffset. rotationY spins about the vertical axis,
+            // so neither the card rotation nor the counter-rotation below
+            // disturbs vertical offsets.
             //
             // Hit testing the overflow region is sound by Compose hit-test
-            // construction (verified against NodeCoordinator/InnerNodeCoordinator):
-            // child recursion is pruned only by clipping layers, never by
-            // intermediate parent bounds — a miss on the 128dp card falls
-            // through speculativeHit into children, where the backside node's
-            // own 256dp measured bounds are what isPointerInBounds checks.
-            // No ancestor of this node clips: the card graphicsLayer sets
-            // clip = false, the AnimatedVisibility enter/exit is fade+scale
-            // only, and the carousel clipToBounds merely bounds the viewport,
-            // which the inset geometry fits inside. Pointer coordinates are
-            // inverse-mapped through both rotateY layers (card -180, backside
-            // counter-rotation 180), so row hit targets land where rows render.
+            // construction: child recursion is pruned only by clipping layers,
+            // never by intermediate parent bounds, and no ancestor of this node
+            // clips (the card graphicsLayer sets clip = false and the
+            // AnimatedVisibility enter/exit is fade+scale only).
             .requiredSize(width, height)
             .graphicsLayer {
                 // Counter-rotation is explicit: Compose has no CSS preserve-3d
@@ -683,12 +684,13 @@ private fun CoverFlowBacksideFallback(
     }
 }
 
-/** Embedded upstream Now Playing composition with artwork hidden but layout preserved. */
+/** Embedded Now Playing composition with artwork hidden but layout preserved. */
 @Composable
 private fun CoverFlowEmbeddedNowPlaying(
     item: QueueItem,
     playback: PlaybackUiState,
     controls: IpodNowPlayingControlState,
+    coverSize: Dp,
     modifier: Modifier = Modifier,
 ) {
     val lcd = LocalIpodColors.current
@@ -702,9 +704,9 @@ private fun CoverFlowEmbeddedNowPlaying(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // hideArtwork preserves the upstream 128dp metadata grid slot; the
-            // rotated active cover behind this panel remains the visible artwork.
-            Spacer(Modifier.size(128.dp))
+            // hideArtwork preserves the metadata grid slot for the dynamic cover
+            // edge; the rotated active cover behind this panel remains the artwork.
+            Spacer(Modifier.size(coverSize))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 IpodText(

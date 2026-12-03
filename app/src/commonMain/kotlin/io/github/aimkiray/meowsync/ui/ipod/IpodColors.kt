@@ -231,8 +231,11 @@ object IpodTypography {
     /** Now Playing artist/album — 0.75rem / 600. */
     val nowPlayingMeta = lcdStyle(FontWeight.SemiBold, 12.sp, 14.4.sp)
 
-    /** Cover Flow name and artist — h3 16px / 700. */
+    /** Cover Flow album/playlist line — Classipod bold black larger line. */
     val coverTitle = lcdStyle(FontWeight.Bold, 16.sp, 19.2.sp)
+
+    /** Cover Flow artist/count line — smaller regular line under the bold title. */
+    val coverSubtitle = lcdStyle(FontWeight.Normal, 14.sp, 16.8.sp)
 
     /** Settings split preview value — 14px / 500. */
     val previewValue = lcdStyle(FontWeight.Medium, 14.sp, 16.8.sp)

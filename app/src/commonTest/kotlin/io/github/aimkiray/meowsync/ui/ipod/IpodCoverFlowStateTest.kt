@@ -215,16 +215,17 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
-    fun playingActiveSuppressesTranslateZPerspectiveScale() {
-        // Active selected: translateZ(20) x scale(.96) — exactly 1.0 upstream.
-        assertNear(1f, coverFlowZScale(active = true, playingActive = false, scaleMultiplier = 0.96f))
-        // Playing active: the playing transform replaces the whole active
-        // transform — no translateZ(20) perspective inflation survives.
-        assertEquals(1f, coverFlowZScale(active = true, playingActive = true, scaleMultiplier = 1f))
-        // Inactive covers keep the 1.1 x translateZ(-65) recipe either way.
-        val inactive = 1.1f * 500f / 565f
-        assertNear(inactive, coverFlowZScale(active = false, playingActive = false, scaleMultiplier = 1f))
-        assertNear(inactive, coverFlowZScale(active = false, playingActive = true, scaleMultiplier = 1f))
+    fun browseGeometryIsIdentityAtPosZeroSoModeCorrectionsAreExact() {
+        // The retired tannerv model carried a translateZ(20) perspective
+        // inflation on the active cover that the playing transform had to
+        // suppress. Classipod browse geometry is a pure function of pos with
+        // no perspective scale term at all, and at pos == 0 every term is
+        // identity — so the mode-driven corrections (rotation/x/y) compose
+        // exactly in every reachable state (modes lock carousel scrolling).
+        assertNear(1f, coverFlowScale(0f))
+        assertNear(0f, coverFlowRotationY(0f))
+        assertNear(0f, coverFlowOffsetFraction(0f))
+        assertNear(1f, coverFlowOpacity(0f))
     }
 
     @Test
@@ -256,62 +257,35 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
-    fun visualTargets_matchUpstreamSelectedPlayingAndBackfaceValues() {
-        val selected = coverFlowCardTarget(active = true, selected = true, playing = false, delta = 0)
-        assertEquals(-180f, selected.rotationY)
-        assertEquals(0.96f, selected.scaleMultiplier)
-        assertEquals(32.dp, selected.translateY)
-        assertEquals(0f, selected.frontAlpha)
-        assertFalse(selected.reflectionVisible)
-
-        val playing = coverFlowCardTarget(active = true, selected = true, playing = true, delta = 0)
-        assertEquals(35f, playing.rotationY)
-        assertEquals(8.dp, playing.translateY)
-        assertEquals(1f, playing.frontAlpha)
-        assertFalse(playing.reflectionVisible)
-
-        val inactivePlaying = coverFlowCardTarget(active = false, selected = false, playing = true, delta = 1)
-        assertEquals(0f, inactivePlaying.cardAlpha)
+    fun modeConstants_matchPreservedUpstreamValues() {
+        // The mode-driven corrections survive the Classipod spec switch: they
+        // compose over the pure pos-driven browse geometry (identity at pos 0).
+        assertEquals(-180f, CoverFlowSelectedRotation)
+        assertEquals(35f, CoverFlowPlayingRotation)
+        assertEquals(8.dp, CoverFlowPlayingY)
+        assertEquals(9f, CoverFlowPlayingXDivisor)
+        // Selected translateY is proportional to the dynamic cover edge: 25%.
+        assertEquals(0.25f, CoverFlowSelectedTranslateYFraction)
+        assertEquals(32.dp, 128.dp * CoverFlowSelectedTranslateYFraction)
+        // Backside panel scales with the dynamic cover edge at the preserved
+        // proportions: width 2x art, height 1.66x art (-28% top / +38% bottom).
         assertEquals(256.dp, coverFlowBacksideWidth(128.dp))
-        assertEquals((-35.84).dp, coverFlowBacksideTopInset(128.dp))
-        assertEquals(48.64.dp, coverFlowBacksideBottomExtension(128.dp))
-        assertEquals(212.48.dp, coverFlowBacksideHeight(128.dp))
+        assertNear(-35.84f, coverFlowBacksideTopInset(128.dp).value, tol = 0.001f)
+        assertNear(48.64f, coverFlowBacksideBottomExtension(128.dp).value, tol = 0.001f)
+        assertNear(212.48f, coverFlowBacksideHeight(128.dp).value, tol = 0.001f)
         assertEquals(500, CoverFlowSelectedAnimMs)
         assertEquals(300, CoverFlowBacksideExitAnimMs)
     }
 
     @Test
-    fun backsideVisibleStatesAlwaysHaveOpaqueCardAlpha() {
-        // CoverFlowBackside is composed by `selected && !playing`. In every
-        // such target the outer card alpha is exactly 1, so moving cardAlpha
-        // inside the reflected cover cannot strand an unfaded backside.
-        for (active in listOf(false, true)) {
-            for (selected in listOf(false, true)) {
-                for (playing in listOf(false, true)) {
-                    val target = coverFlowCardTarget(
-                        active = active,
-                        selected = selected,
-                        playing = playing,
-                        delta = if (active) 0 else 1,
-                    )
-                    if (selected && !playing) {
-                        assertEquals(
-                            1f,
-                            target.cardAlpha,
-                            "backside state active=$active selected=$selected playing=$playing",
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    @Test
-    fun reflectedCoverAlphaIsExactCardFrontProduct() {
-        assertEquals(1f, coverFlowReflectedCoverAlpha(cardAlpha = 1f, frontAlpha = 1f))
-        assertEquals(0.125f, coverFlowReflectedCoverAlpha(cardAlpha = 0.5f, frontAlpha = 0.25f))
-        assertEquals(0f, coverFlowReflectedCoverAlpha(cardAlpha = 0f, frontAlpha = 1f))
-        assertEquals(0f, coverFlowReflectedCoverAlpha(cardAlpha = 1f, frontAlpha = 0f))
+    fun reflectionStripIsInBoundsSoFractionalAssemblyAlphaCannotClip() {
+        // The retired tannerv replica rendered out-of-bounds, so fractional
+        // ancestor alpha clipped it and the product alpha had to be applied in
+        // exact-bounds leaf layers. The Classipod strip is part of the measured
+        // assembly: one alpha layer on the whole assembly is exact and safe.
+        val art = 102.dp
+        assertEquals(art * 1.25f, ipodReflectedAssemblyHeight(art))
+        assertEquals(art * IPOD_REFLECTION_HEIGHT_FRACTION, ipodReflectionHeight(art))
     }
 
     @Test
@@ -374,7 +348,15 @@ class IpodCoverFlowStateTest {
 
     @Test
     fun playingActiveX_isMidpointDividedByNine() {
-        assertEquals(17.444445.dp, coverFlowPlayingX(157.dp))
+        // The preserved playing transform places the cover's LEFT edge at
+        // midpoint / 9; the center-relative carousel placement must reconstruct
+        // exactly that left edge once half the cover edge is subtracted back.
+        val cover = 102.dp
+        val width = 314.dp
+        val midpoint = width / 2
+        val centerOffset = coverFlowPlayingCenterOffsetX(cover, width)
+        val reconstructedLeft = midpoint + centerOffset - cover / 2
+        assertNear((midpoint / CoverFlowPlayingXDivisor).value, reconstructedLeft.value)
         assertIs<CoverFlowEffect.None>(CoverFlowEffect.None)
     }
 

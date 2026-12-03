@@ -1,81 +1,61 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/**
+ * Classipod `album_reflective_art.dart` reflection spec. The tannerv
+ * `-webkit-box-reflect` mask math (transparent stops, DstIn alpha, full-height
+ * out-of-bounds replica) is deliberately gone; these tests pin the replacement.
+ */
 class IpodReflectionTest {
     @Test
-    fun maskStops_matchExactUpstreamPositionsColorsAndAlphas() {
-        assertEquals(3, IpodReflectionMaskStops.size)
-        assertEquals(0f, IpodReflectionMaskStops[0].first)
-        assertEquals(0.7f, IpodReflectionMaskStops[1].first)
-        assertEquals(1f, IpodReflectionMaskStops[2].first)
-        assertEquals(Color.Transparent, IpodReflectionMaskStops[0].second)
-        assertEquals(Color.Transparent, IpodReflectionMaskStops[1].second)
-        assertEquals(Color(0xFFF0F0F0).copy(alpha = 0.2f), IpodReflectionMaskStops[2].second)
-        assertEquals(0f, IpodReflectionMaskStops[0].second.alpha)
-        assertEquals(0f, IpodReflectionMaskStops[1].second.alpha)
-        assertEquals(0.2f, IpodReflectionMaskStops[2].second.alpha)
+    fun reflectionHeight_isExactlyQuarterOfCoverEdge() {
+        assertEquals(0.25f, IPOD_REFLECTION_HEIGHT_FRACTION)
+        assertNear(32f, ipodReflectionHeight(128.dp).value)
+        assertNear(25.5f, ipodReflectionHeight(102.dp).value)
     }
 
     @Test
-    fun unflippedMask_isTransparentThroughSeventyPercent() {
-        assertEquals(0f, ipodReflectionMaskAlpha(0f))
-        assertEquals(0f, ipodReflectionMaskAlpha(0.35f))
-        assertEquals(0f, ipodReflectionMaskAlpha(0.7f))
-        assertEquals(0f, ipodReflectionMaskAlpha(-0.5f))
+    fun assemblyHeight_isCoverPlusStripInBounds() {
+        assertNear(160f, ipodReflectedAssemblyHeight(128.dp).value)
+        assertNear(102f * 1.25f, ipodReflectedAssemblyHeight(102.dp).value)
     }
 
     @Test
-    fun unflippedMask_reachesExactlyPointTwoAtReplicaBottomAndNeverExceedsIt() {
-        assertEquals(0.2f, ipodReflectionMaskAlpha(1f))
-        assertNear(0.1f, ipodReflectionMaskAlpha(0.85f))
-        assertTrue((0..100).all { step ->
-            ipodReflectionMaskAlpha(step / 100f) <= 0.2f + 0.000001f
-        })
+    fun overlayGradient_isWhiteSeamFade() {
+        // Upstream light-theme overlay: 40%-white at the seam (strip top)
+        // fading to fully opaque white at the strip bottom, painted ON TOP of
+        // the flipped copy — no DstIn mask anywhere.
+        assertEquals(Color(0x66FFFFFF), IpodReflectionOverlayTop)
+        assertEquals(Color(0xFFFFFFFF), IpodReflectionOverlayBottom)
+        assertNear(0.4f, IpodReflectionOverlayTop.alpha, tol = 0.001f)
+        assertEquals(1f, IpodReflectionOverlayBottom.alpha)
     }
 
     @Test
-    fun flippedScreenSpaceAlpha_isStrongestAtSeamAndZeroByThirtyPercent() {
-        assertEquals(0.2f, ipodReflectionScreenAlpha(0f))
-        listOf(0f, 0.05f, 0.15f, 0.29f).forEach { seamDistance ->
-            assertNear(
-                ipodReflectionMaskAlpha(1f - seamDistance),
-                ipodReflectionScreenAlpha(seamDistance),
-            )
+    fun reflectionFadeIn_is300ms() {
+        assertEquals(300, IPOD_REFLECTION_FADE_MS)
+    }
+
+    @Test
+    fun reflectionEaseIn_matchesFlutterCubic() {
+        // Flutter Curves.easeIn = Cubic(0.42, 0.0, 1.0, 1.0): exact endpoints
+        // and a strictly monotonic ease-in curve below the diagonal early on.
+        assertNear(0f, IpodReflectionEaseIn.transform(0f), tol = 0.0001f)
+        assertNear(1f, IpodReflectionEaseIn.transform(1f), tol = 0.0001f)
+        assertTrue(IpodReflectionEaseIn.transform(0.5f) < 0.5f)
+        var previous = -1f
+        for (step in 0..100) {
+            val value = IpodReflectionEaseIn.transform(step / 100f)
+            assertTrue(value > previous, "easeIn must be monotonic")
+            previous = value
         }
-        assertNear(0.1f, ipodReflectionScreenAlpha(0.15f))
-        assertNear(0.2f / 3f, ipodReflectionScreenAlpha(0.2f))
-        assertEquals(0f, ipodReflectionScreenAlpha(0.3f))
-        assertEquals(0f, ipodReflectionScreenAlpha(0.31f))
-        assertEquals(0f, ipodReflectionScreenAlpha(1f))
-    }
-
-    @Test
-    fun replicaGeometry_isFullHeightWithZeroGapAndNoLayoutContribution() {
-        val geometry = ipodReflectionLayoutGeometry(sourceWidth = 384, sourceHeight = 256)
-
-        assertEquals(384, geometry.reportedWidth)
-        assertEquals(256, geometry.reportedHeight)
-        assertEquals(0, geometry.replicaX)
-        assertEquals(256, geometry.replicaY)
-        assertEquals(384, geometry.replicaWidth)
-        assertEquals(256, geometry.replicaHeight)
-        assertEquals(0, geometry.replicaY - 256)
-    }
-
-    @Test
-    fun maskStops_doNotContainAnyLcdBackgroundColor() {
-        val lcdBackgrounds = listOf(IpodLightColors.background, IpodDarkColors.background)
-        assertTrue(IpodReflectionMaskStops.none { (_, color) ->
-            lcdBackgrounds.any { lcd ->
-                color.red == lcd.red && color.green == lcd.green && color.blue == lcd.blue
-            }
-        })
     }
 
     @Test

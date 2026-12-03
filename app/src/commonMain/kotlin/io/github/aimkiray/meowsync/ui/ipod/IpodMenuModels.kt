@@ -201,8 +201,9 @@ private const val IPOD_LARGE_COVER_MAX_PX = 1024
 /**
  * Large iPod artwork request edge for [displayPx] physical display pixels.
  *
- * Cover Flow neighbor covers scale up to 1.1, the active z-scale is about
- * 1.04, and the shared Ken Burns preview zooms, so request 1.25× the physical
+ * Classipod Cover Flow covers never scale above 1.0, but the shared Ken Burns
+ * preview zooms and perspective foreshortening compresses rather than
+ * enlarges, so request 1.25× the physical
  * display edge (rounded up) rather than the bare display edge, then clamp the
  * request into 320..1024 px. Requesting the true original image would cost
  * multi-MB downloads per cover with zero perceptual gain at these LCD sizes;

@@ -130,16 +130,17 @@ class IpodMenuTreeTest {
 
     @Test
     fun coverFlow_offsetsMatchUpstream() {
-        val mid = 157.dp
-        assertEquals(97f, coverFlowActiveX(mid).value)
-        assertEquals(183f, coverFlowOffsetX(1, mid).value)
-        assertEquals(231f, coverFlowOffsetX(2, mid).value)
-        assertEquals(15f, coverFlowOffsetX(-1, mid).value)
-        assertEquals(-33f, coverFlowOffsetX(-2, mid).value)
-        assertEquals(128.dp, CoverFlowArt)
-        assertEquals(70f, CoverFlowInactiveAngle)
-        assertEquals(500f, coverFlowCameraDistancePx(128f))
-        assertEquals(1f, coverFlowCameraDistancePx(0f))
+        // Classipod offsets are proportional to carousel width: sign(pos) *
+        // width * (0.25 * min(d, 1) + 0.085 * clamp(d - 1, 0, 3)).
+        val width = 314.dp
+        assertEquals(0f, coverFlowOffsetX(0f, width).value)
+        assertEquals(78.5f, coverFlowOffsetX(1f, width).value, 0.0001f)
+        assertEquals(105.19f, coverFlowOffsetX(2f, width).value, 0.0001f)
+        assertEquals(-78.5f, coverFlowOffsetX(-1f, width).value, 0.0001f)
+        assertEquals(-105.19f, coverFlowOffsetX(-2f, width).value, 0.0001f)
+        assertEquals(102.dp, coverFlowCoverSize(300.dp, 240.dp))
+        assertEquals(400, CoverFlowPageAnimMs)
+        assertTrue(coverFlowCameraDistance(128f) > 0f)
     }
 
     @Test

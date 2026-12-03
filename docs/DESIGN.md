@@ -946,40 +946,61 @@ horizontal child-stack `AnimatedContent` (**300 ms**): depth Main `0`, Music `1`
 The underlying split page remains Music while Cover Flow/full-screen local pages
 are open. Player, playlist songs, and search remain separate full-width routes.
 
-Cover Flow covers are **128 dp** squares. Cover Flow and Ken Burns playlist
-artwork is density-aware: the 128 dp cover edge is converted to physical px,
+**Spec switch (supersession):** the Cover Flow visual spec is now **Classipod**
+(`cover_flow_carousel.dart`, `cover_flow_motion.dart`, `album_reflective_art.dart`
+from github.com/adeeteya/Classipod), deliberately replacing the tannerv.com/ipod
+web geometry documented in the struck-through paragraph at the end of this
+section. The wheel-driven functionality, backside flip, and embedded playing
+mode are unchanged; only carousel geometry/motion/reflection rendering moved.
+
+Cover Flow covers are dynamic squares: edge `size = min(carouselWidth * 0.34,
+carouselHeight / 1.3)`. The reflection strip is `size * 0.25` tall, directly
+below the cover with zero gap and **in-bounds** — the measured assembly is
+`size x size * 1.25`, vertically centered in the carousel. The visible window is
+`|pos| < 4` where `pos = index - page` and `page` is a continuous position
+animating to the selected index over **400 ms** with easeOutSine
+(`sin(x * pi/2)`). Covers draw farthest-first so the active cover is on top.
+Horizontal offset from center is proportional to carousel WIDTH:
+`sign(pos) * width * (0.25 * min(d,1) + 0.085 * clamp(d-1, 0, 3))`. Opacity is
+`(4 - d).clamp(0, 1)` on the whole assembly, uniform scale is
+`1 - 0.22 * min(d,1)`, and rotationY is `clamp(pos, -1, 1) * 0.95 rad`
+(±54.431°, sign-mirrored into the established Compose convention). Perspective
+matches Flutter's `setEntry(3, 2, 0.35 / sizePx)`: because Android's RenderNode
+camera math treats the Compose `cameraDistance` value as inches and multiplies
+by 72 into points while positions stay raw pixels, the effective pixel depth is
+`72 * cameraDistance` (which is why `DefaultCameraDistance = 8` reproduces the
+framework default z = -576 pt camera), so the layer uses
+`cameraDistance = sizePx / 25.2` (`= sizePx / (0.35 * 72)`).
+Reflections use the shared `IpodReflectedCover` primitive rewritten to the
+Classipod strip: a vertically flipped copy of the same artwork visual
+mirror-aligned so the cover bottom edge sits at the strip top (the mirror
+of the cover's bottom 25%), with a vertical gradient overlay painted ON TOP —
+`#66FFFFFF` at the seam to `#FFFFFFFF` at the strip bottom — instead of the old
+offscreen `DstIn` alpha mask. The strip fades in over **300 ms** with Flutter's
+easeIn cubic (0.42, 0, 1, 1) when a cover first enters composition. Covers carry
+no border. Artwork fit is `ContentScale.Inside` aligned bottom-center — the exact
+equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square art is
+contained, never cropped, never upscaled.
+Cover Flow and Ken Burns playlist artwork is density-aware: the measured dynamic
+cover edge is reported upward once laid out (falling back to the former 128 dp
+edge until then), converted to physical px,
 scaled by **1.25×** magnification headroom, clamped to **320..1024 px**, and
 shared by both surfaces so they hit the same CDN URL/Coil cache key. Large iPod
 artwork uses `FilterQuality.Medium` because upstream relies on normal smooth
 browser scaling and has no `image-rendering` hint; Pixel mosaic filtering stays
 Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails.
-Inactive covers use center transform
-origin, `scale(1.1)`, `translateZ(-65px)` equivalence, then `rotateY(+70°)` on
-the left / `-70°` on the right. Camera distance is exactly `500/128 = 3.90625×`
-cover width. Active transform is `translate3d(midpoint.x - 60px, 4px, 20px)`.
-Inactive x is `midpoint - 46 + offset*48`, plus `-48` left or `+24` right;
-same-side neighbors step `48`. Midpoint and every transform constant are logical
-CSS px/dp values, never physical pixels; Compose converts the final dp x offset
-to px once at placement so geometry is density-invariant. Visible window is active ±14.
-Reflections use the shared `IpodReflectedCover` primitive: one hoisted Coil painter
-(with explicit fixed-pixel sizing, crossfade, and candidate fallback correlated to
-the URL that owns the fallback cursor) is shared by source and replica. The CSS
-mask stops are transparent at 0 and 70%, ending
-`rgba(240,240,240,0.2)`; the mask is evaluated in unflipped replica coordinates in
-an offscreen `DstIn` layer, then the full-height zero-gap replica is flipped with
-`scaleY=-1`. Visible alpha is therefore strongest at 20% at the seam and zero by
-30% seam distance. The custom layout reports only source dimensions, and the
-replica is non-interactive. Fractional alpha must not be applied to any ancestor
-whose measured bounds exclude that replica: Compose promotes such a layer to an
-intermediate offscreen buffer bounded by the source box and omits out-of-bounds
-content even with `clip = false`. Cover Flow therefore passes the product
-`cardAlpha * frontAlpha` into the primitive, which applies the same alpha inside
-exact-bounds source and replica leaf layers; because those halves are adjacent
-rather than overlapping, this is visually equivalent to CSS group opacity. The
-backside composes only in states whose `cardAlpha` is exactly 1, so no backside
-frame requires fractional card alpha. Cover Flow reflects its
-placeholder-bearing unbordered rectangle. Title and count (**16 sp / 700**)
-overlay the bottom of the LCD above the carousel (`padding-top` `20` dp).
+The caption sits centered directly beneath the assembly: playlist name in bold
+black **16 sp / 700** over the count in smaller regular **14 sp / 400**.
+
+Superseded tannerv record (kept for history, no longer implemented): covers were
+fixed **128 dp** squares; inactive covers used `scale(1.1)`,
+`translateZ(-65px)` equivalence, `rotateY(±70°)`; camera distance `500/128x`
+cover width; active transform `translate3d(midpoint.x - 60px, 4px, 20px)`;
+inactive x `midpoint - 46 + offset*48` plus `-48`/`+24`; window ±14; reflections
+were full-height out-of-bounds replicas masked in unflipped coordinates through
+an offscreen `DstIn` layer (transparent at 0/70%, ending `rgba(240,240,240,0.2)`),
+with fractional alpha applied only inside exact-bounds leaf layers because
+ancestor offscreen buffers clipped the out-of-bounds replica.
 
 Menu tree (Chinese labels, display order):
 
@@ -1030,9 +1051,10 @@ Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
 or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
 iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
-`rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
-and the same shared reflection primitive, with that border present in both source
-and replica (`ipod_default_cover` if missing). Its candidate URLs already use the
+`rotationY = 35°`, `cameraDistance = 8 × density`, no border (Classipod cover
+borders are width 0), and the same shared Classipod strip-reflection primitive —
+proportional `size * 0.25` strip in place of upstream's fixed 50 px
+(`ipod_default_cover` if missing). Its candidate URLs already use the
 density-aware `coverRequestPx` display-pixel policy (320..1600 px clamp), and it
 also renders with `FilterQuality.Medium` for browser-like smooth scaling rather
 than Pixel's deliberate mosaic. Title is **14.72 sp / 600** (`0.92rem`);
@@ -1086,27 +1108,31 @@ cancellation, so superseded fetches cannot publish stale rows. `PlaylistViewMode
 Netease fetcher rather than a divergent copy.
 
 Compose has no CSS `preserve-3d`/backface model, so the flip is explicit: browse active rotation is `0°`;
-selected active rotation is `-180°`; playing active rotation is `+35°` with x `midpoint / 9` and y `8 dp`.
-The selected card's backface target carries the upstream appended `translateY(25%)` term (`32 dp` for
-`128 dp` art); rendering appends it after the active `4 dp` lift because CSS transform order cannot be
-represented exactly by `graphicsLayer`. Backside uses explicit front-alpha `0` plus a counter-rotated
+selected active rotation is `-180°`; playing active rotation is `+35°` with the cover's left edge at
+x `midpoint / 9` and y `8 dp`. These mode-driven corrections compose over the pure pos-driven Classipod
+browse geometry: rotationY values about one axis add, and modes lock carousel scrolling so they only ever
+engage at `pos == 0` where the browse terms are identity. The selected card's backface target carries the
+proportional `translateY(25%)` term (`25%` of the dynamic cover edge — the tannerv `4 dp` lift is gone with
+the spec switch because Classipod vertically centers every cover identically). Backside uses explicit
+front-alpha `0` plus a counter-rotated
 `+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and also in
-embedded Playing. That Playing absence matches the upstream cascade: selection sets
-`-webkit-box-reflect: none`, and the later playing rule overrides transform/opacity without restoring
-the reflection. Non-active cards fade out in Playing. The panel is `256×212.48 dp` for `128 dp` art,
-inset `-64 dp` horizontally and `-35.84 dp` vertically, with `1 dp #D3D3D3` border, white/LCD body,
+embedded Playing (the strip keeps occupying its in-bounds height so layouts never jump). Non-active cards
+fade out in Playing. The panel scales with the dynamic cover edge at the preserved proportions:
+width `2x` art (`±50%` horizontal insets), height `1.66x` art (`-28%` top / `+38%` bottom insets —
+`256×212.48 dp` for `128 dp` art), with `1 dp #D3D3D3` border, white/LCD body,
 `#6585AD → #789AB3` header and `#6D87A3` bottom border. Product data has no playlist artist, so the header
 is playlist title plus `n 首`.
-The panel size is real measured layout via `requiredSize` (ordinary `size` is coerced back to the `128 dp`
-card constraints); Compose hit testing recurses into overflow children whenever no ancestor clips — the
+The panel size is real measured layout via `requiredSize` inside an overlay box exactly matching the cover
+square (ordinary `size` is coerced back to the cover constraints); Compose hit testing recurses into
+overflow children whenever no ancestor clips — the
 card layer is unclipped and the fade+scale enter/exit adds no clip — so backside rows are hit-testable at
-their rendered positions through both counter-rotating layers. Sibling stacking follows upstream z-order
-verbatim: carousel albums z 2 over embedded Now Playing z 1 over caption z 0; the caption stays visible in
+their rendered positions through both counter-rotating layers. Sibling stacking keeps the established
+z-order: carousel albums above embedded Now Playing above caption; the caption stays visible in
 Browse/Backside and hidden in Playing, and embedded controls are wheel-owned (no touch targets), so the
-album-on-top stacking blocks no input. Cover x translation is a transform term upstream, so it animates
-on the same 500/300/250 ms clock as rotation instead of jumping layout offsets; the playing-active card
-drops the active `translateZ(20px)` perspective scale because the upstream playing transform replaces the
-whole active transform. Backside track rows key by per-id occurrence (`"<ordinal>:<id>"`), which is
+album-on-top stacking blocks no input. Browse geometry (offset/scale/rotation/opacity) is a pure function
+of the continuous page position animating on the 400 ms easeOutSine clock, so no per-property tweens are
+needed for carousel motion; mode corrections still animate on the 500/300 ms flip clock. Backside track
+rows key by per-id occurrence (`"<ordinal>:<id>"`), which is
 collision-free even when one playlist lists the same song twice. When a sync reorder keeps the selected
 playlist alive, `activeIndex` follows `playlistIds.indexOf(selectedPlaylistId)` so the flipped/playing
 cover never flips the wrong playlist. Natural queue-end completion unwinds Playing → Backside (upstream

@@ -1,157 +1,88 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
 
-internal const val IPOD_REFLECTION_TRANSPARENT_STOP = 0.7f
-internal const val IPOD_REFLECTION_MAX_ALPHA = 0.2f
-
-/** Fraction measured downward from the seam at which the flipped mask reaches zero. */
-internal const val IPOD_REFLECTION_VISIBLE_SEAM_FRACTION = 0.3f
-
 /**
- * Exact upstream `-webkit-box-reflect` mask stops. These are mask colors, not an
- * LCD-colored overlay: only their alpha participates through `BlendMode.DstIn`.
- */
-internal val IpodReflectionMaskStops: List<Pair<Float, Color>> = listOf(
-    0f to Color.Transparent,
-    IPOD_REFLECTION_TRANSPARENT_STOP to Color.Transparent,
-    1f to Color(0xFFF0F0F0).copy(alpha = IPOD_REFLECTION_MAX_ALPHA),
-)
-
-/** Alpha of the CSS gradient in the unflipped replica coordinate space. */
-internal fun ipodReflectionMaskAlpha(unflippedFraction: Float): Float {
-    val fraction = unflippedFraction.coerceIn(0f, 1f)
-    if (fraction <= IPOD_REFLECTION_TRANSPARENT_STOP) return 0f
-    val fade = (fraction - IPOD_REFLECTION_TRANSPARENT_STOP) /
-        (1f - IPOD_REFLECTION_TRANSPARENT_STOP)
-    return IPOD_REFLECTION_MAX_ALPHA * fade.coerceIn(0f, 1f)
-}
-
-/**
- * Alpha after the whole replica is flipped. [seamDistanceFraction] is measured
- * downward from the artwork/reflection seam as a fraction of replica height.
- */
-internal fun ipodReflectionScreenAlpha(seamDistanceFraction: Float): Float {
-    val seamDistance = seamDistanceFraction.coerceIn(0f, 1f)
-    if (seamDistance >= IPOD_REFLECTION_VISIBLE_SEAM_FRACTION) return 0f
-    return IPOD_REFLECTION_MAX_ALPHA *
-        (1f - seamDistance / IPOD_REFLECTION_VISIBLE_SEAM_FRACTION)
-}
-
-internal data class IpodReflectionLayoutGeometry(
-    val reportedWidth: Int,
-    val reportedHeight: Int,
-    val replicaX: Int,
-    val replicaY: Int,
-    val replicaWidth: Int,
-    val replicaHeight: Int,
-)
-
-/**
- * WebKit box reflections do not participate in layout. The measured layout is
- * exactly the source box, while the full-height replica starts at the first
- * pixel below it (`below 0px`).
- */
-internal fun ipodReflectionLayoutGeometry(
-    sourceWidth: Int,
-    sourceHeight: Int,
-): IpodReflectionLayoutGeometry = IpodReflectionLayoutGeometry(
-    reportedWidth = sourceWidth,
-    reportedHeight = sourceHeight,
-    replicaX = 0,
-    replicaY = sourceHeight,
-    replicaWidth = sourceWidth,
-    replicaHeight = sourceHeight,
-)
-
-/**
- * Alpha-masked vertically flipped replica. The gradient is deliberately drawn
- * in the replica's unflipped coordinate space inside the same graphics layer
- * that applies `scaleY = -1`; after that layer transform, the unflipped bottom
- * maximum of 20% alpha becomes the strongest alpha at the seam. Do not add a
- * second 0.2 multiplier here — the mask already supplies that maximum.
- */
-private fun Modifier.ipodReflectionMask(alpha: Float): Modifier =
-    graphicsLayer {
-        compositingStrategy = CompositingStrategy.Offscreen
-        this.alpha = alpha
-        scaleY = -1f
-        transformOrigin = TransformOrigin(0.5f, 0.5f)
-        clip = false
-    }.drawWithContent {
-        drawContent()
-        drawRect(
-            brush = Brush.verticalGradient(
-                *IpodReflectionMaskStops.toTypedArray(),
-                startY = 0f,
-                endY = size.height,
-            ),
-            blendMode = BlendMode.DstIn,
-        )
-    }
-
-/** Apply opacity only inside a subtree whose measured bounds exactly contain it. */
-private fun Modifier.ipodExactBoundsAlpha(alpha: Float): Modifier =
-    if (alpha == 1f) {
-        this
-    } else {
-        graphicsLayer {
-            this.alpha = alpha
-            clip = false
-        }
-    }
-
-/**
- * Shared iPod artwork plus CSS-style reflection. The painter is supplied by the
- * caller exactly once and the same painter object is drawn by both halves, so
- * Coil loading/error/crossfade state cannot diverge between them.
+ * Classipod `album_reflective_art.dart` reflection spec. This module deliberately
+ * abandons the earlier tannerv `-webkit-box-reflect` full-height masked replica;
+ * the strip below is the upstream Flutter composition:
  *
- * The custom [Layout] reports only the source dimensions. Its replica is an
- * internally built Image/placeholder/border subtree with null content
- * description and no clickable/pointer-input/focusable slot; because the
- * replica is measured full height and placed at `source.height`, it neither
- * changes layout nor intercepts input.
+ * - reflection strip height is exactly [IPOD_REFLECTION_HEIGHT_FRACTION] of the
+ *   square cover edge, directly below the cover with zero gap, and is part of
+ *   the measured layout (in-bounds), so alpha compositing never clips it;
+ * - the strip content is a vertically flipped copy of the same artwork visual,
+ *   mirror-aligned so the cover's bottom edge sits at the strip's top edge —
+ *   the visible region is the mirror of the cover's bottom 25%;
+ * - instead of a DstIn alpha mask, a vertical gradient overlay is painted ON TOP
+ *   of the flipped copy: [IpodReflectionOverlayTop] at the seam fading to
+ *   [IpodReflectionOverlayBottom] at the strip bottom. The iPod LCD is always
+ *   light-themed, so no dark variant is needed;
+ * - artwork fit is `ContentScale.Inside` aligned `BottomCenter` — the exact
+ *   Compose equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square
+ *   art is contained, never cropped, never upscaled, and the flipped copy uses
+ *   identical fit/alignment so the mirror matches;
+ * - covers carry no border (upstream border widths are all 0);
+ * - the strip fades in over [IPOD_REFLECTION_FADE_MS] with Flutter's easeIn
+ *   cubic when the composable first enters composition.
+ */
+internal const val IPOD_REFLECTION_HEIGHT_FRACTION = 0.25f
+internal const val IPOD_REFLECTION_FADE_MS = 300
+internal val IpodReflectionOverlayTop = Color(0x66FFFFFF)
+internal val IpodReflectionOverlayBottom = Color(0xFFFFFFFF)
+
+/** Flutter `Curves.easeIn` = Cubic(0.42, 0.0, 1.0, 1.0). */
+internal val IpodReflectionEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
+
+internal fun ipodReflectionHeight(coverSize: Dp): Dp = coverSize * IPOD_REFLECTION_HEIGHT_FRACTION
+
+/** Cover edge plus the in-bounds reflection strip: `size * 1.25`. */
+internal fun ipodReflectedAssemblyHeight(coverSize: Dp): Dp =
+    coverSize + ipodReflectionHeight(coverSize)
+
+/**
+ * Shared iPod artwork plus Classipod strip reflection. The painter is supplied
+ * by the caller exactly once and the same painter object is drawn by both
+ * halves, so Coil loading/error/crossfade state cannot diverge between them.
  *
- * [alpha] multiplies the artwork and reflection by the same factor, matching
- * the way CSS opacity on the reflected element would be captured by
- * `-webkit-box-reflect` (Cover Flow uses this for its combined card/front
- * alpha). It is deliberately not applied to this source-sized [Layout]: in
- * Compose, fractional alpha promotes that ancestor to an offscreen layer whose
- * measured bounds omit the deliberately out-of-bounds replica even when
- * `clip = false`. Instead the source and replica each receive the alpha in
- * exact-bounds leaf layers. They are adjacent rather than overlapping, so
- * compositing the halves separately is visually equivalent to group opacity.
+ * The measured layout is [coverSize] wide and `coverSize * 1.25` tall: the
+ * reflection strip is in-bounds, directly below the cover with zero gap. When
+ * [reflectionVisible] is false the strip still occupies its height (layout
+ * stays stable across Cover Flow modes) but renders nothing.
  */
 @Composable
 internal fun IpodReflectedCover(
@@ -159,50 +90,78 @@ internal fun IpodReflectedCover(
     coverSize: Dp,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    contentScale: ContentScale = ContentScale.Crop,
     reflectionVisible: Boolean = true,
-    alpha: Float = 1f,
     showPlaceholder: Boolean = true,
-    borderWidth: Dp = 0.dp,
-    borderColor: Color = Color.Unspecified,
 ) {
-    Layout(
-        modifier = modifier,
-        content = {
-            Box(Modifier.ipodExactBoundsAlpha(alpha)) {
-                IpodCoverVisual(
-                    painter = painter,
-                    contentDescription = contentDescription,
-                    contentScale = contentScale,
-                    showPlaceholder = showPlaceholder,
-                    borderWidth = borderWidth,
-                    borderColor = borderColor,
-                )
-            }
+    val reflectionHeight = ipodReflectionHeight(coverSize)
+    // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
+    // the widget is created; keyed composition in the carousel restarts it per
+    // cover exactly the way keyed Flutter widgets recreate the state.
+    var fadeIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { fadeIn = true }
+    val reflectionAlpha by animateFloatAsState(
+        targetValue = if (fadeIn) 1f else 0f,
+        animationSpec = tween(IPOD_REFLECTION_FADE_MS, easing = IpodReflectionEaseIn),
+        label = "ipodReflectionFadeIn",
+    )
+    Column(
+        modifier
+            .width(coverSize)
+            .height(ipodReflectedAssemblyHeight(coverSize)),
+    ) {
+        Box(Modifier.size(coverSize)) {
+            IpodCoverVisual(
+                painter = painter,
+                contentDescription = contentDescription,
+                showPlaceholder = showPlaceholder,
+            )
+        }
+        Box(
+            Modifier
+                .size(coverSize, reflectionHeight)
+                .clipToBounds(),
+        ) {
             if (reflectionVisible) {
-                Box(Modifier.ipodReflectionMask(alpha)) {
-                    IpodCoverVisual(
-                        painter = painter,
-                        contentDescription = null,
-                        contentScale = contentScale,
-                        showPlaceholder = showPlaceholder,
-                        borderWidth = borderWidth,
-                        borderColor = borderColor,
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = reflectionAlpha
+                            clip = false
+                        },
+                ) {
+                    // Mirror alignment: the copy is a full cover-sized visual
+                    // whose top edge is pinned to the strip top, flipped
+                    // vertically about its own center, so the cover's bottom
+                    // edge content lands exactly at the seam. The visible strip
+                    // is the mirror of the cover's bottom 25%.
+                    Box(
+                        Modifier
+                            .requiredSize(coverSize, coverSize)
+                            .align(Alignment.TopCenter)
+                            .graphicsLayer {
+                                scaleY = -1f
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                clip = false
+                            },
+                    ) {
+                        IpodCoverVisual(
+                            painter = painter,
+                            contentDescription = null,
+                            showPlaceholder = showPlaceholder,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(IpodReflectionOverlayTop, IpodReflectionOverlayBottom),
+                                ),
+                            ),
                     )
                 }
             }
-        },
-    ) { measurables, constraints ->
-        val coverPx = coverSize.roundToPx().coerceAtLeast(1)
-        val width = coverPx.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val height = coverPx.coerceIn(constraints.minHeight, constraints.maxHeight)
-        val geometry = ipodReflectionLayoutGeometry(width, height)
-        val childConstraints = Constraints.fixed(geometry.replicaWidth, geometry.replicaHeight)
-        val source = measurables[0].measure(childConstraints)
-        val replica = measurables.getOrNull(1)?.measure(childConstraints)
-        layout(geometry.reportedWidth, geometry.reportedHeight) {
-            source.place(0, 0)
-            replica?.place(geometry.replicaX, geometry.replicaY)
         }
     }
 }
@@ -211,10 +170,7 @@ internal fun IpodReflectedCover(
 private fun IpodCoverVisual(
     painter: Painter,
     contentDescription: String?,
-    contentScale: ContentScale,
     showPlaceholder: Boolean,
-    borderWidth: Dp,
-    borderColor: Color,
 ) {
     Box(Modifier.fillMaxSize()) {
         if (showPlaceholder) {
@@ -224,11 +180,13 @@ private fun IpodCoverVisual(
             painter = painter,
             contentDescription = contentDescription,
             modifier = Modifier.fillMaxSize(),
-            contentScale = contentScale,
+            // Upstream fit is BoxFit.scaleDown + bottomCenter: art is scaled
+            // down to fit inside but never scaled UP — small artwork stays at
+            // intrinsic size, letterboxed against the bottom edge. Compose
+            // ContentScale.Inside is the exact equivalent (Fit would upscale).
+            alignment = Alignment.BottomCenter,
+            contentScale = ContentScale.Inside,
         )
-        if (borderWidth > 0.dp) {
-            Spacer(Modifier.fillMaxSize().border(borderWidth, borderColor))
-        }
     }
 }
 
