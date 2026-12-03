@@ -40,10 +40,18 @@ sealed interface CoverFlowBacksideResult {
     ) : CoverFlowBacksideResult
 }
 
+/**
+ * Exact document identity: the raw json string itself. A 32-bit
+ * `rawJson.hashCode()` is not an identity — colliding documents with equal
+ * `updatedAt` would alias in both the `distinctUntilChangedBy` gate (stale
+ * content never reloads) and the cache map (wrong playlist tracks served).
+ * The string reference is shared with the entity row, so exactness costs no
+ * extra document copies.
+ */
 private data class CoverFlowBacksideCacheKey(
     val playlistId: String,
     val updatedAt: Long,
-    val rawHash: Int,
+    val rawJson: String,
     val deleted: Boolean,
 )
 
@@ -73,7 +81,7 @@ class CoverFlowBacksideLoader(
                         CoverFlowBacksideCacheKey(
                             playlistId = it.playlistId,
                             updatedAt = it.updatedAt,
-                            rawHash = it.rawJson.hashCode(),
+                            rawJson = it.rawJson,
                             deleted = it.deleted,
                         )
                     }
@@ -95,7 +103,7 @@ class CoverFlowBacksideLoader(
         val key = CoverFlowBacksideCacheKey(
             playlistId = rawPlaylistId,
             updatedAt = entity.updatedAt,
-            rawHash = entity.rawJson.hashCode(),
+            rawJson = entity.rawJson,
             deleted = entity.deleted,
         )
         cached(key)?.let { return it }

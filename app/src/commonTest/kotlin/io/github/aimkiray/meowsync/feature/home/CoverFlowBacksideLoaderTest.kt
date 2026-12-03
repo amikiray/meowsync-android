@@ -150,6 +150,29 @@ class CoverFlowBacksideLoaderTest {
     }
 
     @Test
+    fun hashCollidingDocumentsWithSameRevisionStillReloadExactContent() = runTest {
+        val f = fixture()
+        // "Aa" and "BB" collide in the Kotlin string hash polynomial at equal
+        // length/position (1*31 + (-31) == 0 delta), so these two documents
+        // share hashCode but differ in content. Pin the collision premise so
+        // the regression stays meaningful if the fixture strings drift.
+        val rawA = """{"name":"Aa","tracks":[${trackJson("1")}]}"""
+        val rawB = """{"name":"BB","tracks":[${trackJson("1")}]}"""
+        assertEquals(rawA.hashCode(), rawB.hashCode())
+        assertTrue(rawA != rawB)
+        apiGuard(f.api)
+
+        // Same playlistId, same updatedAt, same deletion flag: only the raw
+        // document distinguishes the rows. A 32-bit hashCode key would serve
+        // the stale cached "Aa" parse for the "BB" document forever.
+        f.dao.upsert(entity("hash1", rawA, updatedAt = 1))
+        assertEquals("Aa", ready(f.loader, "hash1").title)
+        f.dao.upsert(entity("hash1", rawB, updatedAt = 1))
+        assertEquals("BB", ready(f.loader, "hash1").title)
+        assertTrue(f.api.calls.isEmpty())
+    }
+
+    @Test
     fun repeatEntryUsesCacheAndUpdatedContentRefetches() = runTest {
         val f = fixture()
         f.dao.upsert(entity("779", """{"name":"Remote","neteasePlaylistId":"779"}""", updatedAt = 1))

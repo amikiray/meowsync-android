@@ -35,6 +35,7 @@ internal class PlaybackProjection {
             bufferedMs = 0,
             speed = 1f,
             volume = volume,
+            endedIsFailure = false,
         )
     }
 
@@ -49,6 +50,7 @@ internal class PlaybackProjection {
             bufferedMs = p.bufferedPositionMs,
             speed = p.speed,
             volume = p.volume,
+            endedIsFailure = p.endedIsFailure,
         )
     }
 

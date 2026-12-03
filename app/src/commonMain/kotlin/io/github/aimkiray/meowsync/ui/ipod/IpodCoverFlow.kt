@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,6 +92,15 @@ internal const val CoverFlowBacksideHorizontalInsetFraction = 0.50f
 internal const val CoverFlowBacksideTopInsetFraction = 0.28f
 internal const val CoverFlowBacksideBottomInsetFraction = 0.38f
 
+/**
+ * Upstream CoverFlow.tsx sibling stacking: AlbumsContainer z-index 2,
+ * NowPlayingContainer z-index 1, InfoContainer z-index 0. Higher Compose
+ * zIndex draws later (on top), matching the CSS order verbatim.
+ */
+internal const val CoverFlowCaptionZ = 0f
+internal const val CoverFlowNowPlayingZ = 1f
+internal const val CoverFlowAlbumsZ = 2f
+
 internal fun coverFlowBacksideWidth(art: Dp): Dp =
     art * (1f + CoverFlowBacksideHorizontalInsetFraction * 2f)
 internal fun coverFlowBacksideXInset(art: Dp): Dp = -art * CoverFlowBacksideHorizontalInsetFraction
@@ -133,28 +144,40 @@ internal fun coverFlowActiveX(midpoint: Dp): Dp = midpoint - CoverFlowActiveXIns
 /** Embedded-playing active transform begins at translate(midpoint.x / 9, 8px). */
 internal fun coverFlowPlayingX(midpoint: Dp): Dp = midpoint / CoverFlowPlayingXDivisor
 
-internal fun coverFlowLeftXPx(offset: Int, viewportWidth: Dp, density: Density): Int {
-    val midpoint = viewportWidth / 2
-    val left = if (offset == 0) coverFlowActiveX(midpoint) else coverFlowOffsetX(offset, midpoint)
-    return with(density) { left.roundToPx() }
-}
-
-internal fun coverFlowLeftXPx(
+/**
+ * Logical (dp) left edge of a cover before density scaling. The playing-active
+ * transform replaces the whole active transform upstream, so its x term is
+ * `midpoint.x / 9` rather than `midpoint - 60`.
+ */
+internal fun coverFlowLeftXDp(
     offset: Int,
     viewportWidth: Dp,
-    density: Density,
-    playingActive: Boolean,
-): Int {
+    playingActive: Boolean = false,
+): Dp {
     val midpoint = viewportWidth / 2
-    val left = if (playingActive && offset == 0) {
+    return if (playingActive && offset == 0) {
         coverFlowPlayingX(midpoint)
     } else if (offset == 0) {
         coverFlowActiveX(midpoint)
     } else {
         coverFlowOffsetX(offset, midpoint)
     }
-    return with(density) { left.roundToPx() }
 }
+
+internal fun coverFlowLeftXPx(offset: Int, viewportWidth: Dp, density: Density): Int =
+    with(density) { coverFlowLeftXDp(offset, viewportWidth).roundToPx() }
+
+/**
+ * Perspective-scale equivalence of the upstream translateZ terms. The playing
+ * transform replaces the entire active transform upstream (no translateZ(20px)
+ * survives), so the playing-active card renders at its bare scale multiplier.
+ */
+internal fun coverFlowZScale(active: Boolean, playingActive: Boolean, scaleMultiplier: Float): Float =
+    when {
+        active && playingActive -> scaleMultiplier
+        active -> coverFlowPerspectiveScale(CoverFlowTranslateZActive) * scaleMultiplier
+        else -> CoverFlowInactiveScaleBase * coverFlowPerspectiveScale(CoverFlowTranslateZInactive)
+    }
 
 internal data class CoverFlowCardTarget(
     val rotationY: Float,
@@ -215,6 +238,22 @@ internal fun coverFlowBacksideRowCount(result: CoverFlowBacksideResult?): Int = 
 internal fun coverFlowBacksideHasPlayableTracks(result: CoverFlowBacksideResult?): Boolean =
     (result as? CoverFlowBacksideResult.Ready)?.tracks?.isNotEmpty() == true
 
+/**
+ * Lazy row keys must be unique per list instance, but a playlist may contain
+ * the same song twice — bare `track.id` keys crash LazyColumn with duplicate
+ * key collisions. Every row is keyed by its per-id occurrence ordinal, which
+ * is injective by construction (the key embeds the full id) and keeps unique
+ * ids on the same stable key (`"0:<id>"`) across reorder/insertion.
+ */
+internal fun coverFlowBacksideRowKeys(trackIds: List<String>): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return trackIds.map { id ->
+        val occurrence = seen.getOrElse(id) { 0 }
+        seen[id] = occurrence + 1
+        "$occurrence:$id"
+    }
+}
+
 @Composable
 fun IpodCoverFlow(
     items: List<CoverFlowItem>,
@@ -250,7 +289,7 @@ fun IpodCoverFlow(
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .zIndex(1f)
+                .zIndex(CoverFlowAlbumsZ)
                 .clipToBounds()
                 .semantics { contentDescription = IpodMenuTree.COVER_FLOW_A11Y }
                 .pointerInput(items.size, mode) {
@@ -284,8 +323,23 @@ fun IpodCoverFlow(
                 val selected = item.playlistId == items.getOrNull(index)?.playlistId &&
                     mode != CoverFlowMode.Browse && delta == 0
                 val playingActive = playing && delta == 0 && selected
-                val leftPx = coverFlowLeftXPx(delta, maxWidth, density, playingActive)
                 key(item.playlistId) {
+                    // x is a transform term upstream, so it animates on the same
+                    // clock as rotation/translation instead of jumping layout
+                    // offsets — most visible on playing entry, where the active
+                    // cover glides from midpoint - 60 to midpoint / 9.
+                    val animMs = if (selected) {
+                        CoverFlowSelectedAnimMs
+                    } else if (delta == 0) {
+                        CoverFlowActiveAnimMs
+                    } else {
+                        CoverFlowInactiveAnimMs
+                    }
+                    val leftDp by animateDpAsState(
+                        targetValue = coverFlowLeftXDp(delta, maxWidth, playingActive),
+                        animationSpec = tween(animMs),
+                        label = "cfX",
+                    )
                     CoverFlowCard(
                         item = item,
                         delta = delta,
@@ -299,7 +353,7 @@ fun IpodCoverFlow(
                         },
                         modifier = Modifier
                             .zIndex((CoverFlowVisible - abs(delta)).toFloat())
-                            .offset { IntOffset(leftPx, top) }
+                            .offset { IntOffset(leftDp.roundToPx(), top) }
                             .size(CoverFlowArt)
                             .clickable(
                                 enabled = mode == CoverFlowMode.Browse,
@@ -319,7 +373,7 @@ fun IpodCoverFlow(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .zIndex(2f)
+                    .zIndex(CoverFlowCaptionZ)
                     .padding(bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -351,7 +405,7 @@ fun IpodCoverFlow(
                     .align(Alignment.TopCenter)
                     .fillMaxSize()
                     .padding(top = CoverFlowPadTop)
-                    .zIndex(2f),
+                    .zIndex(CoverFlowNowPlayingZ),
             )
         }
     }
@@ -388,11 +442,9 @@ private fun CoverFlowCard(
         animationSpec = tween(CoverFlowSelectedAnimMs),
         label = "cfFrontAlpha",
     )
-    val zScale = if (active) {
-        coverFlowPerspectiveScale(CoverFlowTranslateZActive) * target.scaleMultiplier
-    } else {
-        CoverFlowInactiveScaleBase * coverFlowPerspectiveScale(CoverFlowTranslateZInactive)
-    }
+    // Upstream's playing transform replaces the entire active transform, so
+    // the translateZ(20px) perspective scale must not survive into Playing.
+    val zScale = coverFlowZScale(active, playingActive = active && playing, target.scaleMultiplier)
     val renderedTranslateY = if (active && selected && !playing) {
         // The upstream 25% selected translation is appended to the active
         // translate3d(..., 4px, ...) transform; the pure visual target keeps
@@ -500,7 +552,26 @@ private fun CoverFlowBackside(
     Column(
         Modifier
             .offset(x = coverFlowBacksideXInset(CoverFlowArt), y = coverFlowBacksideTopInset(CoverFlowArt))
-            .size(width, height)
+            // requiredSize is load-bearing: the card enforces exact 128dp
+            // constraints on its children, so ordinary .size(256dp, 212.48dp)
+            // is coerced back to the 128dp cover box (the geometry defect that
+            // compressed the backside onto the cover). requiredSize ignores
+            // the incoming maximum constraints, making the 256 x 212.48dp
+            // geometry real measured layout.
+            //
+            // Hit testing the overflow region is sound by Compose hit-test
+            // construction (verified against NodeCoordinator/InnerNodeCoordinator):
+            // child recursion is pruned only by clipping layers, never by
+            // intermediate parent bounds — a miss on the 128dp card falls
+            // through speculativeHit into children, where the backside node's
+            // own 256dp measured bounds are what isPointerInBounds checks.
+            // No ancestor of this node clips: the card graphicsLayer sets
+            // clip = false, the AnimatedVisibility enter/exit is fade+scale
+            // only, and the carousel clipToBounds merely bounds the viewport,
+            // which the inset geometry fits inside. Pointer coordinates are
+            // inverse-mapped through both rotateY layers (card -180, backside
+            // counter-rotation 180), so row hit targets land where rows render.
+            .requiredSize(width, height)
             .graphicsLayer {
                 // Counter-rotation is explicit: Compose has no CSS preserve-3d
                 // backface model, and backside text must never render mirrored.
@@ -547,8 +618,15 @@ private fun CoverFlowBackside(
                     LaunchedEffect(selectedIndex, result.tracks.size) {
                         listState.jumpToSelectedIfHidden(selectedIndex)
                     }
+                    // A playlist may list the same song more than once; bare
+                    // track.id keys crash LazyColumn with a duplicate-key
+                    // IllegalArgumentException. Occurrence-aware keys are
+                    // unique by construction and stable for unique ids.
+                    val rowKeys = remember(result.tracks) {
+                        coverFlowBacksideRowKeys(result.tracks.map { it.id })
+                    }
                     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                        itemsIndexed(result.tracks, key = { _, track -> track.id }) { index, track ->
+                        itemsIndexed(result.tracks, key = { index, _ -> rowKeys[index] }) { index, track ->
                             IpodMenuRow(
                                 label = track.name.ifBlank { "(未命名)" },
                                 selected = index == selectedIndex,

@@ -1051,7 +1051,8 @@ selected raw `synced_playlist` id through `PlaylistCacheRepository`, expands emb
 `trackIds` order, `song_detail` batches of at most 500, malformed non-empty `trackIds` as an error,
 `playlist_track_all` paging at 500/page with the 20,000-track cap. Results merge back through
 `PlaylistDoc`. There is no browse-time prefetch; a tiny insertion-ordered in-memory map capped at eight
-entries is keyed by playlist id + `updatedAt` + raw-document hash. Selection changes use `flatMapLatest`
+entries is keyed by playlist id + `updatedAt` + the exact raw document string (a 32-bit hash is not an
+identity — colliding documents at one `updatedAt` would alias). Selection changes use `flatMapLatest`
 cancellation, so superseded fetches cannot publish stale rows. `PlaylistViewModel` uses the same extracted
 Netease fetcher rather than a divergent copy.
 
@@ -1064,6 +1065,22 @@ represented exactly by `graphicsLayer`. Backside uses explicit front-alpha `0` p
 cards fade out in Playing. The panel is `256×212.48 dp` for `128 dp` art, inset `-64 dp` horizontally and
 `-35.84 dp` vertically, with `1 dp #D3D3D3` border, white/LCD body, `#6585AD → #789AB3` header and
 `#6D87A3` bottom border. Product data has no playlist artist, so the header is playlist title plus `n 首`.
+The panel size is real measured layout via `requiredSize` (ordinary `size` is coerced back to the `128 dp`
+card constraints); Compose hit testing recurses into overflow children whenever no ancestor clips — the
+card layer is unclipped and the fade+scale enter/exit adds no clip — so backside rows are hit-testable at
+their rendered positions through both counter-rotating layers. Sibling stacking follows upstream z-order
+verbatim: carousel albums z 2 over embedded Now Playing z 1 over caption z 0; the caption stays visible in
+Browse/Backside and hidden in Playing, and embedded controls are wheel-owned (no touch targets), so the
+album-on-top stacking blocks no input. Cover x translation is a transform term upstream, so it animates
+on the same 500/300/250 ms clock as rotation instead of jumping layout offsets; the playing-active card
+drops the active `translateZ(20px)` perspective scale because the upstream playing transform replaces the
+whole active transform. Backside track rows key by per-id occurrence (`"<ordinal>:<id>"`), which is
+collision-free even when one playlist lists the same song twice. When a sync reorder keeps the selected
+playlist alive, `activeIndex` follows `playlistIds.indexOf(selectedPlaylistId)` so the flipped/playing
+cover never flips the wrong playlist. Natural queue-end completion unwinds Playing → Backside (upstream
+`onHide` on `completed`): the trigger is the rising edge into a non-failure `STATE_ENDED` — repeat modes
+never reach ENDED, mid-queue transitions stay READY/BUFFERING, and iOS failure-derived ENDED
+(`endedIsFailure`, mirrored into `PlaybackUiState`) is an error surface, not completion.
 Embedded Playing keeps the active card visible as artwork, hides the duplicate artwork slot while
 preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, and reuses
 `ui/ipod/IpodNowPlayingControls.kt`: center toggles scrub, scrub is exactly one second per raw tick with

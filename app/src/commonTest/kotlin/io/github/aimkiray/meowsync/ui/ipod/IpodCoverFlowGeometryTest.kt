@@ -66,6 +66,24 @@ class IpodCoverFlowGeometryTest {
         )
     }
 
+    @Test
+    fun playingActiveLeftX_replacesActiveTransformX() {
+        val viewportWidth = 320.dp
+        // Playing active x is midpoint.x / 9 = 160/9, replacing midpoint - 60
+        // entirely — the upstream playing transform has no active x term.
+        assertNear(160f / 9f, coverFlowLeftXDp(0, viewportWidth, playingActive = true).value)
+        assertNear(100f, coverFlowLeftXDp(0, viewportWidth, playingActive = false).value)
+        // Nonactive covers never use the playing x, even while Playing.
+        assertEquals(
+            coverFlowLeftXDp(1, viewportWidth, playingActive = false),
+            coverFlowLeftXDp(1, viewportWidth, playingActive = true),
+        )
+        assertEquals(
+            coverFlowLeftXDp(-2, viewportWidth, playingActive = false),
+            coverFlowLeftXDp(-2, viewportWidth, playingActive = true),
+        )
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }

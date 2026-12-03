@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import io.github.aimkiray.meowsync.core.playback.QueuePlayer
+
 /** Cover Flow page mode: carousel browse, flipped playlist backside, or embedded playing. */
 enum class CoverFlowMode {
     Browse,
@@ -32,6 +34,14 @@ sealed interface CoverFlowEvent {
     data object Center : CoverFlowEvent
     data object Menu : CoverFlowEvent
     data object PlaybackAccepted : CoverFlowEvent
+
+    /**
+     * Natural playback completion reached the end of the queue while Playing.
+     * Mirrors the upstream embedded NowPlaying `onHide` (the audio element's
+     * `ended` event): unwind Playing → Backside without discarding the
+     * selected playlist.
+     */
+    data object PlaybackCompleted : CoverFlowEvent
 }
 
 sealed interface CoverFlowEffect {
@@ -64,6 +74,10 @@ fun reduceCoverFlowEvent(
         CoverFlowEvent.PlaybackAccepted -> {
             if (state.mode != CoverFlowMode.Backside) return CoverFlowTransition(state)
             return CoverFlowTransition(state.copy(playing = true))
+        }
+        CoverFlowEvent.PlaybackCompleted -> {
+            if (state.mode != CoverFlowMode.Playing) return CoverFlowTransition(state)
+            return CoverFlowTransition(state.copy(playing = false))
         }
         CoverFlowEvent.Menu -> return when (state.mode) {
             CoverFlowMode.Playing -> CoverFlowTransition(state.copy(playing = false))
@@ -106,17 +120,30 @@ fun reduceCoverFlowEvent(
     }
 }
 
-/** Clamp/normalize after playlist shrink or ordering changes. */
+/**
+ * Clamp/normalize after playlist shrink or ordering changes.
+ *
+ * The flipped/playing cover is rendered at `activeIndex`, so when the
+ * selection survives a sync reorder the index must follow the selected
+ * playlist identity to its new position — otherwise a different playlist's
+ * cover flips/shows playing while the backside data still belongs to the
+ * original selection.
+ */
 fun normalizeCoverFlowSelection(
     state: CoverFlowSelectionState,
     playlistIds: List<String>,
 ): CoverFlowSelectionState {
+    val selectionAlive = state.selectedPlaylistId?.let { it in playlistIds } == true
+    val baseIndex = if (selectionAlive) {
+        playlistIds.indexOf(state.selectedPlaylistId)
+    } else {
+        state.activeIndex
+    }
     val clampedIndex = if (playlistIds.isEmpty()) {
         0
     } else {
-        state.activeIndex.coerceIn(0, playlistIds.lastIndex)
+        baseIndex.coerceIn(0, playlistIds.lastIndex)
     }
-    val selectionAlive = state.selectedPlaylistId?.let { it in playlistIds } == true
     return if (state.selectedPlaylistId == null || selectionAlive) {
         state.copy(activeIndex = clampedIndex)
     } else {
@@ -128,6 +155,16 @@ fun normalizeCoverFlowSelection(
         )
     }
 }
+
+/**
+ * Natural playback completion, mirroring the upstream audio `ended` event.
+ * ENDED is structural queue-end only: repeat modes never reach it and
+ * continuous mid-queue track transitions stay READY/BUFFERING on both player
+ * implementations. iOS failure-derived ENDED (`endedIsFailure`) is an error
+ * surface, not completion — upstream fires `error`, not `ended`, for those.
+ */
+fun coverFlowPlaybackCompleted(playbackState: Int, endedIsFailure: Boolean): Boolean =
+    playbackState == QueuePlayer.STATE_ENDED && !endedIsFailure
 
 /** Backside rows are normal list rows, so [delta] may already carry velocity skipping. */
 fun stepCoverFlowBacksideIndex(rowCount: Int, current: Int, delta: Int): Int {

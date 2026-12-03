@@ -411,6 +411,30 @@ private fun IpodCoverFlowPage(
         }
     }
 
+    // Upstream embedded NowPlaying onHide: when playback reaches natural
+    // queue-end completion, Playing unwinds to Backside. The trigger is the
+    // rising edge into a natural ENDED only — repeat modes never reach ENDED,
+    // continuous mid-queue transitions stay READY/BUFFERING on both players,
+    // and iOS failure-derived ENDED is an error surface, not completion.
+    var wasNaturallyEnded by remember { mutableStateOf(false) }
+    val naturallyEnded = playback?.let {
+        coverFlowPlaybackCompleted(it.playbackState, it.endedIsFailure)
+    } == true
+    LaunchedEffect(naturallyEnded) {
+        if (naturallyEnded && !wasNaturallyEnded && latestCoverState.value.mode == CoverFlowMode.Playing) {
+            applyTransition(
+                reduceCoverFlowEvent(
+                    latestCoverState.value,
+                    CoverFlowEvent.PlaybackCompleted,
+                    playlistIds,
+                    rowCount,
+                    playable,
+                ),
+            )
+        }
+        wasNaturallyEnded = naturallyEnded
+    }
+
     IpodRawMenuTarget(
         enabled = wheelEnabled,
         onStep = { rotation ->

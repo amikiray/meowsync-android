@@ -1,10 +1,12 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.core.playback.QueuePlayer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class IpodCoverFlowStateTest {
@@ -125,6 +127,116 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
+    fun survivingSelectionFollowsPlaylistIdentityAcrossReorder() {
+        // Selected playlist moved earlier in the ordering: the flipped cover
+        // must follow it instead of flipping whatever playlist landed on the
+        // old index.
+        val movedEarlier = normalizeCoverFlowSelection(
+            CoverFlowSelectionState(activeIndex = 2, selectedPlaylistId = "c", playing = true, backsideIndex = 1),
+            listOf("c", "a", "b"),
+        )
+        assertEquals(0, movedEarlier.activeIndex)
+        assertEquals("c", movedEarlier.selectedPlaylistId)
+        assertTrue(movedEarlier.playing)
+        assertEquals(1, movedEarlier.backsideIndex)
+
+        // Selected playlist moved later in the ordering.
+        val movedLater = normalizeCoverFlowSelection(
+            CoverFlowSelectionState(activeIndex = 0, selectedPlaylistId = "a"),
+            listOf("b", "c", "a"),
+        )
+        assertEquals(2, movedLater.activeIndex)
+        assertEquals("a", movedLater.selectedPlaylistId)
+
+        // Browse mode has no identity to follow: positional clamp only.
+        val browse = normalizeCoverFlowSelection(
+            CoverFlowSelectionState(activeIndex = 1),
+            listOf("c", "a", "b"),
+        )
+        assertEquals(1, browse.activeIndex)
+    }
+
+    @Test
+    fun playbackCompletedUnwindsPlayingToBacksideAndIgnoresOtherModes() {
+        val playing = CoverFlowSelectionState(
+            activeIndex = 1,
+            selectedPlaylistId = "b",
+            playing = true,
+            backsideIndex = 2,
+        )
+        val completed = reduce(playing, CoverFlowEvent.PlaybackCompleted, rows = 4, playable = true)
+        assertEquals(CoverFlowMode.Backside, completed.state.mode)
+        assertEquals("b", completed.state.selectedPlaylistId)
+        assertFalse(completed.state.playing)
+        // Row selection survives the unwind; nothing is fetched or closed.
+        assertEquals(2, completed.state.backsideIndex)
+        assertEquals(CoverFlowEffect.None, completed.effect)
+
+        val browse = reduce(CoverFlowSelectionState(activeIndex = 1), CoverFlowEvent.PlaybackCompleted)
+        assertEquals(CoverFlowMode.Browse, browse.state.mode)
+        assertEquals(1, browse.state.activeIndex)
+
+        val backside = playing.copy(playing = false)
+        val unchanged = reduce(backside, CoverFlowEvent.PlaybackCompleted, rows = 4, playable = true)
+        assertEquals(backside, unchanged.state)
+    }
+
+    @Test
+    fun playbackCompletedPredicateIsNaturalEndedOnly() {
+        assertTrue(coverFlowPlaybackCompleted(QueuePlayer.STATE_ENDED, endedIsFailure = false))
+        // iOS failure-derived ENDED is an error surface, not completion.
+        assertFalse(coverFlowPlaybackCompleted(QueuePlayer.STATE_ENDED, endedIsFailure = true))
+        // Mid-queue transitions and buffering never count as completion.
+        assertFalse(coverFlowPlaybackCompleted(QueuePlayer.STATE_READY, endedIsFailure = false))
+        assertFalse(coverFlowPlaybackCompleted(QueuePlayer.STATE_BUFFERING, endedIsFailure = false))
+        assertFalse(coverFlowPlaybackCompleted(QueuePlayer.STATE_IDLE, endedIsFailure = false))
+    }
+
+    @Test
+    fun backsideRowKeysAreUniqueOccurrenceAwareAndStable() {
+        val keys = coverFlowBacksideRowKeys(listOf("a", "b", "a", "c", "a"))
+        assertEquals(keys.size, keys.toSet().size)
+
+        // Unique ids keep one stable key regardless of list position or peers.
+        assertEquals(coverFlowBacksideRowKeys(listOf("b")).single(), keys[1])
+        assertEquals(coverFlowBacksideRowKeys(listOf("c")).single(), keys[3])
+        assertEquals(coverFlowBacksideRowKeys(listOf("x", "b")).last(), keys[1])
+
+        // Duplicate ids disambiguate strictly by occurrence order.
+        assertNotEquals(keys[0], keys[2])
+        assertNotEquals(keys[0], keys[4])
+        assertNotEquals(keys[2], keys[4])
+
+        // Adversarial ids that mimic the key encoding cannot collide either:
+        // the full id is embedded in the key, so encoding is injective.
+        val adversarial = coverFlowBacksideRowKeys(listOf("0:x", "x", "x"))
+        assertEquals(adversarial.size, adversarial.toSet().size)
+        assertEquals(emptyList(), coverFlowBacksideRowKeys(emptyList()))
+    }
+
+    @Test
+    fun playingActiveSuppressesTranslateZPerspectiveScale() {
+        // Active selected: translateZ(20) x scale(.96) — exactly 1.0 upstream.
+        assertNear(1f, coverFlowZScale(active = true, playingActive = false, scaleMultiplier = 0.96f))
+        // Playing active: the playing transform replaces the whole active
+        // transform — no translateZ(20) perspective inflation survives.
+        assertEquals(1f, coverFlowZScale(active = true, playingActive = true, scaleMultiplier = 1f))
+        // Inactive covers keep the 1.1 x translateZ(-65) recipe either way.
+        val inactive = 1.1f * 500f / 565f
+        assertNear(inactive, coverFlowZScale(active = false, playingActive = false, scaleMultiplier = 1f))
+        assertNear(inactive, coverFlowZScale(active = false, playingActive = true, scaleMultiplier = 1f))
+    }
+
+    @Test
+    fun zOrderMatchesUpstreamAlbumsOverNowPlayingOverCaption() {
+        assertEquals(2f, CoverFlowAlbumsZ)
+        assertEquals(1f, CoverFlowNowPlayingZ)
+        assertEquals(0f, CoverFlowCaptionZ)
+        assertTrue(CoverFlowAlbumsZ > CoverFlowNowPlayingZ)
+        assertTrue(CoverFlowNowPlayingZ > CoverFlowCaptionZ)
+    }
+
+    @Test
     fun shrinkingPlaylistsClampIndexAndClearMissingSelectionOrPlayback() {
         val shrunk = normalizeCoverFlowSelection(
             CoverFlowSelectionState(activeIndex = 2, selectedPlaylistId = "c", playing = true, backsideIndex = 2),
@@ -172,5 +284,9 @@ class IpodCoverFlowStateTest {
     fun playingActiveX_isMidpointDividedByNine() {
         assertEquals(17.444445.dp, coverFlowPlayingX(157.dp))
         assertIs<CoverFlowEffect.None>(CoverFlowEffect.None)
+    }
+
+    private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
+        assertTrue(kotlin.math.abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }
 }

@@ -24,6 +24,13 @@ data class PlaybackUiState(
      * playback 仍滞留旧投影（(B, A旧位) 混配窗）→ 进度显 0。IDLE 默认 null。
      */
     val progressOwnerQueueId: Long? = null,
+    /**
+     * 本拍 `playbackState == STATE_ENDED` 是否属失败派生（`QueuePlayer.endedIsFailure`
+     * 透传镜像——android 恒 false；iOS 失败槽面供值）。UI 侧「自然播完」判定
+     * （如 Cover Flow 嵌入播放的播完回退）据此区分失败≠播完，
+     * 与 `QueueOps.clearsPlayIntentOnEnded` 同口径。
+     */
+    val endedIsFailure: Boolean = false,
 ) {
     companion object { val IDLE = PlaybackUiState() }
 }
