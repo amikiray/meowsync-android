@@ -44,10 +44,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,13 +65,11 @@ import androidx.compose.ui.zIndex
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
-import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import kotlin.math.abs
 
 internal val CoverFlowArt = 128.dp
-internal val CoverFlowReflect = CoverFlowArt
 internal val CoverFlowGap = 48.dp
 internal val CoverFlowPadTop = 20.dp
 internal const val CoverFlowInactiveAngle = 70f
@@ -422,9 +422,14 @@ private fun CoverFlowCard(
     onBacksideRowClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val lcd = LocalIpodColors.current
     val active = delta == 0
     val target = coverFlowCardTarget(active, selected, playing, delta)
+    val coverPainter = rememberIpodCoverPainter(
+        urls = listOfNotNull(item.coverUrl),
+        coverSize = CoverFlowArt,
+        contentScale = ContentScale.Crop,
+        filterQuality = FilterQuality.Low,
+    )
     val rot by animateFloatAsState(
         targetValue = target.rotationY,
         animationSpec = tween(
@@ -474,53 +479,15 @@ private fun CoverFlowCard(
             clip = false
         },
     ) {
-        Box(Modifier.graphicsLayer { alpha = frontAlpha }) {
-            CoverImage(
-                url = item.coverUrl,
-                modifier = Modifier.size(CoverFlowArt),
-                steps = 0,
-                shape = RectangleShape,
-                showBorder = false,
-                contentDescription = item.title,
-            )
-        }
-        if (target.reflectionVisible) {
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .graphicsLayer { translationY = CoverFlowArt.toPx() }
-                    .width(CoverFlowArt)
-                    .height(CoverFlowReflect)
-                    .clipToBounds(),
-            ) {
-                CoverImage(
-                    url = item.coverUrl,
-                    modifier = Modifier
-                        .size(CoverFlowArt)
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            scaleY = -1f
-                            alpha = 0.2f * frontAlpha
-                            transformOrigin = TransformOrigin(0.5f, 0.5f)
-                        },
-                    steps = 0,
-                    shape = RectangleShape,
-                    showBorder = false,
-                    contentDescription = null,
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to lcd.background,
-                                0.7f to lcd.background,
-                                1f to lcd.background.copy(alpha = 0.8f),
-                            ),
-                        ),
-                )
-            }
-        }
+        IpodReflectedCover(
+            painter = coverPainter,
+            coverSize = CoverFlowArt,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            reflectionVisible = target.reflectionVisible,
+            alpha = frontAlpha,
+            showPlaceholder = true,
+        )
         AnimatedVisibility(
             visible = selected && !playing,
             enter = fadeIn(tween(CoverFlowSelectedAnimMs)) +

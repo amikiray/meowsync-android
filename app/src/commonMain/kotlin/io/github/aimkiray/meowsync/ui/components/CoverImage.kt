@@ -237,7 +237,7 @@ internal fun coverImageFilterQuality(ipodChrome: Boolean): FilterQuality =
  * pxSurfaceHi 底与外层 1dp 描边仍是像素壳件。
  */
 @Composable
-private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
+internal fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
     val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
     val bg = if (ipod) {
         io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.surface

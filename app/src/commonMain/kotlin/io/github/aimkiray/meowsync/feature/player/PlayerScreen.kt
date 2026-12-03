@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -65,9 +64,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
@@ -120,10 +117,12 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingRotationOwner
 import io.github.aimkiray.meowsync.ui.ipod.IpodProgressRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodReflectedCover
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingControlLanes
+import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverPainter
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
@@ -169,7 +168,6 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
-import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import io.github.aimkiray.meowsync.generated.resources.Res
 import io.github.aimkiray.meowsync.generated.resources.ipod_default_cover
@@ -1678,7 +1676,6 @@ private fun IpodNowPlaying(
             IpodReflectiveCover(
                 track = track,
                 coverSize = 128.dp,
-                reflectionHeight = 128.dp,
                 modifier = Modifier.size(128.dp),
             )
             Spacer(Modifier.width(12.dp))
@@ -1757,30 +1754,21 @@ private fun IpodNowPlayingChevron() {
 private fun IpodReflectiveCover(
     track: Track,
     coverSize: Dp,
-    reflectionHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val lcd = LocalIpodColors.current
     val defaultPainter = painterResource(Res.drawable.ipod_default_cover)
     val urls = trackCoverUrls(track, coverRequestPx(coverSize))
-    var urlIndex by remember(urls) { mutableIntStateOf(0) }
-    var missing by remember(urls) { mutableStateOf(urls.isEmpty()) }
-    val url = urls.getOrNull(urlIndex)
-    val asyncPainter = rememberAsyncImagePainter(
-        model = ImageRequest.Builder(LocalPlatformContext.current)
-            .data(url)
-            .build(),
-        onError = {
-            if (urlIndex < urls.lastIndex) {
-                urlIndex++
-            } else {
-                missing = true
-            }
-        },
+    val painter = rememberIpodCoverPainter(
+        urls = urls,
+        coverSize = coverSize,
+        contentScale = ContentScale.Fit,
+        filterQuality = FilterQuality.Low,
+        fallbackPainter = defaultPainter,
     )
-    val painter = if (missing) defaultPainter else asyncPainter
-    Box(
-        modifier.graphicsLayer {
+    IpodReflectedCover(
+        painter = painter,
+        coverSize = coverSize,
+        modifier = modifier.graphicsLayer {
             rotationY = 35f
             // Upstream metadata perspective is 1000px for a 128px cover (7.8125×);
             // the existing 8× density camera is the nearest RenderNode equivalent.
@@ -1788,48 +1776,12 @@ private fun IpodReflectiveCover(
             transformOrigin = TransformOrigin(0.5f, 0.5f)
             clip = false
         },
-    ) {
-        Image(
-            painter = painter,
-            contentDescription = track.name,
-            modifier = Modifier
-                .size(coverSize)
-                .border(1.dp, Color(0xFFF3F3F3)),
-            contentScale = ContentScale.Fit,
-        )
-        Box(
-            Modifier
-                .align(Alignment.TopStart)
-                .graphicsLayer { translationY = coverSize.toPx() }
-                .width(coverSize)
-                .height(reflectionHeight)
-                .clipToBounds(),
-        ) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(coverSize)
-                    .align(Alignment.TopCenter)
-                    .graphicsLayer {
-                        scaleY = -1f
-                        alpha = 0.2f
-                    },
-                contentScale = ContentScale.Fit,
-            )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to lcd.background,
-                            0.7f to lcd.background,
-                            1f to lcd.background.copy(alpha = 0.8f),
-                        ),
-                    ),
-            )
-        }
-    }
+        contentDescription = track.name,
+        contentScale = ContentScale.Fit,
+        showPlaceholder = false,
+        borderWidth = 1.dp,
+        borderColor = Color(0xFFF3F3F3),
+    )
 }
 
 @Composable

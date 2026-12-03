@@ -953,8 +953,16 @@ cover width. Active transform is `translate3d(midpoint.x - 60px, 4px, 20px)`.
 Inactive x is `midpoint - 46 + offset*48`, plus `-48` left or `+24` right;
 same-side neighbors step `48`. Midpoint and every transform constant are logical
 CSS px/dp values, never physical pixels; Compose converts the final dp x offset
-to px once at placement so geometry is density-invariant. Visible window is active ±14. Reflection is
-full-height and subtle: transparent through 70%, ending `rgba(240,240,240,0.2)`. Title and count (**16 sp / 700**) overlay the bottom of the
+to px once at placement so geometry is density-invariant. Visible window is active ±14.
+Reflections use the shared `IpodReflectedCover` primitive: one hoisted Coil painter
+(with explicit fixed-pixel sizing, crossfade, and candidate fallback) is shared by
+source and replica. The CSS mask stops are transparent at 0 and 70%, ending
+`rgba(240,240,240,0.2)`; the mask is evaluated in unflipped replica coordinates in
+an offscreen `DstIn` layer, then the full-height zero-gap replica is flipped with
+`scaleY=-1`. Visible alpha is therefore strongest at 20% at the seam and zero by
+30% seam distance. The custom layout reports only source dimensions, and the
+replica is non-interactive. Cover Flow reflects its placeholder-bearing unbordered
+rectangle. Title and count (**16 sp / 700**) overlay the bottom of the
 LCD above the carousel (`padding-top` `20` dp).
 
 Menu tree (Chinese labels, display order):
@@ -987,6 +995,8 @@ black body `#7D7C7D` → `#1E1E1E`, with eased stops so a tall phone column
 reads as a lit metal face. An inset vignette is CSS `inset 0 0 2.4em #555`
 (black chrome: black): gaussian half-plane, edge α ≈ 0.5 (σ = blur/2), not
 an opaque linear frame. `noiseAlpha` is `0` (the vendored bitmap is not drawn).
+Body and center-wheel inset-shadow approximations are not retuned speculatively;
+changes require matched Android+iOS screenshot profiles.
 
 The click wheel is one fixed circular `220` dp surface (`176` dp below the width breakpoint) filled with
 `chrome.wheel` and a `1` dp `controlBorder` (`#B9B9B9` silver / `#1A1A1A`
@@ -1005,8 +1015,8 @@ or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
 iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
 `rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
-and the subtle full-height reflection style used by Cover Flow
-(`ipod_default_cover` if missing). Title is **14.72 sp / 600** (`0.92rem`);
+and the same shared reflection primitive, with that border present in both source
+and replica (`ipod_default_cover` if missing). Title is **14.72 sp / 600** (`0.92rem`);
 artist/album are **12 sp / 600** (`0.75rem`) secondary, clamped to two lines.
 Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
 fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
