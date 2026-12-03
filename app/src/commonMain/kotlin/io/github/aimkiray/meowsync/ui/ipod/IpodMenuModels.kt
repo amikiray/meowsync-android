@@ -194,6 +194,28 @@ class WheelStepGate(
 /** iPod list/preview thumbs — 160 px request for 48 dp media rows. */
 internal const val IPOD_COVER_THUMB_PX = 160
 
+private const val IPOD_LARGE_COVER_HEADROOM = 1.25f
+private const val IPOD_LARGE_COVER_MIN_PX = 320
+private const val IPOD_LARGE_COVER_MAX_PX = 1024
+
+/**
+ * Large iPod artwork request edge for [displayPx] physical display pixels.
+ *
+ * Cover Flow neighbor covers scale up to 1.1, the active z-scale is about
+ * 1.04, and the shared Ken Burns preview zooms, so request 1.25× the physical
+ * display edge (rounded up) rather than the bare display edge, then clamp the
+ * request into 320..1024 px. Requesting the true original image would cost
+ * multi-MB downloads per cover with zero perceptual gain at these LCD sizes;
+ * 1.25× physical px is visually indistinguishable from original here while
+ * bounding bandwidth. CDN host pipelines in `core/util/CoverThumbs.kt` already
+ * snap arbitrary requests to valid per-host sizing (QQ discrete 300/500/800
+ * buckets, ytimg fixed tiers, netease exact `param`), so every value in this
+ * range is safe.
+ */
+fun ipodLargeCoverRequestPx(displayPx: Int): Int =
+    kotlin.math.ceil(displayPx * IPOD_LARGE_COVER_HEADROOM).toInt()
+        .coerceIn(IPOD_LARGE_COVER_MIN_PX, IPOD_LARGE_COVER_MAX_PX)
+
 /** Library LCD → `playlist/{id}` must use `lib_<webId>`, same as Pixel LibraryTab. */
 internal fun libraryPlaylistRouteId(rawId: String): String = PlaylistIdCodec.encodeLib(rawId)
 

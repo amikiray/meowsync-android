@@ -257,6 +257,64 @@ class IpodMenuTreeTest {
             ),
         )
     }
+
+    @Test
+    fun largeCoverRequestPx_scalesPhysicalDisplayWithHeadroom() {
+        // 128 dp at the 3.25 px/dp validation density is 416 physical px;
+        // 1.25× headroom makes the Cover Flow/Ken Burns request exactly 520 px.
+        assertEquals(520, ipodLargeCoverRequestPx(416))
+        assertEquals(600, ipodLargeCoverRequestPx(480))
+        // Fractional products round up instead of undersampling.
+        assertEquals(322, ipodLargeCoverRequestPx(257))
+        assertEquals(1000, ipodLargeCoverRequestPx(800))
+    }
+
+    @Test
+    fun largeCoverRequestPx_clampsLowAndHighEdges() {
+        assertEquals(320, ipodLargeCoverRequestPx(-1))
+        assertEquals(320, ipodLargeCoverRequestPx(0))
+        assertEquals(320, ipodLargeCoverRequestPx(255))
+        assertEquals(320, ipodLargeCoverRequestPx(256))
+        assertEquals(1024, ipodLargeCoverRequestPx(819))
+        assertEquals(1024, ipodLargeCoverRequestPx(820))
+        assertEquals(1024, ipodLargeCoverRequestPx(2_000))
+    }
+
+    @Test
+    fun largeCoverRequestPx_isMonotonicAcrossDisplaySizes() {
+        var previous = ipodLargeCoverRequestPx(-100)
+        for (displayPx in -99..1_200) {
+            val current = ipodLargeCoverRequestPx(displayPx)
+            assertTrue(
+                current >= previous,
+                "request regressed at $displayPx px: $previous -> $current",
+            )
+            previous = current
+        }
+    }
+
+    @Test
+    fun coverFlowAndPreview_forwardExplicitLargeRequestSize() {
+        val noBase: ServerUrlProvider? = null
+        val raw = "https://p1.music.126.net/cover.jpg"
+        val largePx = 520
+        val expected = coverThumbUrl(raw, largePx, noBase)
+        val item = coverFlowItems(
+            listOf(LibraryPlaylistBrief("lib_1", "A", raw, 3, 0L)),
+            base = noBase,
+            sizePx = largePx,
+        ).single()
+        assertEquals(expected, item.coverUrl)
+        assertEquals(
+            listOf(expected),
+            previewCoverUrls(
+                listOf(LibraryPlaylistBrief("lib_1", "A", raw, 3, 0L)),
+                emptyList(),
+                base = noBase,
+                sizePx = largePx,
+            ),
+        )
+    }
 }
 
 class WheelOverlayLockTest {

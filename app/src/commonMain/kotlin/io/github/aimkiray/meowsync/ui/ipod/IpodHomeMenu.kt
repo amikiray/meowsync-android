@@ -28,6 +28,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
@@ -88,9 +89,18 @@ fun IpodHomeMenu(
     val playing = LocalIpodPlaying.current
     val playlists = (library as? ScreenState.Ready)?.data.orEmpty()
     val base = LocalServerUrlProvider.current
-    val covers = remember(playlists, base) { coverFlowItems(playlists, base) }
-    val previewUrls = remember(playlists, recent, base) {
-        previewCoverUrls(playlists, recent, base)
+    val largeCoverPx = ipodLargeCoverRequestPx(
+        with(LocalDensity.current) { CoverFlowArt.roundToPx() },
+    )
+    // One density-aware size feeds both large surfaces. The Ken Burns pane is
+    // slightly wider than the 128 dp cover and zooms, but the shared 1.25×
+    // headroom covers both; sharing the size also shares Coil cache keys
+    // instead of fetching two copies of the same artwork.
+    val covers = remember(playlists, base, largeCoverPx) {
+        coverFlowItems(playlists, base, sizePx = largeCoverPx)
+    }
+    val previewUrls = remember(playlists, recent, base, largeCoverPx) {
+        previewCoverUrls(playlists, recent, base, sizePx = largeCoverPx)
     }
     val mainItems = IpodMenuTree.mainItems(nowPlayingEnabled, shuffleEnabled)
     val musicItems = IpodMenuTree.musicItems()

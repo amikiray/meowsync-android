@@ -437,7 +437,7 @@ private fun CoverFlowCard(
         urls = listOfNotNull(item.coverUrl),
         coverSize = CoverFlowArt,
         contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.Low,
+        filterQuality = FilterQuality.Medium,
     )
     val rot by animateFloatAsState(
         targetValue = target.rotationY,

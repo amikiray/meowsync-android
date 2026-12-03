@@ -1762,7 +1762,7 @@ private fun IpodReflectiveCover(
         urls = urls,
         coverSize = coverSize,
         contentScale = ContentScale.Fit,
-        filterQuality = FilterQuality.Low,
+        filterQuality = FilterQuality.Medium,
         fallbackPainter = defaultPainter,
     )
     IpodReflectedCover(

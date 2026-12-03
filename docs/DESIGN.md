@@ -946,7 +946,14 @@ horizontal child-stack `AnimatedContent` (**300 ms**): depth Main `0`, Music `1`
 The underlying split page remains Music while Cover Flow/full-screen local pages
 are open. Player, playlist songs, and search remain separate full-width routes.
 
-Cover Flow covers are **128 dp** squares. Inactive covers use center transform
+Cover Flow covers are **128 dp** squares. Cover Flow and Ken Burns playlist
+artwork is density-aware: the 128 dp cover edge is converted to physical px,
+scaled by **1.25×** magnification headroom, clamped to **320..1024 px**, and
+shared by both surfaces so they hit the same CDN URL/Coil cache key. Large iPod
+artwork uses `FilterQuality.Medium` because upstream relies on normal smooth
+browser scaling and has no `image-rendering` hint; Pixel mosaic filtering stays
+Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails.
+Inactive covers use center transform
 origin, `scale(1.1)`, `translateZ(-65px)` equivalence, then `rotateY(+70°)` on
 the left / `-70°` on the right. Camera distance is exactly `500/128 = 3.90625×`
 cover width. Active transform is `translate3d(midpoint.x - 60px, 4px, 20px)`.
@@ -1016,7 +1023,10 @@ or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
 `rotationY = 35°`, `cameraDistance = 8 × density`, a `1` dp `#F3F3F3` border,
 and the same shared reflection primitive, with that border present in both source
-and replica (`ipod_default_cover` if missing). Title is **14.72 sp / 600** (`0.92rem`);
+and replica (`ipod_default_cover` if missing). Its candidate URLs already use the
+density-aware `coverRequestPx` display-pixel policy (320..1600 px clamp), and it
+also renders with `FilterQuality.Medium` for browser-like smooth scaling rather
+than Pixel's deliberate mosaic. Title is **14.72 sp / 600** (`0.92rem`);
 artist/album are **12 sp / 600** (`0.75rem`) secondary, clamped to two lines.
 Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
 fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
