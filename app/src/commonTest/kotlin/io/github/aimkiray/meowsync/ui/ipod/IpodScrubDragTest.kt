@@ -432,6 +432,90 @@ class IpodScrubDragTest {
     }
 
     @Test
+    fun toggleScrub_exitFlushesPending_retargetsCommitted() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState(onSeek = { pos, owner -> seeked = pos to owner })
+        state.toggleScrub(10_000L) { _, _ -> }
+        state.committedScrubMs = 10_000L
+        state.scrubTimeMs = 40_000L
+        state.pendingScrubMs = 40_000L
+        val owned = 10_000L
+        state.toggleScrub(owned) { pos, owner -> seeked = pos to owner }
+        assertFalse(state.scrubbing)
+        assertNull(state.pendingScrubMs)
+        assertEquals(40_000L, state.committedScrubMs)
+        assertEquals(40_000L to 7L, seeked)
+        val displayed = displayedOf(state, owned)
+        assertEquals(40_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
+    @Test
+    fun closeScrubAndFlush_retargetsCommittedFromPending() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState()
+        state.toggleScrub(10_000L) { _, _ -> }
+        state.committedScrubMs = 10_000L
+        state.scrubTimeMs = 40_000L
+        state.pendingScrubMs = 40_000L
+        state.closeScrubAndFlush { pos, owner -> seeked = pos to owner }
+        assertFalse(state.scrubbing)
+        assertNull(state.pendingScrubMs)
+        assertEquals(40_000L, state.committedScrubMs)
+        assertEquals(40_000L to 7L, seeked)
+        val displayed = displayedOf(state, 10_000L)
+        assertEquals(40_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
+    @Test
+    fun toggleScrub_exitWithNoPending_keepsCommittedHold() {
+        val state = newState()
+        state.toggleScrub(10_000L) { _, _ -> }
+        state.committedScrubMs = 40_000L
+        state.scrubTimeMs = 40_000L
+        assertNull(state.pendingScrubMs)
+        var seeked: Pair<Long, Long>? = null
+        state.toggleScrub(10_000L) { pos, owner -> seeked = pos to owner }
+        assertNull(seeked)
+        assertEquals(40_000L, state.committedScrubMs)
+        val displayed = displayedOf(state, 10_000L)
+        assertEquals(40_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
+    @Test
+    fun closeScrubAndFlush_noPending_keepsCommittedHold() {
+        val state = newState()
+        state.toggleScrub(10_000L) { _, _ -> }
+        state.committedScrubMs = 40_000L
+        state.scrubTimeMs = 40_000L
+        var seeked: Pair<Long, Long>? = null
+        state.closeScrubAndFlush { pos, owner -> seeked = pos to owner }
+        assertNull(seeked)
+        assertEquals(40_000L, state.committedScrubMs)
+        val displayed = displayedOf(state, 10_000L)
+        assertEquals(40_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
+    @Test
+    fun toggleScrub_enterSeedsDisplayedHold_notStaleOwned() {
+        val owned = 25_000L
+        val committed = 180_000L
+        val state = newState()
+        state.committedScrubMs = committed
+        state.scrubTimeMs = committed
+        state.toggleScrub(owned) { _, _ -> }
+        assertTrue(state.scrubbing)
+        assertEquals(committed, state.scrubTimeMs)
+        assertNotEquals(owned, state.scrubTimeMs)
+        state.rotateScrub(200_000L, 1)
+        assertEquals(181_000L, state.scrubTimeMs)
+        assertEquals(181_000L, state.pendingScrubMs)
+    }
+
+    @Test
     fun pinnedDragLane_isTheOnlyDragTarget() {
         assertTrue(
             ipodLaneAcceptsDrag(

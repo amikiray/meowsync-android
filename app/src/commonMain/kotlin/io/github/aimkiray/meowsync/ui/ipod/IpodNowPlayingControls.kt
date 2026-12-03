@@ -150,12 +150,19 @@ class IpodNowPlayingControlState internal constructor(
         if (dragging) return
         if (scrubbing) {
             volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
-            pendingScrubMs?.let { onSeek(it, queueId) }
-            pendingScrubMs = null
+            flushPendingSeek(onSeek)
             scrubbing = false
         } else {
             volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.EnterScrub)
-            scrubTimeMs = ownedPositionMs
+            // Seed from the displayed hold, never raw owned: a tap-seek commit
+            // can still be in flight with owned sitting at the old poll.
+            scrubTimeMs = ipodDisplayedProgressMs(
+                ownedPositionMs = ownedPositionMs,
+                scrubTimeMs = scrubTimeMs,
+                pendingScrubMs = pendingScrubMs,
+                dragging = dragging,
+                committedScrubMs = committedScrubMs,
+            ).positionMs
             scrubbing = true
         }
     }
@@ -164,9 +171,20 @@ class IpodNowPlayingControlState internal constructor(
     fun closeScrubAndFlush(onSeek: (Long, Long) -> Unit) {
         if (!scrubbing) return
         volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
-        pendingScrubMs?.let { onSeek(it, queueId) }
-        pendingScrubMs = null
+        flushPendingSeek(onSeek)
         scrubbing = false
+    }
+
+    /**
+     * Immediate flush of a trailing wheel seek. Retargets [committedScrubMs] so
+     * the displayed hold follows the flushed position, not a leftover earlier
+     * commit. A clean exit with nothing pending leaves the last fired hold.
+     */
+    private fun flushPendingSeek(onSeek: (Long, Long) -> Unit) {
+        val pending = pendingScrubMs ?: return
+        committedScrubMs = pending
+        onSeek(pending, queueId)
+        pendingScrubMs = null
     }
 }
 
