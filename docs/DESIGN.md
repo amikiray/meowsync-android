@@ -1064,10 +1064,14 @@ Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
 or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
 iPod Now Playing is artwork-left / metadata-right. Artwork is **up to 128 dp**,
-capped on compact LCDs so the in-bounds cover × 1.25 reflection assembly never
-exceeds the 70% row height (`cover = min(128dp, rowHeight/1.25)`, measured via
-`BoxWithConstraints`). Rotation is `rotationY = 35°` with camera perspective at
-the tannerv metadata depth ratio **1000 px camera for a 128 px cover = 7.8125×**
+capped on compact LCDs so the in-bounds cover × 1.25 reflection assembly keeps
+**10 dp** of vertical breathing room at both edges of the 70% row
+(`cover = min(128dp, (rowHeight - 20dp)/1.25)`, measured via
+`BoxWithConstraints`, clamped at zero). The margin is symmetric, so the
+artwork/metadata center line is unchanged while the cover edge shrinks; this
+also keeps the rotateY perspective-projected visible edge clear of the header
+divider and control-lane boundary. Rotation is `rotationY = 35°` with camera
+perspective at the tannerv metadata depth ratio **1000 px camera for a 128 px cover = 7.8125×**
 the artwork edge: because the effective pixel depth is `72 × cameraDistance`
 (see the Cover Flow derivation), the density-invariant value is
 `cameraDistance = sizePx × 7.8125 / 72` — the retired `8 × density` produced a

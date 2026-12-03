@@ -109,6 +109,7 @@ import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
+import io.github.aimkiray.meowsync.ui.ipod.IPOD_REFLECTION_HEIGHT_FRACTION
 import io.github.aimkiray.meowsync.ui.ipod.IpodControlLane
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
@@ -1510,6 +1511,29 @@ private fun PlayerSecondaryActions(
     }
 }
 
+/** Upstream Now Playing artwork edge cap: 8rem at the 16px root font = 128dp. */
+private val IPOD_NOW_PLAYING_MAX_COVER_SIZE = 128.dp
+
+/**
+ * Symmetric breathing room reserved inside the 70% metadata row before fitting
+ * the cover × 1.25 reflection assembly. Without this reservation a 128dp cover
+ * occupies 160dp of the typical ≈162.4dp row, leaving only ≈1.2dp at each edge;
+ * the rotateY perspective projection can then carry the visible edge into the
+ * header/control boundaries even though the measured assembly is centered.
+ */
+internal val IpodNowPlayingRowVerticalPadding = 10.dp
+
+/**
+ * Largest cover edge whose in-bounds reflection assembly fits the 70% row while
+ * preserving [IpodNowPlayingRowVerticalPadding] at both vertical edges.
+ */
+internal fun ipodNowPlayingCoverSize(rowHeight: Dp): Dp =
+    minOf(
+        IPOD_NOW_PLAYING_MAX_COVER_SIZE,
+        (rowHeight - IpodNowPlayingRowVerticalPadding * 2) /
+            (1f + IPOD_REFLECTION_HEIGHT_FRACTION),
+    ).coerceAtLeast(0.dp)
+
 /**
  * §6.8 大封面：`steps=3` 大切角 + `2dp` 描边 + `4dp` 硬投影，`FilterQuality.None`
  * 放大呈硬边像素；边长由调用方按视口余量核算（原 42% 封顶语义上移至
@@ -1667,18 +1691,20 @@ private fun IpodNowPlaying(
     }
     Column(modifier.fillMaxSize()) {
         // BoxWithConstraints measures the 70% row so the reflective assembly
-        // (cover x 1.25 with the in-bounds strip) never overflows into the
-        // control lanes on compact LCDs: cover = min(128dp, rowHeight / 1.25).
+        // (cover x 1.25 with the in-bounds strip) keeps symmetric vertical
+        // breathing room from the header divider and control-lane boundary on
+        // every LCD size. The padding is symmetric, so the assembly/metadata
+        // center line is unchanged; only the cover edge is capped smaller.
         BoxWithConstraints(
             Modifier
                 .weight(7f)
                 .fillMaxWidth(),
         ) {
-            val npCoverSize = minOf(128.dp, maxHeight / 1.25f)
+            val npCoverSize = ipodNowPlayingCoverSize(maxHeight)
             Row(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = IpodNowPlayingRowVerticalPadding),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IpodReflectiveCover(
@@ -1760,10 +1786,11 @@ private const val NowPlayingCameraDepthRatio = 1000f / 128f
 private const val NowPlayingCameraInchPoints = 72f
 
 /**
- * Now Playing art: up-to-128 dp cover (capped so the cover x 1.25 assembly fits
- * the 70% row on compact LCDs), rotateY 35°, Classipod strip reflection from
- * the same painter (proportional `size * 0.25` height, flipped copy plus white
- * gradient overlay, no border). Default cover only when artwork is missing.
+ * Now Playing art: up-to-128 dp cover, capped so the cover x 1.25 assembly
+ * preserves symmetric vertical breathing room inside the 70% row on compact
+ * LCDs; rotateY 35°, Classipod strip reflection from the same painter
+ * (proportional `size * 0.25` height, flipped copy plus white gradient overlay,
+ * no border). Default cover only when artwork is missing.
  * Pixel [TrackCover] / [PlayerCover] paths are unchanged.
  */
 @Composable
