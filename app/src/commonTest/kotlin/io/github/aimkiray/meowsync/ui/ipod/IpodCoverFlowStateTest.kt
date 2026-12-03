@@ -272,12 +272,47 @@ class IpodCoverFlowStateTest {
         val inactivePlaying = coverFlowCardTarget(active = false, selected = false, playing = true, delta = 1)
         assertEquals(0f, inactivePlaying.cardAlpha)
         assertEquals(256.dp, coverFlowBacksideWidth(128.dp))
-        assertEquals((-64).dp, coverFlowBacksideXInset(128.dp))
         assertEquals((-35.84).dp, coverFlowBacksideTopInset(128.dp))
         assertEquals(48.64.dp, coverFlowBacksideBottomExtension(128.dp))
         assertEquals(212.48.dp, coverFlowBacksideHeight(128.dp))
         assertEquals(500, CoverFlowSelectedAnimMs)
         assertEquals(300, CoverFlowBacksideExitAnimMs)
+    }
+
+    @Test
+    fun backsideHorizontalInsetsAreSymmetricSoCenteringNeedsNoExplicitXOffset() {
+        val art = 128.dp
+        // The width formula applies the same 50% fraction on both sides, so
+        // the extra width is evenly split: (256 - 128) / 2 = 64dp per side.
+        val perSideOverhang = (coverFlowBacksideWidth(art) - art) / 2
+        assertEquals(64.dp, perSideOverhang)
+        assertEquals(art * CoverFlowBacksideHorizontalInsetFraction, perSideOverhang)
+        assertEquals(coverFlowBacksideWidth(art), art + perSideOverhang * 2)
+        // Constraint auto-centering already centers the oversized panel on
+        // the cover, reproducing exactly this symmetric overhang — an explicit
+        // x offset of zero is therefore correct and anything else double-shifts.
+    }
+
+    @Test
+    fun backsideYOffsetIsTheAsymmetricVerticalInsetResidual() {
+        val art = 128.dp
+        // The y offset is derived purely from the inset helpers: topInset is
+        // negative (-35.84dp), bottomExtension positive (+48.64dp), so their
+        // sum halved is the down-shift correcting centering's symmetry.
+        assertEquals(
+            (coverFlowBacksideBottomExtension(art) + coverFlowBacksideTopInset(art)) / 2,
+            coverFlowBacksideYOffset(art),
+        )
+        // Value pin: exactly +6.4dp for 128dp art, within float32 rounding of
+        // the inset constants (the computed value is one ulp below 6.4f).
+        assertNear(6.4f, coverFlowBacksideYOffset(art).value, tol = 0.00001f)
+        // Geometry check: auto-centering overhangs (212.48 - 128) / 2 = 42.24dp
+        // top and bottom; after the +6.4dp down-shift the effective insets land
+        // on the upstream asymmetric targets 35.84dp top and 48.64dp bottom.
+        val symmetricOverhang = (coverFlowBacksideHeight(art) - art) / 2
+        assertNear(42.24f, symmetricOverhang.value, tol = 0.00001f)
+        assertNear(35.84f, (symmetricOverhang - coverFlowBacksideYOffset(art)).value, tol = 0.00001f)
+        assertNear(48.64f, (symmetricOverhang + coverFlowBacksideYOffset(art)).value, tol = 0.00001f)
     }
 
     @Test

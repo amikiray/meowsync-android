@@ -103,11 +103,20 @@ internal const val CoverFlowAlbumsZ = 2f
 
 internal fun coverFlowBacksideWidth(art: Dp): Dp =
     art * (1f + CoverFlowBacksideHorizontalInsetFraction * 2f)
-internal fun coverFlowBacksideXInset(art: Dp): Dp = -art * CoverFlowBacksideHorizontalInsetFraction
 internal fun coverFlowBacksideTopInset(art: Dp): Dp = -art * CoverFlowBacksideTopInsetFraction
 internal fun coverFlowBacksideBottomExtension(art: Dp): Dp = art * CoverFlowBacksideBottomInsetFraction
 internal fun coverFlowBacksideHeight(art: Dp): Dp =
     art + (art * CoverFlowBacksideTopInsetFraction) + coverFlowBacksideBottomExtension(art)
+
+/**
+ * Residual vertical offset after constraint auto-centering. Centering already
+ * overhangs the panel symmetrically by (height - art) / 2 top and bottom, but
+ * the upstream insets are asymmetric (28% top, 38% bottom), so the panel must
+ * shift down by half the difference: for 128dp art, topInset is -35.84dp and
+ * bottomExtension is +48.64dp, making this exactly +6.4dp (positive = down).
+ */
+internal fun coverFlowBacksideYOffset(art: Dp): Dp =
+    (coverFlowBacksideBottomExtension(art) + coverFlowBacksideTopInset(art)) / 2
 
 /**
  * RenderNode camera distance is in pixels. 1.25× the cover width matches the
@@ -518,13 +527,35 @@ private fun CoverFlowBackside(
     val subtitle = (result as? CoverFlowBacksideResult.Ready)?.subtitle ?: item.subtitle
     Column(
         Modifier
-            .offset(x = coverFlowBacksideXInset(CoverFlowArt), y = coverFlowBacksideTopInset(CoverFlowArt))
+            .offset(x = 0.dp, y = coverFlowBacksideYOffset(CoverFlowArt))
             // requiredSize is load-bearing: the card enforces exact 128dp
             // constraints on its children, so ordinary .size(256dp, 212.48dp)
             // is coerced back to the 128dp cover box (the geometry defect that
             // compressed the backside onto the cover). requiredSize ignores
             // the incoming maximum constraints, making the 256 x 212.48dp
             // geometry real measured layout.
+            //
+            // The constraint violation also triggers framework auto-centering:
+            // the parent only ever sees the coerced apparent size, and at
+            // placement time the real layout is centered on that apparent
+            // space — androidx.compose.ui.layout.Placeable.apparentToRealOffset:
+            // "the real layout will be centered on the space assigned by the
+            // parent, which computed the child's position only seeing its
+            // apparent size". The explicit offset above is therefore only the
+            // residual the centering does not already supply:
+            //
+            // x is exactly zero because the horizontal insets are symmetric
+            // (±50%): centering alone already produces the upstream 64dp
+            // overhang per side. A nonzero x would double-shift, mirrored on
+            // screen by the card's rotationY(-180) because this offset node
+            // sits inside the card frame. y is +(48.64 - 35.84) / 2 = +6.4dp
+            // because centering overhangs a symmetric (212.48 - 128) / 2 =
+            // 42.24dp top and bottom, while upstream wants asymmetric 28% top
+            // (35.84dp) versus 38% bottom (48.64dp); shifting down by half
+            // the difference corrects the asymmetry. rotationY spins about
+            // the vertical axis, so neither the card rotation nor the
+            // counter-rotation below disturbs vertical offsets, and the zero
+            // x offset has no mirror-image sign to worry about.
             //
             // Hit testing the overflow region is sound by Compose hit-test
             // construction (verified against NodeCoordinator/InnerNodeCoordinator):
