@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /**
@@ -29,6 +30,15 @@ class IpodNowPlayingControlState internal constructor(
     pendingScrubState: MutableState<Long?>,
     volumeUiState: MutableState<IpodVolumeUiState>,
     wheelVolumeState: MutableState<Float?>,
+    draggingLaneState: MutableState<IpodControlLane?>,
+    dragEnteredScrubState: MutableState<Boolean>,
+    committedScrubState: MutableState<Long?>,
+    /**
+     * Stable self-updating seek invoker captured at remember time (reads the
+     * latest callback through rememberUpdatedState), so touch-drag commits need
+     * no callback plumbing through the lane composables.
+     */
+    private val seekInvoker: (Long, Long) -> Unit,
 ) {
     var scrubbing by scrubbingState
     var scrubTimeMs by scrubTimeState
@@ -36,9 +46,30 @@ class IpodNowPlayingControlState internal constructor(
     var volumeState by volumeUiState
     var wheelVolume by wheelVolumeState
 
-    /** Raw-direction scrub ownership: exactly one second per wheel tick. */
+    /**
+     * Last fired commit target awaiting playback convergence. Upstream clears
+     * `isActive` only after `await seekToTime` resolves, so its mirror never
+     * snaps backwards; our seek is fire-and-forget with a polled position, so
+     * the mirror holds at the commit target until the owned position catches up.
+     */
+    var committedScrubMs by committedScrubState
+
+    /** Lane the active touch drag pinned, null when no finger is on a bar. */
+    var draggingLane by draggingLaneState
+
+    /** Whether the active drag itself entered scrub mode (vs. wheel already scrubbing). */
+    var dragEnteredScrub by dragEnteredScrubState
+
+    val dragging: Boolean get() = draggingLane != null
+
+    /**
+     * Raw-direction scrub ownership: exactly one second per wheel tick. Wheel
+     * rotation during a touch drag is ignored — the finger owns the scrub
+     * position for the duration of the gesture (documented arbitration).
+     */
     fun rotateScrub(durationMs: Long, direction: Int) {
         if (durationMs <= 0L) return
+        if (dragging) return
         scrubTimeMs = ipodNowPlayingScrubPositionMs(scrubTimeMs, durationMs, direction)
         pendingScrubMs = scrubTimeMs
     }
@@ -58,8 +89,58 @@ class IpodNowPlayingControlState internal constructor(
         }
     }
 
+    /**
+     * Touch drag start on one lane's bar. Entering scrub mode reuses the exact
+     * wheel-scrub ownership semantics (volume disabled+hidden), but the gesture
+     * is self-contained: if the drag itself entered scrub, [endDrag] exits it
+     * again on release. Any pending wheel trailing seek is cancelled — the
+     * finger supersedes it (keying the debounce effect off the nullable value
+     * makes the null assignment itself the cancellation).
+     */
+    fun startDrag(lane: IpodControlLane, fraction: Float, durationMs: Long) {
+        if (dragging) return
+        pendingScrubMs = null
+        dragEnteredScrub = !scrubbing
+        if (!scrubbing) {
+            volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.EnterScrub)
+            scrubbing = true
+        }
+        draggingLane = lane
+        scrubTimeMs = ipodBarDragPositionMs(fraction, durationMs)
+    }
+
+    /** Touch drag move: live preview only — never arms a trailing commit. */
+    fun dragTo(fraction: Float, durationMs: Long) {
+        if (!dragging) return
+        scrubTimeMs = ipodBarDragPositionMs(fraction, durationMs)
+    }
+
+    /**
+     * Touch drag end: a normal release commits the final position immediately
+     * (no debounce — the gesture itself is the commit signal); a cancelled
+     * gesture commits nothing. A drag that itself entered scrub mode exits it
+     * here, so pure-touch users never strand the wheel in scrub ownership.
+     */
+    fun endDrag(commit: Boolean) {
+        if (!dragging) return
+        draggingLane = null
+        if (commit) {
+            pendingScrubMs = null
+            committedScrubMs = scrubTimeMs
+            seekInvoker(scrubTimeMs, queueId)
+        }
+        if (dragEnteredScrub) {
+            volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
+            scrubbing = false
+        }
+        dragEnteredScrub = false
+    }
+
     /** Center toggles scrub; leaving scrub flushes any pending target immediately. */
     fun toggleScrub(ownedPositionMs: Long, onSeek: (Long, Long) -> Unit) {
+        // Center presses mid-drag would corrupt the gesture's lane pinning and
+        // self-contained exit bookkeeping; the finger owns scrub until release.
+        if (dragging) return
         if (scrubbing) {
             volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
             pendingScrubMs?.let { onSeek(it, queueId) }
@@ -100,6 +181,13 @@ fun rememberIpodNowPlayingControlState(
     val pendingScrubState = remember(queueId) { mutableStateOf<Long?>(null) }
     val volumeUiState = remember(queueId) { mutableStateOf(IpodVolumeUiState()) }
     val wheelVolumeState = remember(queueId) { mutableStateOf<Float?>(null) }
+    val draggingLaneState = remember(queueId) { mutableStateOf<IpodControlLane?>(null) }
+    val dragEnteredScrubState = remember(queueId) { mutableStateOf(false) }
+    val committedScrubState = remember(queueId) { mutableStateOf<Long?>(null) }
+    // Non-delegated State object: the invoker lambda is captured once inside
+    // remember(queueId) and must read the latest callback through the stable
+    // state instance, never close over the first composition's callback.
+    val onSeekState = rememberUpdatedState(onSeek)
     val state = remember(queueId) {
         IpodNowPlayingControlState(
             queueId = queueId,
@@ -108,9 +196,12 @@ fun rememberIpodNowPlayingControlState(
             pendingScrubState = pendingScrubState,
             volumeUiState = volumeUiState,
             wheelVolumeState = wheelVolumeState,
+            draggingLaneState = draggingLaneState,
+            dragEnteredScrubState = dragEnteredScrubState,
+            committedScrubState = committedScrubState,
+            seekInvoker = { pos, owner -> onSeekState.value(pos, owner) },
         )
     }
-    val currentOnSeek by rememberUpdatedState(onSeek)
 
     LaunchedEffect(playback.volume, queueId) {
         state.wheelVolume = playback.volume
@@ -121,17 +212,59 @@ fun rememberIpodNowPlayingControlState(
         delay(IPOD_VOLUME_VISIBLE_MS)
         state.volumeState = reduceIpodVolumeEvent(state.volumeState, IpodVolumeEvent.Timeout(serial))
     }
-    LaunchedEffect(ownedPositionMs, state.scrubbing, queueId) {
-        if (!state.scrubbing) state.scrubTimeMs = ownedPositionMs
+    // Upstream `isActive` semantics exactly: the scrubber position mirrors live
+    // playback whenever no commit is in flight — even while scrub mode stays
+    // engaged — so continued rotation after a committed seek increments from the
+    // advancing playback position, never from the stale last target. A pending
+    // trailing seek or an active touch drag freezes the mirror, and a fired
+    // commit holds the mirror at its target until the polled playback position
+    // converges (upstream awaits the seek; ours is fire-and-forget).
+    LaunchedEffect(
+        ownedPositionMs,
+        state.scrubbing,
+        state.pendingScrubMs,
+        state.draggingLane,
+        state.committedScrubMs,
+        queueId,
+    ) {
+        if (state.pendingScrubMs != null || state.draggingLane != null) return@LaunchedEffect
+        val committed = state.committedScrubMs
+        if (state.scrubbing && committed != null) {
+            val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs, committed)
+            state.scrubTimeMs = mirror
+            if (!holding) state.committedScrubMs = null
+        } else {
+            state.scrubTimeMs = ownedPositionMs
+        }
     }
     LaunchedEffect(state.pendingScrubMs, queueId) {
         val target = state.pendingScrubMs ?: return@LaunchedEffect
         delay(300)
-        currentOnSeek(target, queueId)
+        state.committedScrubMs = target
+        onSeekState.value(target, queueId)
         if (state.pendingScrubMs == target) state.pendingScrubMs = null
     }
     return state
 }
+
+/**
+ * Post-commit mirror decision while scrub mode stays engaged. Until the owned
+ * playback position converges within the window the mirror holds at the commit
+ * target (never snapping backwards); once converged it follows live playback
+ * and the hold clears. Returns mirrorMs to holding-flag.
+ */
+internal fun ipodScrubMirrorMs(
+    ownedPositionMs: Long,
+    committedMs: Long,
+    windowMs: Long = IPOD_SCRUB_CONVERGENCE_WINDOW_MS,
+): Pair<Long, Boolean> =
+    if (abs(ownedPositionMs - committedMs) <= windowMs) {
+        ownedPositionMs to false
+    } else {
+        committedMs to true
+    }
+
+internal const val IPOD_SCRUB_CONVERGENCE_WINDOW_MS = 1_500L
 
 /** The overlapping normal/volume/scrub lanes shared by Player and Cover Flow embedded playing. */
 @Composable
@@ -142,7 +275,34 @@ fun IpodNowPlayingControlLanes(
     modifier: Modifier = Modifier,
 ) {
     val duration = playback.durationMs
-    val visibleLane = ipodVisibleControlLane(state.scrubbing, state.volumeState.active)
+    val visibleLane = ipodVisibleControlLane(
+        scrubbing = state.scrubbing,
+        volumeActive = state.volumeState.active,
+        pinnedLane = state.draggingLane,
+    )
+    // Touch drag wiring: either progress lane's bar accepts the finger. The
+    // gesture morphs the touched lane into exact scrub visuals IN PLACE (no
+    // lane slide — a translating lane would drift its local x under a
+    // stationary finger); the lane pin releases when the gesture ends. The
+    // callback instances must be remembered stable: they key the pointerInput
+    // modifier, and a fresh instance per recomposition would cancel the
+    // in-flight gesture on the very first state update it causes.
+    val normalDragCallbacks = remember(state, duration) {
+        IpodBarDragCallbacks(
+            onDown = { fraction -> state.startDrag(IpodControlLane.Normal, fraction, duration) },
+            onDrag = { fraction -> state.dragTo(fraction, duration) },
+            onEnd = { commit -> state.endDrag(commit) },
+        )
+    }
+    val scrubDragCallbacks = remember(state, duration) {
+        IpodBarDragCallbacks(
+            onDown = { fraction -> state.startDrag(IpodControlLane.Scrub, fraction, duration) },
+            onDrag = { fraction -> state.dragTo(fraction, duration) },
+            onEnd = { commit -> state.endDrag(commit) },
+        )
+    }
+    val normalDragActive = state.draggingLane == IpodControlLane.Normal
+    val normalPositionMs = if (normalDragActive) state.scrubTimeMs else ownedPositionMs
     Box(modifier) {
         IpodControlLaneBox(
             lane = IpodControlLane.Normal,
@@ -150,14 +310,20 @@ fun IpodNowPlayingControlLanes(
             modifier = Modifier.fillMaxSize(),
         ) {
             IpodProgressRow(
-                elapsed = ipodNowPlayingFormatDurationMs(ownedPositionMs),
+                elapsed = ipodNowPlayingFormatDurationMs(normalPositionMs),
                 remaining = if (duration > 0L) {
-                    "−${ipodNowPlayingFormatDurationMs((duration - ownedPositionMs).coerceAtLeast(0L))}"
+                    "−${ipodNowPlayingFormatDurationMs((duration - normalPositionMs).coerceAtLeast(0L))}"
                 } else {
                     "--:--"
                 },
-                fraction = ipodProgressFraction(ownedPositionMs, duration),
-                scrubbing = false,
+                fraction = ipodProgressFraction(normalPositionMs, duration),
+                scrubbing = normalDragActive,
+                // In-place morphing keeps this lane's normal 40px labels during
+                // the drag; the upstream 30px scrub columns belong to the
+                // wheel-driven scrub lane (documented deviation).
+                labelWidth = IpodProgressLabelWidth,
+                animateFraction = !normalDragActive,
+                dragCallbacks = normalDragCallbacks,
             )
         }
         IpodControlLaneBox(
@@ -181,6 +347,8 @@ fun IpodNowPlayingControlLanes(
                 },
                 fraction = ipodProgressFraction(state.scrubTimeMs, duration),
                 scrubbing = true,
+                animateFraction = !state.dragging,
+                dragCallbacks = scrubDragCallbacks,
             )
         }
     }

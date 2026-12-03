@@ -1,0 +1,216 @@
+package io.github.aimkiray.meowsync.ui.ipod
+
+import androidx.compose.runtime.mutableStateOf
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class IpodScrubDragTest {
+
+    // ── ipodBarFraction ──
+
+    @Test
+    fun barFraction_mapsLinearlyAndClamps() {
+        assertEquals(0f, ipodBarFraction(0f, 200))
+        assertEquals(0.5f, ipodBarFraction(100f, 200))
+        assertEquals(1f, ipodBarFraction(200f, 200))
+        // Finger may travel past the bar edges mid-drag: clamp, never wrap.
+        assertEquals(0f, ipodBarFraction(-30f, 200))
+        assertEquals(1f, ipodBarFraction(260f, 200))
+    }
+
+    @Test
+    fun barFraction_zeroWidth_isZero() {
+        assertEquals(0f, ipodBarFraction(50f, 0))
+    }
+
+    // ── ipodBarDragPositionMs ──
+
+    @Test
+    fun barDragPosition_linearInBarWidth() {
+        assertEquals(0L, ipodBarDragPositionMs(0f, 240_000L))
+        assertEquals(120_000L, ipodBarDragPositionMs(0.5f, 240_000L))
+        assertEquals(240_000L, ipodBarDragPositionMs(1f, 240_000L))
+    }
+
+    @Test
+    fun barDragPosition_clampsBeyondEdges() {
+        assertEquals(0L, ipodBarDragPositionMs(-0.2f, 240_000L))
+        assertEquals(240_000L, ipodBarDragPositionMs(1.4f, 240_000L))
+    }
+
+    @Test
+    fun barDragPosition_zeroDuration_isZero() {
+        assertEquals(0L, ipodBarDragPositionMs(0.5f, 0L))
+    }
+
+    // ── ipodScrubMirrorMs ──
+
+    @Test
+    fun scrubMirror_beforeConvergence_holdsAtCommitTarget() {
+        // Playback still sits near the pre-scrub position: mirror must not snap back.
+        val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs = 10_000L, committedMs = 40_000L)
+        assertEquals(40_000L, mirror)
+        assertTrue(holding)
+    }
+
+    @Test
+    fun scrubMirror_converged_followsLivePlayback() {
+        val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs = 40_800L, committedMs = 40_000L)
+        assertEquals(40_800L, mirror)
+        assertFalse(holding)
+    }
+
+    @Test
+    fun scrubMirror_convergenceWindowIsInclusive() {
+        val (_, holdingAt) = ipodScrubMirrorMs(ownedPositionMs = 41_500L, committedMs = 40_000L)
+        assertFalse(holdingAt)
+        val (_, holdingBeyond) = ipodScrubMirrorMs(ownedPositionMs = 41_501L, committedMs = 40_000L)
+        assertTrue(holdingBeyond)
+    }
+
+    @Test
+    fun scrubMirror_backwardSeek_convergesSymmetrically() {
+        // Seeking backwards: owned position ahead of target also counts as not yet converged.
+        val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs = 60_000L, committedMs = 30_000L)
+        assertEquals(30_000L, mirror)
+        assertTrue(holding)
+    }
+
+    // ── ipodVisibleControlLane with drag pinning ──
+
+    @Test
+    fun visibleLane_pinnedDragWinsOverEverything() {
+        assertEquals(
+            IpodControlLane.Normal,
+            ipodVisibleControlLane(true, true, IpodControlLane.Normal),
+        )
+        assertEquals(
+            IpodControlLane.Scrub,
+            ipodVisibleControlLane(true, false, IpodControlLane.Scrub),
+        )
+    }
+
+    @Test
+    fun visibleLane_unpinnedKeepsUpstreamPriority() {
+        assertEquals(IpodControlLane.Normal, ipodVisibleControlLane(false, false, null))
+        assertEquals(IpodControlLane.Volume, ipodVisibleControlLane(false, true, null))
+        assertEquals(IpodControlLane.Scrub, ipodVisibleControlLane(true, true, null))
+    }
+
+    // ── IpodNowPlayingControlState drag lifecycle ──
+
+    private fun newState(
+        queueId: Long = 7L,
+        onSeek: (Long, Long) -> Unit = { _, _ -> },
+    ): IpodNowPlayingControlState {
+        val seeks = mutableListOf<Pair<Long, Long>>()
+        return IpodNowPlayingControlState(
+            queueId = queueId,
+            scrubbingState = mutableStateOf(false),
+            scrubTimeState = mutableStateOf(0L),
+            pendingScrubState = mutableStateOf(null),
+            volumeUiState = mutableStateOf(IpodVolumeUiState()),
+            wheelVolumeState = mutableStateOf(null),
+            draggingLaneState = mutableStateOf(null),
+            dragEnteredScrubState = mutableStateOf(false),
+            committedScrubState = mutableStateOf(null),
+            seekInvoker = onSeek,
+        ).also { seeks.clear() }
+    }
+
+    @Test
+    fun startDrag_entersScrubAndPinsLane() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        assertTrue(state.scrubbing)
+        assertTrue(state.dragEnteredScrub)
+        assertEquals(IpodControlLane.Normal, state.draggingLane)
+        assertEquals(100_000L, state.scrubTimeMs)
+        assertFalse(state.volumeState.enabled)
+    }
+
+    @Test
+    fun startDrag_whileWheelScrubbing_doesNotOwnTheExit() {
+        val state = newState()
+        state.toggleScrub(30_000L) { _, _ -> }
+        state.startDrag(IpodControlLane.Scrub, 0.5f, 200_000L)
+        assertTrue(state.scrubbing)
+        assertFalse(state.dragEnteredScrub)
+    }
+
+    @Test
+    fun dragTo_movesPreviewWithoutCommit() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.dragTo(0.25f, 200_000L)
+        assertEquals(50_000L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+    }
+
+    @Test
+    fun endDrag_releaseCommitsAndExitsDragEnteredScrub() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState(onSeek = { pos, owner -> seeked = pos to owner })
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.dragTo(0.75f, 200_000L)
+        state.endDrag(commit = true)
+        assertEquals(150_000L to 7L, seeked)
+        assertFalse(state.scrubbing)
+        assertNull(state.draggingLane)
+        assertTrue(state.volumeState.enabled)
+    }
+
+    @Test
+    fun endDrag_releaseInsideWheelScrub_staysScrubbing() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState(onSeek = { pos, owner -> seeked = pos to owner })
+        state.toggleScrub(30_000L) { _, _ -> }
+        state.startDrag(IpodControlLane.Scrub, 0.5f, 200_000L)
+        state.endDrag(commit = true)
+        assertEquals(100_000L to 7L, seeked)
+        // The wheel owned scrub mode before the drag: release must not strand-exit it.
+        assertTrue(state.scrubbing)
+    }
+
+    @Test
+    fun endDrag_cancelled_commitsNothingButStillExits() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState(onSeek = { pos, owner -> seeked = pos to owner })
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.endDrag(commit = false)
+        assertNull(seeked)
+        assertFalse(state.scrubbing)
+        assertNull(state.draggingLane)
+    }
+
+    @Test
+    fun rotateScrub_duringDrag_isIgnored() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.rotateScrub(200_000L, 1)
+        assertEquals(100_000L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+    }
+
+    @Test
+    fun toggleScrub_duringDrag_isIgnored() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.toggleScrub(0L) { _, _ -> }
+        assertTrue(state.scrubbing)
+        assertEquals(IpodControlLane.Normal, state.draggingLane)
+    }
+
+    @Test
+    fun startDrag_cancelsPendingWheelCommit() {
+        val state = newState()
+        state.toggleScrub(30_000L) { _, _ -> }
+        state.rotateScrub(200_000L, 1)
+        assertEquals(31_000L, state.pendingScrubMs)
+        state.startDrag(IpodControlLane.Scrub, 0.5f, 200_000L)
+        assertNull(state.pendingScrubMs)
+    }
+}

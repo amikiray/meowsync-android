@@ -96,7 +96,17 @@ enum class IpodControlLane {
 const val IPOD_CONTROL_LANE_ANIMATION_MS = 300
 const val IPOD_CONTROL_LANE_HIDDEN_PERCENT = 110f
 
-fun ipodVisibleControlLane(scrubbing: Boolean, volumeActive: Boolean): IpodControlLane = when {
+/**
+ * Upstream lane visibility: scrub wins over volume, volume over normal. A touch
+ * drag pins the lane the finger landed on — the dragged composable must never
+ * translate mid-gesture or its local x would drift under a stationary finger.
+ */
+fun ipodVisibleControlLane(
+    scrubbing: Boolean,
+    volumeActive: Boolean,
+    pinnedLane: IpodControlLane? = null,
+): IpodControlLane = when {
+    pinnedLane != null -> pinnedLane
     scrubbing -> IpodControlLane.Scrub
     volumeActive -> IpodControlLane.Volume
     else -> IpodControlLane.Normal
