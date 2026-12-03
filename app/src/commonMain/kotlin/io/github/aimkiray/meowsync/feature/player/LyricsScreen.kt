@@ -36,6 +36,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -88,6 +89,12 @@ fun LyricsScreen(
     nav: NavController,
     vm: LyricsViewModel = koinViewModel(),
 ) {
+    // iPod chrome gets the native LCD lyrics page instead of the Pixel screen;
+    // the shared LyricsViewModel data layer is consumed verbatim either way.
+    if (isIpodChrome()) {
+        IpodLyricsPage(nav = nav, vm = vm)
+        return
+    }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
     val queue by vm.queueState.collectAsStateWithLifecycle()

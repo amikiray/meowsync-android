@@ -1178,6 +1178,44 @@ preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, 
 300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Global
 wheel play/pause/previous/next remains owned by `AppScaffold` and is not duplicated.
 
+### iPod-native lyrics page
+
+Under `UiChrome.Ipod` the lyrics route renders `feature/player/IpodLyricsPage.kt` instead of the
+Pixel `LyricsScreen`; the branch happens at the top of `LyricsScreen` so Pixel scaffold/top/bottom
+chrome can never leak into the LCD. The page is a full-LCD surface: `IpodStatusBar` titled with the
+track name (content-scoped dynamic titles are the established playlist-screen convention; falls
+back to `歌词` while the track is unknown) over the standard header gradient and border, then one
+of four mutually exclusive content bodies selected by the pure `ipodLyricsContentKind` state machine
+(Loading / Empty / Plain / Synced; hot reloads with previous lines still present never flash the
+loader). Data comes from the shared `LyricsViewModel` verbatim — same repositories, display-mode
+stripping, offset persistence, and owner-stamped line-click seek (`lyricLineClick` bound to the
+composition-frame state snapshot per R7-01, row keys owner-stamped per R6-02); the LCD is
+touch-capable, so tapping a synced line seeks exactly as on the Pixel screen. The iPod page adds
+no data layer of its own.
+
+Synced lyrics reuse the `LyricsScrollEngine` math unchanged: edge-padding
+`LazyColumn`, `centerScrollOffset`/`centerError` centering, 8 px correction threshold, at most two
+settle passes, and plain-text-safe `currentLyricIndex` driven by the owner-paired
+`pairedLyricPosition` sample. The active line renders in the iPod selection gradient brush (the
+LCD has no accent color, so selection chrome doubles as the current-line highlight); inactive lines
+use body text, far lines use secondary text. Non-synced lyrics render as a static wheel-scrollable
+plain list with no follow logic; loading and empty states are centered LCD-typography text.
+
+The wheel contract is LCD-native: one frame-scoped `IpodMenuTarget` owns the page, so rotation
+arrives already velocity-expanded through `wheelSelectionDelta` like any row-selection menu, and
+each expanded step scrolls `IPOD_LYRIC_WHEEL_STEP_DP` (`40 dp`, roughly one lyric row) — fast
+flicks travel further, matching menu feel. While synced, any rotation arms the same 4 s
+follow-suppression window the Pixel screen uses (`ipodLyricFollowSuppressed` pure predicate), and
+touch drags arm it too, measured from scroll end. When the window lapses naturally a deadline
+effect re-triggers centering even if `currentLine` has not moved (long lines, instrumental
+breaks). While synced, center press re-engages follow immediately by zeroing the window and
+snapping back to the active line — there is no tap-to-seek on the click wheel, so re-arming
+follow is center's only lyric-local meaning; in plain/loading/empty bodies it is a no-op.
+MENU unwinds through `localBack` first (nothing page-local to consume) and then pops
+the route; the physical BackHandler shares that path. The programmatic-scroll flag carries the
+Pixel engine's generation-token guard so a cancelled centering pass cannot clear the flag out
+from under its successor and misclassify the ongoing animation as a user gesture.
+
 Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
 `docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not
 bundled; LCD type is `FontFamily.Default` (tannerv system UI stack).
