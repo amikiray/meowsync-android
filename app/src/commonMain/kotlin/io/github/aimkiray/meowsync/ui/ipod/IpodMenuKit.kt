@@ -405,6 +405,26 @@ internal fun nearestEdgeScrollDeltaPx(
     else -> 0f
 }
 
+/**
+ * `scrollIntoView({block:"nearest"})` after an offscreen row is materialized
+ * at the top: below-targets align to the bottom edge, above-targets stay at top.
+ */
+internal fun nearestEdgeRevealDeltaPx(
+    itemOffset: Float,
+    itemSize: Float,
+    viewportStart: Float,
+    viewportEnd: Float,
+    goingDown: Boolean,
+): Float {
+    val start = itemOffset
+    val end = itemOffset + itemSize
+    return if (goingDown) {
+        viewportEnd - end
+    } else {
+        nearestEdgeScrollDeltaPx(start, end, viewportStart, viewportEnd)
+    }
+}
+
 suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
     if (index < 0) return
     val visible = layoutInfo.visibleItemsInfo
@@ -419,11 +439,17 @@ suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
         if (delta != 0f) dispatchRawDelta(delta)
         return
     }
-    // Off-screen targets have no measured height yet. Align above-targets to the
-    // start; for below-targets first materialize, then nearest-edge correction above
-    // applies on the next selection pass. This never intentionally jumps a partially
-    // visible row back to the top.
+    val goingDown = visible.isEmpty() || index > (visible.lastOrNull()?.index ?: -1)
     scrollToItem(index)
+    val measured = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+    val delta = nearestEdgeRevealDeltaPx(
+        itemOffset = measured.offset.toFloat(),
+        itemSize = measured.size.toFloat(),
+        viewportStart = layoutInfo.viewportStartOffset.toFloat(),
+        viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
+        goingDown = goingDown,
+    )
+    if (delta != 0f) dispatchRawDelta(delta)
 }
 
 @Composable
@@ -528,49 +554,67 @@ fun LazyListScope.ipodCommandRows(
     }
 }
 
+internal const val KEN_BURNS_CYCLE_MS = 5_000L
+internal const val KEN_BURNS_FADE_MS = 2_000
+internal const val KEN_BURNS_PAN_MS = 20_000
+
+internal fun kenBurnsRotate(stack: List<List<String>>): List<List<String>> =
+    if (stack.size < 2) stack else stack.drop(1) + listOf(stack.first())
+
 @Composable
 fun IpodKenBurnsPreview(
     coverUrl: String?,
     modifier: Modifier = Modifier,
     visible: Boolean = true,
     coverUrls: List<String> = listOfNotNull(coverUrl),
+    coverChains: List<List<String>> = coverUrls.map { listOf(it) },
 ) {
     val lcd = LocalIpodColors.current
-    val urls = coverUrls.filter { it.isNotBlank() }.distinct()
-    var stack by remember { mutableStateOf(urls) }
+    val frames: List<List<String>> = run {
+        val fromChains = coverChains
+            .map { chain -> chain.filter { url -> url.isNotBlank() } }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.first() }
+        fromChains.ifEmpty {
+            coverUrls.filter { it.isNotBlank() }.distinct().map { url -> listOf(url) }
+        }
+    }
+    var stack by remember { mutableStateOf(frames) }
     var transitioning by remember { mutableStateOf(false) }
     val outgoingFade = remember { Animatable(1f) }
-    LaunchedEffect(urls) {
-        stack = urls
+    LaunchedEffect(frames) {
+        stack = frames
         transitioning = false
         outgoingFade.snapTo(1f)
     }
-    LaunchedEffect(visible, stack) {
+    LaunchedEffect(visible, stack.size >= 2) {
         if (!visible || stack.size < 2) return@LaunchedEffect
-        while (stack.size >= 2) {
-            delay(5_000)
+        while (true) {
+            delay(KEN_BURNS_CYCLE_MS)
+            if (stack.size < 2) break
             transitioning = true
             outgoingFade.snapTo(1f)
-            outgoingFade.animateTo(0f, tween(2_000))
-            val current = stack
-            stack = current.drop(1) + current.first()
-            transitioning = false
+            // Fade starts 5 s apart: do not block the next cycle on the 2 s fade.
+            launch {
+                outgoingFade.animateTo(0f, tween(KEN_BURNS_FADE_MS))
+                stack = kenBurnsRotate(stack)
+                transitioning = false
+                outgoingFade.snapTo(1f)
+            }
         }
     }
     Box(modifier.fillMaxSize().background(lcd.background)) {
         val front = stack.firstOrNull()
         val next = stack.getOrNull(1)
         if (next != null) {
-            // Incoming artwork is revealed underneath and starts its one-way 20 s pan
-            // as soon as the outgoing fade begins.
-            key(next) {
-                KenBurnsFrame(url = next, alpha = 1f, pan = transitioning)
+            key(next.first()) {
+                KenBurnsFrame(urls = next, alpha = 1f, pan = transitioning)
             }
         }
         if (front != null) {
-            key(front) {
+            key(front.first()) {
                 KenBurnsFrame(
-                    url = front,
+                    urls = front,
                     alpha = if (transitioning) outgoingFade.value else 1f,
                     pan = true,
                 )
@@ -581,7 +625,7 @@ fun IpodKenBurnsPreview(
 
 /** Height-filling square, right-aligned. Pan holds at the end instead of snapping home. */
 @Composable
-private fun KenBurnsFrame(url: String?, alpha: Float, pan: Boolean) {
+private fun KenBurnsFrame(urls: List<String>, alpha: Float, pan: Boolean) {
     val shift = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var panJob by remember { mutableStateOf<Job?>(null) }
@@ -590,7 +634,7 @@ private fun KenBurnsFrame(url: String?, alpha: Float, pan: Boolean) {
         // do not let that boolean flip cancel the 20 s incoming pan.
         if (pan && panJob == null && shift.value == 0f) {
             panJob = scope.launch {
-                shift.animateTo(0.10f, tween(20_000, easing = LinearEasing))
+                shift.animateTo(0.10f, tween(KEN_BURNS_PAN_MS, easing = LinearEasing))
             }
         }
     }
@@ -607,7 +651,7 @@ private fun KenBurnsFrame(url: String?, alpha: Float, pan: Boolean) {
                 },
         ) {
             CoverImage(
-                url = url,
+                urls = urls,
                 modifier = Modifier.fillMaxSize(),
                 steps = 0,
                 shape = RectangleShape,

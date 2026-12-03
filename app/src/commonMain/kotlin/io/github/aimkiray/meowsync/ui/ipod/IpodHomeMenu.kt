@@ -44,6 +44,7 @@ import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
+import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -88,6 +89,7 @@ fun IpodHomeMenu(
         holder?.page = next
     }
     val playing = LocalIpodPlaying.current
+    val libraryReady = library is ScreenState.Ready
     val playlists = (library as? ScreenState.Ready)?.data.orEmpty()
     val base = LocalServerUrlProvider.current
     // Cover Flow cover edge is dynamic (constraints-driven) in the Classipod
@@ -106,8 +108,15 @@ fun IpodHomeMenu(
     val covers = remember(playlists, base, largeCoverPx) {
         coverFlowItems(playlists, base, sizePx = largeCoverPx)
     }
-    val previewUrls = remember(playlists, recent, base, largeCoverPx) {
-        previewCoverUrls(playlists, recent, base, sizePx = largeCoverPx)
+    val localCovers = LocalDownloadedCovers.current
+    val previewChains = remember(playlists, recent, base, largeCoverPx, localCovers) {
+        previewCoverChains(
+            playlists,
+            recent,
+            base,
+            sizePx = largeCoverPx,
+            downloadedCoverUri = { id -> localCovers?.coverUri(id) },
+        )
     }
     val mainItems = IpodMenuTree.mainItems(nowPlayingEnabled, shuffleEnabled)
     val musicItems = IpodMenuTree.musicItems()
@@ -128,13 +137,14 @@ fun IpodHomeMenu(
     var coverPlaying by rememberSaveable { mutableStateOf(false) }
     var coverBacksideIndex by rememberSaveable { mutableIntStateOf(0) }
     val coverIds = covers.map { it.playlistId }
-    val coverState = normalizeCoverFlowSelection(
+    val coverState = coverFlowSelectionForLibrary(
         CoverFlowSelectionState(
             activeIndex = coverIndex,
             selectedPlaylistId = coverSelectedPlaylistId,
             playing = coverPlaying,
             backsideIndex = coverBacksideIndex,
         ),
+        libraryReady,
         coverIds,
     )
     fun setCoverState(next: CoverFlowSelectionState) {
@@ -143,7 +153,8 @@ fun IpodHomeMenu(
         coverPlaying = next.playing
         coverBacksideIndex = next.backsideIndex
     }
-    LaunchedEffect(coverState, coverIds) {
+    LaunchedEffect(libraryReady, coverState, coverIds) {
+        if (!libraryReady) return@LaunchedEffect
         if (coverState.activeIndex != coverIndex ||
             coverState.selectedPlaylistId != coverSelectedPlaylistId ||
             coverState.playing != coverPlaying ||
@@ -151,6 +162,9 @@ fun IpodHomeMenu(
         ) {
             setCoverState(coverState)
         }
+    }
+    LaunchedEffect(coverSelectedPlaylistId) {
+        onSelectCoverFlowBackside(coverSelectedPlaylistId)
     }
     val effectiveCoverBackside = coverFlowBackside?.takeIf {
         it.playlistId == coverState.selectedPlaylistId
@@ -299,9 +313,10 @@ fun IpodHomeMenu(
                     IpodSettingsPreview(icon = icon, label = labelValue.first, value = labelValue.second)
                 } else {
                     IpodKenBurnsPreview(
-                        coverUrl = previewUrls.firstOrNull(),
+                        coverUrl = previewChains.firstOrNull()?.firstOrNull(),
                         visible = true,
-                        coverUrls = previewUrls,
+                        coverUrls = previewChains.mapNotNull { it.firstOrNull() },
+                        coverChains = previewChains,
                     )
                 }
             },

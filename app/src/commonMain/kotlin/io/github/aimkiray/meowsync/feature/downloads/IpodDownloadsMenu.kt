@@ -68,8 +68,10 @@ internal fun IpodDownloadsLcd(
     val enabled = List(ids.size) { true }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val resolvedId = ids.getOrNull(selectedIndex)
     val listState = rememberLazyListState()
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, ids) {
+        selectedId = ids.getOrNull(selectedIndex)
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     fun activate(index: Int) {
@@ -131,7 +133,7 @@ internal fun IpodDownloadsLcd(
                         IpodSettingsRow(
                             label = "仅 Wi-Fi 下载",
                             value = onOffLabel(uiState.wifiOnly),
-                            selected = selectedId == "wifi",
+                            selected = resolvedId == "wifi",
                             onClick = {
                                 if (overlayOpen) return@IpodSettingsRow
                                 selectedId = "wifi"
@@ -143,7 +145,7 @@ internal fun IpodDownloadsLcd(
                         item(key = "retry") {
                             IpodSettingsRow(
                                 label = "重试失败",
-                                selected = selectedId == "retry",
+                                selected = resolvedId == "retry",
                                 onClick = {
                                     if (overlayOpen) return@IpodSettingsRow
                                     selectedId = "retry"
@@ -156,7 +158,7 @@ internal fun IpodDownloadsLcd(
                         item(key = "cancel_all") {
                             IpodSettingsRow(
                                 label = "全部取消",
-                                selected = selectedId == "cancel_all",
+                                selected = resolvedId == "cancel_all",
                                 onClick = {
                                     if (overlayOpen) return@IpodSettingsRow
                                     selectedId = "cancel_all"
@@ -176,7 +178,7 @@ internal fun IpodDownloadsLcd(
                         }
                     } else {
                         itemsIndexed(rows, key = { _, row -> row.trackId }) { _, row ->
-                            val selected = selectedId == row.trackId
+                            val selected = resolvedId == row.trackId
                             IpodMediaRow(
                                 title = row.title,
                                 subtitle = listOfNotNull(

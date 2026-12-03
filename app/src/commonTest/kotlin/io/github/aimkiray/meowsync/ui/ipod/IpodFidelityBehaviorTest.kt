@@ -18,6 +18,23 @@ class IpodFidelityBehaviorTest {
     }
 
     @Test
+    fun nearestEdgeReveal_offscreenBelowAlignsToBottomAfterMaterialize() {
+        // scrollToItem puts the row at the top (offset 0); nearest-edge for a
+        // below-target then pushes it to the bottom edge of the viewport.
+        assertNear(80f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = true))
+        assertNear(0f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = false))
+    }
+
+    @Test
+    fun kenBurnsCadence_fadeStartsFiveSecondsApart() {
+        assertEquals(5_000L, KEN_BURNS_CYCLE_MS)
+        assertEquals(2_000, KEN_BURNS_FADE_MS)
+        assertEquals(20_000, KEN_BURNS_PAN_MS)
+        val rotated = kenBurnsRotate(listOf(listOf("a"), listOf("b"), listOf("c")))
+        assertEquals(listOf(listOf("b"), listOf("c"), listOf("a")), rotated)
+    }
+
+    @Test
     fun progressGeometryAndFraction_areFixedUpstreamValues() {
         assertEquals(40.dp, IpodProgressLabelWidth)
         assertEquals(16.dp, IpodProgressBarHeight)

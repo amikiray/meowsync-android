@@ -187,6 +187,23 @@ class IpodScrubDragTest {
     }
 
     @Test
+    fun rotateScrub_clampTickDoesNotRearmPendingSeek() {
+        val state = newState()
+        state.toggleScrub(0L) { _, _ -> }
+        assertEquals(0L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+        state.rotateScrub(120_000L, -1)
+        assertEquals(0L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+        state.rotateScrub(120_000L, 1)
+        assertEquals(1_000L, state.scrubTimeMs)
+        assertEquals(1_000L, state.pendingScrubMs)
+        state.pendingScrubMs = null
+        state.rotateScrub(120_000L, 1)
+        assertEquals(2_000L, state.pendingScrubMs)
+    }
+
+    @Test
     fun rotateScrub_duringDrag_isIgnored() {
         val state = newState()
         state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)

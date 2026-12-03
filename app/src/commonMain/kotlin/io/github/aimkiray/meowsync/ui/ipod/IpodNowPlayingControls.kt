@@ -70,8 +70,10 @@ class IpodNowPlayingControlState internal constructor(
     fun rotateScrub(durationMs: Long, direction: Int) {
         if (durationMs <= 0L) return
         if (dragging) return
-        scrubTimeMs = ipodNowPlayingScrubPositionMs(scrubTimeMs, durationMs, direction)
-        pendingScrubMs = scrubTimeMs
+        val next = ipodNowPlayingScrubPositionMs(scrubTimeMs, durationMs, direction)
+        if (next == scrubTimeMs) return
+        scrubTimeMs = next
+        pendingScrubMs = next
     }
 
     /** Raw-direction volume ownership: exactly one 0.04 step per wheel tick. */
