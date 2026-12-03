@@ -663,6 +663,7 @@ val iosViewModelModule: Module =
                 sync = get(),
                 downloads = get(),
                 controller = get(),
+                music = get(),
                 settings = get(),
                 json = get(),
                 appScope = get(applicationScopeQualifier),

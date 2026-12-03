@@ -95,6 +95,9 @@ fun HomeScreen(
     val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
+    val coverFlowBackside by viewModel.coverFlowBackside.collectAsStateWithLifecycle()
+    val playback by viewModel.playback.collectAsStateWithLifecycle()
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingArchiveDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -123,6 +126,13 @@ fun HomeScreen(
             archivesBusy = busy,
             nowPlayingEnabled = nowPlayingEnabled,
             shuffleEnabled = shuffleEnabled,
+            coverFlowBackside = coverFlowBackside,
+            playback = playback,
+            queueState = queueState,
+            onSelectCoverFlowBackside = viewModel::selectCoverFlowBackside,
+            onPlayCoverFlowBackside = viewModel::playCoverFlowBackside,
+            onCoverFlowSeek = viewModel::seekCoverFlow,
+            onCoverFlowVolume = viewModel::setCoverFlowVolume,
             overlayOpen = showImportDialog || pendingArchiveDeleteId != null,
             onDismissOverlay = {
                 showImportDialog = false

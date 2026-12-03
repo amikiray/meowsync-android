@@ -97,10 +97,8 @@ import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.model.Track
-import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.buffering
-import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
 import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
@@ -115,7 +113,6 @@ import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IpodControlLane
-import io.github.aimkiray.meowsync.ui.ipod.IpodControlLaneBox
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
@@ -126,17 +123,13 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
-import io.github.aimkiray.meowsync.ui.ipod.IpodVolumeEvent
-import io.github.aimkiray.meowsync.ui.ipod.IpodVolumeRow
-import io.github.aimkiray.meowsync.ui.ipod.IpodVolumeUiState
+import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingControlLanes
+import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingActionItems
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingRotationOwner
-import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingScrubPositionMs
 import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
-import io.github.aimkiray.meowsync.ui.ipod.ipodVisibleControlLane
-import io.github.aimkiray.meowsync.ui.ipod.reduceIpodVolumeEvent
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
@@ -1560,31 +1553,12 @@ private fun IpodNowPlaying(
 
     val lcd = LocalIpodColors.current
     val track = item.track
-    var scrubbing by rememberSaveable(item.queueId) { mutableStateOf(false) }
-    var scrubTimeMs by rememberSaveable(item.queueId) { mutableStateOf(ownedPositionMs) }
-    var pendingScrubMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
-    var volumeState by remember(item.queueId) { mutableStateOf(IpodVolumeUiState()) }
-    // Last locally commanded scalar: rapid raw ticks can arrive before the async
-    // playback mirror republishes, but every tick must still advance exactly one step.
-    var wheelVolume by remember(item.queueId) { mutableStateOf<Float?>(null) }
-    LaunchedEffect(playback.volume, item.queueId) {
-        wheelVolume = playback.volume
-    }
-    LaunchedEffect(volumeState.interactionSerial, item.queueId) {
-        val serial = volumeState.interactionSerial
-        if (!volumeState.enabled || serial == 0L) return@LaunchedEffect
-        delay(IPOD_VOLUME_VISIBLE_MS)
-        volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.Timeout(serial))
-    }
-    LaunchedEffect(ownedPositionMs, scrubbing, item.queueId) {
-        if (!scrubbing) scrubTimeMs = ownedPositionMs
-    }
-    LaunchedEffect(pendingScrubMs) {
-        val target = pendingScrubMs ?: return@LaunchedEffect
-        delay(300)
-        onSeek(target, item.queueId)
-        if (pendingScrubMs == target) pendingScrubMs = null
-    }
+    val controls = rememberIpodNowPlayingControlState(
+        queueId = item.queueId,
+        playback = playback,
+        ownedPositionMs = ownedPositionMs,
+        onSeek = onSeek,
+    )
 
     val actionItems = ipodNowPlayingActionItems(
         downloading = isDownloading(downloadState),
@@ -1599,12 +1573,7 @@ private fun IpodNowPlaying(
     }
 
     fun openActions() {
-        if (scrubbing) {
-            volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
-            pendingScrubMs?.let { onSeek(it, item.queueId) }
-            pendingScrubMs = null
-            scrubbing = false
-        }
+        controls.closeScrubAndFlush(onSeek)
         onActionsOpenChange(true)
     }
 
@@ -1629,7 +1598,7 @@ private fun IpodNowPlaying(
     }
     IpodRawMenuTarget(
         onStep = { rotation ->
-            when (ipodNowPlayingRotationOwner(overlayOpen, actionsOpen, scrubbing)) {
+            when (ipodNowPlayingRotationOwner(overlayOpen, actionsOpen, controls.scrubbing)) {
                 IpodNowPlayingRotationOwner.Overlay -> Unit
                 IpodNowPlayingRotationOwner.Actions -> {
                     val next = stepSelection(
@@ -1639,27 +1608,14 @@ private fun IpodNowPlaying(
                     )
                     selectedActionId = actionIds.getOrNull(next)
                 }
-                IpodNowPlayingRotationOwner.Scrub -> if (playback.durationMs > 0L) {
+                IpodNowPlayingRotationOwner.Scrub ->
                     // Scrub ownership consumes raw direction only: velocity never
                     // multiplies the upstream one-second-per-tick granularity.
-                    scrubTimeMs = ipodNowPlayingScrubPositionMs(
-                        scrubTimeMs,
-                        playback.durationMs,
-                        rotation.direction,
-                    )
-                    pendingScrubMs = scrubTimeMs
-                }
-                IpodNowPlayingRotationOwner.Volume -> {
+                    controls.rotateScrub(playback.durationMs, rotation.direction)
+                IpodNowPlayingRotationOwner.Volume ->
                     // Volume also consumes raw direction only. Even min/max boundary
                     // rotations are interactions and must reveal/refresh the lane.
-                    val wasEnabled = volumeState.enabled
-                    volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.Rotate)
-                    if (wasEnabled) {
-                        val nextVolume = ipodWheelVolume(wheelVolume ?: playback.volume, rotation.direction)
-                        wheelVolume = nextVolume
-                        onVolumeChange(nextVolume)
-                    }
-                }
+                    controls.rotateVolume(playback.volume, rotation.direction, onVolumeChange)
             }
         },
         onActivate = {
@@ -1667,16 +1623,7 @@ private fun IpodNowPlaying(
                 if (actionsOpen) {
                     activateAction(selectedActionIndex)
                 } else {
-                    scrubbing = if (scrubbing) {
-                        volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
-                        pendingScrubMs?.let { onSeek(it, item.queueId) }
-                        pendingScrubMs = null
-                        false
-                    } else {
-                        volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.EnterScrub)
-                        scrubTimeMs = ownedPositionMs
-                        true
-                    }
+                    controls.toggleScrub(ownedPositionMs, onSeek)
                 }
             }
         },
@@ -1698,7 +1645,6 @@ private fun IpodNowPlaying(
         },
     )
 
-    val duration = playback.durationMs
     if (actionsOpen) {
         // Local iPod-native child page: rows exist only in this owner state and never
         // join the default fixed artwork/metadata/progress composition.
@@ -1782,46 +1728,12 @@ private fun IpodNowPlaying(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val visibleLane = ipodVisibleControlLane(scrubbing, volumeState.active)
-            IpodControlLaneBox(
-                lane = IpodControlLane.Normal,
-                visibleLane = visibleLane,
+            IpodNowPlayingControlLanes(
+                state = controls,
+                playback = playback,
+                ownedPositionMs = ownedPositionMs,
                 modifier = Modifier.fillMaxSize(),
-            ) {
-                IpodProgressRow(
-                    elapsed = formatDurationMs(ownedPositionMs),
-                    remaining = if (duration > 0L) {
-                        "−${formatDurationMs((duration - ownedPositionMs).coerceAtLeast(0L))}"
-                    } else {
-                        "--:--"
-                    },
-                    fraction = ipodProgressFraction(ownedPositionMs, duration),
-                    scrubbing = false,
-                )
-            }
-            IpodControlLaneBox(
-                lane = IpodControlLane.Volume,
-                visibleLane = visibleLane,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                IpodVolumeRow(volume = playback.volume)
-            }
-            IpodControlLaneBox(
-                lane = IpodControlLane.Scrub,
-                visibleLane = visibleLane,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                IpodProgressRow(
-                    elapsed = formatDurationMs(scrubTimeMs),
-                    remaining = if (duration > 0L) {
-                        "−${formatDurationMs((duration - scrubTimeMs).coerceAtLeast(0L))}"
-                    } else {
-                        "--:--"
-                    },
-                    fraction = ipodProgressFraction(scrubTimeMs, duration),
-                    scrubbing = true,
-                )
-            }
+            )
         }
     }
 }

@@ -1030,6 +1030,46 @@ product sheets opened from it own input, so wheel center/rotate are gated and
 MENU/Back dismisses the top sheet first. The default page remains fixed/non-scrolling
 in the 70%/30% split with no action rows or transport buttons. Pixel artwork is unchanged.
 
+
+### Cover Flow flip, backside data, and embedded playing
+
+Cover Flow has one saveable page state machine: active cover index, selected playlist id,
+embedded-playing boolean, and backside row index. Browse wheel ownership consumes raw direction as
+exactly one album (velocity never multiplies carousel travel). Center on the active cover selects it
+into Backside and does not open the playlist-detail route. Backside blocks carousel movement and its
+rows are ordinary list rows, so row movement uses the shared `wheelSelectionDelta` velocity ladder.
+Center on a valid row asks `HomeViewModel` for `controller.playQueue`; only an accepted command enters
+embedded Playing. Empty or unavailable playlist data shows the in-card fallback row, whose center opens
+the existing full playlist route. MENU unwinds exactly Playing → Backside → Browse → Music, and the
+physical BackHandler uses the same path. One `IpodRawMenuTarget` owns the entire Cover Flow page and
+branches internally; carousel, backside, and embedded controls never register nested owners.
+
+Backside data stays behind `feature/home/CoverFlowBacksideLoader.kt`. The loader observes only the
+selected raw `synced_playlist` id through `PlaylistCacheRepository`, expands embedded documents through
+`PlaylistDoc` (removed/added/override/order semantics unchanged), and uses the extracted shared
+`feature/playlist/NeteasePlaylistTracks.kt` fetcher for stripped numeric Netease playlists: authoritative
+`trackIds` order, `song_detail` batches of at most 500, malformed non-empty `trackIds` as an error,
+`playlist_track_all` paging at 500/page with the 20,000-track cap. Results merge back through
+`PlaylistDoc`. There is no browse-time prefetch; a tiny insertion-ordered in-memory map capped at eight
+entries is keyed by playlist id + `updatedAt` + raw-document hash. Selection changes use `flatMapLatest`
+cancellation, so superseded fetches cannot publish stale rows. `PlaylistViewModel` uses the same extracted
+Netease fetcher rather than a divergent copy.
+
+Compose has no CSS `preserve-3d`/backface model, so the flip is explicit: browse active rotation is `0°`;
+selected active rotation is `-180°`; playing active rotation is `+35°` with x `midpoint / 9` and y `8 dp`.
+The selected card's backface target carries the upstream appended `translateY(25%)` term (`32 dp` for
+`128 dp` art); rendering appends it after the active `4 dp` lift because CSS transform order cannot be
+represented exactly by `graphicsLayer`. Backside uses explicit front-alpha `0` plus a counter-rotated
+`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and non-active
+cards fade out in Playing. The panel is `256×212.48 dp` for `128 dp` art, inset `-64 dp` horizontally and
+`-35.84 dp` vertically, with `1 dp #D3D3D3` border, white/LCD body, `#6585AD → #789AB3` header and
+`#6D87A3` bottom border. Product data has no playlist artist, so the header is playlist title plus `n 首`.
+Embedded Playing keeps the active card visible as artwork, hides the duplicate artwork slot while
+preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, and reuses
+`ui/ipod/IpodNowPlayingControls.kt`: center toggles scrub, scrub is exactly one second per raw tick with
+300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Global
+wheel play/pause/previous/next remains owned by `AppScaffold` and is not duplicated.
+
 Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
 `docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not
 bundled; LCD type is `FontFamily.Default` (tannerv system UI stack).
