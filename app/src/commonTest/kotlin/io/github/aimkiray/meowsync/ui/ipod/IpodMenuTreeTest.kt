@@ -88,12 +88,12 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun split_onForHomeAndSettings_offForPlayerSearchCoverFlow() {
-        assertTrue(ipodHomeSplit(IpodHomePage.Main))
-        assertTrue(ipodHomeSplit(IpodHomePage.Music))
-        assertFalse(ipodHomeSplit(IpodHomePage.CoverFlow))
-        assertFalse(ipodHomeSplit(IpodHomePage.Playlists))
-        assertFalse(ipodHomeSplit(IpodHomePage.Archives))
+    fun homePages_mapToIndependentLayerKinds() {
+        assertEquals(IpodHomeLayerKind.Split, ipodHomeLayerKind(IpodHomePage.Main))
+        assertEquals(IpodHomeLayerKind.Split, ipodHomeLayerKind(IpodHomePage.Music))
+        assertEquals(IpodHomeLayerKind.CoverFlow, ipodHomeLayerKind(IpodHomePage.CoverFlow))
+        assertEquals(IpodHomeLayerKind.Full, ipodHomeLayerKind(IpodHomePage.Playlists))
+        assertEquals(IpodHomeLayerKind.Full, ipodHomeLayerKind(IpodHomePage.Archives))
         assertEquals(0, ipodHomeDepth(IpodHomePage.Main))
         assertEquals(1, ipodHomeDepth(IpodHomePage.Music))
         assertEquals(2, ipodHomeDepth(IpodHomePage.CoverFlow))

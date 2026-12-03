@@ -2,16 +2,17 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -103,114 +104,124 @@ fun IpodHomeMenu(
         previewSelectedId,
     )
     val previewItem = previewItems.getOrNull(previewIndex)
-    IpodSplitPane(
-        split = ipodHomeSplit(page),
-        modifier = modifier,
-        left = {
-            AnimatedContent(
-                targetState = page,
-                transitionSpec = {
-                    val forward = ipodHomeDepth(targetState) >= ipodHomeDepth(initialState)
-                    val dir = if (forward) 1 else -1
-                    (
-                        slideInHorizontally(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase)) { full -> dir * full } +
-                            fadeIn(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase))
-                        ) togetherWith (
-                        slideOutHorizontally(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase)) { full -> -dir * full } +
-                            fadeOut(tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase))
-                        )
-                },
-                label = "ipodHomePage",
-            ) { targetPage ->
-                val wheelOn = transition.targetState == EnterExitState.Visible
-                when (targetPage) {
-                IpodHomePage.Main -> IpodSplitMenu(
-                    title = IpodMenuTree.MAIN_TITLE,
-                    items = mainItems,
-                    playing = playing,
-                    overlayOpen = overlayOpen,
-                    onDismissOverlay = onDismissOverlay,
-                    selectedId = mainSelectedId,
-                    onSelectedId = { mainSelectedId = it },
-                    onActivate = { id ->
-                        when (val action = IpodMenuTree.activateMain(id, nowPlayingEnabled)) {
-                            is IpodMenuAction.OpenHomePage -> setPage(action.page)
-                            IpodMenuAction.OpenSettings -> onOpenSettings()
-                            IpodMenuAction.Shuffle -> onShuffle()
-                            IpodMenuAction.OpenPlayer -> onOpenPlayer()
-                            else -> Unit
-                        }
+    val splitPage = ipodHomeSplitPage(page)
+    val fullPage = page.takeIf { ipodHomeLayerKind(it) == IpodHomeLayerKind.Full }
+    var coverIndex by rememberSaveable { mutableIntStateOf(0) }
+    var playlistSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val playlistListState = rememberLazyListState()
+    var archiveSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var archiveOptionsId by rememberSaveable { mutableStateOf<String?>(null) }
+    val archiveListState = rememberLazyListState()
+
+    Box(modifier.fillMaxSize()) {
+        IpodCoverFlowLayer(visible = page == IpodHomePage.CoverFlow) {
+            IpodCoverFlowPage(
+                covers = covers,
+                coverIndex = coverIndex,
+                onCoverIndex = { coverIndex = it },
+                playing = playing,
+                overlayOpen = overlayOpen,
+                onDismissOverlay = onDismissOverlay,
+                onOpenPlaylist = onOpenPlaylist,
+                onClose = { setPage(IpodHomePage.Music) },
+                wheelEnabled = ipodCoverFlowInputEnabled(page),
+            )
+        }
+        IpodSplitScreenLayer(
+            menuHidden = ipodHomeLayerKind(page) != IpodHomeLayerKind.Split,
+            previewHidden = page == IpodHomePage.CoverFlow,
+            left = {
+                AnimatedContent(
+                    targetState = splitPage,
+                    transitionSpec = {
+                        val forward = ipodHomeDepth(targetState) >= ipodHomeDepth(initialState)
+                        val dir = if (forward) 1 else -1
+                        (
+                            slideInHorizontally(tween(IPOD_VIEW_CHILD_ANIMATION_MS, easing = IpodCssEase)) { full -> dir * full } +
+                                fadeIn(tween(IPOD_VIEW_CHILD_ANIMATION_MS, easing = IpodCssEase))
+                            ) togetherWith (
+                            slideOutHorizontally(tween(IPOD_VIEW_CHILD_ANIMATION_MS, easing = IpodCssEase)) { full -> -dir * full } +
+                                fadeOut(tween(IPOD_VIEW_CHILD_ANIMATION_MS, easing = IpodCssEase))
+                            )
                     },
-                    onLocalBack = { false },
-                    wheelEnabled = wheelOn,
-                )
-                IpodHomePage.Music -> IpodSplitMenu(
-                    title = IpodMenuTree.MUSIC_TITLE,
-                    items = musicItems,
-                    playing = playing,
-                    overlayOpen = overlayOpen,
-                    onDismissOverlay = onDismissOverlay,
-                    selectedId = musicSelectedId,
-                    onSelectedId = { musicSelectedId = it },
-                    onActivate = { id ->
-                        when (val action = IpodMenuTree.activateMusic(id)) {
-                            is IpodMenuAction.OpenHomePage -> setPage(action.page)
-                            IpodMenuAction.OpenHistory -> onOpenHistory()
-                            IpodMenuAction.OpenDownloads -> onOpenDownloads()
-                            IpodMenuAction.OpenSearch -> onOpenSearch()
-                            else -> Unit
-                        }
-                    },
-                    onLocalBack = {
-                        setPage(IpodHomePage.Main)
-                        true
-                    },
-                    wheelEnabled = wheelOn,
-                )
-                IpodHomePage.CoverFlow -> {
-                    var coverIndex by rememberSaveable { mutableIntStateOf(0) }
-                    val safeIndex = stepCoverIndex(covers.size, coverIndex, 0).let {
-                        if (it < 0) 0 else it
-                    }
-                    LaunchedEffect(covers.size) {
-                        coverIndex = stepCoverIndex(covers.size, coverIndex, 0).coerceAtLeast(0)
-                    }
-                    IpodRawMenuTarget(
-                        enabled = wheelOn,
-                        onStep = { rotation ->
-                            // Cover Flow is album ownership, not row selection: a fast
-                            // rotation still moves exactly one album per raw wheel tick.
-                            wheelStepIfUnlocked(overlayOpen, rotation.direction) {
-                                coverIndex = stepCoverIndex(covers.size, coverIndex, it)
-                            }
-                        },
-                        onActivate = {
-                            wheelActivateIfUnlocked(overlayOpen) {
-                                covers.getOrNull(safeIndex)?.let {
-                                    onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
-                                }
-                            }
-                        },
-                        onLocalBack = {
-                            wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
-                                setPage(IpodHomePage.Music)
-                                true
-                            }
-                        },
+                    label = "ipodHomeSplitMenu",
+                ) { targetPage ->
+                    val wheelOn = ipodSplitMenuInputEnabled(
+                        page = page,
+                        transitionVisible = transition.targetState == EnterExitState.Visible,
                     )
-                    Column(Modifier.fillMaxSize()) {
-                        IpodStatusBar(title = IpodMenuTree.COVER_FLOW_TITLE, playing = playing)
-                        IpodCoverFlow(
-                            items = covers,
-                            selectedIndex = safeIndex,
-                            onSelectIndex = { if (!overlayOpen) coverIndex = it },
-                            onOpen = {
-                                if (!overlayOpen) onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
+                    when (targetPage) {
+                        IpodHomePage.Main -> IpodSplitMenu(
+                            title = IpodMenuTree.MAIN_TITLE,
+                            items = mainItems,
+                            playing = playing,
+                            overlayOpen = overlayOpen,
+                            onDismissOverlay = onDismissOverlay,
+                            selectedId = mainSelectedId,
+                            onSelectedId = { mainSelectedId = it },
+                            onActivate = { id ->
+                                when (val action = IpodMenuTree.activateMain(id, nowPlayingEnabled)) {
+                                    is IpodMenuAction.OpenHomePage -> setPage(action.page)
+                                    IpodMenuAction.OpenSettings -> onOpenSettings()
+                                    IpodMenuAction.Shuffle -> onShuffle()
+                                    IpodMenuAction.OpenPlayer -> onOpenPlayer()
+                                    else -> Unit
+                                }
                             },
-                            modifier = Modifier.weight(1f),
+                            onLocalBack = { false },
+                            wheelEnabled = wheelOn,
                         )
+                        IpodHomePage.Music -> IpodSplitMenu(
+                            title = IpodMenuTree.MUSIC_TITLE,
+                            items = musicItems,
+                            playing = playing,
+                            overlayOpen = overlayOpen,
+                            onDismissOverlay = onDismissOverlay,
+                            selectedId = musicSelectedId,
+                            onSelectedId = { musicSelectedId = it },
+                            onActivate = { id ->
+                                when (val action = IpodMenuTree.activateMusic(id)) {
+                                    is IpodMenuAction.OpenHomePage -> setPage(action.page)
+                                    IpodMenuAction.OpenHistory -> onOpenHistory()
+                                    IpodMenuAction.OpenDownloads -> onOpenDownloads()
+                                    IpodMenuAction.OpenSearch -> onOpenSearch()
+                                    else -> Unit
+                                }
+                            },
+                            onLocalBack = {
+                                setPage(IpodHomePage.Main)
+                                true
+                            },
+                            wheelEnabled = wheelOn,
+                        )
+                        else -> Unit
                     }
                 }
+            },
+            preview = {
+                val item = rememberDebouncedPreview(previewItem) { it != null }
+                if (page == IpodHomePage.Main &&
+                    item != null &&
+                    (
+                        item.id == IpodMenuId.Settings ||
+                            item.id == IpodMenuId.Shuffle ||
+                            item.id == IpodMenuId.NowPlaying
+                        )
+                ) {
+                    val (icon, labelValue) = mainPreviewKind(mainItems)(item)
+                    IpodSettingsPreview(icon = icon, label = labelValue.first, value = labelValue.second)
+                } else {
+                    IpodKenBurnsPreview(
+                        coverUrl = previewUrls.firstOrNull(),
+                        visible = true,
+                        coverUrls = previewUrls,
+                    )
+                }
+            },
+        )
+        IpodFullScreenLayer(page = fullPage) { renderedPage ->
+            val fullWheelOn = ipodFullScreenInputEnabled(fullPage, renderedPage)
+            when (renderedPage) {
                 IpodHomePage.Playlists -> IpodPlaylistCollection(
                     playlists = playlists,
                     tombstonedIds = tombstonedIds,
@@ -223,7 +234,10 @@ fun IpodHomeMenu(
                         setPage(IpodHomePage.Music)
                         true
                     },
-                    wheelEnabled = wheelOn,
+                    wheelEnabled = fullWheelOn,
+                    selectedId = playlistSelectedId,
+                    onSelectedId = { playlistSelectedId = it },
+                    listState = playlistListState,
                 )
                 IpodHomePage.Archives -> IpodArchivesPage(
                     archives = archives,
@@ -241,32 +255,72 @@ fun IpodHomeMenu(
                         setPage(IpodHomePage.Music)
                         true
                     },
-                    wheelEnabled = wheelOn,
+                    wheelEnabled = fullWheelOn,
+                    optionsId = archiveOptionsId,
+                    onOptionsId = { archiveOptionsId = it },
+                    selectedId = archiveSelectedId,
+                    onSelectedId = { archiveSelectedId = it },
+                    listState = archiveListState,
                 )
+                else -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun IpodCoverFlowPage(
+    covers: List<CoverFlowItem>,
+    coverIndex: Int,
+    onCoverIndex: (Int) -> Unit,
+    playing: Boolean,
+    overlayOpen: Boolean,
+    onDismissOverlay: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onClose: () -> Unit,
+    wheelEnabled: Boolean,
+) {
+    val safeIndex = stepCoverIndex(covers.size, coverIndex, 0).let {
+        if (it < 0) 0 else it
+    }
+    LaunchedEffect(covers.size) {
+        onCoverIndex(stepCoverIndex(covers.size, coverIndex, 0).coerceAtLeast(0))
+    }
+    IpodRawMenuTarget(
+        enabled = wheelEnabled,
+        onStep = { rotation ->
+            // Cover Flow is album ownership, not row selection: a fast
+            // rotation still moves exactly one album per raw wheel tick.
+            wheelStepIfUnlocked(overlayOpen, rotation.direction) {
+                onCoverIndex(stepCoverIndex(covers.size, coverIndex, it))
+            }
+        },
+        onActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                covers.getOrNull(safeIndex)?.let {
+                    onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
                 }
             }
         },
-        preview = {
-            val item = rememberDebouncedPreview(previewItem) { it != null }
-            if (page == IpodHomePage.Main &&
-                item != null &&
-                (
-                    item.id == IpodMenuId.Settings ||
-                        item.id == IpodMenuId.Shuffle ||
-                        item.id == IpodMenuId.NowPlaying
-                    )
-            ) {
-                val (icon, labelValue) = mainPreviewKind(mainItems)(item)
-                IpodSettingsPreview(icon = icon, label = labelValue.first, value = labelValue.second)
-            } else {
-                IpodKenBurnsPreview(
-                    coverUrl = previewUrls.firstOrNull(),
-                    visible = true,
-                    coverUrls = previewUrls,
-                )
+        onLocalBack = {
+            wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
+                onClose()
+                true
             }
         },
     )
+    Column(Modifier.fillMaxSize()) {
+        IpodStatusBar(title = IpodMenuTree.COVER_FLOW_TITLE, playing = playing)
+        IpodCoverFlow(
+            items = covers,
+            selectedIndex = safeIndex,
+            onSelectIndex = { if (!overlayOpen) onCoverIndex(it) },
+            onOpen = {
+                if (!overlayOpen) onOpenPlaylist(libraryPlaylistRouteId(it.playlistId))
+            },
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 @Composable
@@ -341,14 +395,16 @@ private fun IpodPlaylistCollection(
     onOpenPlaylist: (String) -> Unit,
     onLocalBack: () -> Boolean,
     wheelEnabled: Boolean,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
     val ids = playlists.map { it.playlistId }
     val enabled = playlists.map { true }
-    var selectedId by rememberSaveable { mutableStateOf(ids.firstOrNull()) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
-    val listState = rememberLazyListState()
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, ids) {
+        onSelectedId(ids.getOrNull(selectedIndex))
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
@@ -356,7 +412,7 @@ private fun IpodPlaylistCollection(
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = stepSelection(enabled, selectedIndex, it)
-                selectedId = ids.getOrNull(next)
+                onSelectedId(ids.getOrNull(next))
             }
         },
         onActivate = {
@@ -390,7 +446,7 @@ private fun IpodPlaylistCollection(
                         coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow
-                            selectedId = p.playlistId
+                            onSelectedId(p.playlistId)
                             onOpenPlaylist(libraryPlaylistRouteId(p.playlistId))
                         },
                     )
@@ -416,23 +472,25 @@ private fun IpodArchivesPage(
     onRequestDeleteArchive: (ServerPlaylist) -> Unit,
     onLocalBack: () -> Boolean,
     wheelEnabled: Boolean,
+    optionsId: String?,
+    onOptionsId: (String?) -> Unit,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
     val rows = (archives as? ScreenState.Ready)?.data.orEmpty()
-    var optionsId by rememberSaveable { mutableStateOf<String?>(null) }
     val optionsPlaylist = optionsId?.let { id -> rows.firstOrNull { it.id.toString() == id } }
     LaunchedEffect(optionsId, rows) {
-        if (optionsId != null && optionsPlaylist == null) optionsId = null
+        if (optionsId != null && optionsPlaylist == null) onOptionsId(null)
     }
     val ids = listOf("import") + rows.map { it.id.toString() }
     val enabled = List(ids.size) { index ->
         if (index == 0) !archivesBusy else true
     }
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
-    val listState = rememberLazyListState()
     if (optionsPlaylist != null) {
-        BackHandler { optionsId = null }
+        BackHandler { onOptionsId(null) }
         ArchiveOptionsPage(
             playlist = optionsPlaylist,
             archivesBusy = archivesBusy,
@@ -442,39 +500,40 @@ private fun IpodArchivesPage(
             wheelEnabled = wheelEnabled,
             onOpen = {
                 onOpenPlaylist(PlaylistIdCodec.encodeSrv(optionsPlaylist.id))
-                optionsId = null
+                onOptionsId(null)
             },
             onRefresh = {
                 onRefreshArchive(optionsPlaylist)
-                optionsId = null
+                onOptionsId(null)
             },
             onDownload = {
                 onDownloadArchive(optionsPlaylist)
-                optionsId = null
+                onOptionsId(null)
             },
             onDelete = {
                 onRequestDeleteArchive(optionsPlaylist)
-                optionsId = null
+                onOptionsId(null)
             },
-            onBack = { optionsId = null; true },
+            onBack = { onOptionsId(null); true },
         )
         return
     }
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, ids) {
+        onSelectedId(ids.getOrNull(selectedIndex))
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     fun activate(index: Int) {
         if (index == 0) {
             if (!archivesBusy) onImport()
         } else {
-            rows.getOrNull(index - 1)?.let { optionsId = it.id.toString() }
+            rows.getOrNull(index - 1)?.let { onOptionsId(it.id.toString()) }
         }
     }
     IpodMenuTarget(
         enabled = wheelEnabled,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId
+                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId)
             }
         },
         onActivate = {
@@ -493,7 +552,7 @@ private fun IpodArchivesPage(
                     enabled = !archivesBusy,
                     onClick = {
                         if (overlayOpen) return@IpodMenuRow
-                        selectedId = "import"
+                        onSelectedId("import")
                         if (!archivesBusy) onImport()
                     },
                 )
@@ -527,8 +586,8 @@ private fun IpodArchivesPage(
                                 coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                                 onClick = {
                                     if (overlayOpen) return@IpodMediaRow
-                                    selectedId = p.id.toString()
-                                    optionsId = p.id.toString()
+                                    onSelectedId(p.id.toString())
+                                    onOptionsId(p.id.toString())
                                 },
                             )
                         }

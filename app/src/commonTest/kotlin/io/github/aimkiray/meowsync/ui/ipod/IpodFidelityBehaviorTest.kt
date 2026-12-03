@@ -27,9 +27,13 @@ class IpodFidelityBehaviorTest {
     }
 
     @Test
-    fun previewAndSplitTimings_matchUpstream() {
+    fun previewAndLayerTimings_matchUpstream() {
         assertEquals(750L, IPOD_PREVIEW_DEBOUNCE_MS)
         assertEquals(350, IPOD_SPLIT_ANIMATION_MS)
+        assertEquals(350, IPOD_VIEW_LAYER_ANIMATION_MS)
+        assertEquals(50, IPOD_SPLIT_HIDE_DELAY_MS)
+        assertEquals(300, IPOD_VIEW_CHILD_ANIMATION_MS)
+        assertEquals(300, IPOD_COVER_FLOW_LAYER_FADE_MS)
     }
 
     @Test

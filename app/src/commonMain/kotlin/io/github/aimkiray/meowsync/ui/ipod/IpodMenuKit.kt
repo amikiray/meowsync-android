@@ -1,7 +1,6 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -41,8 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -532,68 +529,6 @@ fun LazyListScope.ipodCommandRows(
 }
 
 @Composable
-fun IpodSplitPane(
-    split: Boolean,
-    left: @Composable () -> Unit,
-    preview: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val lcd = LocalIpodColors.current
-    val fraction = remember { Animatable(if (split) 0.5f else 1f) }
-    LaunchedEffect(split) {
-        fraction.animateTo(
-            if (split) 0.5f else 1f,
-            tween(IPOD_SPLIT_ANIMATION_MS, easing = IpodCssEase),
-        )
-    }
-    Box(modifier.fillMaxSize()) {
-        if (fraction.value < 0.995f) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.5f),
-            ) {
-                preview()
-            }
-        }
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .fillMaxWidth(fraction.value)
-                .zIndex(1f)
-                .background(lcd.background)
-                .drawWithContent {
-                    drawContent()
-                    if (fraction.value < 0.995f) {
-                        val w = IpodSplitPreviewShadowWidth.toPx()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = IpodSplitPreviewShadowStops,
-                                startX = size.width,
-                                endX = size.width + w,
-                            ),
-                            topLeft = Offset(size.width, 0f),
-                            size = Size(w, size.height),
-                        )
-                    }
-                },
-        ) {
-            left()
-        }
-    }
-}
-
-/** Outward half of tannerv `box-shadow: 0 0 24px black`. */
-internal val IpodSplitPreviewShadowStops: Array<Pair<Float, Color>> = arrayOf(
-    0f to Color.Black.copy(alpha = 0.85f),
-    0.25f to Color.Black.copy(alpha = 0.45f),
-    0.55f to Color.Black.copy(alpha = 0.18f),
-    1f to Color.Transparent,
-)
-
-@Composable
 fun IpodKenBurnsPreview(
     coverUrl: String?,
     modifier: Modifier = Modifier,
@@ -684,9 +619,6 @@ private fun KenBurnsFrame(url: String?, alpha: Float, pan: Boolean) {
 }
 
 internal const val IPOD_PREVIEW_DEBOUNCE_MS = 750L
-internal const val IPOD_SPLIT_ANIMATION_MS = 350
-/** CSS default `ease`: cubic-bezier(0.25, 0.1, 0.25, 1), not linear. */
-internal val IpodCssEase = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
 
 /** Debounced sticky split-preview value: options without a preview leave the prior one intact. */
 @Composable

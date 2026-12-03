@@ -920,16 +920,31 @@ font padding is off so 13/14/16 match the web LCD. Selected row is exactly `rgb(
 chevron; otherwise the currently-playing row shows the volume marker. Labels
 ellipsize; selection never enables marquee. Selection reveal is nearest-edge
 (`scrollIntoView({block:"nearest"})`), not jump-to-top.
-主菜单 / 音乐 / 设置 use a 50/50 split (**350 ms**, CSS default ease) and a Ken
-Burns or settings preview. Preview changes are debounced **750 ms** and options
-without previews leave the previous preview in place. The menu pane sits **on top** of the preview (`z-index: 1`)
-with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover). Ken
+主菜单 / 音乐 / 设置 use fixed independent split layers and a Ken
+Burns or settings preview. The menu and preview are each fixed at exactly **50%**
+width; layer transitions animate `translationX`/alpha only, never width,
+max-width, weight, or fraction, so rows and text do not squash. The menu pane sits **on top** of the preview
+with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover), and
+the shadow disappears only when the menu is fully hidden. Hiding the split menu
+translates it left by its own width over **350 ms** after a **50 ms** delay;
+unhiding uses **350 ms** with no delay (both CSS default ease). Cover Flow also
+hides the fixed preview independently by translating it right by its own width
+and fading it out over **350 ms**. Settings uses the same fixed layer statically
+with no hide/show animation. Preview changes are debounced **750 ms** and options
+without previews leave the previous preview in place. Ken
 Burns is a height-filling square, `right: 0`, overflowing under the menu.
 Artwork cycles every **5 s**; outgoing art fades for **2 s** while incoming art
-pans `translateX(0 → 10%)` over **20 s** and does not snap back to origin. No 1 dp cover stroke on that square. Player, playlist songs,
-search, Cover Flow, 我的歌单, and 已下载 are full-width. Home keeps one
-`IpodSplitPane` and one `AnimatedContent(page)` (**300 ms**): depth Main `0`,
-Music `1`, Cover Flow / 我的歌单 / 已下载 `2`.
+pans `translateX(0 → 10%)` over **20 s** and does not snap back to origin. No 1 dp cover stroke on that square.
+
+Home has three independent view-manager layers rather than one width-morphing
+pane: Cover Flow is a full-size bottom layer at z0 with a **300 ms** manager
+fade; the fixed half-width split menu is z2; 我的歌单 and 已下载 are opaque
+full-width z3 layers sliding horizontally to/from `+100%` over **350 ms**. Exit
+content remains composed until its animation finishes, but hidden/exit layers do
+not own wheel input. Inside the fixed split half, only 主菜单 ↔ 音乐 use the
+horizontal child-stack `AnimatedContent` (**300 ms**): depth Main `0`, Music `1`.
+The underlying split page remains Music while Cover Flow/full-screen local pages
+are open. Player, playlist songs, and search remain separate full-width routes.
 
 Cover Flow covers are **128 dp** squares. Inactive covers use center transform
 origin, `scale(1.1)`, `translateZ(-65px)` equivalence, then `rotateY(+70°)` on

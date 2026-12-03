@@ -28,7 +28,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsPreview
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
-import io.github.aimkiray.meowsync.ui.ipod.IpodSplitPane
+import io.github.aimkiray.meowsync.ui.ipod.IpodSplitScreenLayer
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
@@ -273,8 +273,9 @@ private fun SettingsRootList(
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
-    IpodSplitPane(
-        split = true,
+    IpodSplitScreenLayer(
+        menuHidden = false,
+        previewHidden = false,
         left = {
             Column(Modifier.fillMaxSize()) {
                 IpodStatusBar(title = "设置", playing = playing)
@@ -323,8 +324,9 @@ private fun <T> ChoicePage(
         onActivate = { options.getOrNull(highlight)?.let { onPick(it.first) } },
         onLocalBack = { onBack(); true },
     )
-    IpodSplitPane(
-        split = true,
+    IpodSplitScreenLayer(
+        menuHidden = false,
+        previewHidden = false,
         left = {
             Column(Modifier.fillMaxSize()) {
                 IpodStatusBar(title = title, playing = playing)

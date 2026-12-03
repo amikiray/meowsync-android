@@ -116,9 +116,6 @@ object IpodMenuTree {
     }
 }
 
-fun ipodHomeSplit(page: IpodHomePage): Boolean =
-    page == IpodHomePage.Main || page == IpodHomePage.Music
-
 /** Main = 0, Music = 1, Cover Flow / playlists / archives = 2. */
 fun ipodHomeDepth(page: IpodHomePage): Int = when (page) {
     IpodHomePage.Main -> 0
