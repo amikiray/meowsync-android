@@ -9,9 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
@@ -45,6 +45,9 @@ class IpodNowPlayingControlState internal constructor(
     var pendingScrubMs by pendingScrubState
     var volumeState by volumeUiState
     var wheelVolume by wheelVolumeState
+
+    /** True while a local wheel volume step has not yet been mirrored by playback.volume. */
+    var wheelVolumePending: Boolean = false
 
     /**
      * Last fired commit target awaiting playback convergence. Upstream clears
@@ -85,8 +88,10 @@ class IpodNowPlayingControlState internal constructor(
         val wasEnabled = volumeState.enabled
         volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.Rotate)
         if (wasEnabled) {
-            val nextVolume = ipodWheelVolume(wheelVolume ?: playbackVolume, direction)
+            val current = wheelVolume ?: playbackVolume
+            val nextVolume = ipodWheelVolume(current, direction)
             wheelVolume = nextVolume
+            if (nextVolume != current) wheelVolumePending = true
             onVolumeChange(nextVolume)
         }
     }
@@ -166,10 +171,10 @@ class IpodNowPlayingControlState internal constructor(
 }
 
 /**
- * Remember control state with the same saveability/timing semantics as the
- * original PlayerScreen implementation: scrub flag/time are saveable, volume
- * state is interaction-scoped, timeout is exactly 3000 ms per serial, and the
- * scrub seek trailing debounce is 300 ms.
+ * Remember control state scoped to this Now Playing / Cover Flow Playing
+ * interaction: returning to the surface always starts in volume ownership with
+ * the normal progress lane. Volume timeout is exactly 3000 ms per serial, and
+ * the scrub seek trailing debounce is 300 ms.
  */
 @Composable
 fun rememberIpodNowPlayingControlState(
@@ -178,8 +183,8 @@ fun rememberIpodNowPlayingControlState(
     ownedPositionMs: Long,
     onSeek: (Long, Long) -> Unit,
 ): IpodNowPlayingControlState {
-    val scrubbingState = rememberSaveable(queueId) { mutableStateOf(false) }
-    val scrubTimeState = rememberSaveable(queueId) { mutableStateOf(ownedPositionMs) }
+    val scrubbingState = remember(queueId) { mutableStateOf(false) }
+    val scrubTimeState = remember(queueId) { mutableStateOf(ownedPositionMs) }
     val pendingScrubState = remember(queueId) { mutableStateOf<Long?>(null) }
     val volumeUiState = remember(queueId) { mutableStateOf(IpodVolumeUiState()) }
     val wheelVolumeState = remember(queueId) { mutableStateOf<Float?>(null) }
@@ -206,7 +211,15 @@ fun rememberIpodNowPlayingControlState(
     }
 
     LaunchedEffect(playback.volume, queueId) {
-        state.wheelVolume = playback.volume
+        if (ipodShouldAcceptPlaybackVolume(
+                playback.volume,
+                state.wheelVolume,
+                state.wheelVolumePending,
+            )
+        ) {
+            state.wheelVolume = playback.volume
+            state.wheelVolumePending = false
+        }
     }
     LaunchedEffect(state.volumeState.interactionSerial, queueId) {
         val serial = state.volumeState.interactionSerial
@@ -305,7 +318,7 @@ fun IpodNowPlayingControlLanes(
     }
     val normalDragActive = state.draggingLane == IpodControlLane.Normal
     val normalPositionMs = if (normalDragActive) state.scrubTimeMs else ownedPositionMs
-    Box(modifier) {
+    Box(modifier.clipToBounds()) {
         IpodControlLaneBox(
             lane = IpodControlLane.Normal,
             visibleLane = visibleLane,
@@ -325,7 +338,11 @@ fun IpodNowPlayingControlLanes(
                 // wheel-driven scrub lane (documented deviation).
                 labelWidth = IpodProgressLabelWidth,
                 animateFraction = !normalDragActive,
-                dragCallbacks = normalDragCallbacks,
+                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Normal, visibleLane)) {
+                    normalDragCallbacks
+                } else {
+                    null
+                },
             )
         }
         IpodControlLaneBox(
@@ -333,7 +350,7 @@ fun IpodNowPlayingControlLanes(
             visibleLane = visibleLane,
             modifier = Modifier.fillMaxSize(),
         ) {
-            IpodVolumeRow(volume = playback.volume)
+            IpodVolumeRow(volume = ipodDisplayedVolume(state.wheelVolume, playback.volume))
         }
         IpodControlLaneBox(
             lane = IpodControlLane.Scrub,
@@ -350,7 +367,11 @@ fun IpodNowPlayingControlLanes(
                 fraction = ipodProgressFraction(state.scrubTimeMs, duration),
                 scrubbing = true,
                 animateFraction = !state.dragging,
-                dragCallbacks = scrubDragCallbacks,
+                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Scrub, visibleLane)) {
+                    scrubDragCallbacks
+                } else {
+                    null
+                },
             )
         }
     }

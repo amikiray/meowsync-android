@@ -477,12 +477,31 @@ private fun IpodCoverFlowPage(
             wheelStepIfUnlocked(overlayOpen, rotation.direction) {
                 when (coverState.mode) {
                     CoverFlowMode.Playing -> {
-                        // Embedded ownership is binary here: scrub wins while active,
-                        // otherwise volume. Both consume raw direction only.
-                        if (controls?.scrubbing == true) {
-                            controls.rotateScrub(playback?.durationMs ?: 0L, rotation.direction)
-                        } else if (controls != null && playback != null) {
-                            controls.rotateVolume(playback.volume, rotation.direction, onVolume)
+                        // Same owner function as Player; Cover Flow has no actions
+                        // child. Drag pins scrubbing=true so owner is Scrub and
+                        // rotateScrub no-ops until the finger releases.
+                        when (
+                            ipodNowPlayingRotationOwner(
+                                overlayOpen = overlayOpen,
+                                actionsOpen = false,
+                                scrubbing = controls?.scrubbing == true,
+                            )
+                        ) {
+                            IpodNowPlayingRotationOwner.Overlay,
+                            IpodNowPlayingRotationOwner.Actions -> Unit
+                            IpodNowPlayingRotationOwner.Scrub ->
+                                controls?.rotateScrub(playback?.durationMs ?: 0L, rotation.direction)
+                            IpodNowPlayingRotationOwner.Volume -> {
+                                val playingControls = controls
+                                val playingPlayback = playback
+                                if (playingControls != null && playingPlayback != null) {
+                                    playingControls.rotateVolume(
+                                        playingPlayback.volume,
+                                        rotation.direction,
+                                        onVolume,
+                                    )
+                                }
+                            }
                         }
                     }
                     else -> applyTransition(

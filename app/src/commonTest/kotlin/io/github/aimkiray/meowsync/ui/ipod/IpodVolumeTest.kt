@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.runtime.mutableStateOf
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.ipodVolumeTimeoutElapsed
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
@@ -104,4 +105,129 @@ class IpodVolumeTest {
         assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Normal))
         assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Normal))
     }
+
+    @Test
+    fun `lane matrix is exclusive`() {
+        assertEquals(IpodControlLane.Scrub, ipodVisibleControlLane(true, true))
+        assertEquals(IpodControlLane.Volume, ipodVisibleControlLane(false, true))
+        assertEquals(IpodControlLane.Normal, ipodVisibleControlLane(false, false))
+    }
+
+    @Test
+    fun `cover flow playing uses shared owner with actions closed`() {
+        assertEquals(
+            IpodNowPlayingRotationOwner.Volume,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = false),
+        )
+        assertEquals(
+            IpodNowPlayingRotationOwner.Scrub,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = true),
+        )
+        assertEquals(
+            IpodNowPlayingRotationOwner.Overlay,
+            ipodNowPlayingRotationOwner(overlayOpen = true, actionsOpen = false, scrubbing = true),
+        )
+    }
+
+    @Test
+    fun `displayed volume prefers in-flight wheel scalar`() {
+        assertEquals(0.54f, ipodDisplayedVolume(0.54f, 0.5f))
+        assertEquals(0.5f, ipodDisplayedVolume(null, 0.5f))
+    }
+
+    @Test
+    fun `playback volume mirror ignores stale snapshots until caught up`() {
+        assertTrue(ipodShouldAcceptPlaybackVolume(0.5f, null, pending = false))
+        assertTrue(ipodShouldAcceptPlaybackVolume(0.5f, 0.5f, pending = false))
+        assertFalse(ipodShouldAcceptPlaybackVolume(0.5f, 0.54f, pending = true))
+        assertTrue(ipodShouldAcceptPlaybackVolume(0.54f, 0.54f, pending = true))
+        assertFalse(ipodShouldAcceptPlaybackVolume(0.5f, 0.58f, pending = true))
+        assertTrue(ipodShouldAcceptPlaybackVolume(0.8f, 0.54f, pending = false))
+    }
+
+    @Test
+    fun `only the visible progress lane accepts drag`() {
+        assertTrue(ipodLaneAcceptsDrag(IpodControlLane.Normal, IpodControlLane.Normal))
+        assertFalse(ipodLaneAcceptsDrag(IpodControlLane.Scrub, IpodControlLane.Normal))
+        assertFalse(ipodLaneAcceptsDrag(IpodControlLane.Normal, IpodControlLane.Volume))
+        assertTrue(ipodLaneAcceptsDrag(IpodControlLane.Scrub, IpodControlLane.Scrub))
+        assertFalse(ipodLaneAcceptsDrag(IpodControlLane.Volume, IpodControlLane.Volume))
+        assertFalse(ipodLaneAcceptsDrag(IpodControlLane.Normal, IpodControlLane.Scrub))
+    }
+
+    @Test
+    fun `fresh control state starts in volume ownership not scrub`() {
+        val state = volumeControlState()
+        assertFalse(state.scrubbing)
+        assertFalse(state.volumeState.active)
+        assertEquals(
+            IpodNowPlayingRotationOwner.Volume,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = state.scrubbing),
+        )
+        assertEquals(
+            IpodControlLane.Normal,
+            ipodVisibleControlLane(state.scrubbing, state.volumeState.active),
+        )
+    }
+
+    @Test
+    fun `toggle scrub then exit restores volume owner without resurrecting the lane`() {
+        val state = volumeControlState()
+        state.toggleScrub(30_000L) { _, _ -> }
+        assertEquals(
+            IpodNowPlayingRotationOwner.Scrub,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = state.scrubbing),
+        )
+        state.toggleScrub(30_000L) { _, _ -> }
+        assertFalse(state.scrubbing)
+        assertEquals(
+            IpodNowPlayingRotationOwner.Volume,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = state.scrubbing),
+        )
+        assertFalse(state.volumeState.active)
+        assertEquals(
+            IpodControlLane.Normal,
+            ipodVisibleControlLane(state.scrubbing, state.volumeState.active),
+        )
+    }
+
+    @Test
+    fun `rotateVolume applies local wheel scalar and ignores stale playback argument`() {
+        val state = volumeControlState()
+        val applied = mutableListOf<Float>()
+        val first = ipodWheelVolume(0.5f, 1)
+        val second = ipodWheelVolume(first, 1)
+        state.rotateVolume(0.5f, 1) { applied += it }
+        assertEquals(first, requireNotNull(state.wheelVolume), 0.000001f)
+        assertTrue(state.wheelVolumePending)
+        assertEquals(first, applied.single(), 0.000001f)
+        state.rotateVolume(0.5f, 1) { applied += it }
+        assertEquals(second, requireNotNull(state.wheelVolume), 0.000001f)
+        assertEquals(2, applied.size)
+        assertEquals(second, applied[1], 0.000001f)
+        assertEquals(second, ipodDisplayedVolume(state.wheelVolume, 0.5f), 0.000001f)
+    }
+
+    @Test
+    fun `rotateVolume boundary tick reveals lane without pending a scalar jump`() {
+        val state = volumeControlState()
+        state.wheelVolume = 1f
+        state.rotateVolume(1f, 1) { }
+        assertEquals(1f, state.wheelVolume)
+        assertFalse(state.wheelVolumePending)
+        assertTrue(state.volumeState.active)
+    }
+
+    private fun volumeControlState(): IpodNowPlayingControlState = IpodNowPlayingControlState(
+        queueId = 1L,
+        scrubbingState = mutableStateOf(false),
+        scrubTimeState = mutableStateOf(0L),
+        pendingScrubState = mutableStateOf(null),
+        volumeUiState = mutableStateOf(IpodVolumeUiState()),
+        wheelVolumeState = mutableStateOf(null),
+        draggingLaneState = mutableStateOf(null),
+        dragEnteredScrubState = mutableStateOf(false),
+        committedScrubState = mutableStateOf(null),
+        seekInvoker = { _, _ -> },
+    )
 }

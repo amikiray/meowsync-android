@@ -230,4 +230,47 @@ class IpodScrubDragTest {
         state.startDrag(IpodControlLane.Scrub, 0.5f, 200_000L)
         assertNull(state.pendingScrubMs)
     }
+
+    @Test
+    fun freshState_isNotScrubbing_ownerIsVolume() {
+        val state = newState()
+        assertFalse(state.scrubbing)
+        assertEquals(
+            IpodNowPlayingRotationOwner.Volume,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = state.scrubbing),
+        )
+        assertEquals(
+            IpodControlLane.Normal,
+            ipodVisibleControlLane(state.scrubbing, state.volumeState.active),
+        )
+    }
+
+    @Test
+    fun drag_makesRotationOwnerScrubSoVolumeIsNotSelected() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        assertEquals(
+            IpodNowPlayingRotationOwner.Scrub,
+            ipodNowPlayingRotationOwner(overlayOpen = false, actionsOpen = false, scrubbing = state.scrubbing),
+        )
+        state.rotateScrub(200_000L, 1)
+        assertEquals(100_000L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+    }
+
+    @Test
+    fun pinnedDragLane_isTheOnlyDragTarget() {
+        assertTrue(
+            ipodLaneAcceptsDrag(
+                IpodControlLane.Normal,
+                ipodVisibleControlLane(true, true, IpodControlLane.Normal),
+            ),
+        )
+        assertFalse(
+            ipodLaneAcceptsDrag(
+                IpodControlLane.Scrub,
+                ipodVisibleControlLane(true, true, IpodControlLane.Normal),
+            ),
+        )
+    }
 }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.playback.PLAYBACK_VOLUME_MAX
 import io.github.aimkiray.meowsync.core.playback.PLAYBACK_VOLUME_MIN
+import kotlin.math.abs
 
 /** Timeout/ownership state for the transient iPod volume lane. */
 data class IpodVolumeUiState(
@@ -96,6 +98,32 @@ enum class IpodControlLane {
 const val IPOD_CONTROL_LANE_ANIMATION_MS = 300
 const val IPOD_CONTROL_LANE_HIDDEN_PERCENT = 110f
 
+/** Engine catch-up window for in-flight wheel volume; well below one 0.04 step. */
+internal const val IPOD_WHEEL_VOLUME_MIRROR_EPSILON = 0.001f
+
+/** Displayed volume prefers the in-flight wheel scalar, else the engine snapshot. */
+fun ipodDisplayedVolume(wheelVolume: Float?, playbackVolume: Float): Float =
+    wheelVolume ?: playbackVolume
+
+/**
+ * Mirror playback.volume into local wheelVolume only when no wheel step is
+ * awaiting the engine, or the engine has caught up to that step. Stale
+ * fire-and-forget snapshots must not reorder-jump the bar.
+ */
+fun ipodShouldAcceptPlaybackVolume(
+    playbackVolume: Float,
+    wheelVolume: Float?,
+    pending: Boolean,
+    epsilon: Float = IPOD_WHEEL_VOLUME_MIRROR_EPSILON,
+): Boolean = !pending || wheelVolume == null || abs(playbackVolume - wheelVolume) <= epsilon
+
+/**
+ * Pointer input belongs only to the visible (or drag-pinned) progress lane.
+ * `graphicsLayer` is draw-only and does not move hit-testing.
+ */
+fun ipodLaneAcceptsDrag(lane: IpodControlLane, visibleLane: IpodControlLane): Boolean =
+    lane == visibleLane && lane != IpodControlLane.Volume
+
 /**
  * Upstream lane visibility: scrub wins over volume, volume over normal. A touch
  * drag pins the lane the finger landed on — the dragged composable must never
@@ -141,9 +169,12 @@ fun IpodControlLaneBox(
         animationSpec = tween(IPOD_CONTROL_LANE_ANIMATION_MS, easing = IpodCssEase),
     )
     Box(
-        modifier.graphicsLayer {
-            translationX = size.width * translationPercent / 100f
-        },
+        modifier
+            .clipToBounds()
+            .graphicsLayer {
+                translationX = size.width * translationPercent / 100f
+                clip = true
+            },
         contentAlignment = Alignment.Center,
     ) {
         content()
