@@ -419,7 +419,8 @@ internal fun nearestEdgeRevealDeltaPx(
     val start = itemOffset
     val end = itemOffset + itemSize
     return if (goingDown) {
-        viewportEnd - end
+        // Same axis as nearestEdgeScrollDeltaPx: positive dispatchRawDelta scrolls content up.
+        end - viewportEnd
     } else {
         nearestEdgeScrollDeltaPx(start, end, viewportStart, viewportEnd)
     }
@@ -439,7 +440,8 @@ suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
         if (delta != 0f) dispatchRawDelta(delta)
         return
     }
-    val goingDown = visible.isEmpty() || index > (visible.lastOrNull()?.index ?: -1)
+    val lastVisible = visible.lastOrNull()?.index
+    val goingDown = lastVisible != null && index > lastVisible
     scrollToItem(index)
     val measured = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
     val delta = nearestEdgeRevealDeltaPx(

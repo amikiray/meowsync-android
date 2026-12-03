@@ -21,7 +21,7 @@ class IpodFidelityBehaviorTest {
     fun nearestEdgeReveal_offscreenBelowAlignsToBottomAfterMaterialize() {
         // scrollToItem puts the row at the top (offset 0); nearest-edge for a
         // below-target then pushes it to the bottom edge of the viewport.
-        assertNear(80f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = true))
+        assertNear(-80f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = true))
         assertNear(0f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = false))
     }
 
