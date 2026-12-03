@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -79,6 +80,82 @@ class IpodScrubDragTest {
         assertTrue(holding)
     }
 
+    // ── ipodDisplayedProgressMs ──
+
+    @Test
+    fun displayedProgress_dragOrPending_freezesAtScrubTime() {
+        val dragging = ipodDisplayedProgressMs(
+            ownedPositionMs = 10_000L,
+            scrubTimeMs = 80_000L,
+            pendingScrubMs = null,
+            dragging = true,
+            committedScrubMs = null,
+        )
+        assertEquals(80_000L, dragging.positionMs)
+        assertTrue(dragging.holding)
+        val pending = ipodDisplayedProgressMs(
+            ownedPositionMs = 10_000L,
+            scrubTimeMs = 81_000L,
+            pendingScrubMs = 81_000L,
+            dragging = false,
+            committedScrubMs = null,
+        )
+        assertEquals(81_000L, pending.positionMs)
+        assertTrue(pending.holding)
+    }
+
+    @Test
+    fun displayedProgress_tapSeekCommit_holdsWhileOwnedStale() {
+        val displayed = ipodDisplayedProgressMs(
+            ownedPositionMs = 25_000L,
+            scrubTimeMs = 201_000L,
+            pendingScrubMs = null,
+            dragging = false,
+            committedScrubMs = 201_000L,
+        )
+        assertEquals(201_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
+    @Test
+    fun displayedProgress_converged_followsOwned() {
+        val displayed = ipodDisplayedProgressMs(
+            ownedPositionMs = 201_400L,
+            scrubTimeMs = 201_000L,
+            pendingScrubMs = null,
+            dragging = false,
+            committedScrubMs = 201_000L,
+        )
+        assertEquals(201_400L, displayed.positionMs)
+        assertFalse(displayed.holding)
+    }
+
+    @Test
+    fun displayedProgress_noCommit_followsOwned() {
+        val displayed = ipodDisplayedProgressMs(
+            ownedPositionMs = 12_000L,
+            scrubTimeMs = 99_000L,
+            pendingScrubMs = null,
+            dragging = false,
+            committedScrubMs = null,
+        )
+        assertEquals(12_000L, displayed.positionMs)
+        assertFalse(displayed.holding)
+    }
+
+    @Test
+    fun displayedProgress_backwardSeek_holdsAtCommitTarget() {
+        val displayed = ipodDisplayedProgressMs(
+            ownedPositionMs = 60_000L,
+            scrubTimeMs = 30_000L,
+            pendingScrubMs = null,
+            dragging = false,
+            committedScrubMs = 30_000L,
+        )
+        assertEquals(30_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
+
     // ── ipodVisibleControlLane with drag pinning ──
 
     @Test
@@ -121,6 +198,17 @@ class IpodScrubDragTest {
         ).also { seeks.clear() }
     }
 
+    private fun displayedOf(
+        state: IpodNowPlayingControlState,
+        ownedPositionMs: Long,
+    ): IpodDisplayedProgress = ipodDisplayedProgressMs(
+        ownedPositionMs = ownedPositionMs,
+        scrubTimeMs = state.scrubTimeMs,
+        pendingScrubMs = state.pendingScrubMs,
+        dragging = state.dragging,
+        committedScrubMs = state.committedScrubMs,
+    )
+
     @Test
     fun startDrag_entersScrubAndPinsLane() {
         val state = newState()
@@ -160,6 +248,7 @@ class IpodScrubDragTest {
         assertEquals(150_000L to 7L, seeked)
         assertFalse(state.scrubbing)
         assertNull(state.draggingLane)
+        assertEquals(150_000L, state.committedScrubMs)
         assertTrue(state.volumeState.enabled)
     }
 
@@ -184,6 +273,7 @@ class IpodScrubDragTest {
         assertNull(seeked)
         assertFalse(state.scrubbing)
         assertNull(state.draggingLane)
+        assertNull(state.committedScrubMs)
     }
 
     @Test
@@ -256,6 +346,89 @@ class IpodScrubDragTest {
         state.rotateScrub(200_000L, 1)
         assertEquals(100_000L, state.scrubTimeMs)
         assertNull(state.pendingScrubMs)
+    }
+
+    @Test
+    fun endDrag_commitTrue_setsCommittedEvenAfterExitingScrub() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.25f, 200_000L)
+        state.dragTo(0.9f, 200_000L)
+        state.endDrag(commit = true)
+        assertFalse(state.scrubbing)
+        assertEquals(180_000L, state.committedScrubMs)
+        assertEquals(180_000L, state.scrubTimeMs)
+    }
+
+    @Test
+    fun endDrag_commitFalse_displayReturnsToOwned() {
+        val owned = 25_000L
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.9f, 200_000L)
+        state.endDrag(commit = false)
+        assertNull(state.committedScrubMs)
+        val displayed = displayedOf(state, owned)
+        assertEquals(owned, displayed.positionMs)
+        assertFalse(displayed.holding)
+    }
+
+    @Test
+    fun tapSeek_normalLaneHoldsCommit_notStaleOwned() {
+        val owned = 25_000L
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.1f, 216_000L)
+        state.dragTo(0.9f, 216_000L)
+        state.endDrag(commit = true)
+        val displayed = displayedOf(state, owned)
+        assertEquals(state.committedScrubMs, displayed.positionMs)
+        assertTrue(displayed.holding)
+        assertNotEquals(owned, displayed.positionMs)
+        assertFalse(state.scrubbing)
+        assertNull(state.draggingLane)
+    }
+
+    @Test
+    fun applyProgressMirror_holdsWhileOwnedStale_thenClearsOnConvergence() {
+        val owned = 25_000L
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.9f, 200_000L)
+        state.endDrag(commit = true)
+        val committed = state.committedScrubMs
+        assertEquals(180_000L, committed)
+        state.applyProgressMirror(owned)
+        assertEquals(committed, state.committedScrubMs)
+        assertEquals(committed, state.scrubTimeMs)
+        val holding = displayedOf(state, owned)
+        assertEquals(committed, holding.positionMs)
+        assertTrue(holding.holding)
+
+        val convergedOwned = 180_400L
+        state.applyProgressMirror(convergedOwned)
+        assertNull(state.committedScrubMs)
+        assertEquals(convergedOwned, state.scrubTimeMs)
+        val live = displayedOf(state, convergedOwned)
+        assertEquals(convergedOwned, live.positionMs)
+        assertFalse(live.holding)
+    }
+
+    @Test
+    fun applyProgressMirror_freezeDuringDrag() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.5f, 200_000L)
+        state.applyProgressMirror(0L)
+        assertEquals(100_000L, state.scrubTimeMs)
+        assertNull(state.committedScrubMs)
+    }
+
+    @Test
+    fun applyProgressMirror_backwardSeekStillHolds() {
+        val state = newState()
+        state.startDrag(IpodControlLane.Normal, 0.75f, 200_000L)
+        state.dragTo(0.15f, 200_000L)
+        state.endDrag(commit = true)
+        assertEquals(30_000L, state.committedScrubMs)
+        state.applyProgressMirror(60_000L)
+        assertEquals(30_000L, state.committedScrubMs)
+        assertEquals(30_000L, state.scrubTimeMs)
     }
 
     @Test

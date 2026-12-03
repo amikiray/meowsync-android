@@ -232,25 +232,16 @@ fun rememberIpodNowPlayingControlState(
     // engaged — so continued rotation after a committed seek increments from the
     // advancing playback position, never from the stale last target. A pending
     // trailing seek or an active touch drag freezes the mirror, and a fired
-    // commit holds the mirror at its target until the polled playback position
+    // commit (wheel or touch-drag) holds until the polled playback position
     // converges (upstream awaits the seek; ours is fire-and-forget).
     LaunchedEffect(
         ownedPositionMs,
-        state.scrubbing,
         state.pendingScrubMs,
         state.draggingLane,
         state.committedScrubMs,
         queueId,
     ) {
-        if (state.pendingScrubMs != null || state.draggingLane != null) return@LaunchedEffect
-        val committed = state.committedScrubMs
-        if (state.scrubbing && committed != null) {
-            val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs, committed)
-            state.scrubTimeMs = mirror
-            if (!holding) state.committedScrubMs = null
-        } else {
-            state.scrubTimeMs = ownedPositionMs
-        }
+        state.applyProgressMirror(ownedPositionMs)
     }
     LaunchedEffect(state.pendingScrubMs, queueId) {
         val target = state.pendingScrubMs ?: return@LaunchedEffect
@@ -263,10 +254,10 @@ fun rememberIpodNowPlayingControlState(
 }
 
 /**
- * Post-commit mirror decision while scrub mode stays engaged. Until the owned
- * playback position converges within the window the mirror holds at the commit
- * target (never snapping backwards); once converged it follows live playback
- * and the hold clears. Returns mirrorMs to holding-flag.
+ * Post-commit mirror decision for fire-and-forget seeks (wheel-scrub and
+ * touch-drag). Until owned playback converges within the window the mirror
+ * holds at the commit target; once converged it follows live playback.
+ * Returns mirrorMs to holding-flag.
  */
 internal fun ipodScrubMirrorMs(
     ownedPositionMs: Long,
@@ -280,6 +271,49 @@ internal fun ipodScrubMirrorMs(
     }
 
 internal const val IPOD_SCRUB_CONVERGENCE_WINDOW_MS = 1_500L
+
+/**
+ * Displayed progress for both Now Playing lanes: freeze at the finger or
+ * trailing-seek target, hold at a fire-and-forget commit until owned
+ * playback converges, otherwise follow live owned. Callers clear
+ * [IpodNowPlayingControlState.committedScrubMs] only when [holding] is false.
+ */
+internal data class IpodDisplayedProgress(
+    val positionMs: Long,
+    val holding: Boolean,
+)
+
+internal fun ipodDisplayedProgressMs(
+    ownedPositionMs: Long,
+    scrubTimeMs: Long,
+    pendingScrubMs: Long?,
+    dragging: Boolean,
+    committedScrubMs: Long?,
+): IpodDisplayedProgress {
+    if (dragging || pendingScrubMs != null) {
+        return IpodDisplayedProgress(positionMs = scrubTimeMs, holding = true)
+    }
+    val committed = committedScrubMs ?: return IpodDisplayedProgress(
+        positionMs = ownedPositionMs,
+        holding = false,
+    )
+    val (mirror, holding) = ipodScrubMirrorMs(ownedPositionMs, committed)
+    return IpodDisplayedProgress(positionMs = mirror, holding = holding)
+}
+
+/** Apply [ipodDisplayedProgressMs] to scrub state. Freeze while pending or dragging. */
+internal fun IpodNowPlayingControlState.applyProgressMirror(ownedPositionMs: Long) {
+    if (pendingScrubMs != null || dragging) return
+    val displayed = ipodDisplayedProgressMs(
+        ownedPositionMs = ownedPositionMs,
+        scrubTimeMs = scrubTimeMs,
+        pendingScrubMs = pendingScrubMs,
+        dragging = dragging,
+        committedScrubMs = committedScrubMs,
+    )
+    scrubTimeMs = displayed.positionMs
+    if (!displayed.holding) committedScrubMs = null
+}
 
 /** The overlapping normal/volume/scrub lanes shared by Player and Cover Flow embedded playing. */
 @Composable
@@ -317,7 +351,16 @@ fun IpodNowPlayingControlLanes(
         )
     }
     val normalDragActive = state.draggingLane == IpodControlLane.Normal
-    val normalPositionMs = if (normalDragActive) state.scrubTimeMs else ownedPositionMs
+    val displayedPositionMs = ipodDisplayedProgressMs(
+        ownedPositionMs = ownedPositionMs,
+        scrubTimeMs = state.scrubTimeMs,
+        pendingScrubMs = state.pendingScrubMs,
+        dragging = state.dragging,
+        committedScrubMs = state.committedScrubMs,
+    ).positionMs
+    // Snap the fill to the finger or commit target; resume the 100 ms
+    // transition only for live owned playback after the hold clears.
+    val animateProgressFraction = !state.dragging && state.committedScrubMs == null
     Box(modifier.clipToBounds()) {
         IpodControlLaneBox(
             lane = IpodControlLane.Normal,
@@ -325,19 +368,19 @@ fun IpodNowPlayingControlLanes(
             modifier = Modifier.fillMaxSize(),
         ) {
             IpodProgressRow(
-                elapsed = ipodNowPlayingFormatDurationMs(normalPositionMs),
+                elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
                 remaining = if (duration > 0L) {
-                    "−${ipodNowPlayingFormatDurationMs((duration - normalPositionMs).coerceAtLeast(0L))}"
+                    "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
                 } else {
                     "--:--"
                 },
-                fraction = ipodProgressFraction(normalPositionMs, duration),
+                fraction = ipodProgressFraction(displayedPositionMs, duration),
                 scrubbing = normalDragActive,
                 // In-place morphing keeps this lane's normal 40px labels during
                 // the drag; the upstream 30px scrub columns belong to the
                 // wheel-driven scrub lane (documented deviation).
                 labelWidth = IpodProgressLabelWidth,
-                animateFraction = !normalDragActive,
+                animateFraction = animateProgressFraction,
                 dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Normal, visibleLane)) {
                     normalDragCallbacks
                 } else {
@@ -358,15 +401,15 @@ fun IpodNowPlayingControlLanes(
             modifier = Modifier.fillMaxSize(),
         ) {
             IpodProgressRow(
-                elapsed = ipodNowPlayingFormatDurationMs(state.scrubTimeMs),
+                elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
                 remaining = if (duration > 0L) {
-                    "−${ipodNowPlayingFormatDurationMs((duration - state.scrubTimeMs).coerceAtLeast(0L))}"
+                    "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
                 } else {
                     "--:--"
                 },
-                fraction = ipodProgressFraction(state.scrubTimeMs, duration),
+                fraction = ipodProgressFraction(displayedPositionMs, duration),
                 scrubbing = true,
-                animateFraction = !state.dragging,
+                animateFraction = animateProgressFraction,
                 dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Scrub, visibleLane)) {
                     scrubDragCallbacks
                 } else {
