@@ -71,6 +71,7 @@ import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
@@ -157,6 +158,12 @@ fun QueueScreen(
     // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 queue 时
     // 底槽不空裸，壁纸/透明容器铺满手势区（嵌套 sheet 经集合语义共存）
     SuppressSheetChrome()
+
+    if (isIpodChrome()) {
+        // Route-level owner while Queue is the current destination. The 700 ms
+        // Player exit hold must not keep volume ownership; this no-op displaces it.
+        IpodRawMenuTarget(onStep = {}, onActivate = {})
+    }
 
     val listState = rememberLazyListState()
     val rowHeightPx = with(LocalDensity.current) {

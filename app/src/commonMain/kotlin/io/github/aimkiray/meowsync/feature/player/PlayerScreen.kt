@@ -6,10 +6,12 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -446,6 +448,7 @@ fun AnimatedContentScope.PlayerScreen(
                 } else {
                     PlayerContent(
                         exiting = exiting,
+                        wheelEnabled = isPlayerTop,
                         dimColor = chromeTextDim,
                         data = PlayerContentData(
                             item = item,
@@ -861,6 +864,7 @@ private data class PlayerActionCallbacks(
 @Composable
 private fun PlayerContent(
     exiting: Boolean,
+    wheelEnabled: Boolean,
     /** 次级 caption 字色（pxTextDim 槽）——屏级词文色地板解后色，透传各叶件 */
     dimColor: Color,
     data: PlayerContentData,
@@ -917,6 +921,7 @@ private fun PlayerContent(
             onActionsOpenChange = onIpodActionsOpenChange,
             overlayOpen = ipodOverlayOpen,
             onDismissOverlay = onDismissIpodOverlay,
+            wheelEnabled = wheelEnabled,
             modifier = modifier,
         )
         return
@@ -1541,7 +1546,7 @@ internal fun ipodNowPlayingCoverSize(rowHeight: Dp): Dp =
  * targetState 携带曲目 id+候选链——渐隐旧帧渲染旧封面、新帧渲染新封面
  *（帧须自带链：退场帧仍按自身链取图，不被新帧候选串扰）。
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun IpodNowPlaying(
     item: QueueItem,
@@ -1567,6 +1572,7 @@ private fun IpodNowPlaying(
     onActionsOpenChange: (Boolean) -> Unit,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
+    wheelEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // Hardware transport remains wheel-owned and product actions live behind the
@@ -1619,6 +1625,7 @@ private fun IpodNowPlaying(
         onActionsOpenChange(false)
     }
     IpodRawMenuTarget(
+        enabled = wheelEnabled,
         onStep = { rotation ->
             when (ipodNowPlayingRotationOwner(overlayOpen, actionsOpen, controls.scrubbing)) {
                 IpodNowPlayingRotationOwner.Overlay -> Unit
@@ -1698,7 +1705,15 @@ private fun IpodNowPlaying(
         BoxWithConstraints(
             Modifier
                 .weight(7f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .combinedClickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = {},
+                    onLongClick = {
+                        if (!overlayOpen && !actionsOpen) openActions()
+                    },
+                ),
         ) {
             val npCoverSize = ipodNowPlayingCoverSize(maxHeight)
             Row(
