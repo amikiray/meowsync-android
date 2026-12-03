@@ -1666,54 +1666,63 @@ private fun IpodNowPlaying(
         return
     }
     Column(modifier.fillMaxSize()) {
-        Row(
+        // BoxWithConstraints measures the 70% row so the reflective assembly
+        // (cover x 1.25 with the in-bounds strip) never overflows into the
+        // control lanes on compact LCDs: cover = min(128dp, rowHeight / 1.25).
+        BoxWithConstraints(
             Modifier
                 .weight(7f)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxWidth(),
         ) {
-            IpodReflectiveCover(
-                track = track,
-                coverSize = 128.dp,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                IpodText(
-                    text = track.name.ifBlank { "(未命名)" },
-                    style = IpodTypography.nowPlayingTitle,
-                    color = lcd.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            val npCoverSize = minOf(128.dp, maxHeight / 1.25f)
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IpodReflectiveCover(
+                    track = track,
+                    coverSize = npCoverSize,
                 )
-                Spacer(Modifier.height(4.dp))
-                IpodText(
-                    text = track.artistsText,
-                    style = IpodTypography.nowPlayingMeta,
-                    color = lcd.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val album = track.albumName
-                if (!album.isNullOrBlank()) {
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    IpodText(
+                        text = track.name.ifBlank { "(未命名)" },
+                        style = IpodTypography.nowPlayingTitle,
+                        color = lcd.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Spacer(Modifier.height(4.dp))
                     IpodText(
-                        text = album,
+                        text = track.artistsText,
                         style = IpodTypography.nowPlayingMeta,
                         color = lcd.textSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                if (failureHint != null) {
-                    Spacer(Modifier.height(4.dp))
-                    IpodText(
-                        text = failureHint,
-                        style = IpodTypography.caption,
-                        color = lcd.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val album = track.albumName
+                    if (!album.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        IpodText(
+                            text = album,
+                            style = IpodTypography.nowPlayingMeta,
+                            color = lcd.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (failureHint != null) {
+                        Spacer(Modifier.height(4.dp))
+                        IpodText(
+                            text = failureHint,
+                            style = IpodTypography.caption,
+                            color = lcd.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -1744,8 +1753,15 @@ private fun IpodNowPlayingChevron() {
     )
 }
 
+/** tannerv metadata perspective depth ratio: 1000px camera for a 128px cover. */
+private const val NowPlayingCameraDepthRatio = 1000f / 128f
+
+/** RenderNode/Sk3DView treats the camera distance as inches: 72 points each. */
+private const val NowPlayingCameraInchPoints = 72f
+
 /**
- * Now Playing art: 128 dp cover, rotateY 35°, Classipod strip reflection from
+ * Now Playing art: up-to-128 dp cover (capped so the cover x 1.25 assembly fits
+ * the 70% row on compact LCDs), rotateY 35°, Classipod strip reflection from
  * the same painter (proportional `size * 0.25` height, flipped copy plus white
  * gradient overlay, no border). Default cover only when artwork is missing.
  * Pixel [TrackCover] / [PlayerCover] paths are unchanged.
@@ -1770,9 +1786,19 @@ private fun IpodReflectiveCover(
         coverSize = coverSize,
         modifier = modifier.graphicsLayer {
             rotationY = 35f
-            // Upstream metadata perspective is 1000px for a 128px cover (7.8125×);
-            // the existing 8× density camera is the nearest RenderNode equivalent.
-            cameraDistance = 8f * density
+            // Upstream metadata perspective is a 1000px camera depth for a 128px
+            // cover — depth ratio 7.8125x the artwork edge. RenderNode camera
+            // math treats cameraDistance as inches and multiplies by 72 into
+            // points while layer coordinates are physical pixels, so the
+            // effective pixel depth is 72 * cameraDistance (the same derivation
+            // as coverFlowCameraDistance). Matching the ratio at any density
+            // and any capped cover size therefore requires
+            // cameraDistance = sizePx * 7.8125 / 72. The retired `8f * density`
+            // instead yielded a fixed (72 * 8 * density)/(128 * density) = 4.5x
+            // depth ratio — shallower than upstream — and never scaled with the
+            // actual artwork size at all. size.width is this layer's physical
+            // pixel width, which is exactly the cover edge in px.
+            cameraDistance = size.width * NowPlayingCameraDepthRatio / NowPlayingCameraInchPoints
             transformOrigin = TransformOrigin(0.5f, 0.5f)
             clip = false
         },

@@ -989,7 +989,7 @@ shared by both surfaces so they hit the same CDN URL/Coil cache key. Large iPod
 artwork uses `FilterQuality.Medium` because upstream relies on normal smooth
 browser scaling and has no `image-rendering` hint; Pixel mosaic filtering stays
 Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails.
-The caption sits centered directly beneath the assembly: playlist name in bold
+The caption (Browse mode only) sits centered directly beneath the assembly: playlist name in bold
 black **16 sp / 700** over the count in smaller regular **14 sp / 400**.
 
 Superseded tannerv record (kept for history, no longer implemented): covers were
@@ -1050,8 +1050,16 @@ play/pause `51×39`), not ring sectors. Pan click thresholds are `5 px` non-touc
 Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
 or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
-iPod Now Playing is artwork-left / metadata-right. Artwork is **128 dp**,
-`rotationY = 35°`, `cameraDistance = 8 × density`, no border (Classipod cover
+iPod Now Playing is artwork-left / metadata-right. Artwork is **up to 128 dp**,
+capped on compact LCDs so the in-bounds cover × 1.25 reflection assembly never
+exceeds the 70% row height (`cover = min(128dp, rowHeight/1.25)`, measured via
+`BoxWithConstraints`). Rotation is `rotationY = 35°` with camera perspective at
+the tannerv metadata depth ratio **1000 px camera for a 128 px cover = 7.8125×**
+the artwork edge: because the effective pixel depth is `72 × cameraDistance`
+(see the Cover Flow derivation), the density-invariant value is
+`cameraDistance = sizePx × 7.8125 / 72` — the retired `8 × density` produced a
+fixed `(72×8×density)/(128×density) = 4.5×` depth ratio (shallower than the
+upstream intent) that never scaled with the actual artwork size. No border (Classipod cover
 borders are width 0), and the same shared Classipod strip-reflection primitive —
 proportional `size * 0.25` strip in place of upstream's fixed 50 px
 (`ipod_default_cover` if missing). Its candidate URLs already use the
@@ -1117,18 +1125,24 @@ the spec switch because Classipod vertically centers every cover identically). B
 front-alpha `0` plus a counter-rotated
 `+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and also in
 embedded Playing (the strip keeps occupying its in-bounds height so layouts never jump). Non-active cards
-fade out in Playing. The panel scales with the dynamic cover edge at the preserved proportions:
-width `2x` art (`±50%` horizontal insets), height `1.66x` art (`-28%` top / `+38%` bottom insets —
-`256×212.48 dp` for `128 dp` art), with `1 dp #D3D3D3` border, white/LCD body,
+fade out in Playing. The panel is meowsync's own feature with no Classipod spec and is sized
+from the CAROUSEL, not the cover: width `0.85 × carouselWidth`, height `0.85 × carouselHeight` —
+the retired cover-proportional geometry (`2x`/`1.66x` art, `256×212.48 dp` at 128 dp art) fit only
+~4 rows at the dynamic ~102 dp cover sizes and clipped them at the panel bottom on device. The panel
+keeps `1 dp #D3D3D3` border, white/LCD body,
 `#6585AD → #789AB3` header and `#6D87A3` bottom border. Product data has no playlist artist, so the header
 is playlist title plus `n 首`.
 The panel size is real measured layout via `requiredSize` inside an overlay box exactly matching the cover
-square (ordinary `size` is coerced back to the cover constraints); Compose hit testing recurses into
+square (ordinary `size` is coerced back to the cover constraints); constraint auto-centering centers the
+panel symmetrically on that square in both axes, so no manual offset correction exists. Compose hit testing
+recurses into
 overflow children whenever no ancestor clips — the
 card layer is unclipped and the fade+scale enter/exit adds no clip — so backside rows are hit-testable at
 their rendered positions through both counter-rotating layers. Sibling stacking keeps the established
-z-order: carousel albums above embedded Now Playing above caption; the caption stays visible in
-Browse/Backside and hidden in Playing, and embedded controls are wheel-owned (no touch targets), so the
+z-order: carousel albums above embedded Now Playing above caption; the caption is a browse-mode element
+visible ONLY in Browse — in Backside the flipped panel owns the visual focus (the caption bled through
+beneath the panel bottom edge on device) and in Playing the embedded Now Playing panel replaces it.
+Embedded controls are wheel-owned (no touch targets), so the
 album-on-top stacking blocks no input. Browse geometry (offset/scale/rotation/opacity) is a pure function
 of the continuous page position animating on the 400 ms easeOutSine clock, so no per-property tweens are
 needed for carousel motion; mode corrections still animate on the 500/300 ms flip clock. Backside track

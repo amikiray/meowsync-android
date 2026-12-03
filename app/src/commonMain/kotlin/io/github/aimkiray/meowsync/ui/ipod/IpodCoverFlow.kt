@@ -113,9 +113,15 @@ internal val CoverFlowCaptionGap = 8.dp
 /** `sin(x * pi/2)`: Flutter `Curves.easeOutSine`, not built into Compose. */
 internal val CoverFlowEaseOutSine = Easing { fraction -> sin(fraction * PI / 2).toFloat() }
 
-internal const val CoverFlowBacksideHorizontalInsetFraction = 0.50f
-internal const val CoverFlowBacksideTopInsetFraction = 0.28f
-internal const val CoverFlowBacksideBottomInsetFraction = 0.38f
+/**
+ * Backside panel sizing as a fraction of the CAROUSEL (not the cover). The
+ * panel is meowsync's own feature with no Classipod/tannerv spec: at the
+ * dynamic cover sizes (~102dp) the retired cover-proportional panel fit only
+ * ~4 rows and clipped them at the bottom edge. Sizing to the carousel fits the
+ * title header plus as many rows as reasonably fit in the carousel area.
+ */
+internal const val CoverFlowBacksideWidthFraction = 0.85f
+internal const val CoverFlowBacksideHeightFraction = 0.85f
 
 /**
  * Sibling stacking: carousel covers above the embedded Now Playing panel above
@@ -193,21 +199,10 @@ internal const val CoverFlowCameraInchPoints = 72f
 internal fun coverFlowCameraDistance(coverSizePx: Float): Float =
     (coverSizePx / (CoverFlowPerspectiveFraction * CoverFlowCameraInchPoints)).coerceAtLeast(0.1f)
 
-internal fun coverFlowBacksideWidth(art: Dp): Dp =
-    art * (1f + CoverFlowBacksideHorizontalInsetFraction * 2f)
-internal fun coverFlowBacksideTopInset(art: Dp): Dp = -art * CoverFlowBacksideTopInsetFraction
-internal fun coverFlowBacksideBottomExtension(art: Dp): Dp = art * CoverFlowBacksideBottomInsetFraction
-internal fun coverFlowBacksideHeight(art: Dp): Dp =
-    art + (art * CoverFlowBacksideTopInsetFraction) + coverFlowBacksideBottomExtension(art)
-
-/**
- * Residual vertical offset after constraint auto-centering, proportional to the
- * now-dynamic cover edge. Centering overhangs the panel symmetrically by
- * (height - art) / 2 top and bottom, but the panel insets are asymmetric (28%
- * top, 38% bottom), so the panel must shift down by half the difference.
- */
-internal fun coverFlowBacksideYOffset(art: Dp): Dp =
-    (coverFlowBacksideBottomExtension(art) + coverFlowBacksideTopInset(art)) / 2
+internal fun coverFlowBacksideWidth(carouselWidth: Dp): Dp =
+    carouselWidth * CoverFlowBacksideWidthFraction
+internal fun coverFlowBacksideHeight(carouselHeight: Dp): Dp =
+    carouselHeight * CoverFlowBacksideHeightFraction
 
 /**
  * Center-relative x offset of the embedded-playing active cover. The preserved
@@ -332,6 +327,7 @@ fun IpodCoverFlow(
                     pos = pos,
                     coverSize = coverSize,
                     carouselWidth = maxWidth,
+                    carouselHeight = maxHeight,
                     assemblyTop = assemblyTop,
                     selected = selected,
                     playingActive = playingActive,
@@ -353,10 +349,13 @@ fun IpodCoverFlow(
                 )
             }
         }
-        if (mode != CoverFlowMode.Playing) {
+        if (mode == CoverFlowMode.Browse) {
             // Classipod caption: centered in the lower area directly beneath the
             // cover+reflection assembly, bold black album line over a smaller
-            // artist line (here playlist name over track count).
+            // artist line (here playlist name over track count). Browse-only:
+            // in Backside the flipped panel owns the visual focus (the caption
+            // bled through beneath the panel bottom on device), and Playing
+            // replaces it with the embedded Now Playing panel.
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -406,6 +405,7 @@ private fun CoverFlowCard(
     pos: Float,
     coverSize: Dp,
     carouselWidth: Dp,
+    carouselHeight: Dp,
     assemblyTop: Dp,
     selected: Boolean,
     playingActive: Boolean,
@@ -519,9 +519,10 @@ private fun CoverFlowCard(
                 showPlaceholder = true,
             )
         }
-        // The backside panel aligns to the cover square (the top coverSize x
-        // coverSize of the assembly), so the requiredSize centering math is
-        // identical to the fixed-art analysis with art = coverSize.
+        // The backside panel anchors to the cover square (the top coverSize x
+        // coverSize of the assembly): requiredSize auto-centering centers the
+        // carousel-proportional panel on that square, so it stays glued to the
+        // flipping card while sizing itself from the carousel dimensions.
         Box(
             Modifier
                 .size(coverSize)
@@ -539,7 +540,8 @@ private fun CoverFlowCard(
                     result = backside,
                     selectedIndex = backsideSelectedIndex,
                     onRowClick = onBacksideRowClick,
-                    coverSize = coverSize,
+                    carouselWidth = carouselWidth,
+                    carouselHeight = carouselHeight,
                 )
             }
         }
@@ -552,15 +554,15 @@ private fun CoverFlowBackside(
     result: CoverFlowBacksideResult?,
     selectedIndex: Int,
     onRowClick: (Int) -> Unit,
-    coverSize: Dp,
+    carouselWidth: Dp,
+    carouselHeight: Dp,
 ) {
-    val width = coverFlowBacksideWidth(coverSize)
-    val height = coverFlowBacksideHeight(coverSize)
+    val width = coverFlowBacksideWidth(carouselWidth)
+    val height = coverFlowBacksideHeight(carouselHeight)
     val title = (result as? CoverFlowBacksideResult.Ready)?.title ?: item.title
     val subtitle = (result as? CoverFlowBacksideResult.Ready)?.subtitle ?: item.subtitle
     Column(
         Modifier
-            .offset(x = 0.dp, y = coverFlowBacksideYOffset(coverSize))
             // requiredSize is load-bearing: the overlay box enforces exact
             // cover-size constraints on its children, so ordinary .size() is
             // coerced back to the cover box. requiredSize ignores the incoming
@@ -568,11 +570,10 @@ private fun CoverFlowBackside(
             // layout. The constraint violation triggers framework auto-centering:
             // the parent only ever sees the coerced apparent size, and at
             // placement time the real layout is centered on that apparent
-            // space — so x is exactly zero because the horizontal insets are
-            // symmetric (±50%), and y is the small residual documented in
-            // coverFlowBacksideYOffset. rotationY spins about the vertical axis,
-            // so neither the card rotation nor the counter-rotation below
-            // disturbs vertical offsets.
+            // space — the panel is symmetric about the cover box in both axes,
+            // so no manual offset correction is needed. rotationY spins about
+            // the vertical axis, so neither the card rotation nor the
+            // counter-rotation below disturbs vertical offsets.
             //
             // Hit testing the overflow region is sound by Compose hit-test
             // construction: child recursion is pruned only by clipping layers,

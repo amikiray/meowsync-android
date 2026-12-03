@@ -5,7 +5,6 @@ import io.github.aimkiray.meowsync.core.playback.QueuePlayer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -267,12 +266,11 @@ class IpodCoverFlowStateTest {
         // Selected translateY is proportional to the dynamic cover edge: 25%.
         assertEquals(0.25f, CoverFlowSelectedTranslateYFraction)
         assertEquals(32.dp, 128.dp * CoverFlowSelectedTranslateYFraction)
-        // Backside panel scales with the dynamic cover edge at the preserved
-        // proportions: width 2x art, height 1.66x art (-28% top / +38% bottom).
-        assertEquals(256.dp, coverFlowBacksideWidth(128.dp))
-        assertNear(-35.84f, coverFlowBacksideTopInset(128.dp).value, tol = 0.001f)
-        assertNear(48.64f, coverFlowBacksideBottomExtension(128.dp).value, tol = 0.001f)
-        assertNear(212.48f, coverFlowBacksideHeight(128.dp).value, tol = 0.001f)
+        // Backside panel sizes from the CAROUSEL (it is meowsync's own feature
+        // with no Classipod spec): 85% of carousel width and height so the
+        // title header plus as many rows as reasonably fit are visible.
+        assertEquals(0.85f, CoverFlowBacksideWidthFraction)
+        assertEquals(0.85f, CoverFlowBacksideHeightFraction)
         assertEquals(500, CoverFlowSelectedAnimMs)
         assertEquals(300, CoverFlowBacksideExitAnimMs)
     }
@@ -311,39 +309,23 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
-    fun backsideHorizontalInsetsAreSymmetricSoCenteringNeedsNoExplicitXOffset() {
-        val art = 128.dp
-        // The width formula applies the same 50% fraction on both sides, so
-        // the extra width is evenly split: (256 - 128) / 2 = 64dp per side.
-        val perSideOverhang = (coverFlowBacksideWidth(art) - art) / 2
-        assertEquals(64.dp, perSideOverhang)
-        assertEquals(art * CoverFlowBacksideHorizontalInsetFraction, perSideOverhang)
-        assertEquals(coverFlowBacksideWidth(art), art + perSideOverhang * 2)
-        // Constraint auto-centering already centers the oversized panel on
-        // the cover, reproducing exactly this symmetric overhang — an explicit
-        // x offset of zero is therefore correct and anything else double-shifts.
-    }
-
-    @Test
-    fun backsideYOffsetIsTheAsymmetricVerticalInsetResidual() {
-        val art = 128.dp
-        // The y offset is derived purely from the inset helpers: topInset is
-        // negative (-35.84dp), bottomExtension positive (+48.64dp), so their
-        // sum halved is the down-shift correcting centering's symmetry.
-        assertEquals(
-            (coverFlowBacksideBottomExtension(art) + coverFlowBacksideTopInset(art)) / 2,
-            coverFlowBacksideYOffset(art),
-        )
-        // Value pin: exactly +6.4dp for 128dp art, within float32 rounding of
-        // the inset constants (the computed value is one ulp below 6.4f).
-        assertNear(6.4f, coverFlowBacksideYOffset(art).value, tol = 0.00001f)
-        // Geometry check: auto-centering overhangs (212.48 - 128) / 2 = 42.24dp
-        // top and bottom; after the +6.4dp down-shift the effective insets land
-        // on the upstream asymmetric targets 35.84dp top and 48.64dp bottom.
-        val symmetricOverhang = (coverFlowBacksideHeight(art) - art) / 2
-        assertNear(42.24f, symmetricOverhang.value, tol = 0.00001f)
-        assertNear(35.84f, (symmetricOverhang - coverFlowBacksideYOffset(art)).value, tol = 0.00001f)
-        assertNear(48.64f, (symmetricOverhang + coverFlowBacksideYOffset(art)).value, tol = 0.00001f)
+    fun backsidePanelSizesFromCarouselAndCentersSymmetrically() {
+        // Panel dimensions are pure carousel fractions: a 300x222dp carousel
+        // (the device-verified compact LCD geometry) yields a 255x188.7dp
+        // panel — much larger than the retired cover-proportional 204x169.32dp
+        // panel that clipped rows at ~4 visible entries.
+        assertNear(255f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
+        assertNear(188.7f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
+        // Constraint auto-centering centers the oversized panel on the cover
+        // box in BOTH axes: the horizontal overhang splits evenly because the
+        // cover is horizontally centered in the carousel, and there is no
+        // asymmetric inset target anymore — hence no manual x/y offset
+        // correction anywhere in the panel layout.
+        val cover = 102.dp
+        val panelWidth = coverFlowBacksideWidth(300.dp)
+        val perSideOverhang = (panelWidth - cover) / 2
+        assertNear((255f - 102f) / 2f, perSideOverhang.value, tol = 0.001f)
+        assertEquals(panelWidth, cover + perSideOverhang * 2)
     }
 
     @Test
@@ -357,7 +339,11 @@ class IpodCoverFlowStateTest {
         val centerOffset = coverFlowPlayingCenterOffsetX(cover, width)
         val reconstructedLeft = midpoint + centerOffset - cover / 2
         assertNear((midpoint / CoverFlowPlayingXDivisor).value, reconstructedLeft.value)
-        assertIs<CoverFlowEffect.None>(CoverFlowEffect.None)
+        // Independent numeric pin computed by hand: midpoint 157, left edge
+        // target 157/9 = 17.4444, so center offset = 17.4444 + 51 - 157 =
+        // -88.5556dp. This pins the conversion arithmetic itself rather than
+        // the algebraic identity above.
+        assertNear(-88.5556f, centerOffset.value, tol = 0.001f)
     }
 
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {

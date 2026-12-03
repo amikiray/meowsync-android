@@ -111,9 +111,10 @@ class IpodCoverFlowGeometryTest {
         // value (RenderNode inch/pt camera math), and the Flutter perspective
         // divisor 0.35/sizePx means depth = sizePx / 0.35. Therefore
         // cameraDistance = sizePx / (0.35 * 72) = sizePx / 25.2.
-        assertNear(1f, CoverFlowPerspectiveFraction * CoverFlowCameraInchPoints / 25.2f)
-        assertNear(300f / 25.2f, coverFlowCameraDistance(300f))
-        assertNear(102f / 25.2f, coverFlowCameraDistance(102f))
+        // Independent numeric pins computed by hand, not via the formula:
+        // 280 / 25.2 = 11.111111..., 128 / 25.2 = 5.079365...
+        assertNear(11.111111f, coverFlowCameraDistance(280f), tol = 0.0001f)
+        assertNear(5.079365f, coverFlowCameraDistance(128f), tol = 0.0001f)
         // Degenerate sizes never produce a zero/negative camera distance.
         assertTrue(coverFlowCameraDistance(0f) > 0f)
     }
@@ -126,15 +127,15 @@ class IpodCoverFlowGeometryTest {
     }
 
     @Test
-    fun backsideGeometry_scalesProportionallyWithDynamicArt() {
-        // Fractions are art-relative: width 2x, top inset -28%, bottom +38%.
-        assertNear(204f, coverFlowBacksideWidth(102.dp).value)
-        assertNear(-28.56f, coverFlowBacksideTopInset(102.dp).value)
-        assertNear(38.76f, coverFlowBacksideBottomExtension(102.dp).value)
-        assertNear(102f * 1.66f, coverFlowBacksideHeight(102.dp).value, tol = 0.001f)
-        // y residual is half the asymmetric inset difference: art * 0.05.
-        assertNear(102f * 0.05f, coverFlowBacksideYOffset(102.dp).value, tol = 0.001f)
-        assertNear(128f * 0.05f, coverFlowBacksideYOffset(128.dp).value, tol = 0.001f)
+    fun backsideGeometry_scalesWithCarouselNotCover() {
+        // The panel is meowsync's own feature sized from the carousel: 85% of
+        // carousel width and height. Independent numeric pins: 0.85 * 300 =
+        // 255, 0.85 * 222 = 188.7.
+        assertEquals(0.85f, CoverFlowBacksideWidthFraction)
+        assertEquals(0.85f, CoverFlowBacksideHeightFraction)
+        assertNear(255f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
+        assertNear(188.7f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
+        assertNear(170f, coverFlowBacksideWidth(200.dp).value, tol = 0.001f)
     }
 
     @Test
