@@ -32,6 +32,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
@@ -44,8 +45,9 @@ import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
  * the strip below is the upstream Flutter composition:
  *
  * - reflection strip height is exactly [IPOD_REFLECTION_HEIGHT_FRACTION] of the
- *   square cover edge, directly below the cover with zero gap, and is part of
- *   the measured layout (in-bounds), so alpha compositing never clips it;
+ *   painted cover height (square for Cover Flow; Now Playing may pass a
+ *   contained non-square), directly below the cover with zero gap, and is part
+ *   of the measured layout (in-bounds), so alpha compositing never clips it;
  * - the strip content is a vertically flipped copy of the same artwork visual,
  *   mirror-aligned so the cover's bottom edge sits at the strip's top edge —
  *   the visible region is the mirror of the cover's bottom 25%;
@@ -76,14 +78,40 @@ internal fun ipodReflectedAssemblyHeight(coverSize: Dp): Dp =
     coverSize + ipodReflectionHeight(coverSize)
 
 /**
+ * Contain [srcWidth]×[srcHeight] in a [maxEdge] box without cropping or
+ * stretching. Extreme banners clamp to `[1/3, 3]` so the painted surface never
+ * collapses to a sliver. Invalid source falls back to a square; a non-positive
+ * max edge yields a zero slot.
+ *
+ * Landscape (`aspect ≥ 1`) uses the full width; portrait uses the full height.
+ * Cover Flow keeps passing a square source (or equal edges) and is unchanged.
+ */
+internal fun ipodFitCoverInMax(maxEdge: Dp, srcWidth: Float, srcHeight: Float): Pair<Dp, Dp> {
+    val edge = maxEdge.coerceAtLeast(0.dp)
+    if (edge == 0.dp) return 0.dp to 0.dp
+    if (!srcWidth.isFinite() || !srcHeight.isFinite() || srcWidth <= 0f || srcHeight <= 0f) {
+        return edge to edge
+    }
+    val rawAspect = srcWidth / srcHeight
+    if (!rawAspect.isFinite() || rawAspect <= 0f) return edge to edge
+    val aspect = rawAspect.coerceIn(1f / 3f, 3f)
+    return if (aspect >= 1f) {
+        edge to edge / aspect
+    } else {
+        edge * aspect to edge
+    }
+}
+
+/**
  * Shared iPod artwork plus Classipod strip reflection. The painter is supplied
  * by the caller exactly once and the same painter object is drawn by both
  * halves, so Coil loading/error/crossfade state cannot diverge between them.
  *
- * The measured layout is [coverSize] wide and `coverSize * 1.25` tall: the
+ * The measured layout is [coverSize] wide and [coverHeight] * 1.25 tall: the
  * reflection strip is in-bounds, directly below the cover with zero gap. When
  * [reflectionVisible] is false the strip still occupies its height (layout
- * stays stable across Cover Flow modes) but renders nothing.
+ * stays stable across Cover Flow modes) but renders nothing. [coverHeight]
+ * defaults to [coverSize] so Cover Flow call sites stay square.
  */
 @Composable
 internal fun IpodReflectedCover(
@@ -93,8 +121,12 @@ internal fun IpodReflectedCover(
     contentDescription: String? = null,
     reflectionVisible: Boolean = true,
     showPlaceholder: Boolean = true,
+    coverHeight: Dp = coverSize,
 ) {
-    val reflectionHeight = ipodReflectionHeight(coverSize)
+    val coverWidth = coverSize
+    val reflectionHeight = ipodReflectionHeight(coverHeight)
+    val coverWidthPx = with(LocalDensity.current) { coverWidth.roundToPx() }
+    val coverHeightPx = with(LocalDensity.current) { coverHeight.roundToPx() }
     // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
     // the widget is created; keyed composition in the carousel restarts it per
     // cover exactly the way keyed Flutter widgets recreate the state.
@@ -107,10 +139,10 @@ internal fun IpodReflectedCover(
     )
     Column(
         modifier
-            .width(coverSize)
-            .height(ipodReflectedAssemblyHeight(coverSize)),
+            .width(coverWidth)
+            .height(ipodReflectedAssemblyHeight(coverHeight)),
     ) {
-        Box(Modifier.size(coverSize)) {
+        Box(Modifier.size(coverWidth, coverHeight)) {
             IpodCoverVisual(
                 painter = painter,
                 contentDescription = contentDescription,
@@ -119,7 +151,7 @@ internal fun IpodReflectedCover(
         }
         Box(
             Modifier
-                .size(coverSize, reflectionHeight)
+                .size(coverWidth, reflectionHeight)
                 .clipToBounds(),
         ) {
             if (reflectionVisible) {
@@ -146,16 +178,15 @@ internal fun IpodReflectedCover(
                     // (coverHeight-stripHeight)/2 above its intended position
                     // and the strip mirrored the artwork's upper middle rather
                     // than its bottom edge. This custom layout instead measures
-                    // the copy at exactly the cover square, reports a
+                    // the copy at exactly the painted cover, reports a
                     // strip-conforming size so no constraint is ever violated,
                     // and pins the copy top edge to the seam with explicit
                     // placement — correct by construction.
                     Box(
                         Modifier
                             .layout { measurable, constraints ->
-                                val coverEdgePx = constraints.maxWidth
                                 val placeable = measurable.measure(
-                                    Constraints.fixed(coverEdgePx, coverEdgePx),
+                                    Constraints.fixed(coverWidthPx, coverHeightPx),
                                 )
                                 layout(constraints.maxWidth, constraints.maxHeight) {
                                     placeable.place(0, 0)

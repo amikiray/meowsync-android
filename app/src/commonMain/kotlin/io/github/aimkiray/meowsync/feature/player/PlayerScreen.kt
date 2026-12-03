@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -129,6 +130,7 @@ import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverPainter
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.ipodFitCoverInMax
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingActionItems
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingRotationOwner
 import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
@@ -1801,12 +1803,13 @@ private const val NowPlayingCameraDepthRatio = 1000f / 128f
 private const val NowPlayingCameraInchPoints = 72f
 
 /**
- * Now Playing art: up-to-128 dp cover, capped so the cover x 1.25 assembly
- * preserves symmetric vertical breathing room inside the 70% row on compact
- * LCDs; rotateY 35°, Classipod strip reflection from the same painter
- * (proportional `size * 0.25` height, flipped copy plus white gradient overlay,
- * no border). Default cover only when artwork is missing.
- * Pixel [TrackCover] / [PlayerCover] paths are unchanged.
+ * Now Playing art: up-to-128 dp **max edge**, capped so the square-worst-case
+ * cover x 1.25 assembly preserves symmetric vertical breathing room inside the
+ * 70% row on compact LCDs. The painted surface matches the decoded artwork
+ * aspect contained in that max edge; rotateY 35° uses the tannerv 7.8125×
+ * camera against the max artwork edge (not the assembly including the strip).
+ * Strip height is 25% of the painted height. Default cover only when artwork
+ * is missing. Pixel [TrackCover] / [PlayerCover] paths are unchanged.
  */
 @Composable
 private fun IpodReflectiveCover(
@@ -1823,9 +1826,13 @@ private fun IpodReflectiveCover(
         filterQuality = FilterQuality.Medium,
         fallbackPainter = defaultPainter,
     )
+    val (srcW, srcH) = rememberIpodCoverSourcePx(painter)
+    val (coverW, coverH) = ipodFitCoverInMax(coverSize, srcW, srcH)
+    val paintedHeightPx = with(LocalDensity.current) { coverH.roundToPx().toFloat() }
     IpodReflectedCover(
         painter = painter,
-        coverSize = coverSize,
+        coverSize = coverW,
+        coverHeight = coverH,
         modifier = modifier.graphicsLayer {
             rotationY = 35f
             // Upstream metadata perspective is a 1000px camera depth for a 128px
@@ -1835,18 +1842,39 @@ private fun IpodReflectiveCover(
             // effective pixel depth is 72 * cameraDistance (the same derivation
             // as coverFlowCameraDistance). Matching the ratio at any density
             // and any capped cover size therefore requires
-            // cameraDistance = sizePx * 7.8125 / 72. The retired `8f * density`
-            // instead yielded a fixed (72 * 8 * density)/(128 * density) = 4.5x
-            // depth ratio — shallower than upstream — and never scaled with the
-            // actual artwork size at all. size.width is this layer's physical
-            // pixel width, which is exactly the cover edge in px.
-            cameraDistance = size.width * NowPlayingCameraDepthRatio / NowPlayingCameraInchPoints
+            // cameraDistance = maxEdgePx * 7.8125 / 72. Portrait art is narrower
+            // than the max edge, so size.width would over-foreshorten; use the
+            // larger of the layer width and the painted cover height (the cover
+            // card, not the assembly including the strip).
+            cameraDistance = maxOf(size.width, paintedHeightPx) *
+                NowPlayingCameraDepthRatio / NowPlayingCameraInchPoints
             transformOrigin = TransformOrigin(0.5f, 0.5f)
             clip = false
         },
         contentDescription = track.name,
         showPlaceholder = false,
     )
+}
+
+/** Decoded pixel size for NP fit: Coil Success image, else intrinsic, else 1×1. */
+@Composable
+private fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
+    val image = if (painter is AsyncImagePainter) {
+        (painter.state.collectAsState().value as? AsyncImagePainter.State.Success)
+            ?.result?.image
+    } else {
+        null
+    }
+    if (image != null && image.width > 0 && image.height > 0) {
+        return image.width.toFloat() to image.height.toFloat()
+    }
+    val intrinsic = painter.intrinsicSize
+    val iw = intrinsic.width
+    val ih = intrinsic.height
+    if (iw.isFinite() && ih.isFinite() && iw > 0f && ih > 0f) {
+        return iw to ih
+    }
+    return 1f to 1f
 }
 
 @Composable

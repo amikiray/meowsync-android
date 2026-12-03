@@ -28,6 +28,75 @@ class IpodReflectionTest {
     }
 
     @Test
+    fun reflectionStrip_followsPaintedHeightForNonSquare() {
+        // 128×72 landscape (16:9 inside a 128 dp max edge): strip 18, assembly 90.
+        assertNear(18f, ipodReflectionHeight(72.dp).value)
+        assertNear(90f, ipodReflectedAssemblyHeight(72.dp).value)
+    }
+
+    @Test
+    fun fitCoverInMax_squareStaysSquare() {
+        val (w, h) = ipodFitCoverInMax(128.dp, 100f, 100f)
+        assertEquals(128.dp, w)
+        assertEquals(128.dp, h)
+    }
+
+    @Test
+    fun fitCoverInMax_landscapeUsesFullWidth() {
+        val (w169, h169) = ipodFitCoverInMax(128.dp, 16f, 9f)
+        assertEquals(128.dp, w169)
+        assertNear(128f * 9f / 16f, h169.value)
+        val (w43, h43) = ipodFitCoverInMax(128.dp, 4f, 3f)
+        assertEquals(128.dp, w43)
+        assertNear(128f * 3f / 4f, h43.value)
+    }
+
+    @Test
+    fun fitCoverInMax_portraitUsesFullHeight() {
+        val (w916, h916) = ipodFitCoverInMax(128.dp, 9f, 16f)
+        assertEquals(128.dp, h916)
+        assertNear(128f * 9f / 16f, w916.value)
+        val (w23, h23) = ipodFitCoverInMax(128.dp, 2f, 3f)
+        assertEquals(128.dp, h23)
+        assertNear(128f * 2f / 3f, w23.value)
+    }
+
+    @Test
+    fun fitCoverInMax_invalidSourceFallsBackToSquare() {
+        val edge = 128.dp
+        val invalid = listOf(
+            0f to 100f,
+            100f to 0f,
+            -16f to 9f,
+            16f to -9f,
+            Float.NaN to 9f,
+            16f to Float.NaN,
+            Float.POSITIVE_INFINITY to 9f,
+        )
+        for ((srcW, srcH) in invalid) {
+            val (w, h) = ipodFitCoverInMax(edge, srcW, srcH)
+            assertEquals(edge, w)
+            assertEquals(edge, h)
+        }
+    }
+
+    @Test
+    fun fitCoverInMax_clampsExtremeAspect() {
+        val (wBanner, hBanner) = ipodFitCoverInMax(128.dp, 32f, 9f)
+        assertEquals(128.dp, wBanner)
+        assertNear(128f / 3f, hBanner.value)
+        val (wTall, hTall) = ipodFitCoverInMax(128.dp, 1f, 9f)
+        assertEquals(128.dp, hTall)
+        assertNear(128f / 3f, wTall.value)
+    }
+
+    @Test
+    fun fitCoverInMax_nonPositiveMaxEdgeIsZero() {
+        assertEquals(0.dp to 0.dp, ipodFitCoverInMax(0.dp, 16f, 9f))
+        assertEquals(0.dp to 0.dp, ipodFitCoverInMax((-8).dp, 16f, 9f))
+    }
+
+    @Test
     fun overlayGradient_isWhiteSeamFade() {
         // Upstream light-theme overlay: 40%-white at the seam (strip top)
         // fading to fully opaque white at the strip bottom, painted ON TOP of

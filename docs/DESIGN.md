@@ -1067,22 +1067,28 @@ play/pause `51×39`), not ring sectors. Pan click thresholds are `5 px` non-touc
 Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
 or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
 
-iPod Now Playing is artwork-left / metadata-right. Artwork is **up to 128 dp**,
-capped on compact LCDs so the in-bounds cover × 1.25 reflection assembly keeps
-**10 dp** of vertical breathing room at both edges of the 70% row
+iPod Now Playing is artwork-left / metadata-right. Artwork **max edge** is still
+**up to 128 dp** / `ipodNowPlayingCoverSize`, capped on compact LCDs so the
+in-bounds square-worst-case cover × 1.25 reflection assembly keeps **10 dp** of
+vertical breathing room at both edges of the 70% row
 (`cover = min(128dp, (rowHeight - 20dp)/1.25)`, measured via
-`BoxWithConstraints`, clamped at zero). The margin is symmetric, so the
+`BoxWithConstraints`, clamped at zero). The painted NP surface matches the
+decoded artwork aspect, contained in that max edge (landscape uses full width,
+portrait uses full height; aspect clamped to `[1/3, 3]`). Non-square art is
+contained, never cropped, never stretched. Cover Flow remains square cards with
+`ContentScale.Inside` bottom-center (unchanged). The margin is symmetric, so the
 artwork/metadata center line is unchanged while the cover edge shrinks; this
 also keeps the rotateY perspective-projected visible edge clear of the header
 divider and control-lane boundary. Rotation is `rotationY = 35°` with camera
 perspective at the tannerv metadata depth ratio **1000 px camera for a 128 px cover = 7.8125×**
-the artwork edge: because the effective pixel depth is `72 × cameraDistance`
+the **max artwork edge** (not the assembly including the strip): because the
+effective pixel depth is `72 × cameraDistance`
 (see the Cover Flow derivation), the density-invariant value is
-`cameraDistance = sizePx × 7.8125 / 72` — the retired `8 × density` produced a
+`cameraDistance = maxEdgePx × 7.8125 / 72` — the retired `8 × density` produced a
 fixed `(72×8×density)/(128×density) = 4.5×` depth ratio (shallower than the
 upstream intent) that never scaled with the actual artwork size. No border (Classipod cover
 borders are width 0), and the same shared Classipod strip-reflection primitive —
-proportional `size * 0.25` strip in place of upstream's fixed 50 px
+strip height is **25% of the painted height** in place of upstream's fixed 50 px
 (`ipod_default_cover` if missing). Its candidate URLs already use the
 density-aware `coverRequestPx` display-pixel policy (320..1600 px clamp), and it
 also renders with `FilterQuality.Medium` for browser-like smooth scaling rather
