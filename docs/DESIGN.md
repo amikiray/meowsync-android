@@ -917,8 +917,9 @@ a **2×4** cap). Menu and settings rows are intrinsic browser rows, measured abo
 cover and a 4 dp gap; subtitle is **12 sp / 400** `#646464`. Android extra
 font padding is off so 13/14/16 match the web LCD. Selected row is exactly `rgb(60,184,255)` → `rgb(52,122,181)` (`#3CB8FF` →
 `#347AB5`) with no extra selection border. A selected row always shows the
-chevron; otherwise the currently-playing row shows the volume marker. Labels
-ellipsize; selection never enables marquee. Selection reveal is nearest-edge
+chevron; otherwise the currently-playing row shows the volume marker. Menu
+labels ellipsize; selection never enables marquee. Media-row track and artist
+names marquee when they overflow (same Pixel clock as Now Playing). Selection reveal is nearest-edge
 (`scrollIntoView({block:"nearest"})`), not jump-to-top.
 主菜单 / 音乐 / 设置 use fixed independent split layers and a Ken
 Burns or settings preview. The menu and preview are each fixed at exactly **50%**
@@ -1092,8 +1093,13 @@ strip height is **25% of the painted height** in place of upstream's fixed 50 px
 (`ipod_default_cover` if missing). Its candidate URLs already use the
 density-aware `coverRequestPx` display-pixel policy (320..1600 px clamp), and it
 also renders with `FilterQuality.Medium` for browser-like smooth scaling rather
-than Pixel's deliberate mosaic. Title is **14.72 sp / 600** (`0.92rem`);
-artist/album are **12 sp / 600** (`0.75rem`) secondary, clamped to two lines.
+than Pixel's deliberate mosaic. Title is **14.72 sp / 600** (`0.92rem`); artist/album are **12 sp / 600** (`0.75rem`)
+secondary. Overflowing title, artist, and album names marquee on the Pixel table
+clock (28 dp/s, 1200 ms initial delay, 2000 ms pause); short names stay static;
+reduced-motion falls back to ellipsis. Status-bar titles (lyrics track names,
+playlist titles) and media-row track/artist names use the same overflow text.
+Menu labels still ellipsize; selection never enables marquee. Each metadata line
+is one line (no 2-line clamp). The 70% metadata row stays non-scrolling.
 Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
 fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
 one overlap of normal progress, volume, and scrub progress; lanes remain

@@ -89,13 +89,11 @@ fun IpodStatusBar(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
+        IpodOverflowText(
             text = title,
-            modifier = Modifier.weight(1f),
             color = lcd.text,
             style = IpodTypography.statusTitle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
         Icon(
             imageVector = if (playing) IpodIcons.Play else IpodIcons.Pause,
@@ -332,19 +330,18 @@ fun IpodMediaRow(
         )
         Spacer(Modifier.width(4.dp))
         Column(Modifier.weight(1f)) {
-            IpodMarqueeText(
+            IpodOverflowText(
                 text = title,
-                selected = selected,
                 color = fg,
                 style = IpodTypography.mediaTitle,
+                modifier = Modifier.fillMaxWidth(),
             )
             if (subtitle != null) {
-                Text(
+                IpodOverflowText(
                     text = subtitle,
                     color = subFg,
                     style = IpodTypography.mediaSubtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

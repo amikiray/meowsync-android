@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -15,7 +17,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelEffects
 
 /**
  * iPod Classic LCD tokens. Body/wheel colors live in [IpodDeviceChrome]
@@ -285,6 +289,44 @@ internal fun IpodText(
         style = style,
         maxLines = maxLines,
         overflow = overflow,
+        textAlign = textAlign,
+        fontFamily = IpodLcdFontFamily,
+    )
+}
+
+/** Overflowing song/artist/album names marquee; reduced-motion stays ellipsis. */
+internal fun ipodOverflowIsMarquee(reducedMotion: Boolean): Boolean = !reducedMotion
+
+/**
+ * One-line LCD name: Pixel marquee clock when the string is wider than the
+ * constraint; short names stay still. Menu labels keep ellipsis.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun IpodOverflowText(
+    text: String,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
+) {
+    val marquee = ipodOverflowIsMarquee(LocalPixelEffects.current.reducedMotion)
+    Text(
+        text = text,
+        modifier = if (marquee) {
+            modifier.basicMarquee(
+                iterations = Int.MAX_VALUE,
+                repeatDelayMillis = 2000,
+                initialDelayMillis = 1200,
+                velocity = 28.dp,
+            )
+        } else {
+            modifier
+        },
+        color = color,
+        style = style,
+        maxLines = 1,
+        overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
         textAlign = textAlign,
         fontFamily = IpodLcdFontFamily,
     )

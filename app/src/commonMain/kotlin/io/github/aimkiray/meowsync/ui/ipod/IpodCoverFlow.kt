@@ -54,7 +54,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -410,22 +409,18 @@ fun IpodCoverFlow(
                     .zIndex(CoverFlowCaptionZ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
+                IpodOverflowText(
                     text = current.title,
-                    modifier = Modifier.padding(horizontal = 16.dp),
                     color = lcd.text,
                     style = IpodTypography.coverTitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     textAlign = TextAlign.Center,
                 )
-                Text(
+                IpodOverflowText(
                     text = current.subtitle,
-                    modifier = Modifier.padding(horizontal = 16.dp),
                     color = lcd.text,
                     style = IpodTypography.coverSubtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -663,20 +658,17 @@ private fun CoverFlowBackside(
                 }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
-            Text(
+            IpodOverflowText(
                 text = title,
                 color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                style = IpodTypography.coverTitle,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Text(
+            IpodOverflowText(
                 text = subtitle,
                 color = Color.White,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                style = IpodTypography.coverSubtitle,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -774,29 +766,26 @@ private fun CoverFlowEmbeddedNowPlaying(
             Spacer(Modifier.size(coverSize))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                IpodText(
+                IpodOverflowText(
                     text = track.name.ifBlank { "(未命名)" },
-                    style = IpodTypography.nowPlayingTitle,
                     color = lcd.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = IpodTypography.nowPlayingTitle,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(4.dp))
-                IpodText(
+                IpodOverflowText(
                     text = track.artistsText,
-                    style = IpodTypography.nowPlayingMeta,
                     color = lcd.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    style = IpodTypography.nowPlayingMeta,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 track.albumName?.takeIf { it.isNotBlank() }?.let { album ->
                     Spacer(Modifier.height(4.dp))
-                    IpodText(
+                    IpodOverflowText(
                         text = album,
-                        style = IpodTypography.nowPlayingMeta,
                         color = lcd.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        style = IpodTypography.nowPlayingMeta,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

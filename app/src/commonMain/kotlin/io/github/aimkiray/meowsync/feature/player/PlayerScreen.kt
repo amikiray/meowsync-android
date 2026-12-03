@@ -119,6 +119,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingRotationOwner
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverflowText
 import io.github.aimkiray.meowsync.ui.ipod.IpodProgressRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodReflectedCover
@@ -1730,30 +1731,27 @@ private fun IpodNowPlaying(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    IpodText(
+                    IpodOverflowText(
                         text = track.name.ifBlank { "(未命名)" },
-                        style = IpodTypography.nowPlayingTitle,
                         color = lcd.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        style = IpodTypography.nowPlayingTitle,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(4.dp))
-                    IpodText(
+                    IpodOverflowText(
                         text = track.artistsText,
-                        style = IpodTypography.nowPlayingMeta,
                         color = lcd.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        style = IpodTypography.nowPlayingMeta,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     val album = track.albumName
                     if (!album.isNullOrBlank()) {
                         Spacer(Modifier.height(4.dp))
-                        IpodText(
+                        IpodOverflowText(
                             text = album,
-                            style = IpodTypography.nowPlayingMeta,
                             color = lcd.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            style = IpodTypography.nowPlayingMeta,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     if (failureHint != null) {
