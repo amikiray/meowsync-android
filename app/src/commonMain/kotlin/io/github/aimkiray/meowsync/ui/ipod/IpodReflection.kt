@@ -130,6 +130,7 @@ internal fun IpodReflectedCover(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     reflectionVisible: Boolean = true,
+    reflectionAlphaMultiplier: Float = 1f,
     showPlaceholder: Boolean = true,
     coverHeight: Dp = coverSize,
 ) {
@@ -165,12 +166,12 @@ internal fun IpodReflectedCover(
                 .size(coverWidth, reflectionHeight)
                 .clipToBounds(),
         ) {
-            if (reflectionVisible) {
+            if (reflectionVisible && reflectionAlphaMultiplier > 0.001f) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            alpha = reflectionAlpha
+                            alpha = reflectionAlpha * reflectionAlphaMultiplier.coerceIn(0f, 1f)
                             clip = false
                         },
                 ) {

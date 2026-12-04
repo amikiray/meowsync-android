@@ -49,6 +49,7 @@ import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
@@ -673,6 +674,22 @@ private fun IpodCoverFlowPage(
                     onCoverState(updated)
                 }
             },
+            onDismissBackside = {
+                val currentState = liveCoverState.value
+                if (!overlayOpen && currentState.mode == CoverFlowMode.Backside) {
+                    applyTransition(
+                        reduceCoverFlowEvent(
+                            currentState,
+                            CoverFlowEvent.Menu,
+                            playlistIds,
+                            rowCount,
+                            playable,
+                        ),
+                    )
+                }
+            },
+            playingTrackId = queueState?.current?.track?.id,
+            isPlaying = playback?.playingIntent == true,
             onPlayingCoverClick = {
                 if (!overlayOpen && controls?.dragging != true) {
                     controls?.closeScrubAndFlush { positionMs, queueId ->
