@@ -133,12 +133,13 @@ internal fun IpodReflectedCover(
     reflectionAlphaMultiplier: Float = 1f,
     showPlaceholder: Boolean = true,
     coverHeight: Dp = coverSize,
+    reflectionBackground: Color = LocalIpodColors.current.background,
 ) {
     val coverWidth = coverSize
     val reflectionHeight = ipodReflectionHeight(coverHeight)
     val coverWidthPx = with(LocalDensity.current) { coverWidth.roundToPx() }
     val coverHeightPx = with(LocalDensity.current) { coverHeight.roundToPx() }
-    val lcdBackground = LocalIpodColors.current.background
+    val lcdBackground = reflectionBackground
     // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
     // the widget is created; keyed composition in the carousel restarts it per
     // cover exactly the way keyed Flutter widgets recreate the state.
