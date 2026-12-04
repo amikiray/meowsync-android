@@ -5,6 +5,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -457,6 +458,97 @@ class PlaybackControllerCoreTest {
         // 原两端口径：setSpeed 不经 ensureServiceUp（倍速落点自身幂等）
         assertEquals(baseEnsures, ctl.events.count { it == "ensure" })
         assertEquals(1, ctl.threadWraps)
+    }
+
+    @Test
+    fun `setVolume - 钳制写播放器与偏好且不拉起服务`() = runTest {
+        val qm = newManager()
+        val player = FakeQueuePlayer()
+        qm.attachPlayer(player)
+        val settings = testSettingsRepository()
+        val ctl = TestControllerCore(qm, settings, backgroundScope)
+        runCurrent()
+        val baseEnsures = ctl.events.count { it == "ensure" }
+
+        ctl.setVolume(0.54f)
+        runCurrent()
+        assertEquals("setVolume(0.54)", player.ops.last())
+        assertEquals(0.54f, player.volume, 0.000001f)
+        assertEquals(0.54f, settings.playbackVolume.first(), 0.000001f)
+        assertEquals(0.54f, ctl.playback.value.volume, 0.000001f)
+        assertEquals(baseEnsures, ctl.events.count { it == "ensure" })
+        assertEquals(1, ctl.threadWraps)
+
+        ctl.setVolume(1.4f)
+        assertEquals("setVolume(1.0)", player.ops.last())
+        assertEquals(1f, player.volume, 0.000001f)
+        assertEquals(1f, settings.playbackVolume.first(), 0.000001f)
+    }
+
+    @Test
+    fun `setVolume - detach 记标量 不拉起且 reattach 重放`() = runTest {
+        val qm = newManager()
+        val first = FakeQueuePlayer()
+        qm.attachPlayer(first)
+        val settings = testSettingsRepository()
+        val ctl = TestControllerCore(qm, settings, backgroundScope)
+        runCurrent()
+        val baseEnsures = ctl.events.count { it == "ensure" }
+        qm.detachPlayer()
+
+        ctl.setVolume(0.23f)
+        runCurrent()
+        assertFalse(first.ops.any { it == "setVolume(0.23)" })
+        assertEquals(0.23f, ctl.playback.value.volume, 0.000001f)
+        assertEquals(0.23f, settings.playbackVolume.first(), 0.000001f)
+        assertEquals(baseEnsures, ctl.events.count { it == "ensure" })
+
+        val second = FakeQueuePlayer()
+        qm.attachPlayer(second)
+        assertTrue(second.ops.any { it == "setVolume(0.23)" })
+        assertEquals(0.23f, second.volume, 0.000001f)
+    }
+
+    @Test
+    fun `setVolume - 并发滚轮突发与 observeSettingsVolume 共行不回跳`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        val qm = QueueManager(
+            FakeQueueSnapshotDao(),
+            JsonUtil.json,
+            TrackRegistry(),
+            settings,
+            backgroundScope,
+        )
+        val player = FakeQueuePlayer()
+        qm.attachPlayer(player)
+        val ctl = TestControllerCore(qm, settings, backgroundScope)
+        val observer = backgroundScope.launch { qm.observeSettingsVolume() }
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        player.ops.clear()
+
+        val j1 = launch { ctl.setVolume(0.54f) }
+        val j2 = launch { ctl.setVolume(0.58f) }
+        val j3 = launch { ctl.setVolume(0.62f) }
+        j1.join()
+        j2.join()
+        j3.join()
+        runCurrent()
+
+        val written = player.ops
+            .filter { it.startsWith("setVolume(") }
+            .map { it.removePrefix("setVolume(").removeSuffix(")").toFloat() }
+        assertTrue(written.isNotEmpty())
+        for (i in 1 until written.size) {
+            assertTrue(
+                written[i] >= written[i - 1],
+                "volume regressed backwards in burst: $written",
+            )
+        }
+        assertEquals(0.62f, player.volume, 0.000001f)
+        assertEquals(0.62f, settings.playbackVolume.first(), 0.000001f)
+        observer.cancel()
     }
 
     @Test

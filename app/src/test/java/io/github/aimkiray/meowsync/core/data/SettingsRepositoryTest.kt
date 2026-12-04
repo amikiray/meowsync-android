@@ -113,6 +113,7 @@ class SettingsRepositoryTest {
         assertTrue(repo.wifiOnly.first())
         assertEquals("system", repo.themeMode.first())
         assertEquals(1.0f, repo.playbackSpeed.first())
+        assertEquals(1.0f, repo.playbackVolume.first(), 0.000001f)
         assertNull(repo.downloadToken.first())
         assertEquals(false, repo.qqLoggedIn.first())
         assertEquals(1.0f, repo.lyricFontScale.first())
@@ -236,6 +237,31 @@ class SettingsRepositoryTest {
         assertEquals(false, repo.pixelScanlines.first())
         repo.setPixelDither(true)
         assertEquals(true, repo.pixelDither.first())
+    }
+
+    @Test
+    fun `playbackVolume Pixel 未写键默认 1_0 写读回并钳制 0_1 域`() = runTest {
+        assertEquals("pixel", repo.uiChrome.first())
+        assertEquals(1.0f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(0.54f)
+        assertEquals(0.54f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(-0.2f)
+        assertEquals(0f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(1.2f)
+        assertEquals(1f, repo.playbackVolume.first(), 0.000001f)
+    }
+
+    @Test
+    fun `playbackVolume iPod 未写键默认 0_5 已写键不随 chrome 变`() = runTest {
+        assertEquals(1.0f, SettingsRepository.defaultPlaybackVolume(null), 0.000001f)
+        assertEquals(1.0f, SettingsRepository.defaultPlaybackVolume("pixel"), 0.000001f)
+        assertEquals(0.5f, SettingsRepository.defaultPlaybackVolume("ipod"), 0.000001f)
+        repo.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        assertEquals(0.5f, repo.playbackVolume.first(), 0.000001f)
+        repo.setPlaybackVolume(0.72f)
+        assertEquals(0.72f, repo.playbackVolume.first(), 0.000001f)
+        repo.setUiChrome(SettingsRepository.UI_CHROME_PIXEL)
+        assertEquals(0.72f, repo.playbackVolume.first(), 0.000001f)
     }
 
     @Test

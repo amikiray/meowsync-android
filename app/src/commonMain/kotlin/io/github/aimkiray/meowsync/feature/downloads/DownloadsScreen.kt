@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.downloads
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,8 +48,14 @@ import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.GhostTextAction
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.PixelTag
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -79,13 +88,38 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun DownloadsScreen(
     navController: NavController,
+    onOpenPlayer: () -> Unit,
     viewModel: DownloadsViewModel = koinViewModel(),
 ) {
     // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val playScope = rememberCoroutineScope()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
 
+    if (isIpodChrome()) {
+        val overlayOpen = showClearAllDialog || deleteCandidate != null
+        IpodDownloadsLcd(
+            uiState = uiState,
+            overlayOpen = overlayOpen,
+            onDismissOverlay = {
+                showClearAllDialog = false
+                deleteCandidate = null
+            },
+            onSetWifiOnly = viewModel::setWifiOnly,
+            onRetryFailed = viewModel::retryFailed,
+            onCancelAll = { showClearAllDialog = true },
+            onPlay = { row ->
+                playScope.launchIpodListPlay(
+                    play = { viewModel.playDownloadedAccepted(row) },
+                    openPlayer = onOpenPlayer,
+                )
+            },
+            onPause = viewModel::pause,
+            onResume = viewModel::resume,
+            onCancel = { deleteCandidate = it },
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -170,6 +204,7 @@ fun DownloadsScreen(
             }
         }
     }
+    }
 
     if (showClearAllDialog) {
         PixelDialog(
@@ -232,9 +267,9 @@ private fun DownloadsSummary(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = PixelIcons.Download,
+                imageVector = chromeIcon(PixelIcons.Download),
                 contentDescription = null,
-                tint = PixelColors.pxPrimary,
+                tint = chromeColor(PixelColors.pxPrimary),
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(10.dp))
@@ -301,9 +336,11 @@ private fun DownloadRow(
 ) {
     // S6：COMPLETED 副工件备注（noteText）占同一行槽但不上错误色
     val slot = downloadSizeSlot(row.inFlight, row.errorText != null || row.noteText != null)
+    val ipod = isIpodChrome()
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = IpodLcdRowMinHeight)
             // 非 COMPLETED 行点击无语义——关 clickable 消无效水波纹
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -328,18 +365,28 @@ private fun DownloadRow(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .pixelFrame(
-                            shape = PixelCornerShape(steps = 2, step = 2.dp),
-                            backgroundColor = PixelColors.pxSurfaceHi,
-                            borderColor = PixelColors.pxBorder,
-                            borderWidth = 1.dp,
+                        .then(
+                            if (ipod) {
+                                Modifier.background(LocalIpodColors.current.surface)
+                            } else {
+                                Modifier.pixelFrame(
+                                    shape = PixelCornerShape(steps = 2, step = 2.dp),
+                                    backgroundColor = PixelColors.pxSurfaceHi,
+                                    borderColor = PixelColors.pxBorder,
+                                    borderWidth = 1.dp,
+                                )
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = PixelIcons.Download,
+                        imageVector = chromeIcon(PixelIcons.Download),
                         contentDescription = null,
-                        tint = PixelColors.pxBorder.copy(alpha = 0.4f),
+                        tint = if (ipod) {
+                            LocalIpodColors.current.textSecondary.copy(alpha = 0.45f)
+                        } else {
+                            PixelColors.pxBorder.copy(alpha = 0.4f)
+                        },
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -455,9 +502,9 @@ private fun DownloadStatus(row: DownloadRowUi) {
         ) {
             when (row.state) {
                 DownloadState.COMPLETED -> Icon(
-                    imageVector = PixelIcons.Check,
+                    imageVector = chromeIcon(PixelIcons.Check),
                     contentDescription = null,
-                    tint = PixelColors.pxPrimary,
+                    tint = chromeColor(PixelColors.pxPrimary),
                     modifier = Modifier.size(20.dp),
                 )
                 DownloadState.FAILED -> PixelTag(

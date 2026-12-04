@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.login
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,8 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -44,6 +43,13 @@ import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesImePadding
+import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
+import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
+import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
+import io.github.aimkiray.meowsync.ui.ipod.authHeroColor
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -53,6 +59,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -121,46 +128,62 @@ private fun LoginContent(
     onSubmit: () -> Unit,
     onChangeServer: () -> Unit,
 ) {
-    // §6.1/6.2 小屏（372×428 外屏）：横 padding 28→16（D-8）；hero 固定
-    // title 档——display 档在 API26–28 无链式字体回退，CJK 会落系统字体。
-    // 视口高取 LocalWindowInfo.containerSize（跟随窗口，同 OnboardingScreen）
-    val viewportHeightDp = with(LocalDensity.current) {
-        LocalWindowInfo.current.containerSize.height.toDp()
-    }
-    val compact = viewportHeightDp < 500.dp
+    // Compact vs the form slot (LCD 310), not the window (MIX Flip inner 720).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val ipod = isIpodChrome()
+    val compact = authFormCompact(maxHeight)
+    val tight = ipod && compact
+    val heroColor = authHeroColor(ipod, PixelColors.pxText, PixelColors.pxPrimary)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // v5 C-2 补遗：表单屏内容列自持顶垫——小视口滚动内容不探入半透明状态栏
-            .statusBarsPadding()
-            .imePadding()
+            // Pixel keeps the inset; iPod frame already consumed system bars.
+            .then(
+                if (authFormAppliesStatusBarsPadding(ipod)) {
+                    Modifier.statusBarsPadding()
+                } else {
+                    Modifier
+                },
+            )
+            // Pixel keeps full-window IME padding; iPod LCD sits in a fixed top bezel
+            // where subtracting window IME insets collapses the form slot to 0 dp.
+            .then(
+                if (authFormAppliesImePadding(ipod)) {
+                    Modifier.imePadding()
+                } else {
+                    Modifier
+                },
+            )
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 16.dp)
+            .padding(
+                horizontal = if (compact) 16.dp else 28.dp,
+                vertical = authFormVerticalPadding(ipod, compact),
+            )
             .centeredMaxWidth(AdaptiveWidths.Form),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = PixelIcons.Lock,
+            imageVector = chromeIcon(PixelIcons.Lock),
             contentDescription = null,
-            tint = PixelColors.pxPrimary,
+            tint = chromeColor(heroColor),
             modifier = Modifier.size(if (compact) 28.dp else 40.dp),
         )
-        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+        Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 12.dp))
         PixelText(
             text = if (isSetup) "创建管理员账号" else "登录 MeowSync",
             // 标题含 CJK，固定 title 档（PixelBody=Fusion Pixel，全 API 像素安全）
             style = PixelTypography.title,
-            color = PixelColors.pxPrimary,
+            color = heroColor,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (tight) 4.dp else 8.dp))
         PixelText(
             text = if (isSetup) "该部署尚未初始化，请创建首个（管理员）账号"
             else "使用服务器账号登录",
             style = PixelTypography.bodySm,
             color = PixelColors.pxTextDim,
         )
-        Spacer(Modifier.height(if (compact) 20.dp else 28.dp))
+        Spacer(Modifier.height(if (tight) 12.dp else if (compact) 20.dp else 28.dp))
 
         PixelTextField(
             value = uiState.username,
@@ -179,7 +202,7 @@ private fun LoginContent(
                 imeAction = ImeAction.Next,
             ),
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (tight) 8.dp else 12.dp))
         var passwordVisible by rememberSaveable { mutableStateOf(false) }
         PixelTextField(
             value = uiState.password,
@@ -266,9 +289,9 @@ private fun LoginContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = PixelIcons.SquareAlert,
+                    imageVector = chromeIcon(PixelIcons.SquareAlert),
                     contentDescription = null,
-                    tint = PixelColors.pxError,
+                    tint = chromeColor(PixelColors.pxError),
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -280,7 +303,7 @@ private fun LoginContent(
             }
         }
 
-        Spacer(Modifier.height(if (compact) 16.dp else 28.dp))
+        Spacer(Modifier.height(if (tight) 8.dp else if (compact) 16.dp else 28.dp))
         PixelButton(
             // busy 反馈只在按钮边界内（换文案+置灰）——按钮外零插槽，
             // 表单重心不随 submitting 跳动（S-01 选 A）
@@ -341,5 +364,6 @@ private fun LoginContent(
                 size = PixelButtonSize.Small,
             )
         }
+    }
     }
 }

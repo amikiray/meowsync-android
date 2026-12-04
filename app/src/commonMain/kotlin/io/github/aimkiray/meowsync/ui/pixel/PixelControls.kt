@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
@@ -59,12 +60,15 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -116,7 +120,7 @@ fun PixelTextField(
     val fieldFg = lcd?.text ?: PixelColors.pxText
     val fieldDim = lcd?.textSecondary ?: PixelColors.pxTextDim
     val fieldStyle = if (ipod) {
-        IpodTypography.body.copy(color = fieldFg, fontFamily = FontFamily.SansSerif)
+        IpodTypography.body.copy(color = fieldFg)
     } else {
         PixelTypography.body.copy(color = PixelColors.pxText)
     }
@@ -135,7 +139,7 @@ fun PixelTextField(
                     text = it,
                     style = IpodTypography.caption,
                     color = fieldDim,
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = IpodLcdFontFamily,
                 )
             } else {
                 PixelText(it, style = PixelTypography.caption, color = PixelColors.pxTextDim)
@@ -169,7 +173,13 @@ fun PixelTextField(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(min = if (dense) 40.dp else 48.dp)
+                            .heightIn(
+                                min = when {
+                                    ipod && dense -> 32.dp
+                                    dense -> 40.dp
+                                    else -> 48.dp
+                                },
+                            )
                             .then(
                                 if (ipod) {
                                     Modifier
@@ -191,10 +201,14 @@ fun PixelTextField(
                                 },
                             )
                             .padding(
-                                start = 12.dp,
-                                end = if (trailing != null) 52.dp else 12.dp,
-                                top = if (dense) 6.dp else 10.dp,
-                                bottom = if (dense) 6.dp else 10.dp,
+                                start = if (ipod && dense) 8.dp else 12.dp,
+                                end = if (trailing != null) {
+                                    if (ipod && dense) 36.dp else 52.dp
+                                } else {
+                                    if (ipod && dense) 8.dp else 12.dp
+                                },
+                                top = if (ipod && dense) 4.dp else if (dense) 6.dp else 10.dp,
+                                bottom = if (ipod && dense) 4.dp else if (dense) 6.dp else 10.dp,
                             ),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -217,11 +231,12 @@ fun PixelTextField(
             )
             if (trailing != null) {
                 // 字段兄弟节点——不被字段 merge 域吞入；≥40dp 命中区，end=4dp
+                val trailingSize = if (ipod && dense) 32.dp else 40.dp
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
-                        .sizeIn(minWidth = 40.dp, minHeight = 40.dp),
+                        .sizeIn(minWidth = trailingSize, minHeight = trailingSize),
                     contentAlignment = Alignment.Center,
                 ) {
                     trailing()
@@ -251,6 +266,47 @@ fun PixelCheckbox(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Box(
+            modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Checkbox,
+                    onValueChange = onCheckedChange,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(18.dp)
+                    .border(
+                        width = 1.dp,
+                        color = when {
+                            !enabled -> lcd.textSecondary
+                            checked -> lcd.selectedBottom
+                            else -> lcd.divider
+                        },
+                    )
+                    .then(
+                        if (checked) Modifier.background(lcd.selectedBrush) else Modifier,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked) {
+                    Icon(
+                        imageVector = chromeIcon(PixelIcons.Check),
+                        contentDescription = null,
+                        tint = lcd.selectedForeground,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -300,6 +356,49 @@ fun PixelSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val fraction by animateFloatAsState(
+            targetValue = if (checked) 1f else 0f,
+            animationSpec = tween(durationMillis = 80, easing = LinearEasing),
+            label = "ipodSwitch",
+        )
+        val thumb = if (!enabled) lcd.textSecondary else if (checked) lcd.selectedBottom else lcd.divider
+        val trackMaxOffset = with(LocalDensity.current) { (36 - 4 - 12).dp.toPx() }
+        Box(
+            modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(36.dp, 20.dp)
+                    .background(lcd.surface)
+                    .drawBehind {
+                        drawRect(lcd.divider, size = Size(size.width, 1.dp.toPx()))
+                        drawRect(
+                            lcd.divider,
+                            topLeft = Offset(0f, size.height - 1.dp.toPx()),
+                            size = Size(size.width, 1.dp.toPx()),
+                        )
+                    },
+            ) {
+                Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
+                    val t = 12.dp.toPx()
+                    val x = 2.dp.toPx() + trackMaxOffset * fraction
+                    val y = (size.height - t) / 2f
+                    drawRect(thumb, topLeft = Offset(x, y), size = Size(t, t))
+                }
+            }
+        }
+        return
+    }
     val fraction by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = tween(durationMillis = 80, easing = LinearEasing),
@@ -433,6 +532,40 @@ fun PixelProgressBar(
     color: Color = PixelColors.pxPrimary,
     trackColor: Color = PixelColors.pxSurfaceHi,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val p = progress()
+        val reduced = LocalPixelEffects.current.reducedMotion
+        val phase = if (p >= 0f || reduced) {
+            0f
+        } else {
+            val t = rememberInfiniteTransition(label = "ipodProgressIndeterminate")
+            val anim by t.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "phase",
+            )
+            anim
+        }
+        Canvas(modifier.fillMaxWidth().height(height)) {
+            drawRect(lcd.progressTrack)
+            if (p < 0f) {
+                val w = size.width * 0.35f
+                val x = (size.width - w) * phase
+                drawRect(lcd.progressBrush, topLeft = Offset(x, 0f), size = Size(w, size.height))
+            } else {
+                val w = size.width * p.coerceIn(0f, 1f)
+                if (w > 0f) {
+                    drawRect(lcd.progressBrush, size = Size(w, size.height))
+                }
+            }
+        }
+        return
+    }
     val p = progress()
     val reduced = LocalPixelEffects.current.reducedMotion
     if (p < 0f) {
@@ -728,18 +861,27 @@ fun PixelSettingTile(
                         text = value,
                         style = IpodTypography.bodySm,
                         color = dim,
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = IpodLcdFontFamily,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
                     )
                 } else {
-                    PixelText(value, style = PixelTypography.bodySm, color = dim)
+                    PixelText(
+                        text = value,
+                        style = PixelTypography.bodySm,
+                        color = dim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
             }
             when {
                 trailing != null -> trailing()
                 onClick != null -> Icon(
-                    imageVector = PixelIcons.ChevronRight,
+                    imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(PixelIcons.ChevronRight),
                     contentDescription = null,
                     tint = dim,
                     modifier = Modifier.size(16.dp),

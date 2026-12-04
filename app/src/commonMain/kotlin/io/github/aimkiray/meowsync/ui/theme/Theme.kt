@@ -12,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.text.font.FontFamily
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.themepack.ThemePack
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
@@ -314,9 +313,9 @@ private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
 
 @Composable
 private fun ipodMaterialTypography(): Typography {
-    val body = IpodTypography.body.copy(fontFamily = FontFamily.SansSerif)
-    val title = IpodTypography.title.copy(fontFamily = FontFamily.SansSerif)
-    val caption = IpodTypography.caption.copy(fontFamily = FontFamily.SansSerif)
+    val body = IpodTypography.body
+    val title = IpodTypography.title
+    val caption = IpodTypography.caption
     return Typography(
         displayLarge = title,
         displayMedium = title,

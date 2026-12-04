@@ -35,7 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -99,6 +99,26 @@ fun PixelCard(
     backgroundColor: Color = PixelColors.pxSurface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val clickMod = if (onClick != null) {
+            Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+        } else {
+            Modifier
+        }
+        Column(
+            modifier
+                .then(clickMod)
+                .background(lcd.surface),
+            content = content,
+        )
+        return
+    }
     val clickMod = if (onClick != null) {
         Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() },
@@ -278,7 +298,7 @@ private fun IpodListItem(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = minHeight.coerceAtLeast(48.dp))
+                .heightIn(min = minHeight.coerceAtLeast(io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight))
                 .then(clickMod)
                 .semantics { this.selected = selected }
                 .then(
@@ -310,7 +330,7 @@ private fun IpodListItem(
                 Spacer(Modifier.width(12.dp))
             }
             Column(Modifier.weight(1f)) {
-                val headlineStyle = IpodTypography.body.copy(fontFamily = FontFamily.SansSerif)
+                val headlineStyle = IpodTypography.body
                 if (marqueeHeadline) {
                     Text(
                         text = headline,
@@ -338,7 +358,7 @@ private fun IpodListItem(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = supporting,
-                        style = IpodTypography.bodySm.copy(fontFamily = FontFamily.SansSerif),
+                        style = IpodTypography.bodySm,
                         color = fgDim,
                         maxLines = supportingMaxLines,
                         overflow = TextOverflow.Ellipsis,

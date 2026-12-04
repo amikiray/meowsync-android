@@ -37,9 +37,9 @@ fun ErrorState(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = PixelIcons.SquareAlert,
+            imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(PixelIcons.SquareAlert),
             contentDescription = null,
-            tint = PixelColors.pxError,
+            tint = io.github.aimkiray.meowsync.ui.pixel.chromeColor(PixelColors.pxError),
             modifier = Modifier.size(48.dp),
         )
         Spacer(Modifier.height(16.dp))

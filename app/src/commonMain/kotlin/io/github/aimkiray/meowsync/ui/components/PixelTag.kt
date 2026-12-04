@@ -37,11 +37,35 @@ fun PixelTag(
     icon: ImageVector? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
 ) {
+    val tagColor = io.github.aimkiray.meowsync.ui.pixel.chromeColor(color)
+    if (io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()) {
+        Row(
+            modifier = modifier.padding(contentPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(icon),
+                    contentDescription = null,
+                    tint = tagColor,
+                    modifier = Modifier.size(10.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+            }
+            PixelText(
+                text = label,
+                style = PixelTypography.caption,
+                color = tagColor,
+                maxLines = 1,
+            )
+        }
+        return
+    }
     Box(
         modifier.pixelFrame(
             shape = PixelCornerShape(steps = 2, step = 1.dp),
-            backgroundColor = color.copy(alpha = 0.12f),
-            borderColor = color,
+            backgroundColor = tagColor.copy(alpha = 0.12f),
+            borderColor = tagColor,
             borderWidth = 1.dp,
         ),
         contentAlignment = Alignment.Center,
@@ -54,7 +78,7 @@ fun PixelTag(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = color,
+                    tint = tagColor,
                     modifier = Modifier.size(10.dp),
                 )
                 Spacer(Modifier.width(3.dp))
@@ -62,7 +86,7 @@ fun PixelTag(
             PixelText(
                 text = label,
                 style = PixelTypography.caption,
-                color = color,
+                color = tagColor,
                 maxLines = 1,
             )
         }

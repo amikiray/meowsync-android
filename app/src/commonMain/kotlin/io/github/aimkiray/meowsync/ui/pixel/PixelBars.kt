@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
@@ -400,9 +402,9 @@ private fun NavItemIcon(
         // 高度差；宽立绘落槽后槽宽张开，横向跳动属预期）
         Box(Modifier.size(DECOR_TAB_ICON_HEIGHT), contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = item.icon,
+                imageVector = chromeIcon(item.icon),
                 contentDescription = null,
-                tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+                tint = chromeColor(if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -410,9 +412,9 @@ private fun NavItemIcon(
         // 槽未配（decorPainter == null）/永久解码失败（Error）：完整像素回落，
         // 20dp 裸 Icon——marker 随 !decorated 回归，整项按像素态度量
         Icon(
-            imageVector = item.icon,
+            imageVector = chromeIcon(item.icon),
             contentDescription = null,
-            tint = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
+            tint = chromeColor(if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim),
             modifier = Modifier.size(20.dp),
         )
     }
@@ -525,6 +527,63 @@ fun PixelSnackbarHost(
 
 @Composable
 private fun PixelSnackbar(data: SnackbarData) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Row(
+            Modifier
+                .centeredMaxWidth(AdaptiveWidths.Snackbar)
+                .background(lcd.surface)
+                .border(1.dp, lcd.divider)
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(
+                Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .drawBehind { drawRect(lcd.selectedBottom, size = size) },
+            )
+            PixelText(
+                text = data.visuals.message,
+                style = IpodTypography.bodySm,
+                color = lcd.text,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp),
+            )
+            data.visuals.actionLabel?.let { label ->
+                Box(
+                    Modifier
+                        .sizeIn(minHeight = 48.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { data.performAction() },
+                        )
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PixelText(
+                        text = label,
+                        style = IpodTypography.body,
+                        color = lcd.selectedBottom,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (data.visuals.withDismissAction) {
+                PixelIconButton(
+                    icon = PixelIcons.Close,
+                    onClick = { data.dismiss() },
+                    contentDescription = "关闭",
+                    boxed = false,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        return
+    }
     val accent = PixelColors.pxPrimary
     Row(
         Modifier

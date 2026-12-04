@@ -27,8 +27,10 @@ import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
@@ -219,9 +221,9 @@ private fun MenuActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = icon,
+            imageVector = chromeIcon(icon),
             contentDescription = null,
-            tint = tint,
+            tint = chromeColor(tint),
             modifier = Modifier
                 .size(20.dp)
                 .graphicsLayer { rotationZ = iconRotation },

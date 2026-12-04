@@ -100,6 +100,23 @@ class FakeQueuePlayer : QueuePlayer {
     private var _speed: Float = 1f
     override val speed: Float get() = _speed
 
+    // Fake 的出厂音量取持久化默认值；同值写与 Exo 一样无边沿，也不污染操作序列
+    private var _volume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
+    /**
+     * ExoPlayer 同语义：赋值写生效值（钳 [0,1]）并仅边沿上抛 `onVolumeChanged`——
+     * 测试直写即模拟外部控制器；QM 命令路径的同值回声由镜像守卫吸收。
+     */
+    override var volume: Float
+        get() = _volume
+        set(value) {
+            val clamped = clampPlaybackVolume(value)
+            if (_volume == clamped) return
+            ops += "setVolume($clamped)"
+            rec("setVolume")
+            _volume = clamped
+            listener?.onVolumeChanged(clamped)
+        }
+
     private var _repeatMode: Int = QueuePlayer.REPEAT_OFF
     /**
      * ExoPlayer 同语义：仅边沿上抛 `onRepeatModeChanged`（同值写空转）——

@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,11 +37,19 @@ import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
-import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.components.ScreenState
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomeMenu
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
+import io.github.aimkiray.meowsync.ui.ipod.IpodPlaySurface
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.listPlayOpensPlayer
+import io.github.aimkiray.meowsync.ui.ipod.shuffleOpensPlayer
+import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
-import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -74,6 +83,7 @@ fun HomeScreen(
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenLyrics: () -> Unit = {},
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -86,11 +96,109 @@ fun HomeScreen(
     val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
+    val coverFlowBackside by viewModel.coverFlowBackside.collectAsStateWithLifecycle()
+    val playback by viewModel.playback.collectAsStateWithLifecycle()
+    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingArchiveDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val nowPlayingEnabled by viewModel.hasNowPlaying.collectAsStateWithLifecycle()
+    val shuffleEnabled by viewModel.canShuffle.collectAsStateWithLifecycle()
+    val homeScope = rememberCoroutineScope()
+    val homePageHolder = LocalIpodHomePageHolder.current
 
     LaunchedEffect(viewModel) {
         viewModel.notice.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    if (isIpodChrome()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+        IpodHomeMenu(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            library = library,
+            archives = archives,
+            recent = recent,
+            downloadedCounts = downloadedCounts,
+            tombstonedIds = tombstonedIds,
+            archivesBusy = busy,
+            nowPlayingEnabled = nowPlayingEnabled,
+            shuffleEnabled = shuffleEnabled,
+            coverFlowBackside = coverFlowBackside,
+            playback = playback,
+            queueState = queueState,
+            onSelectCoverFlowBackside = viewModel::selectCoverFlowBackside,
+            onPlayCoverFlowBackside = { index, onResult ->
+                viewModel.playCoverFlowBackside(index) { accepted ->
+                    onResult(accepted)
+                    if (accepted && listPlayOpensPlayer(IpodPlaySurface.CoverFlowBackside)) {
+                        onOpenPlayer()
+                    }
+                }
+            },
+            onCoverFlowSeek = viewModel::seekCoverFlow,
+            onCoverFlowVolume = viewModel::setCoverFlowVolume,
+            overlayOpen = showImportDialog || pendingArchiveDeleteId != null,
+            onDismissOverlay = {
+                showImportDialog = false
+                pendingArchiveDeleteId = null
+            },
+            onOpenPlaylist = onOpenPlaylist,
+            onOpenSearch = onOpenSearch,
+            onOpenHistory = onOpenHistory,
+            onOpenDownloads = onOpenDownloads,
+            onOpenSettings = onOpenSettings,
+            onOpenPlayer = onOpenPlayer,
+            onOpenLyrics = onOpenLyrics,
+            onShuffle = {
+                homeScope.launch {
+                    val ok = viewModel.shuffleAll()
+                    if (ok && shuffleOpensPlayer(homePageHolder?.page ?: IpodHomePage.Main)) {
+                        onOpenPlayer()
+                    }
+                }
+            },
+            onImport = { showImportDialog = true },
+            onRetryArchives = viewModel::refreshArchives,
+            onRefreshArchive = viewModel::refreshServerPlaylist,
+            onDownloadArchive = viewModel::downloadServerPlaylist,
+            onRequestDeleteArchive = { pendingArchiveDeleteId = it.id },
+        )
+        }
+        if (showImportDialog) {
+            ImportPlaylistDialog(
+                busy = busy,
+                onDismiss = { showImportDialog = false },
+                onConfirm = { input ->
+                    showImportDialog = false
+                    viewModel.importPlaylist(input)
+                },
+            )
+        }
+        pendingArchiveDeleteId?.let { id ->
+            val p = (archives as? ScreenState.Ready)?.data?.firstOrNull { it.id == id }
+            if (p == null) {
+                LaunchedEffect(id) { pendingArchiveDeleteId = null }
+            } else {
+                PixelDialog(
+                    title = "删除歌单",
+                    text = archivesDeleteDialogText(p),
+                    icon = PixelIcons.WarningDiamond,
+                    confirmLabel = "删除",
+                    onConfirm = {
+                        viewModel.deleteServerPlaylist(p)
+                        pendingArchiveDeleteId = null
+                    },
+                    dismissLabel = "取消",
+                    onDismiss = { pendingArchiveDeleteId = null },
+                    confirmDestructive = true,
+                )
+            }
+        }
+        return
     }
 
     Scaffold(
@@ -119,14 +227,12 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (!isIpodChrome()) {
-                // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
-                QuickActionsRow(
-                    downloadedTotal = downloadedTotal,
-                    onOpenDownloads = onOpenDownloads,
-                    onOpenHistory = onOpenHistory,
-                )
-            }
+            // §6.3 quick action 条：每 Tab 顶部固定一条（两 tab 同一组入口）
+            QuickActionsRow(
+                downloadedTotal = downloadedTotal,
+                onOpenDownloads = onOpenDownloads,
+                onOpenHistory = onOpenHistory,
+            )
             if (tab == HomeTab.LIBRARY && localPushBlocks.isNotEmpty()) {
                 val reasons = localPushBlocks.values.toSet().map {
                     when (it) {
@@ -135,19 +241,6 @@ fun HomeScreen(
                     }
                 }
                 PixelText("部分本地数据未同步：${reasons.joinToString("、")}", modifier = Modifier.padding(horizontal = 16.dp))
-            }
-            val ipodHomeHeader: (@Composable () -> Unit)? = if (isIpodChrome()) {
-                {
-                    IpodHomeChooser(
-                        tab = tab,
-                        downloadedTotal = downloadedTotal,
-                        onSelectHomeTab = onSelectHomeTab,
-                        onOpenHistory = onOpenHistory,
-                        onOpenDownloads = onOpenDownloads,
-                    )
-                }
-            } else {
-                null
             }
             when (tab) {
                 HomeTab.LIBRARY -> LibraryTab(
@@ -160,7 +253,6 @@ fun HomeScreen(
                     onOpenPlaylist = onOpenPlaylist,
                     onPlayRecent = { i -> viewModel.playRecent(i); onOpenPlayer() },
                     onShowAllRecent = onOpenHistory,
-                    header = ipodHomeHeader,
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
                     state = archives,
@@ -174,7 +266,6 @@ fun HomeScreen(
                     onRefreshRow = viewModel::refreshServerPlaylist,
                     onDeleteRow = viewModel::deleteServerPlaylist,
                     onDownloadAll = viewModel::downloadServerPlaylist,
-                    header = ipodHomeHeader,
                 )
             }
         }
@@ -190,55 +281,6 @@ fun HomeScreen(
             },
         )
     }
-}
-
-@Composable
-private fun IpodHomeChooser(
-    tab: HomeTab,
-    downloadedTotal: Int,
-    onSelectHomeTab: (HomeTab) -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenDownloads: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        PixelListItem(
-            headline = "我的歌单",
-            selected = tab == HomeTab.LIBRARY,
-            marqueeHeadline = false,
-            onClick = { onSelectHomeTab(HomeTab.LIBRARY) },
-            trailing = { IpodRowChevron(selected = tab == HomeTab.LIBRARY) },
-        )
-        PixelListItem(
-            headline = "已下载",
-            selected = tab == HomeTab.ARCHIVES,
-            marqueeHeadline = false,
-            onClick = { onSelectHomeTab(HomeTab.ARCHIVES) },
-            trailing = { IpodRowChevron(selected = tab == HomeTab.ARCHIVES) },
-        )
-        PixelListItem(
-            headline = "播放历史",
-            marqueeHeadline = false,
-            onClick = onOpenHistory,
-            trailing = { IpodRowChevron() },
-        )
-        PixelListItem(
-            headline = downloadsQuickLabel(downloadedTotal),
-            marqueeHeadline = false,
-            onClick = onOpenDownloads,
-            trailing = { IpodRowChevron() },
-        )
-    }
-}
-
-@Composable
-private fun IpodRowChevron(selected: Boolean = false) {
-    val lcd = LocalIpodColors.current
-    Icon(
-        imageVector = PixelIcons.ChevronRight,
-        contentDescription = null,
-        tint = if (selected) lcd.selectedForeground else lcd.textSecondary,
-        modifier = Modifier.size(16.dp),
-    )
 }
 
 /** 下载卡 label：N>0 显示「本机下载 · N」，否则「本机下载」（JVM 直测，S-02） */
@@ -295,9 +337,9 @@ private fun QuickActionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = chromeIcon(icon),
                 contentDescription = null, // 卡片合并朗读 label
-                tint = PixelColors.pxPrimary,
+                tint = chromeColor(PixelColors.pxPrimary),
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))

@@ -46,6 +46,7 @@ class SettingsRepository internal constructor(
         val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val KEY_PLAYBACK_VOLUME = floatPreferencesKey("playback_volume")
         val KEY_DOWNLOAD_TOKEN = stringPreferencesKey("download_token")
         val KEY_QQ_LOGGED_IN = booleanPreferencesKey("qq_logged_in")
         val KEY_LYRIC_FONT_SCALE = floatPreferencesKey("lyric_font_scale")
@@ -57,6 +58,9 @@ class SettingsRepository internal constructor(
         const val DEFAULT_AUDIO_QUALITY = 320000
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_SPEED = 1.0f
+        /** iPod chrome unset default (DESIGN §12). Pixel unset is [DEFAULT_PLAYBACK_VOLUME_PIXEL]. */
+        const val DEFAULT_PLAYBACK_VOLUME = 0.5f
+        const val DEFAULT_PLAYBACK_VOLUME_PIXEL = 1.0f
         const val DEFAULT_LYRIC_FONT_SCALE = 1.0f
         const val DEFAULT_LYRIC_DISPLAY_MODE = "dual"
         const val DEFAULT_PIXEL_SCANLINES = true
@@ -72,6 +76,7 @@ class SettingsRepository internal constructor(
         const val QUALITY_STANDARD = 192000
         val THEME_MODES = setOf("system", "dark", "light")
         val SPEED_RANGE = 0.5f..3.0f
+        val PLAYBACK_VOLUME_RANGE = 0f..1f
 
         /** §13.4 歌词字号缩放取值域（步进 0.1，读写口同钳） */
         val LYRIC_FONT_SCALE_RANGE = 0.8f..1.6f
@@ -104,6 +109,13 @@ class SettingsRepository internal constructor(
         const val DEVICE_COLOR_BLACK = "black"
         const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
         val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
+
+        /**
+         * Unset [KEY_PLAYBACK_VOLUME] default: Pixel 1.0, iPod 0.5.
+         * A persisted key always wins, including across chrome switches.
+         */
+        fun defaultPlaybackVolume(uiChrome: String?): Float =
+            if (uiChrome == UI_CHROME_IPOD) DEFAULT_PLAYBACK_VOLUME else DEFAULT_PLAYBACK_VOLUME_PIXEL
         val DEVICE_COLORS = setOf(DEVICE_COLOR_SILVER, DEVICE_COLOR_BLACK)
     }
 
@@ -189,6 +201,14 @@ class SettingsRepository internal constructor(
     val playbackSpeed: Flow<Float> = dataStore.data.map {
         it[KEY_PLAYBACK_SPEED]?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
     }
+
+    /** 归一化 player-media volume（0–1；未写键时 Pixel=1.0 / iPod=0.5；非硬件 stream volume） */
+    val playbackVolume: Flow<Float> = dataStore.data.map { prefs ->
+        prefs[KEY_PLAYBACK_VOLUME]
+            ?.takeUnless { v -> v.isNaN() }
+            ?.coerceIn(PLAYBACK_VOLUME_RANGE)
+            ?: defaultPlaybackVolume(prefs[KEY_UI_CHROME])
+    }.distinctUntilChanged()
 
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */
     val downloadToken: Flow<String?> = kvRevision.map {
@@ -289,6 +309,11 @@ class SettingsRepository internal constructor(
 
     suspend fun setPlaybackSpeed(speed: Float) {
         dataStore.edit { it[KEY_PLAYBACK_SPEED] = speed.coerceIn(SPEED_RANGE) }
+    }
+
+    suspend fun setPlaybackVolume(volume: Float) {
+        val clamped = if (volume.isNaN()) DEFAULT_PLAYBACK_VOLUME else volume.coerceIn(PLAYBACK_VOLUME_RANGE)
+        dataStore.edit { it[KEY_PLAYBACK_VOLUME] = clamped }
     }
 
     suspend fun setQqLoggedIn(loggedIn: Boolean) {

@@ -1,10 +1,13 @@
 package io.github.aimkiray.meowsync.core.util
 
+import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.playback.FakeServerUrlProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * commonMain `CoverThumbs.kt`（ServerUrlProvider 面）钉测——与 androidMain
@@ -73,5 +76,38 @@ class CoverThumbsTest {
         }
         // 收窄语义钉死：其它 y.qq.com 子域（u./c./shc 等 JSON 端点域）仍拒
         assertNull(proxiedCoverUrl("https://u.y.qq.com/cgi-bin/x", base))
+    }
+
+    @Test
+    fun `netease track 无顶层 picUrl 时回退 al picUrl`() {
+        // Netease tracks NEVER carry top-level picUrl — artwork lives
+        // exclusively in al.picUrl. The canonical chain must resolve it;
+        // picUrl-only resolution is the permanent-placeholder bug being fixed.
+        val alUrl = "https://p1.music.126.net/album.jpg"
+        val track = Track(
+            id = "33894312",
+            al = buildJsonObject { put("picUrl", alUrl) },
+        )
+        assertEquals(null, track.picUrl)
+        assertEquals(alUrl, track.albumOrNull?.picUrl)
+        assertEquals(
+            coverThumbUrl(alUrl, 160, noBase),
+            coverUrl(track, noBase, 160),
+        )
+        assertEquals(
+            listOf(coverThumbUrl(alUrl, 160, noBase)),
+            coverUrls(track, noBase, 160),
+        )
+        // Top-level picUrl wins when both exist (chain priority unchanged).
+        val topUrl = "https://p1.music.126.net/top.jpg"
+        val both = Track(
+            id = "1",
+            picUrl = topUrl,
+            al = buildJsonObject { put("picUrl", alUrl) },
+        )
+        assertEquals(coverThumbUrl(topUrl, 160, noBase), coverUrl(both, noBase, 160))
+        // No artwork anywhere: chain yields nothing, never a bogus URL.
+        assertEquals(null, coverUrl(Track(id = "2"), noBase, 160))
+        assertEquals(emptyList(), coverUrls(Track(id = "2"), noBase, 160))
     }
 }

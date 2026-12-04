@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -61,7 +62,9 @@ internal fun LyricsTopBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (decorActive) Color.Transparent else PixelColors.pxSurface)
+            .background(
+                if (decorActive) Color.Transparent else chromeColor(PixelColors.pxSurface),
+            )
             .statusBarsPadding(),   // v5 C-2：壳层常驻 0-inset，顶栏自持 statusBars
     ) {
         Row(

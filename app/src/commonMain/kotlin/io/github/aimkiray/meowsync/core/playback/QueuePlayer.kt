@@ -30,6 +30,13 @@ interface QueuePlayer {
     val isPlaying: Boolean
     val playWhenReady: Boolean
     val speed: Float
+
+    /**
+     * 归一化 player-media 音量（非硬件 stream volume）——有效域 [0,1]；
+     * 实现侧可钳制越界输入。持久化归 `SettingsRepository`/控制器命令链，
+     * 播放器实现自身不落盘。
+     */
+    var volume: Float
     var repeatMode: Int            // Player.REPEAT_MODE_*
 
     fun setQueue(items: List<QueueItem>, startIndex: Int, startPositionMs: Long)
@@ -86,10 +93,13 @@ interface QueuePlayer {
  *   控制器直写 `player.repeatMode` 不经 QM 镜像）——`QueueManager` 据此回写
  *   `queueState.loopMode` 镜像 + 偏好写穿；QM 命令路径写出的同值变更经
  *   镜像同值守卫幂等吸收。实现侧仅边沿触发（默认 no-op 免破旧 listener）。
+ * - `onVolumeChanged`：player-media volume 边沿——外部控制器直写时回写
+ *   `QueueManager` 音量镜像；QM 命令路径写出的同值变更由同值守卫吸收。
  */
 interface QueuePlayerListener {
     fun onItemTransition(newIndex: Int)
     fun onStateChanged()
     fun onPlayWhenReadyChanged(playWhenReady: Boolean) {}
     fun onRepeatModeChanged(mode: Int) {}
+    fun onVolumeChanged(volume: Float) {}
 }

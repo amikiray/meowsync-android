@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
@@ -97,8 +98,9 @@ fun LibraryTab(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     var viewMode by rememberSaveable { mutableStateOf(LibraryViewMode.List) }
-    val effectiveViewMode = if (isIpodChrome()) LibraryViewMode.List else viewMode
-    val showViewToggle = !isIpodChrome()
+    val ipod = isIpodChrome()
+    val effectiveViewMode = if (ipod) LibraryViewMode.List else viewMode
+    val showViewToggle = !ipod
     val refreshState = rememberPullToRefreshState()
     val recentCardWidth = if (LocalWindowWidthClass.current == WindowWidthClass.Compact) 112.dp else 128.dp
     PullToRefreshBox(
@@ -222,13 +224,45 @@ fun LibraryTab(
                                     )
                                 }
                             }
-                            item(key = "recent_row") {
-                                RecentTracksRow(
-                                    recent = recent,
-                                    onPlay = onPlayRecent,
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    cardWidth = recentCardWidth,
-                                )
+                            if (ipod) {
+                                itemsIndexed(
+                                    recent,
+                                    key = { i, t -> "recent_$i:${t.id}" },
+                                ) { i, track ->
+                                    PixelListItem(
+                                        headline = track.name.ifBlank { "(未命名)" },
+                                        supporting = track.artistsText,
+                                        minHeight = io.github.aimkiray.meowsync.ui.ipod.IpodLcdRowMinHeight,
+                                        onClick = { onPlayRecent(i) },
+                                        leading = {
+                                            TrackCover(
+                                                track = track,
+                                                sizePx = 96,
+                                                modifier = Modifier.size(48.dp),
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        trailing = {
+                                            Icon(
+                                                imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(
+                                                    PixelIcons.ChevronRight,
+                                                ),
+                                                contentDescription = null,
+                                                tint = io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.textSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                    )
+                                }
+                            } else {
+                                item(key = "recent_row") {
+                                    RecentTracksRow(
+                                        recent = recent,
+                                        onPlay = onPlayRecent,
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        cardWidth = recentCardWidth,
+                                    )
+                                }
                             }
                         }
                         if (list.isNotEmpty()) {
