@@ -116,6 +116,15 @@ class PlayerLayoutLogicTest {
         assertEquals(-1, ipodTrackSwitchDirection(1, 0, 2))
     }
 
+    @Test
+    fun `ipodTrackSwitchDirection - 非法索引或空队列安全回退前进方向`() {
+        assertEquals(1, ipodTrackSwitchDirection(-1, 0, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, -1, 10))
+        assertEquals(1, ipodTrackSwitchDirection(10, 0, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, 10, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, 0, 0))
+    }
+
     // ── queueSummaryText（全部时长已知才拼总时长）──
 
     @Test

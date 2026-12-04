@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,11 +22,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
@@ -66,7 +69,8 @@ import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
  *   cleanly with `FilterQuality.Medium`, and the flipped copy uses identical
  *   fit/alignment so the mirror matches; the placeholder is hidden once the
  *   image has loaded so non-square covers never bleed gray backdrop/icons;
- * - covers carry no border (upstream border widths are all 0);
+ * - covers carry an optional 1 dp physical sleeve border painted tightly around
+ *   the fitted artwork rect when [showArtworkBorder] is enabled;
  * - the strip fades in over [IPOD_REFLECTION_FADE_MS] with Flutter's easeIn
  *   cubic when the composable first enters composition.
  */
@@ -116,6 +120,35 @@ internal fun ipodFitCoverInMax(maxEdge: Dp, srcWidth: Float, srcHeight: Float): 
 }
 
 /**
+ * Exact painted rect for the 1 dp artwork sleeve border under `ContentScale.Fit`
+ * + `Alignment.BottomCenter`. Non-square covers in a square slot (Cover Flow
+ * Browse) hug the decoded image bounds instead of leaving a hollow wireframe;
+ * unloaded images fall back to the full box only when [showPlaceholder] draws.
+ */
+internal fun ipodArtworkBorderRect(
+    boxWidth: Float,
+    boxHeight: Float,
+    srcWidth: Float,
+    srcHeight: Float,
+    imageLoaded: Boolean,
+    showPlaceholder: Boolean,
+): Rect? {
+    if (boxWidth <= 0f || boxHeight <= 0f) return null
+    if (!imageLoaded) {
+        return if (showPlaceholder) Rect(0f, 0f, boxWidth, boxHeight) else null
+    }
+    if (!srcWidth.isFinite() || !srcHeight.isFinite() || srcWidth <= 0f || srcHeight <= 0f) {
+        return Rect(0f, 0f, boxWidth, boxHeight)
+    }
+    val scale = minOf(boxWidth / srcWidth, boxHeight / srcHeight)
+    val paintedW = (srcWidth * scale).coerceAtMost(boxWidth)
+    val paintedH = (srcHeight * scale).coerceAtMost(boxHeight)
+    val left = (boxWidth - paintedW) / 2f
+    val top = boxHeight - paintedH
+    return Rect(left, top, left + paintedW, top + paintedH)
+}
+
+/**
  * Shared iPod artwork plus Classipod strip reflection. The painter is supplied
  * by the caller exactly once and the same painter object is drawn by both
  * halves, so Coil loading/error/crossfade state cannot diverge between them.
@@ -149,6 +182,16 @@ internal fun IpodReflectedCover(
     } else {
         Color(0xFFE5E5E5)
     }
+    val imageLoaded = if (painter is AsyncImagePainter) {
+        painter.state.collectAsState().value is AsyncImagePainter.State.Success
+    } else {
+        true
+    }
+    val (srcW, srcH) = if (showArtworkBorder) {
+        rememberIpodCoverSourcePx(painter)
+    } else {
+        1f to 1f
+    }
     // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
     // the widget is created; keyed composition in the carousel restarts it per
     // cover exactly the way keyed Flutter widgets recreate the state.
@@ -169,7 +212,31 @@ internal fun IpodReflectedCover(
                 .size(coverWidth, coverHeight)
                 .then(
                     if (showArtworkBorder) {
-                        Modifier.border(1.dp, artworkBorderColor, RectangleShape)
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val rect = ipodArtworkBorderRect(
+                                boxWidth = size.width,
+                                boxHeight = size.height,
+                                srcWidth = srcW,
+                                srcHeight = srcH,
+                                imageLoaded = imageLoaded,
+                                showPlaceholder = showPlaceholder,
+                            )
+                            if (rect != null) {
+                                val strokePx = 1.dp.toPx()
+                                val half = strokePx / 2f
+                                val insetW = (rect.width - strokePx).coerceAtLeast(0f)
+                                val insetH = (rect.height - strokePx).coerceAtLeast(0f)
+                                if (insetW > 0f && insetH > 0f) {
+                                    drawRect(
+                                        color = artworkBorderColor,
+                                        topLeft = Offset(rect.left + half, rect.top + half),
+                                        size = Size(insetW, insetH),
+                                        style = Stroke(width = strokePx),
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         Modifier
                     },

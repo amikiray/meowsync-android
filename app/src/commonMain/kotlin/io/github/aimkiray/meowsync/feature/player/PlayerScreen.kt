@@ -60,6 +60,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -76,6 +77,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -1583,12 +1585,19 @@ internal fun ipodTrackSwitchDirection(
     currentIndex: Int,
     totalCount: Int,
 ): Int {
+    if (previousIndex !in 0 until totalCount || currentIndex !in 0 until totalCount) return 1
     if (totalCount > 2) {
         if (previousIndex == totalCount - 1 && currentIndex == 0) return 1
         if (previousIndex == 0 && currentIndex == totalCount - 1) return -1
     }
     return if (currentIndex < previousIndex) -1 else 1
 }
+
+private class IpodTrackSwitchMemory(
+    var queueId: Long,
+    var index: Int,
+    var direction: Int = 1,
+)
 
 private val IpodNowPlayingMicroStripHeight = 18.dp
 private const val IPOD_TRACK_SWITCH_ANIMATION_MS = 220
@@ -1780,19 +1789,22 @@ private fun IpodNowPlaying(
         }
         return
     }
-    var lastQueueId by remember { mutableStateOf(item.queueId) }
-    var lastQueueIndex by remember { mutableIntStateOf(queue.currentIndex) }
-    var trackSwitchDirection by remember { mutableIntStateOf(1) }
-    if (item.queueId != lastQueueId) {
-        trackSwitchDirection = ipodTrackSwitchDirection(
-            previousIndex = lastQueueIndex,
+    val trackSwitchMemory = remember {
+        IpodTrackSwitchMemory(queueId = item.queueId, index = queue.currentIndex)
+    }
+    val trackSwitchDirection = if (item.queueId != trackSwitchMemory.queueId) {
+        ipodTrackSwitchDirection(
+            previousIndex = trackSwitchMemory.index,
             currentIndex = queue.currentIndex,
             totalCount = queue.items.size,
         )
-        lastQueueId = item.queueId
-        lastQueueIndex = queue.currentIndex
-    } else if (queue.currentIndex != lastQueueIndex) {
-        lastQueueIndex = queue.currentIndex
+    } else {
+        trackSwitchMemory.direction
+    }
+    SideEffect {
+        trackSwitchMemory.queueId = item.queueId
+        trackSwitchMemory.index = queue.currentIndex
+        trackSwitchMemory.direction = trackSwitchDirection
     }
     val reducedMotion = LocalPixelEffects.current.reducedMotion
     val trackSwitchSlidePx = with(LocalDensity.current) { 16.dp.roundToPx() }
@@ -1869,7 +1881,8 @@ private fun IpodNowPlaying(
             BoxWithConstraints(
                 Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .clipToBounds(),
             ) {
                 val npCoverSize = ipodNowPlayingCoverSize(maxHeight)
                 AnimatedContent(
@@ -1898,8 +1911,9 @@ private fun IpodNowPlaying(
                     label = "ipodNowPlayingTrackSwitch",
                 ) { targetItem ->
                     val targetTrack = targetItem.track
+                    val isCurrentSlot = targetItem.queueId == item.queueId
                     val slotFailureHint = targetItem.failedReason
-                        ?: if (targetItem.queueId == item.queueId) failureHint else null
+                        ?: if (isCurrentSlot) failureHint else null
                     Row(
                         Modifier
                             .fillMaxSize()
@@ -1909,22 +1923,26 @@ private fun IpodNowPlaying(
                         IpodReflectiveCover(
                             track = targetTrack,
                             coverSize = npCoverSize,
-                            modifier = Modifier
-                                .semantics { contentDescription = "查看歌词" }
-                                .combinedClickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    role = Role.Button,
-                                    onClick = {
-                                        if (!overlayOpen && !actionsOpen && !controls.dragging) {
-                                            controls.closeScrubAndFlush(onSeek)
-                                            onLyricsClick()
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (!overlayOpen && !actionsOpen) openActions()
-                                    },
-                                ),
+                            modifier = if (isCurrentSlot) {
+                                Modifier
+                                    .semantics { contentDescription = "查看歌词" }
+                                    .combinedClickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        role = Role.Button,
+                                        onClick = {
+                                            if (!overlayOpen && !actionsOpen && !controls.dragging) {
+                                                controls.closeScrubAndFlush(onSeek)
+                                                onLyricsClick()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!overlayOpen && !actionsOpen) openActions()
+                                        },
+                                    )
+                            } else {
+                                Modifier
+                            },
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {

@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -365,7 +364,7 @@ fun IpodClickWheel(
     val clock = remember { TimeSource.Monotonic.markNow() }
     var pressedRegion by remember { mutableStateOf(WheelRegion.None) }
 
-    val centerPress by animateFloatAsState(
+    val centerPressState = animateFloatAsState(
         targetValue = if (pressedRegion == WheelRegion.Center) 1f else 0f,
         animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
         label = "wheelCenterPress",
@@ -492,6 +491,11 @@ fun IpodClickWheel(
                     fun track(change: PointerInputChange) {
                         latest = change.position
                         if (!change.pressed) return
+                        if ((change.position - origin).getDistance() / densityScale >= panThreshold ||
+                            regionOf(change.position) != downRegion
+                        ) {
+                            pressedRegion = WheelRegion.None
+                        }
                         wheelTrackAngleSample(change.position, center, centerRadiusPx, accumulator) { direction ->
                             hasScrolled = true
                             pressedRegion = WheelRegion.None
@@ -555,25 +559,27 @@ fun IpodClickWheel(
     ) {
         if (selectSize > 0.dp) {
             val insetShadow = chrome.wheelInnerTop
-            val centerScale = 1f - 0.025f * centerPress
             Box(
                 Modifier
                     .align(Alignment.Center)
                     .size(selectSize)
                     .graphicsLayer {
-                        scaleX = centerScale
-                        scaleY = centerScale
+                        val s = 1f - 0.025f * centerPressState.value
+                        scaleX = s
+                        scaleY = s
                     }
                     .clip(CircleShape)
                     .background(chrome.control)
-                    .drawWithContent {
-                        drawContent()
-                        // Faithful `box-shadow: <color> 0px 1em 3em inset`: soft
-                        // top-down concave wash + broad perimeter rim biased
-                        // slightly downward + delicate bottom inner catch-light.
+                    .drawWithCache {
                         val r = size.minDimension / 2f
-                        drawCircle(
-                            brush = Brush.verticalGradient(
+                        if (r <= 0f) {
+                            onDrawBehind {}
+                        } else {
+                            val centerPoint = Offset(size.width / 2f, size.height / 2f)
+                            // Faithful `box-shadow: <color> 0px 1em 3em inset`: soft
+                            // top-down concave wash + broad perimeter rim biased
+                            // slightly downward + delicate bottom inner catch-light.
+                            val verticalWash = Brush.verticalGradient(
                                 colorStops = if (isBlack) {
                                     arrayOf(
                                         0.00f to insetShadow.copy(alpha = 0.84f),
@@ -591,53 +597,62 @@ fun IpodClickWheel(
                                 },
                                 startY = 0f,
                                 endY = size.height,
-                            ),
-                            radius = r,
-                            center = center,
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
+                            )
+                            val perimeterRim = Brush.radialGradient(
                                 colorStops = arrayOf(
                                     0.00f to Color.Transparent,
                                     0.55f to Color.Transparent,
                                     0.82f to insetShadow.copy(alpha = if (isBlack) 0.28f else 0.18f),
                                     1.00f to insetShadow.copy(alpha = if (isBlack) 0.65f else 0.44f),
                                 ),
-                                center = Offset(center.x, center.y + r * 0.28f),
+                                center = Offset(centerPoint.x, centerPoint.y + r * 0.28f),
                                 radius = r * 1.18f,
-                            ),
-                            radius = r,
-                            center = center,
-                        )
-                        val catchLightInset = 1.2.dp.toPx()
-                        val catchLightDiameter = (size.minDimension - catchLightInset * 2f)
-                            .coerceAtLeast(0f)
-                        if (catchLightDiameter > 0f) {
-                            drawArc(
-                                brush = Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.55f to Color.Transparent,
-                                        1.00f to Color.White.copy(
-                                            alpha = if (isBlack) 0.12f else 0.55f,
-                                        ),
+                            )
+                            val catchLightInset = 1.55.dp.toPx()
+                            val catchLightDiameter = (size.minDimension - catchLightInset * 2f)
+                                .coerceAtLeast(0f)
+                            val catchLightBrush = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.55f to Color.Transparent,
+                                    1.00f to Color.White.copy(
+                                        alpha = if (isBlack) 0.12f else 0.55f,
                                     ),
-                                    startY = 0f,
-                                    endY = size.height,
                                 ),
-                                startAngle = 20f,
-                                sweepAngle = 140f,
-                                useCenter = false,
-                                topLeft = Offset(catchLightInset, catchLightInset),
-                                size = Size(catchLightDiameter, catchLightDiameter),
-                                style = Stroke(width = 1.1.dp.toPx()),
+                                startY = 0f,
+                                endY = size.height,
                             )
-                        }
-                        if (centerPress > 0.001f) {
-                            drawCircle(
-                                color = Color.Black.copy(alpha = 0.09f * centerPress),
-                                radius = r,
-                                center = center,
-                            )
+                            val catchLightStroke = Stroke(width = 1.1.dp.toPx())
+                            onDrawBehind {
+                                drawCircle(
+                                    brush = verticalWash,
+                                    radius = r,
+                                    center = centerPoint,
+                                )
+                                drawCircle(
+                                    brush = perimeterRim,
+                                    radius = r,
+                                    center = centerPoint,
+                                )
+                                if (catchLightDiameter > 0f) {
+                                    drawArc(
+                                        brush = catchLightBrush,
+                                        startAngle = 20f,
+                                        sweepAngle = 140f,
+                                        useCenter = false,
+                                        topLeft = Offset(catchLightInset, catchLightInset),
+                                        size = Size(catchLightDiameter, catchLightDiameter),
+                                        style = catchLightStroke,
+                                    )
+                                }
+                                val press = centerPressState.value
+                                if (press > 0.001f) {
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.09f * press),
+                                        radius = r,
+                                        center = centerPoint,
+                                    )
+                                }
+                            }
                         }
                     }
                     .border(1.dp, chrome.controlBorder, CircleShape),

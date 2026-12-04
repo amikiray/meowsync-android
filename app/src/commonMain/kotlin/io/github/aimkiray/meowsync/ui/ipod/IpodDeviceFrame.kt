@@ -424,6 +424,9 @@ fun IpodDeviceFrame(
                                     .fillMaxWidth()
                                     .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
                                     .drawWithCache {
+                                        if (size.width <= 0f || size.height <= 0f) {
+                                            return@drawWithCache onDrawBehind {}
+                                        }
                                         val bevelPx = 1.dp.toPx()
                                         val half = bevelPx / 2f
                                         val radius = 8.dp.toPx() + half
@@ -460,21 +463,26 @@ fun IpodDeviceFrame(
                                     .padding(IpodLcdBezel)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(lcd.background)
-                                    .drawWithContent {
-                                        drawContent()
-                                        val shadowH = 2.5.dp.toPx()
-                                        if (shadowH > 0f && size.width > 0f && size.height > 0f) {
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        Color.Black.copy(alpha = 0.14f),
-                                                        Color.Transparent,
-                                                    ),
-                                                    startY = 0f,
-                                                    endY = shadowH,
+                                    .drawWithCache {
+                                        val shadowH = 2.5.dp.toPx().coerceIn(0f, size.height)
+                                        if (shadowH <= 0f || size.width <= 0f) {
+                                            onDrawWithContent { drawContent() }
+                                        } else {
+                                            val recessBrush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = 0.14f),
+                                                    Color.Transparent,
                                                 ),
-                                                size = Size(size.width, shadowH),
+                                                startY = 0f,
+                                                endY = shadowH,
                                             )
+                                            onDrawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = recessBrush,
+                                                    size = Size(size.width, shadowH),
+                                                )
+                                            }
                                         }
                                     }
                                     // LCD sits inside a fixed <= 252 dp top bezel; prevent child
@@ -619,11 +627,11 @@ internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
             )
 
             val rimAlpha = if (isBlackChassis) 0.08f else 0.22f
-            val rimHeight = (h * 0.02f).coerceAtLeast(1f)
+            val rimHeight = (h * 0.02f).coerceIn(0f, h)
             val rimBrush = Brush.verticalGradient(
                 colors = listOf(Color.White.copy(alpha = rimAlpha), Color.Transparent),
                 startY = 0f,
-                endY = rimHeight,
+                endY = rimHeight.coerceAtLeast(1f),
             )
 
             onDrawBehind {
@@ -639,7 +647,9 @@ internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
                 clipPath(rightPath) {
                     drawRect(rightBrush, topLeft = Offset(w - m, 0f), size = Size(m, h))
                 }
-                drawRect(rimBrush, topLeft = Offset.Zero, size = Size(w, rimHeight))
+                if (rimHeight > 0f) {
+                    drawRect(rimBrush, topLeft = Offset.Zero, size = Size(w, rimHeight))
+                }
             }
         }
     }
