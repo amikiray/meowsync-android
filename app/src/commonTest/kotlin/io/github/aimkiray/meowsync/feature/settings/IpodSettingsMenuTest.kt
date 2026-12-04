@@ -85,6 +85,11 @@ class IpodSettingsMenuTest {
         assertFalse(server[1].navigable)
         assertTrue(server[2].navigable)
 
+        // While ping is in flight, the ping row stays enabled so wheel highlight never jumps away.
+        val serverPinging = settingsSubRows(SettingsLeaf.Server, baseUi.copy(pingInFlight = true))
+        assertTrue(serverPinging[1].enabled)
+        assertEquals("测试中…", serverPinging[1].value)
+
         val accountLoggedIn = settingsSubRows(SettingsLeaf.Account, baseUi)
         assertEquals(listOf("当前账号", "退出登录"), accountLoggedIn.map { it.label })
         assertFalse(accountLoggedIn[0].enabled)

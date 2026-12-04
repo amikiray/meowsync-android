@@ -1,7 +1,10 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.ui.components.longMenuHomeAllowed
+import io.github.aimkiray.meowsync.ui.pixel.ipodDestructiveHeaderForeground
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
@@ -23,6 +26,38 @@ class IpodFidelityBehaviorTest {
         // below-target then pushes it to the bottom edge of the viewport.
         assertNear(-80f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = true))
         assertNear(0f, nearestEdgeRevealDeltaPx(0f, 20f, 0f, 100f, goingDown = false))
+    }
+
+    @Test
+    fun topInset_preventsStickyHeaderOcclusionOnUpwardReveal() {
+        val topInset = 24
+        val vpStart = effectiveViewportStartPx(viewportStartOffset = 0, topInsetPx = topInset)
+        assertNear(24f, vpStart)
+        assertNear(0f, effectiveViewportStartPx(0, -10))
+        // Item sitting partially behind the 24px sticky header scrolls down by -14px to sit at y=24.
+        assertNear(-14f, nearestEdgeScrollDeltaPx(10f, 62f, vpStart, 200f))
+        // Item already cleanly below the 24px sticky header stays put.
+        assertNear(0f, nearestEdgeScrollDeltaPx(24f, 76f, vpStart, 200f))
+        // Offscreen upward scroll uses -topInset offset so the row lands below the sticky header.
+        assertEquals(-24, revealScrollOffsetPx(goingDown = false, topInsetPx = topInset))
+        assertEquals(0, revealScrollOffsetPx(goingDown = true, topInsetPx = topInset))
+        assertNear(0f, nearestEdgeRevealDeltaPx(24f, 52f, vpStart, 200f, goingDown = false))
+        assertNear(-148f, nearestEdgeRevealDeltaPx(0f, 52f, vpStart, 200f, goingDown = true))
+    }
+
+    @Test
+    fun destructiveDialogHeaderForeground_meetsWcagAAOnLightAndDarkLcd() {
+        fun contrastRatio(a: Color, b: Color): Float {
+            val l1 = maxOf(a.luminance(), b.luminance())
+            val l2 = minOf(a.luminance(), b.luminance())
+            return (l1 + 0.05f) / (l2 + 0.05f)
+        }
+        val lightFg = ipodDestructiveHeaderForeground(IpodLightColors)
+        val darkFg = ipodDestructiveHeaderForeground(IpodDarkColors)
+        assertEquals(Color.White, lightFg)
+        assertEquals(IpodDarkColors.background, darkFg)
+        assertTrue(contrastRatio(lightFg, IpodLightColors.error) >= 4.5f)
+        assertTrue(contrastRatio(darkFg, IpodDarkColors.error) >= 4.5f)
     }
 
     @Test

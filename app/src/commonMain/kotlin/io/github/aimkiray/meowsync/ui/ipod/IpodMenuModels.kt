@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
@@ -382,6 +383,9 @@ fun downloadsWheelIds(
         addAll(rowIds)
     }
 }
+
+fun ipodTrackIsDownloaded(state: DownloadState?): Boolean =
+    state == DownloadState.COMPLETED
 
 fun ipodTrackOptionLabels(downloaded: Boolean): List<String> =
     if (downloaded) listOf(IpodMenuTree.DELETE_DOWNLOAD_TITLE) else listOf(IpodMenuTree.DOWNLOAD_TITLE)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -63,6 +64,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.imeTapLocked
 import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
+import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
@@ -105,6 +107,8 @@ internal fun IpodSearchLcd(
     var fieldFocused by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var resultsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val resultsListState = rememberLazyListState()
     val songList = (songs as? ScreenState.Ready)?.data.orEmpty()
     val optionsTrack = trackOptionsKey?.let { key ->
         val idx = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
@@ -134,7 +138,7 @@ internal fun IpodSearchLcd(
     ) { padding ->
         if (optionsTrack != null) {
             IpodTrackDownloadOptions(
-                downloaded = downloadStates[optionsTrack.id] != null,
+                downloaded = ipodTrackIsDownloaded(downloadStates[optionsTrack.id]),
                 playing = playing,
                 overlayOpen = overlayOpen,
                 onDismissOverlay = onDismissOverlay,
@@ -222,6 +226,9 @@ internal fun IpodSearchLcd(
                     onOpenPlaylist = onOpenPlaylist,
                     overlayOpen = overlayOpen,
                     onDismissOverlay = onDismissOverlay,
+                    selectedId = resultsSelectedId,
+                    onSelectedId = { resultsSelectedId = it },
+                    listState = resultsListState,
                     onOpenTrackOptions = { key ->
                         dismissIme()
                         trackOptionsKey = key
@@ -344,6 +351,9 @@ private fun ResultsPage(
     onOpenPlaylist: (String) -> Unit,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
+    selectedId: String?,
+    onSelectedId: (String?) -> Unit,
+    listState: LazyListState,
     onOpenTrackOptions: (String) -> Unit,
 ) {
     val lcd = LocalIpodColors.current
@@ -356,12 +366,11 @@ private fun ResultsPage(
     }
     val ids = searchResultWheelIds(resultIds)
     val enabled = List(ids.size) { true }
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
-    val listState = rememberLazyListState()
     val base = LocalServerUrlProvider.current
     val wheelLocked = imeWheelLocked(inputLocked) || overlayOpen
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, ids) {
+        onSelectedId(ids.getOrNull(selectedIndex))
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     fun toggleTab() {
@@ -386,7 +395,7 @@ private fun ResultsPage(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(wheelLocked, delta) {
-                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
             }
         },
         onActivate = {
@@ -418,7 +427,7 @@ private fun ResultsPage(
                     navigable = false,
                     onClick = {
                         if (imeTapLocked(inputLocked) || overlayOpen) return@IpodSettingsRow
-                        selectedId = IpodMenuTree.SEARCH_TAB_TOGGLE
+                        onSelectedId(IpodMenuTree.SEARCH_TAB_TOGGLE)
                         toggleTab()
                     },
                 )
@@ -457,12 +466,12 @@ private fun ResultsPage(
                                 playing = track.id == currentTrackId && isPlaying,
                                 onClick = {
                                     if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMediaRow
-                                    selectedId = ids.getOrNull(rowIndex)
+                                    onSelectedId(ids.getOrNull(rowIndex))
                                     onPlayAt(i)
                                 },
                                 onLongClick = {
                                     if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMediaRow
-                                    selectedId = ids.getOrNull(rowIndex)
+                                    onSelectedId(ids.getOrNull(rowIndex))
                                     onOpenTrackOptions("tr:$i:${track.id}")
                                 },
                             )
@@ -501,7 +510,7 @@ private fun ResultsPage(
                                 coverUrl = coverThumbUrl(pl.coverImgUrl, 160, base),
                                 onClick = {
                                     if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMediaRow
-                                    selectedId = ids.getOrNull(rowIndex)
+                                    onSelectedId(ids.getOrNull(rowIndex))
                                     onOpenPlaylist(PlaylistIdCodec.encodeNc(pl.id))
                                 },
                             )

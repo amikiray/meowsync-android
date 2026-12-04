@@ -37,6 +37,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
@@ -90,7 +91,7 @@ internal fun IpodPlaylistLcd(
         padding
         when {
             optionsTrack != null -> IpodTrackDownloadOptions(
-                downloaded = downloadStates[optionsTrack.id] != null,
+                downloaded = ipodTrackIsDownloaded(downloadStates[optionsTrack.id]),
                 playing = playing,
                 overlayOpen = overlayOpen,
                 onDismissOverlay = onDismissOverlay,

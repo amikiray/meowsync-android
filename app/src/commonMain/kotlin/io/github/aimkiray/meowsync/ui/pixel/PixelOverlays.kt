@@ -26,12 +26,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.aimkiray.meowsync.ui.ipod.IpodColors
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
@@ -173,6 +175,10 @@ fun PixelDialog(
 internal fun pixelDialogShadowPadding(softChrome: Boolean): Dp =
     if (softChrome) 2.dp else 4.dp
 
+/** High-contrast foreground on iPod destructive dialog title bars across light and dark LCDs. */
+internal fun ipodDestructiveHeaderForeground(lcd: IpodColors): Color =
+    if (lcd.error.luminance() > 0.25f) lcd.background else Color.White
+
 /** Dialog 的可复用面板（gallery/preview 内联渲染也走它）。 */
 @Composable
 internal fun PixelDialogPanel(
@@ -192,7 +198,7 @@ internal fun PixelDialogPanel(
                 .background(lcd.surface)
                 .border(1.dp, lcd.divider),
         ) {
-            val headerFg = if (destructive) Color.White else lcd.text
+            val headerFg = if (destructive) ipodDestructiveHeaderForeground(lcd) else lcd.text
             Row(
                 Modifier
                     .fillMaxWidth()

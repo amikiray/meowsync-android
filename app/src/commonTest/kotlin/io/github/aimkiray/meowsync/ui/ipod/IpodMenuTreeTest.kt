@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.Track
 import kotlinx.serialization.json.buildJsonObject
@@ -268,9 +269,15 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun trackOptions_onlyDeleteWhenDownloaded() {
+    fun trackOptions_onlyDeleteWhenCompletedDownload() {
         assertEquals(listOf("下载"), ipodTrackOptionLabels(downloaded = false))
         assertEquals(listOf("删除已下载"), ipodTrackOptionLabels(downloaded = true))
+        assertTrue(ipodTrackIsDownloaded(DownloadState.COMPLETED))
+        assertFalse(ipodTrackIsDownloaded(null))
+        assertFalse(ipodTrackIsDownloaded(DownloadState.QUEUED))
+        assertFalse(ipodTrackIsDownloaded(DownloadState.RUNNING))
+        assertFalse(ipodTrackIsDownloaded(DownloadState.PAUSED))
+        assertFalse(ipodTrackIsDownloaded(DownloadState.FAILED))
     }
 
     @Test

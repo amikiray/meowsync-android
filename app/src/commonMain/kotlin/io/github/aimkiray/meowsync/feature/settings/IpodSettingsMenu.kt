@@ -45,6 +45,7 @@ import coil3.compose.LocalPlatformContext
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
+import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.ipod.IPOD_VIEW_CHILD_ANIMATION_MS
 import io.github.aimkiray.meowsync.ui.ipod.IpodCssEase
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
@@ -279,7 +280,7 @@ internal fun settingsSubRows(
             id = "ping",
             label = "测试连接",
             value = concisePingStatus(ui.pingResult, ui.pingInFlight),
-            enabled = !ui.pingInFlight,
+            enabled = true,
             navigable = false,
             action = SettingAction.TestConnection,
         ),
@@ -468,10 +469,10 @@ internal fun IpodSettingsMenu(
             SettingAction.OpenTheme -> setPage(SettingsLeaf.Theme)
             SettingAction.OpenDeviceColor -> setPage(SettingsLeaf.DeviceColor)
             SettingAction.OpenToken -> showToken = true
-            SettingAction.TestConnection -> viewModel.testConnection()
+            SettingAction.TestConnection -> if (!uiState.pingInFlight) viewModel.testConnection()
             SettingAction.ChangeServer -> viewModel.changeServer()
             SettingAction.Logout -> showLogout = true
-            SettingAction.Login -> navController.navigate(NavTarget("login").route)
+            SettingAction.Login -> navController.navigateTo(NavTarget("login"))
             SettingAction.ClearCache -> showClear = true
             SettingAction.None -> Unit
         }

@@ -484,15 +484,22 @@ internal fun nearestEdgeRevealDeltaPx(
     }
 }
 
-suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
+internal fun effectiveViewportStartPx(viewportStartOffset: Int, topInsetPx: Int): Float =
+    (viewportStartOffset + topInsetPx.coerceAtLeast(0)).toFloat()
+
+internal fun revealScrollOffsetPx(goingDown: Boolean, topInsetPx: Int): Int =
+    if (goingDown) 0 else -topInsetPx.coerceAtLeast(0)
+
+suspend fun LazyListState.jumpToSelectedIfHidden(index: Int, topInsetPx: Int = 0) {
     if (index < 0) return
+    val inset = topInsetPx.coerceAtLeast(0)
     val visible = layoutInfo.visibleItemsInfo
     val item = visible.firstOrNull { it.index == index }
     if (item != null) {
         val delta = nearestEdgeScrollDeltaPx(
             itemStart = item.offset.toFloat(),
             itemEnd = (item.offset + item.size).toFloat(),
-            viewportStart = layoutInfo.viewportStartOffset.toFloat(),
+            viewportStart = effectiveViewportStartPx(layoutInfo.viewportStartOffset, inset),
             viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
         )
         if (delta != 0f) dispatchRawDelta(delta)
@@ -500,12 +507,12 @@ suspend fun LazyListState.jumpToSelectedIfHidden(index: Int) {
     }
     val lastVisible = visible.lastOrNull()?.index
     val goingDown = lastVisible != null && index > lastVisible
-    scrollToItem(index)
+    scrollToItem(index, scrollOffset = revealScrollOffsetPx(goingDown, inset))
     val measured = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
     val delta = nearestEdgeRevealDeltaPx(
         itemOffset = measured.offset.toFloat(),
         itemSize = measured.size.toFloat(),
-        viewportStart = layoutInfo.viewportStartOffset.toFloat(),
+        viewportStart = effectiveViewportStartPx(layoutInfo.viewportStartOffset, inset),
         viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
         goingDown = goingDown,
     )

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -221,7 +223,12 @@ fun QueueScreen(
                         wheelSelectedIndex = next
                         val lazyIdx = queueItemToLazyIndex(queue, next)
                         if (lazyIdx >= 0) {
-                            scope.launch { listState.jumpToSelectedIfHidden(lazyIdx) }
+                            scope.launch {
+                                listState.jumpToSelectedIfHidden(
+                                    index = lazyIdx,
+                                    topInsetPx = sectionHeaderHeightPx,
+                                )
+                            }
                         }
                     }
                 }
@@ -460,9 +467,9 @@ fun QueueScreen(
 /** §6.11 紧凑行高（拖拽位移模型按本值参数化——改行高无需改拖动逻辑） */
 private const val QUEUE_ROW_HEIGHT_DP = 52
 
-/** LCD current-row uses IpodListItem selectedBrush + inverted foreground. */
-internal fun queueLcdCurrentSelected(isCurrent: Boolean, dragging: Boolean): Boolean =
-    isCurrent && !dragging
+/** LCD row uses IpodListItem selectedBrush + inverted foreground when wheel-selected and not dragging. */
+internal fun queueLcdRowSelected(wheelSelected: Boolean, dragging: Boolean): Boolean =
+    wheelSelected && !dragging
 
 /** Maps a logical [QueueState.items] index to its LazyColumn index accounting for sticky headers. */
 internal fun queueItemToLazyIndex(queue: QueueState, itemIndex: Int): Int {
@@ -698,12 +705,35 @@ private fun QueueList(
                     SectionHeader(
                         title = "待播",
                         trailing = {
-                            PixelButton(
-                                label = "清空",
-                                onClick = onClearNextUp,
-                                size = PixelButtonSize.Small,
-                                variant = PixelButtonVariant.Ghost,
-                            )
+                            if (isIpodChrome()) {
+                                val lcd = LocalIpodColors.current
+                                Text(
+                                    text = "清空",
+                                    color = lcd.selectedBottom,
+                                    style = IpodTypography.caption.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.2.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    fontFamily = IpodLcdFontFamily,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onClearNextUp,
+                                        )
+                                        .padding(horizontal = 4.dp),
+                                )
+                            } else {
+                                PixelButton(
+                                    label = "清空",
+                                    onClick = onClearNextUp,
+                                    size = PixelButtonSize.Small,
+                                    variant = PixelButtonVariant.Ghost,
+                                )
+                            }
                         },
                     )
                 }
@@ -802,11 +832,17 @@ private fun QueueLoopButton(loopMode: LoopMode, onClick: () -> Unit) {
 private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
-        Column(Modifier.fillMaxWidth().background(lcd.surface)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(IpodSectionHeaderHeight)
+                .background(lcd.surface),
+        ) {
             Row(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -924,7 +960,7 @@ private fun QueueRow(
 
     val ipod = isIpodChrome()
     val lcd = if (ipod) LocalIpodColors.current else null
-    val lcdSelected = ipod && !isDraggingThis && wheelSelected
+    val lcdSelected = ipod && queueLcdRowSelected(wheelSelected, isDraggingThis)
     val accent = if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
     val currentFg = if (lcdSelected) lcd!!.selectedForeground else null
     val waveOn = if (isCurrent && isPlaying) rememberBlink() else false

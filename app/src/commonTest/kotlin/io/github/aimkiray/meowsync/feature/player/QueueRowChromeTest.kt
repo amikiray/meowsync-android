@@ -13,11 +13,11 @@ import kotlin.test.assertTrue
 class QueueRowChromeTest {
 
     @Test
-    fun lcdCurrentRow_usesSelectedBrushWhenCurrentAndNotDragging() {
-        assertTrue(queueLcdCurrentSelected(isCurrent = true, dragging = false))
-        assertFalse(queueLcdCurrentSelected(isCurrent = true, dragging = true))
-        assertFalse(queueLcdCurrentSelected(isCurrent = false, dragging = false))
-        assertFalse(queueLcdCurrentSelected(isCurrent = false, dragging = true))
+    fun lcdRow_usesSelectedBrushWhenWheelSelectedAndNotDragging() {
+        assertTrue(queueLcdRowSelected(wheelSelected = true, dragging = false))
+        assertFalse(queueLcdRowSelected(wheelSelected = true, dragging = true))
+        assertFalse(queueLcdRowSelected(wheelSelected = false, dragging = false))
+        assertFalse(queueLcdRowSelected(wheelSelected = false, dragging = true))
     }
 
     @Test
