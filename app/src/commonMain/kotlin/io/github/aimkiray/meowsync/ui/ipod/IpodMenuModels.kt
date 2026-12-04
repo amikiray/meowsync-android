@@ -82,6 +82,7 @@ object IpodMenuTree {
     const val DOWNLOADED_TITLE = "已下载"
     const val SEARCH_TAB_SONGS = "tab:0"
     const val SEARCH_TAB_PLAYLISTS = "tab:1"
+    const val SEARCH_TAB_TOGGLE = "tab:toggle"
 
     fun mainItems(nowPlayingEnabled: Boolean, shuffleEnabled: Boolean): List<IpodMenuItem> = listOf(
         IpodMenuItem(IpodMenuId.Music, MUSIC_TITLE),
@@ -365,7 +366,7 @@ fun CoroutineScope.launchIpodListPlay(
 }
 
 fun searchResultWheelIds(resultIds: List<String>): List<String> =
-    listOf(IpodMenuTree.SEARCH_TAB_SONGS, IpodMenuTree.SEARCH_TAB_PLAYLISTS) + resultIds
+    listOf(IpodMenuTree.SEARCH_TAB_TOGGLE) + resultIds
 
 fun downloadsWheelIds(
     loaded: Boolean,
@@ -382,7 +383,5 @@ fun downloadsWheelIds(
     }
 }
 
-fun ipodTrackOptionLabels(downloaded: Boolean): List<String> = buildList {
-    add(IpodMenuTree.DOWNLOAD_TITLE)
-    if (downloaded) add(IpodMenuTree.DELETE_DOWNLOAD_TITLE)
-}
+fun ipodTrackOptionLabels(downloaded: Boolean): List<String> =
+    if (downloaded) listOf(IpodMenuTree.DELETE_DOWNLOAD_TITLE) else listOf(IpodMenuTree.DOWNLOAD_TITLE)

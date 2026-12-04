@@ -112,21 +112,27 @@ fun IpodRawMenuTarget(
     }
 }
 
+internal fun ipodMenuStepDelta(rotation: IpodWheelRotation, itemCount: Int): Int =
+    if (itemCount <= 8) rotation.direction else wheelSelectionDelta(rotation)
+
 /**
  * Row/list selection target. It receives raw rotations from the owner pipeline and
- * installs the upstream velocity skip locally before invoking the count-based owner.
+ * installs the upstream velocity skip locally (skipping acceleration on short menus
+ * of <= 8 items to prevent accidental overshoot) before invoking the count-based owner.
  */
 @Composable
 fun IpodMenuTarget(
     enabled: Boolean = true,
+    itemCount: Int = Int.MAX_VALUE,
     onStep: (Int) -> Unit,
     onActivate: () -> Unit,
     onLocalBack: () -> Boolean = { false },
     onLongActivate: () -> Unit = {},
 ) {
+    val count = rememberUpdatedState(itemCount)
     IpodRawMenuTarget(
         enabled = enabled,
-        onStep = { rotation -> onStep(wheelSelectionDelta(rotation)) },
+        onStep = { rotation -> onStep(ipodMenuStepDelta(rotation, count.value)) },
         onActivate = onActivate,
         onLocalBack = onLocalBack,
         onLongActivate = onLongActivate,

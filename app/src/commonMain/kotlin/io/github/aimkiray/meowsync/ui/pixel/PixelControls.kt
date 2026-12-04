@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -171,7 +173,13 @@ fun PixelTextField(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(min = if (dense) 40.dp else 48.dp)
+                            .heightIn(
+                                min = when {
+                                    ipod && dense -> 32.dp
+                                    dense -> 40.dp
+                                    else -> 48.dp
+                                },
+                            )
                             .then(
                                 if (ipod) {
                                     Modifier
@@ -193,10 +201,14 @@ fun PixelTextField(
                                 },
                             )
                             .padding(
-                                start = 12.dp,
-                                end = if (trailing != null) 52.dp else 12.dp,
-                                top = if (dense) 6.dp else 10.dp,
-                                bottom = if (dense) 6.dp else 10.dp,
+                                start = if (ipod && dense) 8.dp else 12.dp,
+                                end = if (trailing != null) {
+                                    if (ipod && dense) 36.dp else 52.dp
+                                } else {
+                                    if (ipod && dense) 8.dp else 12.dp
+                                },
+                                top = if (ipod && dense) 4.dp else if (dense) 6.dp else 10.dp,
+                                bottom = if (ipod && dense) 4.dp else if (dense) 6.dp else 10.dp,
                             ),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -219,11 +231,12 @@ fun PixelTextField(
             )
             if (trailing != null) {
                 // 字段兄弟节点——不被字段 merge 域吞入；≥40dp 命中区，end=4dp
+                val trailingSize = if (ipod && dense) 32.dp else 40.dp
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
-                        .sizeIn(minWidth = 40.dp, minHeight = 40.dp),
+                        .sizeIn(minWidth = trailingSize, minHeight = trailingSize),
                     contentAlignment = Alignment.Center,
                 ) {
                     trailing()
@@ -850,9 +863,18 @@ fun PixelSettingTile(
                         color = dim,
                         fontFamily = IpodLcdFontFamily,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
                     )
                 } else {
-                    PixelText(value, style = PixelTypography.bodySm, color = dim)
+                    PixelText(
+                        text = value,
+                        style = PixelTypography.bodySm,
+                        color = dim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
             }

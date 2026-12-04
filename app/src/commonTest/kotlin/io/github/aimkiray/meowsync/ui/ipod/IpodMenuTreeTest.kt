@@ -238,12 +238,10 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun searchResultWheelIds_putTabsFirst() {
+    fun searchResultWheelIds_putTabToggleFirst() {
         val ids = searchResultWheelIds(listOf("tr:0:a", "tr:1:b"))
-        assertEquals(IpodMenuTree.SEARCH_TAB_SONGS, ids[0])
-        assertEquals(IpodMenuTree.SEARCH_TAB_PLAYLISTS, ids[1])
-        assertEquals(listOf("tr:0:a", "tr:1:b"), ids.drop(2))
-        assertEquals(1, ids.indexOf(IpodMenuTree.SEARCH_TAB_PLAYLISTS))
+        assertEquals(IpodMenuTree.SEARCH_TAB_TOGGLE, ids[0])
+        assertEquals(listOf("tr:0:a", "tr:1:b"), ids.drop(1))
     }
 
     @Test
@@ -270,9 +268,27 @@ class IpodMenuTreeTest {
     }
 
     @Test
-    fun trackOptions_includeDeleteWhenDownloaded() {
+    fun trackOptions_onlyDeleteWhenDownloaded() {
         assertEquals(listOf("下载"), ipodTrackOptionLabels(downloaded = false))
-        assertEquals(listOf("下载", "删除已下载"), ipodTrackOptionLabels(downloaded = true))
+        assertEquals(listOf("删除已下载"), ipodTrackOptionLabels(downloaded = true))
+    }
+
+    @Test
+    fun menuStepDelta_capsShortMenusToSingleStep_andKeepsVelocityForLongLists() {
+        val fastForward = IpodWheelRotation(direction = 1, velocity = 14f)
+        val fastBackward = IpodWheelRotation(direction = -1, velocity = 14f)
+        val midForward = IpodWheelRotation(direction = 1, velocity = 10f)
+        // Short menus (<= 8 items) step 1-by-1 without overshoot
+        assertEquals(1, ipodMenuStepDelta(fastForward, itemCount = 1))
+        assertEquals(1, ipodMenuStepDelta(fastForward, itemCount = 4))
+        assertEquals(1, ipodMenuStepDelta(fastForward, itemCount = 8))
+        assertEquals(-1, ipodMenuStepDelta(fastBackward, itemCount = 7))
+        // Long lists (> 8 items) keep full Rockbox 1/3/5/8 velocity acceleration
+        assertEquals(8, ipodMenuStepDelta(fastForward, itemCount = 9))
+        assertEquals(-8, ipodMenuStepDelta(fastBackward, itemCount = 50))
+        assertEquals(5, ipodMenuStepDelta(midForward, itemCount = 20))
+        // Underlying wheelSelectionDelta contract is untouched
+        assertEquals(8, wheelSelectionDelta(fastForward))
     }
 
     @Test
@@ -581,7 +597,7 @@ class IpodSelectionTest {
         assertEquals(0, preserveSelection(archives, archivesOn, null))
         val search = searchResultWheelIds(listOf("tr:0:a", "tr:1:b"))
         val searchOn = List(search.size) { true }
-        assertEquals(3, preserveSelection(search, searchOn, "tr:1:b"))
+        assertEquals(2, preserveSelection(search, searchOn, "tr:1:b"))
         assertEquals(0, preserveSelection(search, searchOn, null))
     }
 }

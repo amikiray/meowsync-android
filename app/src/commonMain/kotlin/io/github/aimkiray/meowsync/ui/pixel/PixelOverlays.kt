@@ -192,10 +192,17 @@ internal fun PixelDialogPanel(
                 .background(lcd.surface)
                 .border(1.dp, lcd.divider),
         ) {
+            val headerFg = if (destructive) Color.White else lcd.text
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(if (destructive) lcd.selectedBrush else lcd.headerBrush)
+                    .then(
+                        if (destructive) {
+                            Modifier.background(lcd.error)
+                        } else {
+                            Modifier.background(lcd.headerBrush)
+                        },
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -203,7 +210,7 @@ internal fun PixelDialogPanel(
                     Icon(
                         imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(it),
                         contentDescription = null,
-                        tint = lcd.text,
+                        tint = headerFg,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -211,7 +218,7 @@ internal fun PixelDialogPanel(
                 androidx.compose.material3.Text(
                     text = title,
                     style = IpodTypography.title,
-                    color = lcd.text,
+                    color = headerFg,
                     fontFamily = IpodLcdFontFamily,
                     maxLines = 1,
                 )

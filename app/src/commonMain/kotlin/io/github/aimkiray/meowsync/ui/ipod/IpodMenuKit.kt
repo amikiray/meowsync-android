@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -53,9 +54,11 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import kotlinx.coroutines.Job
@@ -83,7 +86,7 @@ fun IpodStatusBar(
                     size = Size(size.width, h),
                 )
             }
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 8.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = title
             },
@@ -95,6 +98,7 @@ fun IpodStatusBar(
             style = IpodTypography.statusTitle,
             modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(6.dp))
         Icon(
             imageVector = if (playing) IpodIcons.Play else IpodIcons.Pause,
             contentDescription = if (playing) "播放中" else "已暂停",
@@ -170,6 +174,7 @@ fun IpodMenuRow(
     Row(
         modifier
             .fillMaxWidth()
+            .height(IpodMenuRowHeight)
             .then(ipodSelectedFill(selected, lcd))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -178,28 +183,28 @@ fun IpodMenuRow(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(start = 8.dp, end = 6.dp)
             .semantics {
                 this.selected = selected
                 if (!enabled) disabled()
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val textMod = if (centered) Modifier.weight(1f) else Modifier.weight(1f)
         IpodMarqueeText(
             text = label,
             selected = selected,
             color = fg,
             style = IpodTypography.menu,
-            modifier = textMod,
+            modifier = Modifier.weight(1f),
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
         )
         if (selected && navigable && !centered) {
+            Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = IpodIcons.ChevronRight,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -213,17 +218,20 @@ fun IpodSettingsRow(
     modifier: Modifier = Modifier,
     value: String? = null,
     enabled: Boolean = true,
+    navigable: Boolean = false,
+    checked: Boolean = false,
 ) {
     val lcd = LocalIpodColors.current
     val fg = when {
-        !enabled -> lcd.textSecondary.copy(alpha = 0.45f)
+        !enabled -> lcd.textSecondary
         selected -> lcd.selectedForeground
         else -> lcd.text
     }
-    val valueFg = if (selected) lcd.selectedForeground else lcd.textSecondary
+    val valueFg = if (selected) lcd.selectedForeground.copy(alpha = 0.9f) else lcd.textSecondary
     Row(
         modifier
             .fillMaxWidth()
+            .height(IpodMenuRowHeight)
             .then(ipodSelectedFill(selected, lcd))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -232,7 +240,7 @@ fun IpodSettingsRow(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(start = 8.dp, end = 6.dp)
             .semantics {
                 this.selected = selected
                 contentDescription = if (value != null) "$label，$value" else label
@@ -248,22 +256,73 @@ fun IpodSettingsRow(
             modifier = Modifier.weight(1f),
         )
         if (value != null) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = value,
-                modifier = Modifier.weight(1f, fill = false),
                 color = valueFg,
-                style = IpodTypography.menu,
+                style = IpodTypography.bodySm,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(max = 148.dp),
             )
-        } else if (selected) {
+        }
+        if (checked) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = IpodIcons.Check,
+                contentDescription = "当前已选",
+                tint = fg,
+                modifier = Modifier.size(15.dp),
+            )
+        } else if (navigable) {
+            Spacer(Modifier.width(2.dp))
             Icon(
                 imageVector = IpodIcons.ChevronRight,
                 contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(24.dp),
+                tint = if (selected) fg else lcd.textSecondary.copy(alpha = 0.65f),
+                modifier = Modifier.size(16.dp),
             )
         }
+    }
+}
+
+internal val IpodSectionHeaderHeight = 18.dp
+
+@Composable
+fun IpodSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    val lcd = LocalIpodColors.current
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(IpodSectionHeaderHeight)
+            .background(lcd.surface)
+            .drawBehind {
+                val h = 1.dp.toPx()
+                drawRect(
+                    color = lcd.divider,
+                    topLeft = Offset(0f, size.height - h),
+                    size = Size(size.width, h),
+                )
+            }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = title,
+            color = lcd.textSecondary,
+            style = IpodTypography.caption.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.2.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            fontFamily = IpodLcdFontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -313,7 +372,7 @@ fun IpodMediaRow(
                     )
                 },
             )
-            .padding(horizontal = 4.dp)
+            .padding(start = 6.dp, end = 6.dp)
             .semantics {
                 this.selected = selected
                 contentDescription = if (subtitle != null) "$title，$subtitle" else title
@@ -328,7 +387,7 @@ fun IpodMediaRow(
             shape = RectangleShape,
             contentDescription = null,
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             IpodOverflowText(
                 text = title,
@@ -346,18 +405,20 @@ fun IpodMediaRow(
             }
         }
         if (selected) {
+            Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = IpodIcons.ChevronRight,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(18.dp),
             )
         } else if (playing) {
+            Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = IpodIcons.Volume,
                 contentDescription = "正在播放",
                 tint = fg,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.padding(end = 2.dp).size(16.dp),
             )
         }
         trailing?.invoke()
@@ -467,11 +528,16 @@ fun IpodOptionsList(
     wheelEnabled: Boolean = true,
 ) {
     val selectedIndex = preserveSelection(labels, enabled, selectedId)
+    val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, labels) {
         onSelectedId(labels.getOrNull(selectedIndex))
     }
+    LaunchedEffect(selectedIndex, labels.size) {
+        listState.jumpToSelectedIfHidden(selectedIndex)
+    }
     IpodMenuTarget(
         enabled = wheelEnabled,
+        itemCount = labels.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 onSelectedId(labels.getOrNull(stepSelection(enabled, selectedIndex, it)))
@@ -488,13 +554,13 @@ fun IpodOptionsList(
     )
     Column(modifier.fillMaxSize()) {
         IpodStatusBar(title = title, playing = playing)
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             itemsIndexed(labels, key = { _, label -> label }) { index, label ->
                 IpodMenuRow(
                     label = label,
                     selected = index == selectedIndex,
                     enabled = enabled.getOrElse(index) { true },
-                    centered = true,
+                    centered = false,
                     navigable = false,
                     onClick = {
                         if (overlayOpen) return@IpodMenuRow
@@ -516,6 +582,7 @@ fun IpodTrackDownloadOptions(
     onDownload: () -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Boolean,
+    wheelEnabled: Boolean = true,
 ) {
     val labels = ipodTrackOptionLabels(downloaded)
     var selectedId by rememberSaveable { mutableStateOf<String?>(labels.firstOrNull()) }
@@ -527,6 +594,7 @@ fun IpodTrackDownloadOptions(
         onSelectedId = { selectedId = it },
         overlayOpen = overlayOpen,
         onDismissOverlay = onDismissOverlay,
+        wheelEnabled = wheelEnabled,
         onActivate = { index ->
             when (labels.getOrNull(index)) {
                 IpodMenuTree.DOWNLOAD_TITLE -> onDownload()
@@ -669,7 +737,7 @@ internal fun <T> rememberDebouncedPreview(
     value: T,
     hasPreview: (T) -> Boolean = { true },
 ): T? {
-    var shown by remember { mutableStateOf<T?>(null) }
+    var shown by remember { mutableStateOf<T?>(value.takeIf(hasPreview)) }
     LaunchedEffect(value) {
         if (!hasPreview(value)) return@LaunchedEffect
         delay(IPOD_PREVIEW_DEBOUNCE_MS)
@@ -684,11 +752,16 @@ fun IpodSettingsPreview(
     label: String,
     value: String?,
     modifier: Modifier = Modifier,
+    debounced: Boolean = true,
 ) {
-    val shown = rememberDebouncedPreview(Triple(icon, label, value))
+    val shown = if (debounced) {
+        rememberDebouncedPreview(Triple(icon, label, value))
+    } else {
+        Triple(icon, label, value)
+    }
     val shownIcon = shown?.first ?: icon
     val shownLabel = shown?.second ?: label
-    val shownValue = shown?.third ?: value
+    val shownValue = if (shown != null) shown.third else value
     Box(
         modifier
             .fillMaxSize()
@@ -697,7 +770,7 @@ fun IpodSettingsPreview(
                     listOf(Color(0xFFB1B5C0), Color(0xFF686E7A)),
                 ),
             )
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
         Column(
             Modifier.align(Alignment.Center),
@@ -725,7 +798,7 @@ fun IpodSettingsPreview(
                     color = Color.White.copy(alpha = 0.85f),
                     style = IpodTypography.previewValue,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
