@@ -2,12 +2,10 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,22 +16,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
 internal val IpodProgressLabelWidth = 40.dp
 internal val IpodProgressBarHeight = 16.dp
@@ -62,6 +62,212 @@ internal fun ipodBarDragPositionMs(fraction: Float, durationMs: Long): Long =
     }
 
 /**
+ * Horizontal center of the rotated Aqua Diamond scrubber clamped strictly inside
+ * `[halfExtentPx, barWidthPx - halfExtentPx]` so the diamond never clips at 0% or 100%.
+ */
+internal fun ipodScrubberDiamondCenterX(
+    fraction: Float,
+    barWidthPx: Float,
+    halfExtentPx: Float,
+): Float {
+    if (barWidthPx <= 0f) return 0f
+    val clampedFrac = fraction.coerceIn(0f, 1f)
+    val clampedHalf = halfExtentPx.coerceAtLeast(0f)
+    if (barWidthPx <= clampedHalf * 2f) return barWidthPx / 2f
+    return (barWidthPx * clampedFrac).coerceIn(clampedHalf, barWidthPx - clampedHalf)
+}
+
+internal val IpodAquaTrackReflectionHeight = 6.dp
+private val IpodScrubberDiamondSide = 11.dp
+private val IpodScrubberDiamondCornerRadius = 2.5.dp
+
+/**
+ * Shared faithful `tannerv.com/ipod` Aqua glass bar (`gloss-blue.svg` +
+ * `gloss-overlay.svg` + `scrubber.svg` Aqua Diamond + subtle 6 dp floor reflection).
+ * Used by both [IpodProgressRow] and [IpodVolumeRow]. The 6 dp reflection paints
+ * directly below the bar bounds without changing the 16 dp layout height.
+ */
+@Composable
+internal fun IpodAquaGlossTrack(
+    fraction: Float,
+    showFill: Boolean,
+    showDiamond: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lcd = LocalIpodColors.current
+    val isDarkLcd = lcd.background.luminance() < 0.5f
+    val clampedFraction = fraction.coerceIn(0f, 1f)
+    val baseColor = lcd.progressTrack.copy(alpha = if (isDarkLcd) 0.35f else 0.25f)
+    val borderColor = lcd.textSecondary.copy(alpha = 0.22f)
+
+    Box(
+        modifier.drawWithContent {
+            drawContent()
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawWithContent
+
+            val fillW = if (showFill) (w * clampedFraction).coerceIn(0f, w) else 0f
+
+            // 1. Track base.
+            drawRect(color = baseColor, topLeft = Offset.Zero, size = Size(w, h))
+
+            // 2. Exact `gloss-blue.svg` luminous aqua fill (bottom glow #2DD7FF).
+            if (showFill && fillW > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color(0xFF3C94DE),
+                            0.45f to Color(0xFF17A1E9),
+                            0.55f to Color(0xFF18A0EA),
+                            1.00f to Color(0xFF2DD7FF),
+                        ),
+                        startY = 0f,
+                        endY = h,
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(fillW, h),
+                )
+            }
+
+            // 3. Exact `gloss-overlay.svg` glass glaze across the full track.
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color(0x38575757),
+                        0.42f to Color(0x14FFFFFF),
+                        0.55f to Color(0x00FBFBFB),
+                        1.00f to Color(0x3B242424),
+                    ),
+                    startY = 0f,
+                    endY = h,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(w, h),
+            )
+
+            // 4. Crisp 1 dp outer glass hairline border.
+            val strokePx = 1.dp.toPx()
+            val halfStroke = strokePx / 2f
+            drawRect(
+                color = borderColor,
+                topLeft = Offset(halfStroke, halfStroke),
+                size = Size(
+                    (w - strokePx).coerceAtLeast(0f),
+                    (h - strokePx).coerceAtLeast(0f),
+                ),
+                style = Stroke(width = strokePx),
+            )
+
+            // 5. Exact `scrubber.svg` gleaming Aqua Diamond (Scrub mode).
+            var diamondCenterX = 0f
+            var diamondHalfDiag = 0f
+            if (showDiamond) {
+                val side = minOf(IpodScrubberDiamondSide.toPx(), h / sqrt(2f))
+                diamondHalfDiag = side * sqrt(2f) / 2f
+                diamondCenterX = ipodScrubberDiamondCenterX(clampedFraction, w, diamondHalfDiag)
+                val cy = h / 2f
+                val cornerPx = minOf(IpodScrubberDiamondCornerRadius.toPx(), side * 0.25f)
+                val topLeft = Offset(diamondCenterX - side / 2f, cy - side / 2f)
+                val diamondSize = Size(side, side)
+                val corner = CornerRadius(cornerPx, cornerPx)
+
+                rotate(degrees = 45f, pivot = Offset(diamondCenterX, cy)) {
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF2DD7FF), Color(0xFF18A0EA)),
+                            center = Offset(diamondCenterX, cy),
+                            radius = (side * 0.72f).coerceAtLeast(1f),
+                        ),
+                        topLeft = topLeft,
+                        size = diamondSize,
+                        cornerRadius = corner,
+                    )
+                    val specStroke = 0.8.dp.toPx()
+                    val specInset = specStroke * 0.8f
+                    val specSide = (side - specInset * 2f).coerceAtLeast(0f)
+                    if (specSide > 0f) {
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.45f),
+                                    Color.Transparent,
+                                ),
+                                start = Offset(topLeft.x + specInset, topLeft.y + specInset),
+                                end = Offset(diamondCenterX, cy),
+                            ),
+                            topLeft = Offset(topLeft.x + specInset, topLeft.y + specInset),
+                            size = Size(specSide, specSide),
+                            cornerRadius = CornerRadius(
+                                (cornerPx - specInset * 0.5f).coerceAtLeast(0f),
+                            ),
+                            style = Stroke(width = specStroke),
+                        )
+                    }
+                    drawRoundRect(
+                        color = Color(0xFF0F6EB0),
+                        topLeft = topLeft,
+                        size = diamondSize,
+                        cornerRadius = corner,
+                        style = Stroke(width = 0.8.dp.toPx()),
+                    )
+                }
+            }
+
+            // 6. Subtle 6 dp glass floor reflection directly beneath the 16 dp bar.
+            val reflH = IpodAquaTrackReflectionHeight.toPx()
+            if (reflH > 0f) {
+                clipRect(left = 0f, top = h, right = w, bottom = h + reflH) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                lcd.progressTrack.copy(alpha = if (isDarkLcd) 0.14f else 0.11f),
+                                Color.Transparent,
+                            ),
+                            startY = h,
+                            endY = h + reflH,
+                        ),
+                        topLeft = Offset(0f, h),
+                        size = Size(w, reflH),
+                    )
+                    if (showFill && fillW > 0f) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
+                                    0.50f to Color(0xFF18A0EA).copy(alpha = 0.08f),
+                                    1.00f to Color.Transparent,
+                                ),
+                                startY = h,
+                                endY = h + reflH,
+                            ),
+                            topLeft = Offset(0f, h),
+                            size = Size(fillW, reflH),
+                        )
+                    }
+                    if (showDiamond && diamondHalfDiag > 0f) {
+                        val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
+                                    0.55f to Color(0xFF18A0EA).copy(alpha = 0.08f),
+                                    1.00f to Color.Transparent,
+                                ),
+                                center = Offset(diamondCenterX, h),
+                                radius = glowRadius,
+                            ),
+                            radius = glowRadius,
+                            center = Offset(diamondCenterX, h),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+/**
  * Touch-drag contract for one progress bar. Fractions are exact bar-relative
  * (0..1). [onEnd] reports commit=true for a normal release, false for cancel.
  */
@@ -72,14 +278,11 @@ class IpodBarDragCallbacks(
 )
 
 /**
- * TrackProgress/Scrubber row: elapsed label / flexible glossy bar / remaining
- * label. Both states are thumb/diamond-free (product deviation from tannerv):
- * glossy blue fill + track + gloss overlay, keeping uniform 40 dp label
- * columns so timestamps never jump width or clip into the bar. Active
- * [scrubbing] morphs in place with a crisp 1.5 dp accent border, a 2 dp
- * leading-edge highlight hairline strictly inside the bar bounds, and bold
- * accent-tinted timestamps. The fill width animates on the upstream 100 ms CSS
- * transition; touch drags bypass the animation so the fill tracks the finger 1:1.
+ * TrackProgress/Scrubber row: elapsed label / flexible Aqua glass bar / remaining
+ * label. Normal playback shows the glossy blue Aqua fill; active [scrubbing] shows
+ * the transparent glass track with the gleaming Aqua Diamond scrubber. Uniform
+ * 40 dp label columns keep timestamps stationary. The fill/diamond animates on the
+ * upstream 100 ms CSS transition; touch drags bypass animation for 1:1 tracking.
  */
 @Composable
 fun IpodProgressRow(
@@ -173,68 +376,12 @@ fun IpodProgressRow(
                     Modifier
                 },
             )
-        Box(barModifier) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(lcd.progressTrack.copy(alpha = 0.35f)),
-            )
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(shownFraction)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color(0xFF3C94DE),
-                                0.45f to Color(0xFF17A1E9),
-                                0.55f to Color(0xFF2DD7FF),
-                                1f to Color(0xFF18A0EA),
-                            ),
-                        ),
-                    ),
-            )
-            // gloss-overlay.svg approximation: restrained vertical light/dark glazing.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color(0x38575757),
-                                0.48f to Color(0x12FFFFFF),
-                                0.55f to Color(0x3B242424),
-                                1f to Color(0x00FBFBFB),
-                            ),
-                        ),
-                    ),
-            )
-            // Crisp border + active-scrub leading-edge hairline kept strictly inside bar bounds.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .border(
-                        width = if (scrubbing) 1.5.dp else 1.dp,
-                        color = if (scrubbing) scrubAccent else lcd.textSecondary.copy(alpha = 0.18f),
-                        shape = RectangleShape,
-                    )
-                    .drawWithContent {
-                        drawContent()
-                        if (scrubbing) {
-                            val hairlinePx = minOf(2.dp.toPx(), size.width)
-                            if (hairlinePx > 0f) {
-                                val maxLeft = (size.width - hairlinePx).coerceAtLeast(0f)
-                                val x = (size.width * shownFraction - hairlinePx / 2f).coerceIn(0f, maxLeft)
-                                drawRect(
-                                    color = scrubAccent,
-                                    topLeft = Offset(x, 0f),
-                                    size = Size(hairlinePx, size.height),
-                                )
-                            }
-                        }
-                    },
-            )
-        }
+        IpodAquaGlossTrack(
+            fraction = shownFraction,
+            showFill = !scrubbing,
+            showDiamond = scrubbing,
+            modifier = barModifier,
+        )
         Box(Modifier.width(labelWidth)) {
             Text(
                 text = remaining,

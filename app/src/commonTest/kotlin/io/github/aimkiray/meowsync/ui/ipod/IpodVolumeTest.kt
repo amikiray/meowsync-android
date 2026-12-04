@@ -102,13 +102,14 @@ class IpodVolumeTest {
         assertEquals(IpodControlLane.Normal, ipodVisibleControlLane(false, false))
         assertEquals(IpodControlLane.Volume, ipodVisibleControlLane(false, true))
         assertEquals(IpodControlLane.Scrub, ipodVisibleControlLane(true, true))
-        // Normal and Scrub share the in-place progress lane (0% when not Volume, -110% when Volume).
+        // Normal exits left (-110%) whenever Scrub or Volume is active.
         assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Normal))
-        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Scrub))
-        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Normal))
-        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Scrub))
+        assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Scrub))
         assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Volume))
-        assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Volume))
+        // Scrub enters from and exits to the right (+110%).
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Scrub))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Normal))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Volume))
         // Volume enters from and exits to the right (+110%).
         assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Volume))
         assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Normal))

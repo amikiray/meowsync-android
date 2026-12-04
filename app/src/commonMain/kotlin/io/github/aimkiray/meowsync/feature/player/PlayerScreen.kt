@@ -1,11 +1,18 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -92,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -117,6 +125,7 @@ import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IPOD_REFLECTION_HEIGHT_FRACTION
 import io.github.aimkiray.meowsync.ui.ipod.IpodControlLane
+import io.github.aimkiray.meowsync.ui.ipod.IpodCssEase
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
@@ -151,6 +160,7 @@ import io.github.aimkiray.meowsync.ui.components.coverRequestPx
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.pixel.DecorWash
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelEffects
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
@@ -1557,6 +1567,32 @@ internal fun ipodNowPlayingCoverSize(rowHeight: Dp): Dp =
             (1f + IPOD_REFLECTION_HEIGHT_FRACTION),
     ).coerceAtLeast(0.dp)
 
+/** Compact track index label for the Now Playing micro-status strip (`"1 / 67"`), or null if invalid. */
+internal fun ipodNowPlayingTrackPositionLabel(
+    currentIndex: Int,
+    totalCount: Int,
+): String? = if (totalCount > 0 && currentIndex in 0 until totalCount) {
+    "${currentIndex + 1} / $totalCount"
+} else {
+    null
+}
+
+/** Directional hint (`+1` next, `-1` previous) for the Now Playing track-switch slide animation. */
+internal fun ipodTrackSwitchDirection(
+    previousIndex: Int,
+    currentIndex: Int,
+    totalCount: Int,
+): Int {
+    if (totalCount > 2) {
+        if (previousIndex == totalCount - 1 && currentIndex == 0) return 1
+        if (previousIndex == 0 && currentIndex == totalCount - 1) return -1
+    }
+    return if (currentIndex < previousIndex) -1 else 1
+}
+
+private val IpodNowPlayingMicroStripHeight = 18.dp
+private const val IPOD_TRACK_SWITCH_ANIMATION_MS = 220
+
 /**
  * §6.8 大封面：`steps=3` 大切角 + `2dp` 描边 + `4dp` 硬投影，`FilterQuality.None`
  * 放大呈硬边像素；边长由调用方按视口余量核算（原 42% 封顶语义上移至
@@ -1595,10 +1631,9 @@ private fun IpodNowPlaying(
 ) {
     // Hardware transport remains wheel-owned and product actions live behind the
     // center-long child; neither is drawn into the fixed upstream 70/30 layout.
-    queue; quality; onTogglePlayPause; onPrev; onNext
+    quality; onTogglePlayPause; onPrev; onNext
 
     val lcd = LocalIpodColors.current
-    val track = item.track
     val controls = rememberIpodNowPlayingControlState(
         queueId = item.queueId,
         playback = playback,
@@ -1745,13 +1780,31 @@ private fun IpodNowPlaying(
         }
         return
     }
+    var lastQueueId by remember { mutableStateOf(item.queueId) }
+    var lastQueueIndex by remember { mutableIntStateOf(queue.currentIndex) }
+    var trackSwitchDirection by remember { mutableIntStateOf(1) }
+    if (item.queueId != lastQueueId) {
+        trackSwitchDirection = ipodTrackSwitchDirection(
+            previousIndex = lastQueueIndex,
+            currentIndex = queue.currentIndex,
+            totalCount = queue.items.size,
+        )
+        lastQueueId = item.queueId
+        lastQueueIndex = queue.currentIndex
+    } else if (queue.currentIndex != lastQueueIndex) {
+        lastQueueIndex = queue.currentIndex
+    }
+    val reducedMotion = LocalPixelEffects.current.reducedMotion
+    val trackSwitchSlidePx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val trackPositionLabel = ipodNowPlayingTrackPositionLabel(
+        currentIndex = queue.currentIndex,
+        totalCount = queue.items.size,
+    )
+
     Column(modifier.fillMaxSize()) {
-        // BoxWithConstraints measures the 70% row so the reflective assembly
-        // (cover x 1.25 with the in-bounds strip) keeps symmetric vertical
-        // breathing room from the header divider and control-lane boundary on
-        // every LCD size. The padding is symmetric, so the assembly/metadata
-        // center line is unchanged; only the cover edge is capped smaller.
-        BoxWithConstraints(
+        // 70% metadata zone: compact 18 dp micro-status strip on top, followed by
+        // the artwork + metadata row fitted symmetrically inside the remaining height.
+        Column(
             Modifier
                 .weight(7f)
                 .fillMaxWidth()
@@ -1764,72 +1817,156 @@ private fun IpodNowPlaying(
                     },
                 ),
         ) {
-            val npCoverSize = ipodNowPlayingCoverSize(maxHeight)
             Row(
                 Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = IpodNowPlayingRowVerticalPadding),
+                    .fillMaxWidth()
+                    .height(IpodNowPlayingMicroStripHeight)
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IpodReflectiveCover(
-                    track = track,
-                    coverSize = npCoverSize,
-                    modifier = Modifier
-                        .semantics { contentDescription = "查看歌词" }
-                        .combinedClickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() },
-                            role = Role.Button,
-                            onClick = {
-                                if (!overlayOpen && !actionsOpen && !controls.dragging) {
-                                    controls.closeScrubAndFlush(onSeek)
-                                    onLyricsClick()
-                                }
-                            },
-                            onLongClick = {
-                                if (!overlayOpen && !actionsOpen) openActions()
-                            },
-                        ),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    IpodOverflowText(
-                        text = track.name.ifBlank { "(未命名)" },
-                        color = lcd.text,
-                        style = IpodTypography.nowPlayingTitle,
-                        modifier = Modifier.fillMaxWidth(),
-                        marqueeEnabled = true,
-                    )
-                    Spacer(Modifier.height(4.dp))
+                if (trackPositionLabel != null) {
                     IpodText(
-                        text = track.artistsText,
+                        text = trackPositionLabel,
                         color = lcd.textSecondary,
-                        style = IpodTypography.nowPlayingMeta,
+                        style = IpodTypography.caption.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
+                        softWrap = false,
                     )
-                    val album = track.albumName
-                    if (!album.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        IpodText(
-                            text = album,
-                            color = lcd.textSecondary,
-                            style = IpodTypography.nowPlayingMeta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                }
+                Spacer(Modifier.weight(1f))
+                if (queue.order == PlaybackOrder.SHUFFLED) {
+                    Icon(
+                        imageVector = IpodIcons.Shuffle,
+                        contentDescription = "乱序",
+                        tint = lcd.playbackIcon,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                if (queue.loopMode != LoopMode.NONE) {
+                    if (queue.order == PlaybackOrder.SHUFFLED) {
+                        Spacer(Modifier.width(4.dp))
                     }
-                    if (failureHint != null) {
-                        Spacer(Modifier.height(4.dp))
-                        IpodText(
-                            text = failureHint,
-                            style = IpodTypography.caption,
-                            color = lcd.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Icon(
+                        imageVector = if (queue.loopMode == LoopMode.ONE) {
+                            IpodIcons.RepeatOne
+                        } else {
+                            IpodIcons.Repeat
+                        },
+                        contentDescription = if (queue.loopMode == LoopMode.ONE) {
+                            "单曲循环"
+                        } else {
+                            "列表循环"
+                        },
+                        tint = lcd.playbackIcon,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            BoxWithConstraints(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                val npCoverSize = ipodNowPlayingCoverSize(maxHeight)
+                AnimatedContent(
+                    targetState = item,
+                    contentKey = { it.queueId },
+                    transitionSpec = {
+                        val transform = if (reducedMotion) {
+                            fadeIn(tween(120)) togetherWith fadeOut(tween(120))
+                        } else {
+                            val dir = trackSwitchDirection
+                            (
+                                fadeIn(tween(IPOD_TRACK_SWITCH_ANIMATION_MS, easing = IpodCssEase)) +
+                                    slideInHorizontally(
+                                        tween(IPOD_TRACK_SWITCH_ANIMATION_MS, easing = IpodCssEase),
+                                    ) { dir * trackSwitchSlidePx }
+                                ) togetherWith (
+                                fadeOut(tween(IPOD_TRACK_SWITCH_ANIMATION_MS, easing = IpodCssEase)) +
+                                    slideOutHorizontally(
+                                        tween(IPOD_TRACK_SWITCH_ANIMATION_MS, easing = IpodCssEase),
+                                    ) { -dir * trackSwitchSlidePx }
+                                )
+                        }
+                        transform using SizeTransform(clip = false)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "ipodNowPlayingTrackSwitch",
+                ) { targetItem ->
+                    val targetTrack = targetItem.track
+                    val slotFailureHint = targetItem.failedReason
+                        ?: if (targetItem.queueId == item.queueId) failureHint else null
+                    Row(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = IpodNowPlayingRowVerticalPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IpodReflectiveCover(
+                            track = targetTrack,
+                            coverSize = npCoverSize,
+                            modifier = Modifier
+                                .semantics { contentDescription = "查看歌词" }
+                                .combinedClickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    role = Role.Button,
+                                    onClick = {
+                                        if (!overlayOpen && !actionsOpen && !controls.dragging) {
+                                            controls.closeScrubAndFlush(onSeek)
+                                            onLyricsClick()
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!overlayOpen && !actionsOpen) openActions()
+                                    },
+                                ),
                         )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            IpodOverflowText(
+                                text = targetTrack.name.ifBlank { "(未命名)" },
+                                color = lcd.text,
+                                style = IpodTypography.nowPlayingTitle,
+                                modifier = Modifier.fillMaxWidth(),
+                                marqueeEnabled = true,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            IpodText(
+                                text = targetTrack.artistsText,
+                                color = lcd.textSecondary,
+                                style = IpodTypography.nowPlayingMeta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val album = targetTrack.albumName
+                            if (!album.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                IpodText(
+                                    text = album,
+                                    color = lcd.textSecondary,
+                                    style = IpodTypography.nowPlayingMeta,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (slotFailureHint != null) {
+                                Spacer(Modifier.height(4.dp))
+                                IpodText(
+                                    text = slotFailureHint,
+                                    style = IpodTypography.caption,
+                                    color = lcd.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1918,6 +2055,7 @@ private fun IpodReflectiveCover(
         },
         contentDescription = track.name,
         showPlaceholder = false,
+        showArtworkBorder = true,
     )
 }
 
