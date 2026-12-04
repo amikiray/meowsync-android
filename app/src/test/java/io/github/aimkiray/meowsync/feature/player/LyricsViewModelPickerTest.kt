@@ -17,6 +17,7 @@ import io.github.aimkiray.meowsync.core.model.ManualLyricHit
 import io.github.aimkiray.meowsync.core.model.MatchedSong
 import io.github.aimkiray.meowsync.core.model.OkResponse
 import io.github.aimkiray.meowsync.core.model.RetryMatchResponse
+import io.github.aimkiray.meowsync.core.model.SongMetaResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.model.YoutubeMeta
 import io.github.aimkiray.meowsync.core.network.ApiException
@@ -39,6 +40,7 @@ import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.MapDataStore
 import io.github.aimkiray.meowsync.feature.MapSharedPreferences
 import com.google.common.util.concurrent.Futures
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -523,5 +525,81 @@ class LyricsViewModelPickerTest {
         playTrack("200")
 
         assertEquals(LyricsViewModel.LyricPickerState.Closed, vm.candidateState.value)
+    }
+
+    // ── offsetSaveGen 并发保护（快速连续微调不被旧慢响应覆盖）──
+
+    @Test
+    fun `rapid adjustOffset ignores late failing older response and keeps saving until latest completes`() = runVmTest {
+        val firstGate = CompletableDeferred<SongMetaResponse>()
+        val secondGate = CompletableDeferred<SongMetaResponse>()
+        var callCount = 0
+        api.putSongMetaHandler = { _, _ ->
+            when (++callCount) {
+                1 -> firstGate.await()
+                2 -> secondGate.await()
+                else -> error("unexpected putSongMeta call #$callCount")
+            }
+        }
+        playTrack("100")
+
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 1 -> +500
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 2 -> +1000
+        scheduler.runCurrent()
+
+        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertTrue(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+
+        // Newer response resolves first and succeeds
+        secondGate.complete(SongMetaResponse(200, "100", 1_000))
+        scheduler.runCurrent()
+
+        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertFalse(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+
+        // Older slow response fails late — must NOT roll back offset or set failed flag
+        firstGate.complete(SongMetaResponse(500, "100", 0))
+        scheduler.runCurrent()
+
+        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertFalse(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+    }
+
+    @Test
+    fun `rapid adjustOffset keeps savingOffset true when older succeeds first and rolls back to confirmed offset on newer failure`() = runVmTest {
+        val firstGate = CompletableDeferred<SongMetaResponse>()
+        val secondGate = CompletableDeferred<SongMetaResponse>()
+        var callCount = 0
+        api.putSongMetaHandler = { _, _ ->
+            when (++callCount) {
+                1 -> firstGate.await()
+                2 -> secondGate.await()
+                else -> error("unexpected putSongMeta call #$callCount")
+            }
+        }
+        playTrack("100")
+
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 1 -> +500
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 2 -> +1000
+        scheduler.runCurrent()
+
+        // Older succeeds while newer is still in flight — savingOffset must stay true
+        firstGate.complete(SongMetaResponse(200, "100", 500))
+        scheduler.runCurrent()
+
+        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertTrue(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+
+        // Newer fails — rolls back to last confirmed (+500), not 0
+        secondGate.complete(SongMetaResponse(500, "100", 500))
+        scheduler.runCurrent()
+
+        assertEquals(500, vm.ui.value.offsetMs)
+        assertFalse(vm.ui.value.savingOffset)
+        assertTrue(vm.ui.value.offsetSaveFailed)
     }
 }

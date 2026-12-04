@@ -194,6 +194,9 @@ class LyricsViewModel(
     private val positionHoldUntil = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
     private val settingsWriteMutex = Mutex()
+    private var offsetSaveGen = 0L
+    private var lastConfirmedOffsetMs = 0
+    private var lastConfirmedOffsetGen = 0L
 
     init {
         viewModelScope.launch {
@@ -348,12 +351,18 @@ class LyricsViewModel(
             positionHoldUntil.store(markNow() + POSITION_STALE_GUARD_MS.milliseconds)
         }
         if (track == null) {
+            offsetSaveGen++
+            lastConfirmedOffsetMs = 0
+            lastConfirmedOffsetGen = offsetSaveGen
             _ui.value = LyricsUiState(
                 displayMode = _ui.value.displayMode,
                 fontScale = _ui.value.fontScale,
             )
             return
         }
+        offsetSaveGen++
+        lastConfirmedOffsetMs = 0
+        lastConfirmedOffsetGen = offsetSaveGen
         _ui.value = LyricsUiState(
             trackId = track.id,
             queueId = publishItem?.queueId,
@@ -384,8 +393,10 @@ class LyricsViewModel(
                 ?: runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0)
             Triple(r, key, off)
         }
+        var applied = false
         _ui.update {
             if (it.trackId == track.id) {
+                applied = true
                 it.copy(
                     loading = false,
                     lines = result.lines,
@@ -397,6 +408,11 @@ class LyricsViewModel(
                     manualBound = lyrics.hasManualBinding(track.id),
                 )
             } else it   // 取词返回时曲目已切换 → 丢弃
+        }
+        if (applied) {
+            offsetSaveGen++
+            lastConfirmedOffsetMs = offset
+            lastConfirmedOffsetGen = offsetSaveGen
         }
         postProcessTranslation(track, result)
         // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
@@ -504,12 +520,22 @@ class LyricsViewModel(
         val ownerKey = cur.ownerId ?: trackId    // 校准随词源走（web lyricOwnerKey 同键）
         val next = (cur.offsetMs + deltaMs).coerceIn(OFFSET_RANGE)
         if (next == cur.offsetMs) return
+        if (!cur.savingOffset) {
+            lastConfirmedOffsetMs = cur.offsetMs
+        }
+        val gen = ++offsetSaveGen
         _ui.update { it.copy(offsetMs = next, savingOffset = true, offsetSaveFailed = false) }
         viewModelScope.launch {
             val ok = lyrics.setLyricOffsetMs(ownerKey, next)
+            if (ok && _ui.value.trackId == trackId && gen > lastConfirmedOffsetGen) {
+                lastConfirmedOffsetMs = next
+                lastConfirmedOffsetGen = gen
+            }
+            if (gen != offsetSaveGen) return@launch
+            val rollback = lastConfirmedOffsetMs
             _ui.update {
                 if (it.trackId != trackId) it else it.copy(
-                    offsetMs = if (ok) it.offsetMs else cur.offsetMs,   // 失败回滚
+                    offsetMs = if (ok) it.offsetMs else rollback,   // 失败回滚
                     savingOffset = false,
                     offsetSaveFailed = !ok,
                 )
