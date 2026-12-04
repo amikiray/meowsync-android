@@ -289,7 +289,10 @@ internal fun ipodLyricSettingsRotate(
     if (!state.open) return IpodLyricSettingsStepResult(state, consumed = false)
     return when (state.adjustTarget) {
         IpodLyricAdjustTarget.Offset -> {
-            if (rotation.direction == 0) {
+            val offsetEnabled = rows.firstOrNull { it.id == IpodLyricSettingId.Offset }?.enabled == true
+            if (!offsetEnabled) {
+                IpodLyricSettingsStepResult(state.copy(adjustTarget = null))
+            } else if (rotation.direction == 0) {
                 IpodLyricSettingsStepResult(state)
             } else {
                 val deltaMs = if (rotation.direction > 0) {
@@ -419,16 +422,17 @@ internal fun IpodLyricsPage(
     SideEffect { liveSettings.value = settingsState }
 
     var transientNotice by remember { mutableStateOf<String?>(null) }
+    var transientNoticeSeq by remember { mutableIntStateOf(0) }
     LaunchedEffect(vm) {
         vm.notice.collect { msg ->
             transientNotice = msg
+            transientNoticeSeq++
         }
     }
-    LaunchedEffect(transientNotice) {
-        if (transientNotice != null) {
-            delay(IPOD_LYRIC_NOTICE_MS)
-            transientNotice = null
-        }
+    LaunchedEffect(transientNoticeSeq) {
+        if (transientNoticeSeq == 0) return@LaunchedEffect
+        delay(IPOD_LYRIC_NOTICE_MS)
+        transientNotice = null
     }
 
     val settingRows = remember(
@@ -481,10 +485,13 @@ internal fun IpodLyricsPage(
     }
 
     LaunchedEffect(settingsState.open, selectedIndex, settingRows) {
-        if (!settingsState.open) return@LaunchedEffect
-        val resolvedId = settingRows.getOrNull(selectedIndex)?.id
-        if (resolvedId != null && resolvedId != settingsState.selectedId) {
-            updateSettings(settingsState.copy(selectedId = resolvedId))
+        val cur = liveSettings.value
+        if (!cur.open) return@LaunchedEffect
+        val resolvedId = settingRows.getOrNull(
+            ipodLyricSettingsSelectedIndex(settingRows, cur.selectedId),
+        )?.id
+        if (resolvedId != null && resolvedId != cur.selectedId) {
+            updateSettings(cur.copy(selectedId = resolvedId))
         }
     }
 
@@ -577,7 +584,7 @@ internal fun IpodLyricsPage(
                     IpodLyricsContentKind.Empty -> IpodLyricsCenteredText("暂无歌词")
                     IpodLyricsContentKind.Plain -> IpodPlainLyrics(
                         listState = plainListState,
-                        lines = ui.lines,
+                        lines = displayLines,
                         fontScale = ui.fontScale,
                     )
                     IpodLyricsContentKind.Synced -> run {

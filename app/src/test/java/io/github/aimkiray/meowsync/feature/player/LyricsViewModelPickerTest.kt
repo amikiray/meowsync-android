@@ -527,43 +527,72 @@ class LyricsViewModelPickerTest {
         assertEquals(LyricsViewModel.LyricPickerState.Closed, vm.candidateState.value)
     }
 
-    // ── offsetSaveGen 并发保护（快速连续微调不被旧慢响应覆盖）──
+    // ── offsetSaveMutex + offsetSaveGen 串行合并与并发保护 ──
 
     @Test
-    fun `rapid adjustOffset ignores late failing older response and keeps saving until latest completes`() = runVmTest {
-        val firstGate = CompletableDeferred<SongMetaResponse>()
-        val secondGate = CompletableDeferred<SongMetaResponse>()
-        var callCount = 0
-        api.putSongMetaHandler = { _, _ ->
-            when (++callCount) {
-                1 -> firstGate.await()
-                2 -> secondGate.await()
-                else -> error("unexpected putSongMeta call #$callCount")
-            }
+    fun `rapid synchronous adjustOffset burst coalesces to single latest PUT`() = runVmTest {
+        val sent = mutableListOf<Int>()
+        api.putSongMetaHandler = { id, body ->
+            sent += body.offsetMs
+            SongMetaResponse(200, id, body.offsetMs)
         }
         playTrack("100")
 
         vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 1 -> +500
         vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 2 -> +1000
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 3 -> +1500
         scheduler.runCurrent()
 
-        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertEquals(listOf(1_500), sent)
+        assertEquals(1_500, vm.ui.value.offsetMs)
+        assertFalse(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+    }
+
+    @Test
+    fun `rapid adjustOffset serializes in-flight PUT coalesces intermediates and ignores superseded failure`() = runVmTest {
+        val firstGate = CompletableDeferred<SongMetaResponse>()
+        val latestGate = CompletableDeferred<SongMetaResponse>()
+        val sent = mutableListOf<Int>()
+        api.putSongMetaHandler = { _, body ->
+            sent += body.offsetMs
+            when (sent.size) {
+                1 -> firstGate.await()
+                2 -> latestGate.await()
+                else -> error("unexpected putSongMeta call #${sent.size} (${body.offsetMs})")
+            }
+        }
+        playTrack("100")
+
+        // First PUT starts in flight holding offsetSaveMutex
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 1 -> +500
+        scheduler.runCurrent()
+        assertEquals(listOf(500), sent)
+
+        // Two more rapid ticks queue behind the mutex — neither hits the wire yet
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 2 -> +1000 (superseded)
+        vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 3 -> +1500 (latest)
+        scheduler.runCurrent()
+
+        assertEquals(listOf(500), sent)
+        assertEquals(1_500, vm.ui.value.offsetMs)
         assertTrue(vm.ui.value.savingOffset)
         assertFalse(vm.ui.value.offsetSaveFailed)
 
-        // Newer response resolves first and succeeds
-        secondGate.complete(SongMetaResponse(200, "100", 1_000))
-        scheduler.runCurrent()
-
-        assertEquals(1_000, vm.ui.value.offsetMs)
-        assertFalse(vm.ui.value.savingOffset)
-        assertFalse(vm.ui.value.offsetSaveFailed)
-
-        // Older slow response fails late — must NOT roll back offset or set failed flag
+        // First PUT fails — superseded, so must not roll back or fail; intermediate +1000 is skipped and +1500 runs next
         firstGate.complete(SongMetaResponse(500, "100", 0))
         scheduler.runCurrent()
 
-        assertEquals(1_000, vm.ui.value.offsetMs)
+        assertEquals(listOf(500, 1_500), sent)
+        assertEquals(1_500, vm.ui.value.offsetMs)
+        assertTrue(vm.ui.value.savingOffset)
+        assertFalse(vm.ui.value.offsetSaveFailed)
+
+        // Latest PUT succeeds
+        latestGate.complete(SongMetaResponse(200, "100", 1_500))
+        scheduler.runCurrent()
+
+        assertEquals(1_500, vm.ui.value.offsetMs)
         assertFalse(vm.ui.value.savingOffset)
         assertFalse(vm.ui.value.offsetSaveFailed)
     }
@@ -572,24 +601,28 @@ class LyricsViewModelPickerTest {
     fun `rapid adjustOffset keeps savingOffset true when older succeeds first and rolls back to confirmed offset on newer failure`() = runVmTest {
         val firstGate = CompletableDeferred<SongMetaResponse>()
         val secondGate = CompletableDeferred<SongMetaResponse>()
-        var callCount = 0
-        api.putSongMetaHandler = { _, _ ->
-            when (++callCount) {
+        val sent = mutableListOf<Int>()
+        api.putSongMetaHandler = { _, body ->
+            sent += body.offsetMs
+            when (sent.size) {
                 1 -> firstGate.await()
                 2 -> secondGate.await()
-                else -> error("unexpected putSongMeta call #$callCount")
+                else -> error("unexpected putSongMeta call #${sent.size}")
             }
         }
         playTrack("100")
 
         vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 1 -> +500
+        scheduler.runCurrent()
         vm.adjustOffset(LyricsViewModel.OFFSET_STEP_MS)   // gen 2 -> +1000
         scheduler.runCurrent()
+        assertEquals(listOf(500), sent)
 
-        // Older succeeds while newer is still in flight — savingOffset must stay true
+        // Older succeeds while newer is queued — savingOffset stays true and +1000 runs next
         firstGate.complete(SongMetaResponse(200, "100", 500))
         scheduler.runCurrent()
 
+        assertEquals(listOf(500, 1_000), sent)
         assertEquals(1_000, vm.ui.value.offsetMs)
         assertTrue(vm.ui.value.savingOffset)
         assertFalse(vm.ui.value.offsetSaveFailed)
