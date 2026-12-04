@@ -425,13 +425,16 @@ fun IpodCoverFlow(
                     style = IpodTypography.coverTitle,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     textAlign = TextAlign.Center,
+                    marqueeEnabled = true,
                 )
-                IpodOverflowText(
+                IpodText(
                     text = current.subtitle,
                     color = lcd.text,
                     style = IpodTypography.coverSubtitle,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
             }
         } else if (currentQueueItem != null && playback != null && nowPlayingControls != null) {
@@ -681,11 +684,14 @@ private fun CoverFlowBackside(
                 color = Color.White,
                 style = IpodTypography.coverTitle,
                 modifier = Modifier.fillMaxWidth(),
+                marqueeEnabled = true,
             )
-            IpodOverflowText(
+            IpodText(
                 text = subtitle,
                 color = Color.White,
                 style = IpodTypography.coverSubtitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -789,20 +795,25 @@ private fun CoverFlowEmbeddedNowPlaying(
                     color = lcd.text,
                     style = IpodTypography.nowPlayingTitle,
                     modifier = Modifier.fillMaxWidth(),
+                    marqueeEnabled = true,
                 )
                 Spacer(Modifier.height(4.dp))
-                IpodOverflowText(
+                IpodText(
                     text = track.artistsText,
                     color = lcd.textSecondary,
                     style = IpodTypography.nowPlayingMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 track.albumName?.takeIf { it.isNotBlank() }?.let { album ->
                     Spacer(Modifier.height(4.dp))
-                    IpodOverflowText(
+                    IpodText(
                         text = album,
                         color = lcd.textSecondary,
                         style = IpodTypography.nowPlayingMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

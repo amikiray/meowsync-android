@@ -1,13 +1,26 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -294,12 +307,30 @@ internal fun IpodText(
     )
 }
 
-/** Overflowing song/artist/album names marquee; reduced-motion stays ellipsis. */
-internal fun ipodOverflowIsMarquee(reducedMotion: Boolean): Boolean = !reducedMotion
+internal val IpodMarqueeVelocity = 22.dp
+internal const val IPOD_MARQUEE_INITIAL_DELAY_MS = 1_500
+internal const val IPOD_MARQUEE_REPEAT_DELAY_MS = 3_000
+internal val IpodMarqueeSpacing = 36.dp
+internal val IpodMarqueeLeftFade = 6.dp
+internal val IpodMarqueeRightFade = 16.dp
+
+/** Overflowing titles marquee when enabled and reduced-motion is off; otherwise ellipsis. */
+internal fun ipodOverflowIsMarquee(
+    reducedMotion: Boolean,
+    marqueeEnabled: Boolean = true,
+): Boolean = marqueeEnabled && !reducedMotion
+
+/** True only when measured single-line text exceeds a positive container width. */
+internal fun ipodMarqueeOverflows(
+    textWidthPx: Int,
+    containerWidthPx: Int,
+): Boolean = containerWidthPx > 0 && textWidthPx > containerWidthPx
 
 /**
- * One-line LCD name: Pixel marquee clock when the string is wider than the
- * constraint; short names stay still. Menu labels keep ellipsis.
+ * One-line LCD title: calm iPod Classic marquee clock with soft alpha edge
+ * feathering when [marqueeEnabled] is true, reduced-motion is off, and the text
+ * actually overflows its container; short names and disabled/reduced-motion
+ * slots stay static with zero offscreen layer overhead.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -309,25 +340,85 @@ internal fun IpodOverflowText(
     style: TextStyle,
     modifier: Modifier = Modifier,
     textAlign: TextAlign = TextAlign.Start,
+    marqueeEnabled: Boolean = true,
 ) {
-    val marquee = ipodOverflowIsMarquee(LocalPixelEffects.current.reducedMotion)
-    Text(
-        text = text,
-        modifier = if (marquee) {
-            modifier.basicMarquee(
-                iterations = Int.MAX_VALUE,
-                repeatDelayMillis = 2000,
-                initialDelayMillis = 1200,
-                velocity = 28.dp,
-            )
+    val marquee = ipodOverflowIsMarquee(LocalPixelEffects.current.reducedMotion, marqueeEnabled)
+    var containerWidthPx by remember { mutableIntStateOf(0) }
+    var textWidthPx by remember(text, style, marquee) { mutableIntStateOf(0) }
+    val showFade = marquee && ipodMarqueeOverflows(textWidthPx, containerWidthPx)
+    Box(
+        modifier = modifier
+            .onSizeChanged { containerWidthPx = it.width }
+            .then(
+                if (showFade) {
+                    Modifier
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val w = size.width
+                            if (w > 0f) {
+                                val leftFrac = (
+                                    IpodMarqueeLeftFade.toPx().coerceAtMost(w * 0.25f) / w
+                                    ).coerceIn(0f, 0.25f)
+                                val rightFadeFrac = (
+                                    IpodMarqueeRightFade.toPx().coerceAtMost(w * 0.5f) / w
+                                    ).coerceIn(0f, 0.5f)
+                                val rightFrac = (1f - rightFadeFrac)
+                                    .coerceAtLeast(leftFrac + 0.01f)
+                                    .coerceAtMost(1f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Black.copy(alpha = 0.45f),
+                                            leftFrac to Color.Black,
+                                            rightFrac to Color.Black,
+                                            1f to Color.Transparent,
+                                        ),
+                                        startX = 0f,
+                                        endX = w,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        if (marquee) {
+            key(text) {
+                Text(
+                    text = text,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = IPOD_MARQUEE_REPEAT_DELAY_MS,
+                            initialDelayMillis = IPOD_MARQUEE_INITIAL_DELAY_MS,
+                            spacing = MarqueeSpacing(IpodMarqueeSpacing),
+                            velocity = IpodMarqueeVelocity,
+                        ),
+                    color = color,
+                    style = style,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    textAlign = textAlign,
+                    fontFamily = IpodLcdFontFamily,
+                    onTextLayout = { textWidthPx = it.size.width },
+                )
+            }
         } else {
-            modifier
-        },
-        color = color,
-        style = style,
-        maxLines = 1,
-        overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
-        textAlign = textAlign,
-        fontFamily = IpodLcdFontFamily,
-    )
+            Text(
+                text = text,
+                modifier = Modifier.fillMaxWidth(),
+                color = color,
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = textAlign,
+                fontFamily = IpodLcdFontFamily,
+            )
+        }
+    }
 }

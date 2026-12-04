@@ -97,6 +97,7 @@ fun IpodStatusBar(
             color = lcd.text,
             style = IpodTypography.statusTitle,
             modifier = Modifier.weight(1f),
+            marqueeEnabled = true,
         )
         Spacer(Modifier.width(6.dp))
         Icon(
@@ -394,12 +395,15 @@ fun IpodMediaRow(
                 color = fg,
                 style = IpodTypography.mediaTitle,
                 modifier = Modifier.fillMaxWidth(),
+                marqueeEnabled = selected,
             )
             if (subtitle != null) {
-                IpodOverflowText(
+                IpodText(
                     text = subtitle,
                     color = subFg,
                     style = IpodTypography.mediaSubtitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

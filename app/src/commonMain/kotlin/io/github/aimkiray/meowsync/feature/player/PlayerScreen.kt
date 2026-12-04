@@ -1772,21 +1772,26 @@ private fun IpodNowPlaying(
                         color = lcd.text,
                         style = IpodTypography.nowPlayingTitle,
                         modifier = Modifier.fillMaxWidth(),
+                        marqueeEnabled = true,
                     )
                     Spacer(Modifier.height(4.dp))
-                    IpodOverflowText(
+                    IpodText(
                         text = track.artistsText,
                         color = lcd.textSecondary,
                         style = IpodTypography.nowPlayingMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val album = track.albumName
                     if (!album.isNullOrBlank()) {
                         Spacer(Modifier.height(4.dp))
-                        IpodOverflowText(
+                        IpodText(
                             text = album,
                             color = lcd.textSecondary,
                             style = IpodTypography.nowPlayingMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

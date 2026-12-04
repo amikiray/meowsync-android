@@ -67,6 +67,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.ipod.IpodOverflowText
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
@@ -251,11 +252,14 @@ private fun MiniPlayerBody(
                     color = lcd.selectedForeground,
                     style = IpodTypography.body,
                     modifier = Modifier.fillMaxWidth(),
+                    marqueeEnabled = true,
                 )
-                IpodOverflowText(
+                IpodText(
                     text = item.track.artistsText,
                     color = lcd.selectedForeground,
                     style = IpodTypography.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
