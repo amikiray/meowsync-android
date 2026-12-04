@@ -985,9 +985,11 @@ of the cover's bottom 25%), with a vertical gradient overlay painted ON TOP —
 bottom (`#66FFFFFF`→`#FFFFFFFF` on Light LCD, `#66121418`→`#FF121418` on Dark
 LCD) — instead of the old offscreen `DstIn` alpha mask. The strip fades in over **300 ms** with Flutter's
 easeIn cubic (0.42, 0, 1, 1) when a cover first enters composition. Covers carry
-no border. Artwork fit is `ContentScale.Inside` aligned bottom-center — the exact
-equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square art is
-contained, never cropped, never upscaled.
+no border. Artwork fit is `ContentScale.Fit` aligned bottom-center so non-square
+art is contained without cropping or stretching, stays flush against the bottom
+reflection seam, and small covers scale smoothly up with `FilterQuality.Medium`;
+the placeholder is hidden once the image has loaded so non-square art never
+bleeds a gray backdrop or placeholder icon.
 The flipped copy is cover-sized inside a strip-height clip window, so its
 measurement violates the incoming height constraint; it is measured and placed
 through a custom `Modifier.layout` (exact square constraints, strip-conforming
@@ -1089,8 +1091,10 @@ vertical breathing room at both edges of the 70% row
 `BoxWithConstraints`, clamped at zero). The painted NP surface matches the
 decoded artwork aspect, contained in that max edge (landscape uses full width,
 portrait uses full height; aspect clamped to `[1/3, 3]`). Non-square art is
-contained, never cropped, never stretched. Cover Flow remains square cards with
-`ContentScale.Inside` bottom-center (unchanged). The margin is symmetric, so the
+contained, never cropped, never stretched. Cover Flow Browse remains square cards with
+`ContentScale.Fit` bottom-center (placeholder hidden once loaded), while Cover Flow
+embedded Playing fits the playing track's decoded aspect inside the dynamic cover edge
+(centered in the assembly) and keeps its 25% reflection. The margin is symmetric, so the
 artwork/metadata center line is unchanged while the cover edge shrinks; this
 also keeps the rotateY perspective-projected visible edge clear of the header
 divider and control-lane boundary. Rotation is `rotationY = 35°` with camera
@@ -1211,8 +1215,10 @@ engage at `pos == 0` where the browse terms are identity. The selected card's ba
 proportional `translateY(25%)` term (`25%` of the dynamic cover edge — the tannerv `4 dp` lift is gone with
 the spec switch because Classipod vertically centers every cover identically). Backside uses explicit
 front-alpha `0` plus a counter-rotated
-`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden in Backside and also in
-embedded Playing (the strip keeps occupying its in-bounds height so layouts never jump). Non-active cards
+`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden only in Backside
+(the strip keeps occupying its in-bounds height so layouts never jump) and remains visible in
+Browse and embedded Playing, where the active card fits the playing track's decoded aspect ratio
+via `ipodFitCoverInMax` and centers inside the assembly. Non-active cards
 fade out in Playing. The panel is meowsync's own feature with no Classipod spec and is sized
 from the CAROUSEL, not the cover: width `0.85 × carouselWidth`, height `0.85 × carouselHeight` —
 the retired cover-proportional geometry (`2x`/`1.66x` art, `256×212.48 dp` at 128 dp art) fit only

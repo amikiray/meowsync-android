@@ -74,7 +74,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -132,6 +131,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingControlLanes
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverPainter
+import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverSourcePx
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
@@ -1856,7 +1856,7 @@ private fun IpodReflectiveCover(
     val painter = rememberIpodCoverPainter(
         urls = urls,
         coverSize = coverSize,
-        contentScale = ContentScale.Inside,
+        contentScale = ContentScale.Fit,
         filterQuality = FilterQuality.Medium,
         fallbackPainter = defaultPainter,
     )
@@ -1888,27 +1888,6 @@ private fun IpodReflectiveCover(
         contentDescription = track.name,
         showPlaceholder = false,
     )
-}
-
-/** Decoded pixel size for NP fit: Coil Success image, else intrinsic, else 1×1. */
-@Composable
-private fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
-    val image = if (painter is AsyncImagePainter) {
-        (painter.state.collectAsState().value as? AsyncImagePainter.State.Success)
-            ?.result?.image
-    } else {
-        null
-    }
-    if (image != null && image.width > 0 && image.height > 0) {
-        return image.width.toFloat() to image.height.toFloat()
-    }
-    val intrinsic = painter.intrinsicSize
-    val iw = intrinsic.width
-    val ih = intrinsic.height
-    if (iw.isFinite() && ih.isFinite() && iw > 0f && ih > 0f) {
-        return iw to ih
-    }
-    return 1f to 1f
 }
 
 @Composable

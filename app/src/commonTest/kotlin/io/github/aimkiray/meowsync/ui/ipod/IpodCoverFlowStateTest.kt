@@ -366,6 +366,13 @@ class IpodCoverFlowStateTest {
     }
 
     @Test
+    fun reflectionVisible_trueInBrowseAndPlaying_falseInBackside() {
+        assertTrue(ipodCoverFlowReflectionVisible(selected = false, playingActive = false))
+        assertFalse(ipodCoverFlowReflectionVisible(selected = true, playingActive = false))
+        assertTrue(ipodCoverFlowReflectionVisible(selected = true, playingActive = true))
+    }
+
+    @Test
     fun playingActiveX_isMidpointDividedByNine() {
         // The preserved playing transform places the cover's LEFT edge at
         // midpoint / 9; the center-relative carousel placement must reconstruct

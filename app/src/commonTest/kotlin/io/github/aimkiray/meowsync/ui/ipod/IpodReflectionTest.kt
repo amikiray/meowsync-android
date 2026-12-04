@@ -142,6 +142,14 @@ class IpodReflectionTest {
     }
 
     @Test
+    fun coverPlaceholder_drawsOnlyWhenEnabledAndNotLoaded() {
+        assertTrue(ipodCoverShouldDrawPlaceholder(showPlaceholder = true, imageLoaded = false))
+        assertFalse(ipodCoverShouldDrawPlaceholder(showPlaceholder = true, imageLoaded = true))
+        assertFalse(ipodCoverShouldDrawPlaceholder(showPlaceholder = false, imageLoaded = false))
+        assertFalse(ipodCoverShouldDrawPlaceholder(showPlaceholder = false, imageLoaded = true))
+    }
+
+    @Test
     fun candidateErrorCorrelation_acceptsOnlyTheOwningRequestData() {
         assertTrue(ipodCoverCandidateErrorMatches("cover-a", "cover-a"))
         assertFalse(ipodCoverCandidateErrorMatches("cover-b", "cover-a"))

@@ -262,6 +262,16 @@ internal fun coverFlowBacksideHasPlayableTracks(result: CoverFlowBacksideResult?
  * anywhere, no file artifact) fall back to the playlist cover rather than
  * rendering the placeholder.
  */
+/**
+ * Whether a Cover Flow card renders its reflection strip. Reflections stay
+ * visible in Browse and embedded Playing, and hide only while flipped to
+ * Backside (where the strip keeps occupying its in-bounds height).
+ */
+internal fun ipodCoverFlowReflectionVisible(
+    selected: Boolean,
+    playingActive: Boolean,
+): Boolean = !selected || playingActive
+
 internal fun coverFlowArtworkUrls(
     playlistUrls: List<String>,
     playingTrackUrls: List<String>,
@@ -466,8 +476,8 @@ private fun CoverFlowCard(
     // density-aware large-cover policy, and rememberIpodCoverPainter's
     // crossfade carries the artwork gracefully across mode switches and
     // track advances. The reflection shares this painter by design, so it
-    // always mirrors the same image; the no-reflection-in-playing cascade is
-    // unaffected (reflectionVisible below).
+    // always mirrors the same image; Backside hides the strip while Browse and
+    // embedded Playing keep it visible (reflectionVisible below).
     val playingTrackUrls = if (playingTrack != null) {
         trackCoverUrls(
             playingTrack,
@@ -479,9 +489,15 @@ private fun CoverFlowCard(
     val coverPainter = rememberIpodCoverPainter(
         urls = coverFlowArtworkUrls(listOfNotNull(item.coverUrl), playingTrackUrls),
         coverSize = coverSize,
-        contentScale = ContentScale.Inside,
+        contentScale = ContentScale.Fit,
         filterQuality = FilterQuality.Medium,
     )
+    val (srcW, srcH) = rememberIpodCoverSourcePx(coverPainter)
+    val (fittedW, fittedH) = if (playingActive) {
+        ipodFitCoverInMax(coverSize, srcW, srcH)
+    } else {
+        coverSize to coverSize
+    }
     val animMs = if (selected) CoverFlowSelectedAnimMs else CoverFlowActiveAnimMs
     // Mode-driven corrections compose additively/multiplicatively over the pure
     // pos-driven browse geometry. Modes lock carousel scrolling, so they only
@@ -521,16 +537,15 @@ private fun CoverFlowCard(
         label = "cfAlpha",
     )
     // Front face hides only for the Backside flip; embedded Playing keeps the
-    // active cover visible as the artwork surface (rotated +35°, reflection off).
+    // active cover visible as the artwork surface (rotated +35°, with reflection).
     val frontAlpha by animateFloatAsState(
         targetValue = if (selected && !playingActive) 0f else 1f,
         animationSpec = tween(CoverFlowSelectedAnimMs),
         label = "cfFrontAlpha",
     )
-    // Selection (Backside or Playing) hides the reflection; neighbors and the
-    // browse-active cover keep it. The strip stays in-bounds either way, so the
-    // assembly alpha below never clips it.
-    val reflectionVisible = !selected
+    // Backside hides the reflection; Browse and embedded Playing keep it. The
+    // strip stays in-bounds either way, so assembly alpha never clips it.
+    val reflectionVisible = ipodCoverFlowReflectionVisible(selected, playingActive)
     Box(
         modifier
             .offset {
@@ -569,10 +584,12 @@ private fun CoverFlowCard(
                     alpha = assemblyAlpha
                     clip = false
                 },
+            contentAlignment = if (playingActive) Alignment.Center else Alignment.BottomCenter,
         ) {
             IpodReflectedCover(
                 painter = coverPainter,
-                coverSize = coverSize,
+                coverSize = fittedW,
+                coverHeight = fittedH,
                 contentDescription = item.title,
                 reflectionVisible = reflectionVisible,
                 showPlaceholder = true,

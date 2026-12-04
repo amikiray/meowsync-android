@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
@@ -56,10 +58,11 @@ import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
  *   background at [IPOD_REFLECTION_OVERLAY_TOP_ALPHA] (40%) at the seam fading
  *   to fully opaque LCD background at the strip bottom (Light LCD `#66FFFFFF`
  *   to `#FFFFFFFF`; Dark LCD `#66121418` to `#FF121418`);
- * - artwork fit is `ContentScale.Inside` aligned `BottomCenter` — the exact
- *   Compose equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square
- *   art is contained, never cropped, never upscaled, and the flipped copy uses
- *   identical fit/alignment so the mirror matches;
+ * - artwork fit is `ContentScale.Fit` aligned `BottomCenter`: non-square art
+ *   is contained without cropping or stretching, small thumbnails scale up
+ *   cleanly with `FilterQuality.Medium`, and the flipped copy uses identical
+ *   fit/alignment so the mirror matches; the placeholder is hidden once the
+ *   image has loaded so non-square covers never bleed gray backdrop/icons;
  * - covers carry no border (upstream border widths are all 0);
  * - the strip fades in over [IPOD_REFLECTION_FADE_MS] with Flutter's easeIn
  *   cubic when the composable first enters composition.
@@ -227,28 +230,64 @@ internal fun IpodReflectedCover(
     }
 }
 
+/**
+ * Whether [IpodCoverVisual] should draw the underlying placeholder backdrop.
+ * Once the image has loaded, hiding the placeholder prevents its square gray
+ * background and icon from bleeding behind non-square covers.
+ */
+internal fun ipodCoverShouldDrawPlaceholder(
+    showPlaceholder: Boolean,
+    imageLoaded: Boolean,
+): Boolean = showPlaceholder && !imageLoaded
+
 @Composable
 private fun IpodCoverVisual(
     painter: Painter,
     contentDescription: String?,
     showPlaceholder: Boolean,
 ) {
+    val imageLoaded = if (painter is AsyncImagePainter) {
+        painter.state.collectAsState().value is AsyncImagePainter.State.Success
+    } else {
+        true
+    }
     Box(Modifier.fillMaxSize()) {
-        if (showPlaceholder) {
+        if (ipodCoverShouldDrawPlaceholder(showPlaceholder, imageLoaded)) {
             CoverPlaceholder(Modifier.fillMaxSize())
         }
         Image(
             painter = painter,
             contentDescription = contentDescription,
             modifier = Modifier.fillMaxSize(),
-            // Upstream fit is BoxFit.scaleDown + bottomCenter: art is scaled
-            // down to fit inside but never scaled UP — small artwork stays at
-            // intrinsic size, letterboxed against the bottom edge. Compose
-            // ContentScale.Inside is the exact equivalent (Fit would upscale).
+            // ContentScale.Fit + BottomCenter keeps non-square art contained
+            // flush against the bottom reflection seam while allowing small
+            // covers (e.g. 320x180 / 300x300) to upscale smoothly on high-DPI
+            // phones with FilterQuality.Medium.
             alignment = Alignment.BottomCenter,
-            contentScale = ContentScale.Inside,
+            contentScale = ContentScale.Fit,
         )
     }
+}
+
+/** Decoded pixel size for aspect-fitted iPod covers: Coil Success image, else intrinsic, else 1×1. */
+@Composable
+internal fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
+    val image = if (painter is AsyncImagePainter) {
+        (painter.state.collectAsState().value as? AsyncImagePainter.State.Success)
+            ?.result?.image
+    } else {
+        null
+    }
+    if (image != null && image.width > 0 && image.height > 0) {
+        return image.width.toFloat() to image.height.toFloat()
+    }
+    val intrinsic = painter.intrinsicSize
+    val iw = intrinsic.width
+    val ih = intrinsic.height
+    if (iw.isFinite() && ih.isFinite() && iw > 0f && ih > 0f) {
+        return iw to ih
+    }
+    return 1f to 1f
 }
 
 /**
