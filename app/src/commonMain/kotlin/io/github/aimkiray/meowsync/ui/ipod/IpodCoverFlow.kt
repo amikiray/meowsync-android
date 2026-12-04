@@ -107,6 +107,7 @@ internal const val CoverFlowSelectedRotation = -180f
 internal const val CoverFlowPlayingRotation = 35f
 internal const val CoverFlowSelectedTranslateYFraction = 0.25f
 internal val CoverFlowPlayingY = 8.dp
+internal val CoverFlowPlayingVerticalPadding = 10.dp
 internal const val CoverFlowPlayingXDivisor = 9f
 internal val CoverFlowPadTop = 20.dp
 internal val CoverFlowCaptionGap = 8.dp
@@ -137,6 +138,37 @@ internal fun coverFlowFittedCoverSize(
     val maxAssembly = (carouselHeight - captionReserve).coerceAtLeast(0.dp)
     val maxCover = maxAssembly / (1f + IPOD_REFLECTION_HEIGHT_FRACTION)
     return minOf(natural, maxCover).coerceAtLeast(0.dp)
+}
+
+/**
+ * Cap the embedded Playing cover edge so the cover + 25% reflection assembly
+ * fits inside the 70% metadata row with symmetric [CoverFlowPlayingVerticalPadding]
+ * (mirroring standalone `ipodNowPlayingCoverSize`) and clears the 30% control
+ * lane even under `+35°` perspective projection.
+ */
+internal fun coverFlowPlayingCoverSize(
+    browseCoverSize: Dp,
+    carouselHeight: Dp,
+): Dp {
+    val metadataRowHeight = (carouselHeight - CoverFlowPadTop).coerceAtLeast(0.dp) * 0.7f
+    val rowCap = (metadataRowHeight - CoverFlowPlayingVerticalPadding * 2) /
+        (1f + IPOD_REFLECTION_HEIGHT_FRACTION)
+    return minOf(browseCoverSize, rowCap).coerceAtLeast(0.dp)
+}
+
+/**
+ * Vertical translation aligning the active cover assembly center with the 70%
+ * embedded Playing metadata row center (`[CoverFlowPadTop, rowBottom]`).
+ */
+internal fun coverFlowPlayingOffsetY(
+    assemblyTop: Dp,
+    assemblyHeight: Dp,
+    carouselHeight: Dp,
+): Dp {
+    val metadataRowHeight = (carouselHeight - CoverFlowPadTop).coerceAtLeast(0.dp) * 0.7f
+    val rowCenterY = CoverFlowPadTop + metadataRowHeight / 2f
+    val assemblyCenterY = assemblyTop + assemblyHeight / 2f
+    return rowCenterY - assemblyCenterY
 }
 
 /** `sin(x * pi/2)`: Flutter `Curves.easeOutSine`, not built into Compose. */
@@ -352,6 +384,7 @@ fun IpodCoverFlow(
         val density = LocalDensity.current
         val captionReserve = coverFlowCaptionReserve()
         val coverSize = coverFlowFittedCoverSize(maxWidth, maxHeight, captionReserve)
+        val playingCoverSize = coverFlowPlayingCoverSize(coverSize, maxHeight)
         val assemblyHeight = ipodReflectedAssemblyHeight(coverSize)
         val assemblyTop = coverFlowAssemblyTop(maxHeight, assemblyHeight, captionReserve)
         val coverPx = with(density) { coverSize.roundToPx() }
@@ -442,7 +475,8 @@ fun IpodCoverFlow(
                 item = currentQueueItem,
                 playback = playback,
                 controls = nowPlayingControls,
-                coverSize = coverSize,
+                coverSize = playingCoverSize,
+                marqueeEnabled = mode == CoverFlowMode.Playing,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxSize()
@@ -496,8 +530,9 @@ private fun CoverFlowCard(
         filterQuality = FilterQuality.Medium,
     )
     val (srcW, srcH) = rememberIpodCoverSourcePx(coverPainter)
+    val playingMaxEdge = coverFlowPlayingCoverSize(coverSize, carouselHeight)
     val (fittedW, fittedH) = if (playingActive) {
-        ipodFitCoverInMax(coverSize, srcW, srcH)
+        ipodFitCoverInMax(playingMaxEdge, srcW, srcH)
     } else {
         coverSize to coverSize
     }
@@ -518,7 +553,7 @@ private fun CoverFlowCard(
     )
     val modeX by animateDpAsState(
         targetValue = if (playingActive) {
-            coverFlowPlayingCenterOffsetX(coverSize, carouselWidth)
+            coverFlowPlayingCenterOffsetX(playingMaxEdge, carouselWidth)
         } else {
             0.dp
         },
@@ -527,7 +562,11 @@ private fun CoverFlowCard(
     )
     val modeY by animateDpAsState(
         targetValue = when {
-            playingActive -> CoverFlowPlayingY
+            playingActive -> coverFlowPlayingOffsetY(
+                assemblyTop = assemblyTop,
+                assemblyHeight = ipodReflectedAssemblyHeight(coverSize),
+                carouselHeight = carouselHeight,
+            )
             selected -> coverSize * CoverFlowSelectedTranslateYFraction
             else -> 0.dp
         },
@@ -772,6 +811,7 @@ private fun CoverFlowEmbeddedNowPlaying(
     playback: PlaybackUiState,
     controls: IpodNowPlayingControlState,
     coverSize: Dp,
+    marqueeEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val lcd = LocalIpodColors.current
@@ -795,7 +835,7 @@ private fun CoverFlowEmbeddedNowPlaying(
                     color = lcd.text,
                     style = IpodTypography.nowPlayingTitle,
                     modifier = Modifier.fillMaxWidth(),
-                    marqueeEnabled = true,
+                    marqueeEnabled = marqueeEnabled,
                 )
                 Spacer(Modifier.height(4.dp))
                 IpodText(

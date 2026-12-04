@@ -1094,8 +1094,11 @@ decoded artwork aspect, contained in that max edge (landscape uses full width,
 portrait uses full height; aspect clamped to `[1/3, 3]`). Non-square art is
 contained, never cropped, never stretched. Cover Flow Browse remains square cards with
 `ContentScale.Fit` bottom-center (placeholder hidden once loaded), while Cover Flow
-embedded Playing fits the playing track's decoded aspect inside the dynamic cover edge
-(centered in the assembly) and keeps its 25% reflection. The margin is symmetric, so the
+embedded Playing caps the max cover edge via `coverFlowPlayingCoverSize` (preserving
+`10 dp` symmetric vertical padding inside the 70% metadata row), centers the assembly
+on that row (`coverFlowPlayingOffsetY`), fits the playing track's decoded aspect inside
+that capped edge, and keeps its 25% reflection clear of the 30% control lane under
+`+35°` perspective projection. The margin is symmetric, so the
 artwork/metadata center line is unchanged while the cover edge shrinks; this
 also keeps the rotateY perspective-projected visible edge clear of the header
 divider and control-lane boundary. Rotation is `rotationY = 35°` with camera
@@ -1224,8 +1227,12 @@ the spec switch because Classipod vertically centers every cover identically). B
 front-alpha `0` plus a counter-rotated
 `+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden only in Backside
 (the strip keeps occupying its in-bounds height so layouts never jump) and remains visible in
-Browse and embedded Playing, where the active card fits the playing track's decoded aspect ratio
-via `ipodFitCoverInMax` and centers inside the assembly. Non-active cards
+Browse and embedded Playing, where the active card caps its max edge via
+`coverFlowPlayingCoverSize` (`10 dp` symmetric vertical breathing room inside the 70% metadata
+row), aligns vertically to that row (`coverFlowPlayingOffsetY`), and fits the playing track's
+decoded aspect ratio via `ipodFitCoverInMax` so the `+35°` projected cover + 25% reflection
+never overlaps the 30% control lane. Embedded Now Playing title marquee activates only while
+`mode == CoverFlowMode.Playing` (never hidden behind Backside). Non-active cards
 fade out in Playing. The panel is meowsync's own feature with no Classipod spec and is sized
 from the CAROUSEL, not the cover: width `0.85 × carouselWidth`, height `0.85 × carouselHeight` —
 the retired cover-proportional geometry (`2x`/`1.66x` art, `256×212.48 dp` at 128 dp art) fit only

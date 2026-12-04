@@ -163,6 +163,79 @@ class IpodCoverFlowGeometryTest {
         assertNear(150f / 9f + 51f - 150f, offset.value)
     }
 
+    @Test
+    fun playingCoverSize_capsAssemblyInsideMetadataRow() {
+        assertEquals(10.dp, CoverFlowPlayingVerticalPadding)
+        // Standard 232dp carousel: 70% metadata row = (232 - 20) * 0.7 = 148.4dp,
+        // rowCap = (148.4 - 20) / 1.25 = 102.72dp.
+        assertNear(102.72f, coverFlowPlayingCoverSize(150.28.dp, 232.dp).value, tol = 0.001f)
+        assertNear(102.72f, coverFlowPlayingCoverSize(132.6.dp, 232.dp).value, tol = 0.001f)
+        // Width-bound 300x232 browse cover (102dp) stays below the 102.72dp cap.
+        assertNear(102f, coverFlowPlayingCoverSize(102.dp, 232.dp).value, tol = 0.001f)
+        // Compact 320x180: 70% metadata row = (180 - 20) * 0.7 = 112dp,
+        // rowCap = (112 - 20) / 1.25 = 73.6dp.
+        assertNear(73.6f, coverFlowPlayingCoverSize(108.8.dp, 180.dp).value, tol = 0.001f)
+        // Degenerate heights clamp cleanly at 0.
+        assertEquals(0.dp, coverFlowPlayingCoverSize(100.dp, 20.dp))
+        assertEquals(0.dp, coverFlowPlayingCoverSize(100.dp, 0.dp))
+    }
+
+    @Test
+    fun playingProjectedBounds_clearTopAndControlLaneAcrossViewports() {
+        val viewports = listOf(
+            442.dp to 232.dp,
+            390.dp to 232.dp,
+            300.dp to 232.dp,
+            320.dp to 180.dp,
+        )
+        val rotRad = CoverFlowPlayingRotation * kotlin.math.PI / 180.0
+        val sinRot = kotlin.math.sin(rotRad).toFloat()
+        val cosRot = kotlin.math.cos(rotRad).toFloat()
+        for ((w, h) in viewports) {
+            val browseCover = coverFlowFittedCoverSize(w, h)
+            val browseAssembly = ipodReflectedAssemblyHeight(browseCover)
+            val assemblyTop = coverFlowAssemblyTop(h, browseAssembly)
+            val playingCover = coverFlowPlayingCoverSize(browseCover, h)
+            val playingAssembly = ipodReflectedAssemblyHeight(playingCover)
+            val modeY = coverFlowPlayingOffsetY(assemblyTop, browseAssembly, h)
+            val centerY = (assemblyTop + browseAssembly / 2f + modeY).value
+            val metadataRowTop = CoverFlowPadTop.value
+            val metadataRowBottom = metadataRowTop + (h.value - metadataRowTop) * 0.7f
+            // RenderNode effective camera depth in dp-equivalent units:
+            // 72 * cameraDistance(browseCover).
+            val effectiveDepth = CoverFlowCameraInchPoints * coverFlowCameraDistance(browseCover.value)
+            val nearZ = -(playingCover.value / 2f) * sinRot
+            val nearScale = 1f / (1f + nearZ / effectiveDepth)
+            val projectedHalfH = (playingAssembly.value / 2f) * nearScale
+            val projectedTop = centerY - projectedHalfH
+            val projectedBottom = centerY + projectedHalfH
+            assertTrue(
+                projectedTop >= 0f && projectedTop >= metadataRowTop,
+                "viewport ${w}x$h projectedTop=$projectedTop must be >= $metadataRowTop",
+            )
+            assertTrue(
+                projectedBottom < metadataRowBottom,
+                "viewport ${w}x$h projectedBottom=$projectedBottom must be < $metadataRowBottom",
+            )
+            // Horizontal clearance: rotated +35° playing cover sits left of the
+            // embedded Now Playing metadata column (8dp padding + playingCover + 12dp gap).
+            val centerX = w.value / 2f + coverFlowPlayingCenterOffsetX(playingCover, w).value
+            val farZ = (playingCover.value / 2f) * sinRot
+            val farScale = 1f / (1f + farZ / effectiveDepth)
+            val projectedLeft = centerX - (playingCover.value / 2f) * cosRot * nearScale
+            val projectedRight = centerX + (playingCover.value / 2f) * cosRot * farScale
+            val metadataStartX = 8f + playingCover.value + 12f
+            assertTrue(
+                projectedLeft >= 0f,
+                "viewport ${w}x$h projectedLeft=$projectedLeft must be >= 0",
+            )
+            assertTrue(
+                projectedRight < metadataStartX,
+                "viewport ${w}x$h projectedRight=$projectedRight must clear metadataStartX=$metadataStartX",
+            )
+        }
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }
