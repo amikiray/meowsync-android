@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -352,6 +354,13 @@ private fun IpodSyncedLyrics(
     }
 }
 
+internal fun ipodLyricLineStyle(highlighted: Boolean): TextStyle =
+    if (highlighted) {
+        IpodTypography.body.copy(fontWeight = FontWeight.Bold)
+    } else {
+        IpodTypography.coverSubtitle
+    }
+
 @Composable
 private fun IpodLyricRow(
     line: LyricLine,
@@ -359,8 +368,8 @@ private fun IpodLyricRow(
     onLineClick: (LyricLine) -> Unit,
 ) {
     val lcd = LocalIpodColors.current
-    val fg = if (highlighted) lcd.selectedForeground else lcd.text
-    val dimFg = if (highlighted) lcd.selectedForeground else lcd.textSecondary
+    val fg = if (highlighted) lcd.selectedForeground else lcd.textSecondary
+    val dimFg = if (highlighted) lcd.selectedForeground.copy(alpha = 0.88f) else lcd.textSecondary
     Column(
         Modifier
             .fillMaxWidth()
@@ -374,7 +383,7 @@ private fun IpodLyricRow(
     ) {
         IpodText(
             text = line.text,
-            style = if (highlighted) IpodTypography.mediaTitle else IpodTypography.body,
+            style = ipodLyricLineStyle(highlighted),
             color = fg,
             maxLines = 3,
         )

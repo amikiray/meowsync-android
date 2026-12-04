@@ -2,9 +2,11 @@ package io.github.aimkiray.meowsync.feature.playlist
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -17,10 +19,12 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.ui.components.EmptyState
-import io.github.aimkiray.meowsync.ui.components.Render
+import io.github.aimkiray.meowsync.ui.components.ErrorState
+import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
@@ -31,6 +35,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
@@ -108,9 +113,41 @@ internal fun IpodPlaylistLcd(
                 },
                 onBack = { showOptions = false },
             )
-            else -> state.Render(onRetry = onRetry) { detail ->
-                PlaylistSongsPage(
-                    detail = detail,
+            else -> when (state) {
+                ScreenState.Loading -> {
+                    IpodMenuTarget(
+                        itemCount = 0,
+                        onStep = {},
+                        onActivate = {},
+                        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
+                    )
+                    Column(Modifier.fillMaxSize()) {
+                        IpodStatusBar(title = "歌单", playing = playing)
+                        LoadingBox(Modifier.fillMaxSize())
+                    }
+                }
+                is ScreenState.Error -> {
+                    IpodMenuTarget(
+                        itemCount = 0,
+                        onStep = {},
+                        onActivate = {
+                            wheelActivateIfUnlocked(overlayOpen) {
+                                if (state.retryable) onRetry()
+                            }
+                        },
+                        onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
+                    )
+                    Column(Modifier.fillMaxSize()) {
+                        IpodStatusBar(title = "歌单", playing = playing)
+                        ErrorState(
+                            message = state.message,
+                            onRetry = if (state.retryable) onRetry else null,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                is ScreenState.Ready -> PlaylistSongsPage(
+                    detail = state.data,
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     playingGlyph = playing,
@@ -197,6 +234,7 @@ private fun PlaylistSongsPage(
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
@@ -214,8 +252,17 @@ private fun PlaylistSongsPage(
                 }
             }
         },
+        onLongActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                val trackIndex = selectedIndex - commands.size
+                if (trackIndex in tracks.indices) {
+                    onOpenTrackOptions(ids[selectedIndex])
+                }
+            }
+        },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
+    val lcd = LocalIpodColors.current
     Column(Modifier.fillMaxSize()) {
         IpodStatusBar(title = detail.title.ifBlank { "歌单" }, playing = playingGlyph)
         if (tracks.isEmpty()) {
@@ -224,6 +271,7 @@ private fun PlaylistSongsPage(
                     label = IpodMenuTree.PLAY_TITLE,
                     selected = selectedIndex == 0,
                     enabled = playEnabled,
+                    navigable = false,
                     onClick = {
                         if (overlayOpen || !playEnabled) return@IpodMenuRow
                         onSelectedId(commands[0])
@@ -233,12 +281,14 @@ private fun PlaylistSongsPage(
                 IpodMenuRow(
                     label = IpodMenuTree.OPTIONS_TITLE,
                     selected = selectedIndex == 1,
+                    navigable = true,
                     onClick = {
                         if (overlayOpen) return@IpodMenuRow
                         onSelectedId(commands[1])
                         onOpenOptions()
                     },
                 )
+                HorizontalDivider(thickness = 1.dp, color = lcd.divider)
                 EmptyState(
                     icon = PixelIcons.ListBox,
                     title = "歌单为空",
@@ -248,15 +298,21 @@ private fun PlaylistSongsPage(
         } else {
             LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(commands, key = { _, label -> "cmd_$label" }) { index, label ->
-                    IpodMenuRow(
-                        label = label,
-                        selected = index == selectedIndex,
-                        onClick = {
-                            if (overlayOpen) return@IpodMenuRow
-                            onSelectedId(commands[index])
-                            if (index == 0) onPlayAll() else onOpenOptions()
-                        },
-                    )
+                    Column(Modifier.fillMaxWidth()) {
+                        IpodMenuRow(
+                            label = label,
+                            selected = index == selectedIndex,
+                            navigable = index == 1,
+                            onClick = {
+                                if (overlayOpen) return@IpodMenuRow
+                                onSelectedId(commands[index])
+                                if (index == 0) onPlayAll() else onOpenOptions()
+                            },
+                        )
+                        if (index == commands.lastIndex) {
+                            HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+                        }
+                    }
                 }
                 itemsIndexed(tracks, key = { i, t -> "$i:${t.id}" }) { i, track ->
                     val rowIndex = i + commands.size

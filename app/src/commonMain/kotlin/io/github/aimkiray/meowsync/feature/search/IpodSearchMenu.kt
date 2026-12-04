@@ -1,15 +1,19 @@
 package io.github.aimkiray.meowsync.feature.search
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -28,6 +32,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.DownloadState
@@ -44,21 +49,25 @@ import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
+import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
+import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeader
+import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
+import io.github.aimkiray.meowsync.ui.ipod.imeTapLocked
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.searchResultWheelIds
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
-import io.github.aimkiray.meowsync.ui.ipod.imeTapLocked
-import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -90,16 +99,31 @@ internal fun IpodSearchLcd(
     onDeleteDownload: (Track) -> Unit = {},
 ) {
     val playing = LocalIpodPlaying.current
+    val lcd = LocalIpodColors.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     var fieldFocused by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val songList = (songs as? ScreenState.Ready)?.data.orEmpty()
+    val optionsTrack = trackOptionsKey?.let { key ->
+        val idx = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
+        songList.getOrNull(idx ?: -1)?.takeIf { key == "tr:$idx:${it.id}" }
+            ?: songList.firstOrNull { it.id == key }
+    }
+    LaunchedEffect(trackOptionsKey, songList) {
+        if (trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
+    }
     fun dismissIme() {
         fieldFocused = false
         focusManager.clearFocus()
     }
-    BackHandler(enabled = fieldFocused || overlayOpen) {
-        if (overlayOpen) onDismissOverlay() else dismissIme()
+    BackHandler(enabled = fieldFocused || overlayOpen || optionsTrack != null) {
+        when {
+            overlayOpen -> onDismissOverlay()
+            optionsTrack != null -> trackOptionsKey = null
+            else -> dismissIme()
+        }
     }
     LaunchedEffect(Unit) {
         if (query.isEmpty() && !searched) focusRequester.requestFocus()
@@ -108,11 +132,22 @@ internal fun IpodSearchLcd(
         containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
+        if (optionsTrack != null) {
+            IpodTrackDownloadOptions(
+                downloaded = downloadStates[optionsTrack.id] != null,
+                playing = playing,
+                overlayOpen = overlayOpen,
+                onDismissOverlay = onDismissOverlay,
+                onDownload = { onDownloadTrack(optionsTrack); trackOptionsKey = null },
+                onDelete = { onDeleteDownload(optionsTrack); trackOptionsKey = null },
+                onBack = { trackOptionsKey = null; true },
+            )
+            return@Scaffold
+        }
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .imePadding(),
+                .padding(padding),
         ) {
             IpodStatusBar(title = IpodMenuTree.SEARCH_TITLE, playing = playing)
             PixelTextField(
@@ -126,6 +161,25 @@ internal fun IpodSearchLcd(
                 placeholder = "搜索歌曲或歌单",
                 singleLine = true,
                 dense = true,
+                trailing = if (query.isNotEmpty()) {
+                    {
+                        Icon(
+                            imageVector = IpodIcons.Close,
+                            contentDescription = "清除搜索",
+                            tint = lcd.textSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onQueryChange("") },
+                                ),
+                        )
+                    }
+                } else {
+                    null
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
@@ -166,11 +220,12 @@ internal fun IpodSearchLcd(
                     onRetry = onRetry,
                     onPlayAt = onPlayAt,
                     onOpenPlaylist = onOpenPlaylist,
-                    downloadStates = downloadStates,
                     overlayOpen = overlayOpen,
                     onDismissOverlay = onDismissOverlay,
-                    onDownloadTrack = onDownloadTrack,
-                    onDeleteDownload = onDeleteDownload,
+                    onOpenTrackOptions = { key ->
+                        dismissIme()
+                        trackOptionsKey = key
+                    },
                 )
             }
         }
@@ -206,6 +261,7 @@ private fun HotPage(
 ) {
     if (hot.isEmpty()) {
         IpodMenuTarget(
+            itemCount = 0,
             onStep = {},
             onActivate = {},
             onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
@@ -219,12 +275,15 @@ private fun HotPage(
         return
     }
     val labels = hot.map { it.first }
-    WheelLabelList(
-        labels = labels,
-        inputLocked = inputLocked,
-        onDismissIme = onDismissIme,
-        onActivate = { index -> labels.getOrNull(index)?.let(onPick) },
-    )
+    Column(Modifier.fillMaxSize()) {
+        IpodSectionHeader(title = "热门搜索")
+        WheelLabelList(
+            labels = labels,
+            inputLocked = inputLocked,
+            onDismissIme = onDismissIme,
+            onActivate = { index -> labels.getOrNull(index)?.let(onPick) },
+        )
+    }
 }
 
 @Composable
@@ -242,6 +301,7 @@ private fun WheelLabelList(
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
     IpodMenuTarget(
+        itemCount = labels.size,
         onStep = { delta ->
             wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
                 selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, it))
@@ -269,7 +329,6 @@ private fun WheelLabelList(
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ResultsPage(
     tabIndex: Int,
@@ -283,19 +342,13 @@ private fun ResultsPage(
     onRetry: () -> Unit,
     onPlayAt: (Int) -> Unit,
     onOpenPlaylist: (String) -> Unit,
-    downloadStates: Map<String, DownloadState>,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
-    onDownloadTrack: (Track) -> Unit,
-    onDeleteDownload: (Track) -> Unit,
+    onOpenTrackOptions: (String) -> Unit,
 ) {
+    val lcd = LocalIpodColors.current
     val songList = (songs as? ScreenState.Ready)?.data.orEmpty()
     val playlistList = (playlists as? ScreenState.Ready)?.data.orEmpty()
-    var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val optionsTrack = trackOptionsKey?.let { key ->
-        songList.firstOrNull { "tr:${songList.indexOf(it)}:${it.id}" == key }
-            ?: songList.firstOrNull { it.id == key }
-    }
     val resultIds = if (tabIndex == 0) {
         songList.mapIndexed { i, t -> "tr:$i:${t.id}" }
     } else {
@@ -306,30 +359,19 @@ private fun ResultsPage(
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
-    if (trackOptionsKey != null && optionsTrack != null) {
-        BackHandler { trackOptionsKey = null }
-        IpodTrackDownloadOptions(
-            downloaded = downloadStates[optionsTrack.id] != null,
-            playing = LocalIpodPlaying.current,
-            overlayOpen = overlayOpen,
-            onDismissOverlay = onDismissOverlay,
-            onDownload = { onDownloadTrack(optionsTrack); trackOptionsKey = null },
-            onDelete = { onDeleteDownload(optionsTrack); trackOptionsKey = null },
-            onBack = { trackOptionsKey = null; true },
-        )
-        return
-    }
     val base = LocalServerUrlProvider.current
     val wheelLocked = imeWheelLocked(inputLocked) || overlayOpen
     LaunchedEffect(selectedIndex) {
         listState.jumpToSelectedIfHidden(selectedIndex)
     }
+    fun toggleTab() {
+        onTabChange(if (tabIndex == 0) 1 else 0)
+    }
     fun activate(index: Int) {
         when (ids.getOrNull(index)) {
-            IpodMenuTree.SEARCH_TAB_SONGS -> onTabChange(0)
-            IpodMenuTree.SEARCH_TAB_PLAYLISTS -> onTabChange(1)
+            IpodMenuTree.SEARCH_TAB_TOGGLE -> toggleTab()
             else -> {
-                val resultIndex = index - 2
+                val resultIndex = index - 1
                 if (tabIndex == 0) {
                     if (resultIndex in songList.indices) onPlayAt(resultIndex)
                 } else {
@@ -341,6 +383,7 @@ private fun ResultsPage(
         }
     }
     IpodMenuTarget(
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(wheelLocked, delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
@@ -349,6 +392,16 @@ private fun ResultsPage(
         onActivate = {
             wheelActivateIfUnlocked(wheelLocked) { activate(selectedIndex) }
         },
+        onLongActivate = {
+            wheelActivateIfUnlocked(wheelLocked) {
+                if (tabIndex == 0 && selectedIndex >= 1) {
+                    val resultIndex = selectedIndex - 1
+                    songList.getOrNull(resultIndex)?.let { track ->
+                        onOpenTrackOptions("tr:$resultIndex:${track.id}")
+                    }
+                }
+            }
+        },
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
                 wheelLocalBackOverlay(inputLocked, onDismissIme)
@@ -356,47 +409,46 @@ private fun ResultsPage(
         },
     )
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-        item(key = IpodMenuTree.SEARCH_TAB_SONGS) {
-            IpodMenuRow(
-                label = "单曲",
-                selected = selectedIndex == 0,
-                onClick = {
-                    if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMenuRow
-                    selectedId = IpodMenuTree.SEARCH_TAB_SONGS
-                    onTabChange(0)
-                },
-            )
-        }
-        item(key = IpodMenuTree.SEARCH_TAB_PLAYLISTS) {
-            IpodMenuRow(
-                label = "歌单",
-                selected = selectedIndex == 1,
-                onClick = {
-                    if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMenuRow
-                    selectedId = IpodMenuTree.SEARCH_TAB_PLAYLISTS
-                    onTabChange(1)
-                },
-            )
+        item(key = IpodMenuTree.SEARCH_TAB_TOGGLE) {
+            Column(Modifier.fillMaxWidth()) {
+                IpodSettingsRow(
+                    label = "搜索类型",
+                    value = if (tabIndex == 0) "单曲" else "歌单",
+                    selected = selectedIndex == 0,
+                    navigable = false,
+                    onClick = {
+                        if (imeTapLocked(inputLocked) || overlayOpen) return@IpodSettingsRow
+                        selectedId = IpodMenuTree.SEARCH_TAB_TOGGLE
+                        toggleTab()
+                    },
+                )
+                HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+            }
         }
         if (tabIndex == 0) {
             when (val state = songs) {
                 ScreenState.Loading -> item(key = "loading") {
-                    LoadingBox()
+                    LoadingBox(Modifier.fillMaxWidth().fillParentMaxHeight(0.85f))
                 }
                 is ScreenState.Error -> item(key = "error") {
                     ErrorState(
                         message = state.message,
                         onRetry = if (state.retryable) onRetry else null,
+                        modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                     )
                 }
                 is ScreenState.Ready -> {
                     if (songList.isEmpty()) {
                         item(key = "empty") {
-                            EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌曲")
+                            EmptyState(
+                                icon = PixelIcons.Music,
+                                title = "没有找到相关歌曲",
+                                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
+                            )
                         }
                     } else {
                         itemsIndexed(songList, key = { i, t -> "tr:$i:${t.id}" }) { i, track ->
-                            val rowIndex = i + 2
+                            val rowIndex = i + 1
                             IpodMediaRow(
                                 title = track.name.ifBlank { "(未命名)" },
                                 subtitle = track.artistsText,
@@ -411,7 +463,7 @@ private fun ResultsPage(
                                 onLongClick = {
                                     if (imeTapLocked(inputLocked) || overlayOpen) return@IpodMediaRow
                                     selectedId = ids.getOrNull(rowIndex)
-                                    trackOptionsKey = "tr:$i:${track.id}"
+                                    onOpenTrackOptions("tr:$i:${track.id}")
                                 },
                             )
                         }
@@ -421,22 +473,27 @@ private fun ResultsPage(
         } else {
             when (val state = playlists) {
                 ScreenState.Loading -> item(key = "loading") {
-                    LoadingBox()
+                    LoadingBox(Modifier.fillMaxWidth().fillParentMaxHeight(0.85f))
                 }
                 is ScreenState.Error -> item(key = "error") {
                     ErrorState(
                         message = state.message,
                         onRetry = if (state.retryable) onRetry else null,
+                        modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                     )
                 }
                 is ScreenState.Ready -> {
                     if (playlistList.isEmpty()) {
                         item(key = "empty") {
-                            EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌单")
+                            EmptyState(
+                                icon = PixelIcons.Music,
+                                title = "没有找到相关歌单",
+                                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
+                            )
                         }
                     } else {
                         itemsIndexed(playlistList, key = { _, p -> "pl:${p.id}" }) { i, pl ->
-                            val rowIndex = i + 2
+                            val rowIndex = i + 1
                             IpodMediaRow(
                                 title = pl.name.ifBlank { "(未命名歌单)" },
                                 subtitle = pl.trackCount?.let { playlistCountLabel(it) } ?: "歌单",

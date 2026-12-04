@@ -13,10 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.Color
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
@@ -27,6 +27,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IPOD_COVER_THUMB_PX
 import io.github.aimkiray.meowsync.ui.ipod.IpodMediaRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
+import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeader
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
@@ -44,6 +45,27 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 private sealed class HistoryRow {
     data class Playlist(val entry: HistoryDocCodec.PlaylistEntry) : HistoryRow()
     data class Song(val index: Int, val track: Track) : HistoryRow()
+}
+
+/**
+ * Maps a logical row index across `[playlists..., tracks...]` to its LazyColumn item
+ * index accounting for the non-selectable `IpodSectionHeader` items ("最近歌单" / "最近曲目").
+ */
+internal fun historyLogicalToLazyIndex(
+    logicalIndex: Int,
+    playlistCount: Int,
+    trackCount: Int,
+): Int {
+    if (logicalIndex < 0) return -1
+    return if (playlistCount > 0) {
+        when {
+            logicalIndex < playlistCount -> logicalIndex + 1
+            trackCount > 0 && logicalIndex < playlistCount + trackCount -> logicalIndex + 2
+            else -> -1
+        }
+    } else {
+        if (trackCount > 0 && logicalIndex < trackCount) logicalIndex + 1 else -1
+    }
 }
 
 @Composable
@@ -83,8 +105,9 @@ internal fun IpodHistoryLcd(
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val listState = rememberLazyListState()
     val base = LocalServerUrlProvider.current
-    LaunchedEffect(selectedIndex) {
-        listState.jumpToSelectedIfHidden(selectedIndex)
+    LaunchedEffect(selectedIndex, playlists.size, tracks.size) {
+        val lazyIdx = historyLogicalToLazyIndex(selectedIndex, playlists.size, tracks.size)
+        if (lazyIdx >= 0) listState.jumpToSelectedIfHidden(lazyIdx)
     }
     fun activate(index: Int) {
         when (val row = rows.getOrNull(index)) {
@@ -109,6 +132,7 @@ internal fun IpodHistoryLcd(
         return
     }
     IpodMenuTarget(
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
@@ -116,6 +140,14 @@ internal fun IpodHistoryLcd(
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+        },
+        onLongActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                val row = rows.getOrNull(selectedIndex)
+                if (row is HistoryRow.Song) {
+                    trackOptionsKey = ids.getOrNull(selectedIndex)
+                }
+            }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
@@ -135,39 +167,45 @@ internal fun IpodHistoryLcd(
                 )
             } else {
                 LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    itemsIndexed(rows, key = { _, row ->
-                        when (row) {
-                            is HistoryRow.Playlist -> "pl:${row.entry.id}"
-                            is HistoryRow.Song -> "tr:${row.index}:${row.track.id}"
+                    if (playlists.isNotEmpty()) {
+                        item(key = "hdr_playlists") {
+                            IpodSectionHeader(title = "最近歌单")
                         }
-                    }) { index, row ->
-                        when (row) {
-                            is HistoryRow.Playlist -> IpodMediaRow(
-                                title = row.entry.name.ifBlank { "(未命名歌单)" },
-                                subtitle = row.entry.trackCount?.let { playlistCountLabel(it) } ?: "歌单",
+                        itemsIndexed(playlists, key = { _, p -> "pl:${p.id}" }) { index, entry ->
+                            IpodMediaRow(
+                                title = entry.name.ifBlank { "(未命名歌单)" },
+                                subtitle = entry.trackCount?.let { playlistCountLabel(it) } ?: "歌单",
                                 selected = index == selectedIndex,
-                                coverUrl = coverThumbUrl(row.entry.coverImgUrl, 160, base),
+                                coverUrl = coverThumbUrl(entry.coverImgUrl, 160, base),
                                 onClick = {
                                     if (overlayOpen) return@IpodMediaRow
                                     selectedId = ids[index]
-                                    onOpenPlaylist(row.entry.id)
+                                    onOpenPlaylist(entry.id)
                                 },
                             )
-                            is HistoryRow.Song -> IpodMediaRow(
-                                title = row.track.name.ifBlank { "(未命名)" },
-                                subtitle = row.track.artistsText,
-                                selected = index == selectedIndex,
-                                coverUrls = trackCoverUrls(row.track, IPOD_COVER_THUMB_PX),
-                                playing = row.track.id == currentTrackId && isPlaying,
+                        }
+                    }
+                    if (tracks.isNotEmpty()) {
+                        item(key = "hdr_tracks") {
+                            IpodSectionHeader(title = "最近曲目")
+                        }
+                        itemsIndexed(tracks, key = { i, t -> "tr:$i:${t.id}" }) { i, track ->
+                            val logicalIdx = playlists.size + i
+                            IpodMediaRow(
+                                title = track.name.ifBlank { "(未命名)" },
+                                subtitle = track.artistsText,
+                                selected = logicalIdx == selectedIndex,
+                                coverUrls = trackCoverUrls(track, IPOD_COVER_THUMB_PX),
+                                playing = track.id == currentTrackId && isPlaying,
                                 onClick = {
                                     if (overlayOpen) return@IpodMediaRow
-                                    selectedId = ids[index]
-                                    onPlayAt(row.index)
+                                    selectedId = ids[logicalIdx]
+                                    onPlayAt(i)
                                 },
                                 onLongClick = {
                                     if (overlayOpen) return@IpodMediaRow
-                                    selectedId = ids[index]
-                                    trackOptionsKey = ids[index]
+                                    selectedId = ids[logicalIdx]
+                                    trackOptionsKey = ids[logicalIdx]
                                 },
                             )
                         }

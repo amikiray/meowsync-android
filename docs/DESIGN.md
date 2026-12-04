@@ -1028,21 +1028,32 @@ Menu tree (Chinese labels, display order):
 - 音乐: Cover Flow | 我的歌单 | 已下载 | 播放历史 | 本机下载 | 搜索
 
 Wheel rotate emits raw direction plus upstream velocity through the frame owner
-pipeline. Only row/list selection owners convert `>=0/6/10/14` ticks/s to
-`1/3/5/8` row skips, with no fixed 75 ms debounce; Cover Flow consumes one raw
-tick as exactly one album and scrub consumes raw direction as one second.
-Center activates the selected row and center long press is a first-class owner
-action. MENU unwinds a local child page then pops the route; long MENU
-(≥ **500 ms**) returns to 主菜单 only outside login/onboarding when the normal
-auth/session gate allows Home, and does not also tap. IME and dialog overlays keep the wheel owner registered: center
+pipeline. Row/list selection owners convert `>=0/6/10/14` ticks/s to
+`1/3/5/8` row skips on long lists (`> 8` items) while clamping short menus
+(`<= 8` items) to `±1` via `ipodMenuStepDelta` so casual flicks never overshoot;
+Cover Flow consumes one raw tick as exactly one album and scrub consumes raw
+direction as one second. Center activates the selected row and center long press
+is a first-class owner action (playlist, search results, history, and downloads
+tracks long-press to `下载`/`删除已下载` or task options). MENU unwinds a local
+child page then pops the route; long MENU (≥ **500 ms**) returns to 主菜单 only
+outside login/onboarding when the normal auth/session gate allows Home, and does
+not also tap. IME and dialog overlays keep the wheel owner registered: center
 and rotate no-op while the overlay owns input; MENU/Back dismisses the overlay.
 Search LCD tap still activates a suggestion or hot keyword while IME is up.
-Home local pages live in one saveable frame holder; long MENU writes 主菜单
-synchronously. Compact omits the wheel and keeps tap, Back, and selection
-visuals. Pixel chrome is unchanged. 已下载 is a 24 dp 导入 row plus 48 dp media
-rows bound to the highlight; center opens a centered options child
-(打开/刷新/下载/删除). Playlist/history/search tracks long-press to
-下载/删除已下载. 本机下载 in-flight rows open 暂停/继续/取消.
+Menu and settings rows lock uniformly to `IpodMenuRowHeight` (`26.67 dp`) so
+selection never jumps row height; non-selectable LCD section headers (`18 dp`)
+separate groups in history, search hot keywords, queue, and settings About.
+Settings root keeps a 50/50 split with 7 concise category rows (`服务器` / `账号` /
+`播放` / `下载` / `外观` / `清除缓存` / `关于`) and immediate right-pane previews;
+category sub-pages, full-width `ChoicePage`s (with an independent `✓` on the
+saved option, returning to their parent category), and the native LCD `关于` page
+slide horizontally over 100% LCD width. Queue in iPod chrome uses `IpodStatusBar`
+and Click Wheel selection/activation across sections. Home local pages live in
+one saveable frame holder; long MENU writes 主菜单 synchronously. Compact omits
+the wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
+已下载 is a `26.67 dp` 导入 row (with a divider) plus 48 dp media rows bound to
+the highlight; center opens a left-aligned options child (打开/刷新/下载/删除).
+本机下载 in-flight rows open 暂停/继续/取消.
 
 ### Body, wheel, Now Playing
 
@@ -1152,8 +1163,10 @@ volume (never hardware stream volume), default/persisted `0.5`, and exactly
 the transient volume lane; it hides exactly `3 s` after the latest interaction.
 The volume row is mute icon / flexible glossy bar / full icon, `16 dp` high and
 thumb-free. Center long press opens an iPod-native 选项 child exposing 队列 / 歌词 / 下载 / 更多 / 倍速 /
-音质. That child temporarily replaces the page while open, uses normal row-selection
-velocity skips, center activates, and MENU/Back unwinds it before the route;
+音质 in a scrollable `LazyColumn` of left-aligned `IpodSettingsRow`s showing live
+speed/quality/download status and chevrons. That child temporarily replaces the
+page while open, steps 1-by-1 via `ipodMenuStepDelta`, center activates, and
+MENU/Back unwinds it before the route;
 product sheets opened from it own input, so wheel center/rotate are gated and
 MENU/Back dismisses the top sheet first. The default page remains fixed/non-scrolling
 in the 70%/30% split with no action rows or transport buttons. Pixel artwork is unchanged.
@@ -1252,9 +1265,8 @@ no data layer of its own.
 Synced lyrics reuse the `LyricsScrollEngine` math unchanged: edge-padding
 `LazyColumn`, `centerScrollOffset`/`centerError` centering, 8 px correction threshold, at most two
 settle passes, and plain-text-safe `currentLyricIndex` driven by the owner-paired
-`pairedLyricPosition` sample. The active line renders in the iPod selection gradient brush (the
-LCD has no accent color, so selection chrome doubles as the current-line highlight); inactive lines
-use body text, far lines use secondary text. Non-synced lyrics render as a static wheel-scrollable
+`pairedLyricPosition` sample. The active line renders in the iPod selection gradient brush at `16 sp / Bold`
+(never shrinking below inactive lines, which use `14 sp / Normal` secondary text); Non-synced lyrics render as a static wheel-scrollable
 plain list with no follow logic; loading and empty states are centered LCD-typography text.
 
 The wheel contract is LCD-native: one frame-scoped `IpodMenuTarget` owns the page, so rotation

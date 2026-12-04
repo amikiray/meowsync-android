@@ -44,6 +44,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -105,6 +108,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.SourceKind
 import io.github.aimkiray.meowsync.core.util.sourceKind
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
+import io.github.aimkiray.meowsync.feature.settings.shortQualityLabel
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.PixelTag
@@ -115,7 +119,6 @@ import io.github.aimkiray.meowsync.ui.components.trackCoverUrls
 import io.github.aimkiray.meowsync.ui.ipod.IPOD_REFLECTION_HEIGHT_FRACTION
 import io.github.aimkiray.meowsync.ui.ipod.IpodControlLane
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
-import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingRotationOwner
@@ -123,6 +126,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodOverflowText
 import io.github.aimkiray.meowsync.ui.ipod.IpodProgressRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodReflectedCover
+import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
@@ -132,14 +136,15 @@ import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodFitCoverInMax
+import io.github.aimkiray.meowsync.ui.ipod.ipodMenuStepDelta
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingActionItems
 import io.github.aimkiray.meowsync.ui.ipod.ipodNowPlayingRotationOwner
 import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
-import io.github.aimkiray.meowsync.ui.ipod.wheelSelectionDelta
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
@@ -1599,8 +1604,12 @@ private fun IpodNowPlaying(
     val actionEnabled = actionItems.map { it.enabled }
     var selectedActionId by rememberSaveable(item.queueId) { mutableStateOf<String?>(null) }
     val selectedActionIndex = preserveSelection(actionIds, actionEnabled, selectedActionId)
+    val actionsListState = rememberLazyListState()
     LaunchedEffect(selectedActionIndex, actionIds) {
         selectedActionId = actionIds.getOrNull(selectedActionIndex)
+    }
+    LaunchedEffect(actionsOpen, selectedActionIndex) {
+        if (actionsOpen) actionsListState.jumpToSelectedIfHidden(selectedActionIndex)
     }
 
     fun openActions() {
@@ -1636,7 +1645,7 @@ private fun IpodNowPlaying(
                     val next = stepSelection(
                         actionEnabled,
                         selectedActionIndex,
-                        wheelSelectionDelta(rotation),
+                        ipodMenuStepDelta(rotation, actionItems.size),
                     )
                     selectedActionId = actionIds.getOrNull(next)
                 }
@@ -1680,14 +1689,30 @@ private fun IpodNowPlaying(
     if (actionsOpen) {
         // Local iPod-native child page: rows exist only in this owner state and never
         // join the default fixed artwork/metadata/progress composition.
-        Column(modifier.fillMaxSize()) {
-            actionItems.forEachIndexed { index, action ->
-                IpodMenuRow(
-                    label = action.label,
+        LazyColumn(modifier.fillMaxSize(), state = actionsListState) {
+            itemsIndexed(actionItems, key = { _, action -> action.action.name }) { index, action ->
+                val rowLabel = if (action.action == IpodNowPlayingAction.Download) {
+                    IpodMenuTree.DOWNLOAD_TITLE
+                } else {
+                    action.label
+                }
+                val rowValue = when (action.action) {
+                    IpodNowPlayingAction.Download -> when {
+                        isDownloading(downloadState) -> IpodMenuTree.DOWNLOADING_TITLE
+                        isDownloaded(downloadState) -> IpodMenuTree.DOWNLOADED_TITLE
+                        else -> null
+                    }
+                    IpodNowPlayingAction.Speed -> speedLabel(playback.speed)
+                    IpodNowPlayingAction.Quality -> shortQualityLabel(quality)
+                    else -> null
+                }
+                val navigable = action.action != IpodNowPlayingAction.Download
+                IpodSettingsRow(
+                    label = rowLabel,
+                    value = rowValue,
                     selected = index == selectedActionIndex,
                     enabled = action.enabled,
-                    navigable = false,
-                    centered = true,
+                    navigable = navigable,
                     onClick = {
                         if (!overlayOpen) {
                             selectedActionId = action.action.name

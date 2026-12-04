@@ -2,9 +2,11 @@ package io.github.aimkiray.meowsync.feature.downloads
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +18,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
@@ -25,6 +28,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.downloadsWheelIds
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
@@ -107,6 +111,7 @@ internal fun IpodDownloadsLcd(
         return
     }
     IpodMenuTarget(
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
@@ -115,9 +120,25 @@ internal fun IpodDownloadsLcd(
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
         },
+        onLongActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                val id = ids.getOrNull(selectedIndex) ?: return@wheelActivateIfUnlocked
+                if (id != "wifi" && id != "retry" && id != "cancel_all") {
+                    if (rows.any { it.trackId == id }) {
+                        optionsTrackId = id
+                    }
+                }
+            }
+        },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
     )
     val covers = LocalDownloadedCovers.current
+    val lcd = LocalIpodColors.current
+    val lastHeaderId = when {
+        uiState.inFlightCount > 0 -> "cancel_all"
+        uiState.hasRetryableFailed -> "retry"
+        else -> "wifi"
+    }
     Scaffold(containerColor = Color.Transparent) { padding ->
         padding
         Column(Modifier.fillMaxSize()) {
@@ -130,41 +151,57 @@ internal fun IpodDownloadsLcd(
                 )
                 else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     item(key = "wifi") {
-                        IpodSettingsRow(
-                            label = "仅 Wi-Fi 下载",
-                            value = onOffLabel(uiState.wifiOnly),
-                            selected = resolvedId == "wifi",
-                            onClick = {
-                                if (overlayOpen) return@IpodSettingsRow
-                                selectedId = "wifi"
-                                onSetWifiOnly(!uiState.wifiOnly)
-                            },
-                        )
+                        Column(Modifier.fillMaxWidth()) {
+                            IpodSettingsRow(
+                                label = "仅 Wi-Fi 下载",
+                                value = onOffLabel(uiState.wifiOnly),
+                                selected = resolvedId == "wifi",
+                                navigable = false,
+                                onClick = {
+                                    if (overlayOpen) return@IpodSettingsRow
+                                    selectedId = "wifi"
+                                    onSetWifiOnly(!uiState.wifiOnly)
+                                },
+                            )
+                            if (lastHeaderId == "wifi") {
+                                HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+                            }
+                        }
                     }
                     if (uiState.hasRetryableFailed) {
                         item(key = "retry") {
-                            IpodSettingsRow(
-                                label = "重试失败",
-                                selected = resolvedId == "retry",
-                                onClick = {
-                                    if (overlayOpen) return@IpodSettingsRow
-                                    selectedId = "retry"
-                                    onRetryFailed()
-                                },
-                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                IpodSettingsRow(
+                                    label = "重试失败",
+                                    selected = resolvedId == "retry",
+                                    navigable = false,
+                                    onClick = {
+                                        if (overlayOpen) return@IpodSettingsRow
+                                        selectedId = "retry"
+                                        onRetryFailed()
+                                    },
+                                )
+                                if (lastHeaderId == "retry") {
+                                    HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+                                }
+                            }
                         }
                     }
                     if (uiState.inFlightCount > 0) {
                         item(key = "cancel_all") {
-                            IpodSettingsRow(
-                                label = "全部取消",
-                                selected = resolvedId == "cancel_all",
-                                onClick = {
-                                    if (overlayOpen) return@IpodSettingsRow
-                                    selectedId = "cancel_all"
-                                    onCancelAll()
-                                },
-                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                IpodSettingsRow(
+                                    label = "全部取消",
+                                    selected = resolvedId == "cancel_all",
+                                    navigable = false,
+                                    onClick = {
+                                        if (overlayOpen) return@IpodSettingsRow
+                                        selectedId = "cancel_all"
+                                        onCancelAll()
+                                    },
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+                            }
                         }
                     }
                     if (rows.isEmpty()) {
@@ -172,8 +209,8 @@ internal fun IpodDownloadsLcd(
                             EmptyState(
                                 icon = PixelIcons.Download,
                                 title = "暂无下载任务",
-                                subtitle = "在歌单或曲目菜单中点「下载到本机」",
-                                modifier = Modifier.fillMaxSize(),
+                                subtitle = "在歌单、搜索或播放历史中长按中心键可下载曲目",
+                                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                             )
                         }
                     } else {

@@ -8,13 +8,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,11 +32,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.model.ServerPlaylist
@@ -38,9 +52,11 @@ import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.core.util.coverUrls
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
+import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
@@ -301,23 +317,60 @@ fun IpodHomeMenu(
             },
             preview = {
                 val item = rememberDebouncedPreview(previewItem) { it != null }
-                if (page == IpodHomePage.Main &&
-                    item != null &&
-                    (
-                        item.id == IpodMenuId.Settings ||
-                            item.id == IpodMenuId.Shuffle ||
-                            item.id == IpodMenuId.NowPlaying
+                val currentTrack = queueState?.current?.track
+                val nowPlayingCoverUrls = remember(currentTrack, base, largeCoverPx, localCovers) {
+                    if (currentTrack == null) {
+                        emptyList()
+                    } else {
+                        buildList {
+                            localCovers?.coverUri(currentTrack.id)?.takeIf { it.isNotBlank() }?.let(::add)
+                            addAll(coverUrls(currentTrack, base, largeCoverPx))
+                        }.distinct()
+                    }
+                }
+                when {
+                    page == IpodHomePage.Main && item != null && item.id == IpodMenuId.NowPlaying -> {
+                        if (currentTrack != null && nowPlayingCoverUrls.isNotEmpty()) {
+                            IpodNowPlayingSplitPreview(
+                                track = currentTrack,
+                                coverUrls = nowPlayingCoverUrls,
+                            )
+                        } else {
+                            IpodSettingsPreview(
+                                icon = PixelIcons.Play,
+                                label = currentTrack?.name?.ifBlank { item.label } ?: item.label,
+                                value = currentTrack?.artistsText?.takeIf { it.isNotBlank() },
+                                debounced = false,
+                            )
+                        }
+                    }
+                    page == IpodHomePage.Main &&
+                        item != null &&
+                        (item.id == IpodMenuId.Settings || item.id == IpodMenuId.Shuffle) -> {
+                        val (icon, labelValue) = mainPreviewKind(mainItems)(item)
+                        IpodSettingsPreview(
+                            icon = icon,
+                            label = labelValue.first,
+                            value = labelValue.second,
+                            debounced = false,
                         )
-                ) {
-                    val (icon, labelValue) = mainPreviewKind(mainItems)(item)
-                    IpodSettingsPreview(icon = icon, label = labelValue.first, value = labelValue.second)
-                } else {
-                    IpodKenBurnsPreview(
-                        coverUrl = previewChains.firstOrNull()?.firstOrNull(),
-                        visible = true,
-                        coverUrls = previewChains.mapNotNull { it.firstOrNull() },
-                        coverChains = previewChains,
-                    )
+                    }
+                    previewChains.isEmpty() -> {
+                        IpodSettingsPreview(
+                            icon = PixelIcons.Music,
+                            label = IpodMenuTree.MUSIC_TITLE,
+                            value = null,
+                            debounced = false,
+                        )
+                    }
+                    else -> {
+                        IpodKenBurnsPreview(
+                            coverUrl = previewChains.firstOrNull()?.firstOrNull(),
+                            visible = true,
+                            coverUrls = previewChains.mapNotNull { it.firstOrNull() },
+                            coverChains = previewChains,
+                        )
+                    }
                 }
             },
         )
@@ -607,6 +660,7 @@ private fun IpodSplitMenu(
     }
     IpodMenuTarget(
         enabled = wheelEnabled,
+        itemCount = items.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = stepSelection(enabled, selectedIndex, it)
@@ -648,6 +702,61 @@ private fun mainPreviewKind(items: List<IpodMenuItem>): (IpodMenuItem) -> Pair<I
     }
 
 @Composable
+private fun IpodNowPlayingSplitPreview(
+    track: Track,
+    coverUrls: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFFB1B5C0), Color(0xFF686E7A)),
+                ),
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Column(
+            Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CoverImage(
+                urls = coverUrls,
+                modifier = Modifier.size(116.dp),
+                steps = 0,
+                shape = RectangleShape,
+                contentDescription = null,
+                showBorder = false,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = track.name.ifBlank { IpodMenuTree.NOW_PLAYING_TITLE },
+                color = Color.White,
+                style = IpodTypography.mediaTitle,
+                fontFamily = IpodLcdFontFamily,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val artist = track.artistsText.takeIf { it.isNotBlank() }
+            if (artist != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = artist,
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = IpodTypography.mediaSubtitle,
+                    fontFamily = IpodLcdFontFamily,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun IpodPlaylistCollection(
     playlists: List<LibraryPlaylistBrief>,
     tombstonedIds: Set<String>,
@@ -672,6 +781,7 @@ private fun IpodPlaylistCollection(
     }
     IpodMenuTarget(
         enabled = wheelEnabled,
+        itemCount = playlists.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = stepSelection(enabled, selectedIndex, it)
@@ -794,6 +904,7 @@ private fun IpodArchivesPage(
     }
     IpodMenuTarget(
         enabled = wheelEnabled,
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId)
@@ -805,29 +916,34 @@ private fun IpodArchivesPage(
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
     val base = LocalServerUrlProvider.current
+    val lcd = LocalIpodColors.current
     Column(modifier.fillMaxSize()) {
         IpodStatusBar(title = IpodMenuTree.ARCHIVES_TITLE, playing = playing)
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             item(key = "import") {
-                IpodMenuRow(
-                    label = "导入",
-                    selected = selectedIndex == 0,
-                    enabled = !archivesBusy,
-                    onClick = {
-                        if (overlayOpen) return@IpodMenuRow
-                        onSelectedId("import")
-                        if (!archivesBusy) onImport()
-                    },
-                )
+                Column(Modifier.fillMaxWidth()) {
+                    IpodMenuRow(
+                        label = "导入",
+                        selected = selectedIndex == 0,
+                        enabled = !archivesBusy,
+                        onClick = {
+                            if (overlayOpen) return@IpodMenuRow
+                            onSelectedId("import")
+                            if (!archivesBusy) onImport()
+                        },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+                }
             }
             when (val state = archives) {
                 ScreenState.Loading -> item(key = "loading") {
-                    LoadingBox()
+                    LoadingBox(Modifier.fillMaxWidth().fillParentMaxHeight(0.85f))
                 }
                 is ScreenState.Error -> item(key = "error") {
                     ErrorState(
                         message = state.message,
                         onRetry = if (state.retryable) onRetryArchives else null,
+                        modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                     )
                 }
                 is ScreenState.Ready -> {
@@ -837,6 +953,7 @@ private fun IpodArchivesPage(
                                 icon = PixelIcons.Archive,
                                 title = "还没有已下载歌单",
                                 subtitle = "导入网易云歌单，或下载时自动建立镜像",
+                                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                             )
                         }
                     } else {

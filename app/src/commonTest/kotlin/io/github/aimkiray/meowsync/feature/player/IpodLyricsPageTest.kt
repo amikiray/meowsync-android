@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import androidx.compose.ui.text.font.FontWeight
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -86,5 +87,13 @@ class IpodLyricsPageTest {
     fun followSuppressed_disarmedZero_isFalse() {
         // Center press re-engages by zeroing the window — any position tick must follow.
         assertFalse(ipodLyricFollowSuppressed(suppressedUntilMs = 0L, nowMs = 1L))
+    }
+
+    @Test
+    fun lyricLineStyle_highlightedNeverShrinksBelowInactive() {
+        val active = ipodLyricLineStyle(highlighted = true)
+        val inactive = ipodLyricLineStyle(highlighted = false)
+        assertTrue(active.fontSize >= inactive.fontSize)
+        assertEquals(FontWeight.Bold, active.fontWeight)
     }
 }
