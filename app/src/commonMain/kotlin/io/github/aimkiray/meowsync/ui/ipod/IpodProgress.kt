@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -300,7 +300,7 @@ fun IpodProgressRow(
     val labelColor = if (scrubbing) scrubAccent else lcd.text
     val labelStyle = if (scrubbing) {
         IpodTypography.caption.copy(
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = "tnum",
         )
     } else {
@@ -320,7 +320,7 @@ fun IpodProgressRow(
         // no overflow:hidden here — wide digit combos overflow the column
         // visually). The fixed-width Box is the layout slot; softWrap=false lets
         // the single-line text render past it instead of clipping glyphs.
-        Box(Modifier.width(labelWidth)) {
+        Box(Modifier.widthIn(min = labelWidth)) {
             Text(
                 text = elapsed,
                 color = labelColor,
@@ -382,7 +382,7 @@ fun IpodProgressRow(
             showDiamond = scrubbing,
             modifier = barModifier,
         )
-        Box(Modifier.width(labelWidth)) {
+        Box(Modifier.widthIn(min = labelWidth)) {
             Text(
                 text = remaining,
                 color = labelColor,
