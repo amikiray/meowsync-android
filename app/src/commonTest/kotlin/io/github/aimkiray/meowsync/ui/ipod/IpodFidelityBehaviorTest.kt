@@ -132,6 +132,30 @@ class IpodFidelityBehaviorTest {
     }
 
     @Test
+    fun kenBurnsReconcileStack_preserveNextKeepsIncomingCoverDuringFade() {
+        val activeFade = listOf(listOf("a"), listOf("b"), listOf("c"))
+
+        // Reorder + insertion during active fade: [D, B, C, A] -> [A, B, D, C]
+        val reordered = listOf(listOf("d"), listOf("b", "b-v2"), listOf("c"), listOf("a", "a-v2"))
+        val reconciled = kenBurnsReconcileStack(activeFade, reordered, preserveNext = true)
+        assertEquals(
+            listOf(listOf("a", "a-v2"), listOf("b", "b-v2"), listOf("d"), listOf("c")),
+            reconciled,
+        )
+
+        // When incoming next cover "b" is removed during fade, "a" stays front and
+        // index 1 changes so caller can detect next removal and abort the crossfade cleanly.
+        val nextRemoved = listOf(listOf("d"), listOf("c"), listOf("a"))
+        val reconciledWithoutNext = kenBurnsReconcileStack(activeFade, nextRemoved, preserveNext = true)
+        assertEquals(listOf(listOf("a"), listOf("d"), listOf("c")), reconciledWithoutNext)
+        assertTrue(reconciledWithoutNext.getOrNull(1)?.firstOrNull() != "b")
+
+        // When front cover "a" itself is removed during fade, fall back to newFrames.
+        val frontRemoved = listOf(listOf("d"), listOf("b"), listOf("c"))
+        assertEquals(frontRemoved, kenBurnsReconcileStack(activeFade, frontRemoved, preserveNext = true))
+    }
+
+    @Test
     fun homePreviewKey_keepsKenBurnsContinuousAcrossMainAndMusicMenus() {
         val musicItem = IpodMenuItem(IpodMenuId.Music, IpodMenuTree.MUSIC_TITLE)
         val coverFlowItem = IpodMenuItem(IpodMenuId.CoverFlow, IpodMenuTree.COVER_FLOW_TITLE)
