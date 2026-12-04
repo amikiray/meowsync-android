@@ -60,6 +60,7 @@ fun MiniPlayerSlot(
     onExpand: () -> Unit,
 ) {
     val borderHi = PixelColors.pxBorderHi
+    val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
     val decor = LocalPixelDecor.current
     // themepack-decor-v2 §5.6：(path, painter) 对——解码 Success 才激活胶囊
     // 底图；Loading/Error → null → 原状回落（pxSurface+顶光），无中间态
@@ -87,14 +88,20 @@ fun MiniPlayerSlot(
                     capsule != null -> Modifier
                     // nav_bg 激活透出（无槽底图）——槽体透明透出壳层底衬（main_bg 壁纸/pxBg+扫描线）
                     navBgActive -> Modifier
-                    else -> Modifier.background(PixelColors.pxSurface)
+                    else -> Modifier.background(
+                        if (io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()) {
+                            io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.surface
+                        } else {
+                            PixelColors.pxSurface
+                        },
+                    )
                 },
             )
             .drawWithContent {
                 drawContent()
                 // 顶边上光——仅像素壳态；胶囊态皮肤图自带边界不叠双层 chrome；
                 // nav_bg 透出态同省（硬光条会把整条皮肤带切成两段）
-                if (capsule == null && !navBgActive && size.height > 0f) {
+                if (capsule == null && !navBgActive && size.height > 0f && !ipod) {
                     drawRect(borderHi, size = Size(size.width, 2.dp.toPx()))
                 }
             },

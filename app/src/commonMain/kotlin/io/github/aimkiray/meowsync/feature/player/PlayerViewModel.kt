@@ -118,6 +118,12 @@ class PlayerViewModel(
             .onFailure { notify("倍速设置失败") }
     }
 
+    /** player-media volume：当前/下次挂接播放器生效 + DataStore 持久化 */
+    fun setVolume(volume: Float) = launch {
+        runCatching { controller.setVolume(volume) }
+            .onFailure { notify("音量设置失败") }
+    }
+
     /** §14 默认音质单选（320000/192000；SettingsRepository 已约束取值域） */
     fun setAudioQuality(br: Int) = launch {
         runCatching { settings.setAudioQuality(br) }

@@ -14,11 +14,15 @@ import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.apiCall
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.ui.components.AppNotices
@@ -38,7 +42,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -67,6 +73,7 @@ class HomeViewModel(
     private val sync: SyncRepository,
     private val downloads: TrackDownloadManager,
     private val controller: PlaybackController,
+    private val music: MusicRepository,
     settings: SettingsRepository,
     private val json: Json,
     private val appScope: CoroutineScope,
@@ -135,6 +142,69 @@ class HomeViewModel(
     val downloadedTotal: StateFlow<Int> = downloads.downloads
         .map { rows -> rows.count { it.state == DownloadState.COMPLETED } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+
+    // ── Cover Flow backside / embedded playing ──
+
+    private val coverFlowBacksideLoader = CoverFlowBacksideLoader(playlistCache, music, json)
+    private val coverFlowBacksideSelection = MutableStateFlow<String?>(null)
+
+    /**
+     * Selected-playlist-only loader. A null selection emits null and never touches
+     * the network; changing selection uses flatMapLatest cancellation semantics.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val coverFlowBackside: StateFlow<CoverFlowBacksideResult?> = coverFlowBacksideSelection
+        .flatMapLatest { id ->
+            if (id == null) flowOf(null) else coverFlowBacksideLoader.observe(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** Narrow playback projections for embedded Cover Flow Now Playing. */
+    val playback = controller.playback
+    val queueState = controller.queueState
+
+    fun selectCoverFlowBackside(rawPlaylistId: String?) {
+        coverFlowBacksideSelection.value = rawPlaylistId
+    }
+
+    /**
+     * Start a valid backside track and report whether the queue command was accepted.
+     * The callback is asynchronous for real controller work; invalid/unavailable data
+     * reports false without posting a playback error notice.
+     */
+    fun playCoverFlowBackside(index: Int, onResult: (Boolean) -> Unit) {
+        val ready = coverFlowBackside.value as? CoverFlowBacksideResult.Ready
+        if (ready == null || index !in ready.tracks.indices) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val ok = runCatching {
+                controller.playQueue(
+                    ready.tracks,
+                    index,
+                    QueueSource(
+                        QueueItemSourceType.PLAYLIST,
+                        PlaylistIdCodec.encodeLib(ready.playlistId),
+                        ready.title,
+                    ),
+                )
+            }.onFailure { notify(it.userMessage()) }.isSuccess
+            onResult(ok)
+        }
+    }
+
+    /** Embedded scrub seek; the suspend controller API remains the only playback path. */
+    fun seekCoverFlow(positionMs: Long, expectedQueueId: Long?) = viewModelScope.launch {
+        controller.seekTo(positionMs, expectedQueueId)
+    }
+
+    /** Embedded wheel volume; volume never starts the playback service by itself. */
+    fun setCoverFlowVolume(volume: Float) = viewModelScope.launch {
+        runCatching { controller.setVolume(volume) }
+            .onFailure { notify("音量设置失败") }
+    }
 
     // ── archives tab ──
 
@@ -231,6 +301,47 @@ class HomeViewModel(
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
         }.onFailure { AppNotices.post(it.userMessage()) }
+    }
+
+    val hasNowPlaying: StateFlow<Boolean> = controller.queueState
+        .map { it.current != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), controller.queueState.value.current != null)
+
+    val canShuffle: StateFlow<Boolean> = combine(
+        recentTracks,
+        controller.queueState,
+    ) { recent, queue ->
+        ipodShuffleTracks(recent, queue.items.map { it.track }).isNotEmpty()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private val shuffleInFlight = AtomicBoolean(false)
+
+    /**
+     * 随机播放：用已加载的最近播放或当前队列建队。成功且已有 current 时返回 true。
+     * CAS 占位防连点双发；失败/空源不导航。
+     */
+    @OptIn(ExperimentalAtomicApi::class)
+    suspend fun shuffleAll(): Boolean {
+        if (!shuffleInFlight.compareAndSet(false, true)) return false
+        try {
+            val tracks = ipodShuffleTracks(
+                recentTracks.value,
+                controller.queueState.value.items.map { it.track },
+            )
+            if (tracks.isEmpty()) return false
+            return runCatching {
+                controller.playQueue(
+                    tracks,
+                    0,
+                    QueueSource(QueueItemSourceType.HISTORY, null, "随机播放"),
+                    PlaybackOrder.SHUFFLED,
+                )
+                controller.queueState.value.current != null
+            }.onFailure { AppNotices.post(it.userMessage()) }.getOrDefault(false)
+        } finally {
+            shuffleInFlight.store(false)
+        }
     }
 
     // ── archives tab 动作 ──
@@ -503,4 +614,11 @@ class HomeViewModel(
          */
         internal const val SYNC_TIMEOUT_MS = 330_000L
     }
+}
+
+/** Recent tracks if present, else the current queue; empty when neither has items. */
+internal fun ipodShuffleTracks(recent: List<Track>, queueTracks: List<Track>): List<Track> = when {
+    recent.isNotEmpty() -> recent
+    queueTracks.isNotEmpty() -> queueTracks
+    else -> emptyList()
 }

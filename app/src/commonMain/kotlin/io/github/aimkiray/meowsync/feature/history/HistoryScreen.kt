@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,10 +39,15 @@ import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
@@ -63,6 +69,7 @@ import org.koin.compose.viewmodel.koinViewModel
 fun HistoryScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: HistoryViewModel = koinViewModel(),
 ) {
     val tracks by viewModel.recentTracks.collectAsStateWithLifecycle()
@@ -80,6 +87,7 @@ fun HistoryScreen(
     val sourceVm: SourcePickerViewModel = koinViewModel()
     val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val playScope = rememberCoroutineScope()
     val currentId = queueState.current?.track?.id
 
     LaunchedEffect(viewModel) {
@@ -93,6 +101,24 @@ fun HistoryScreen(
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    if (isIpodChrome()) {
+        IpodHistoryLcd(
+            tracks = tracks,
+            playlists = playlists,
+            currentTrackId = currentId,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onOpenPlaylist = viewModel::openPlaylistEntry,
+            onPlayAt = { i ->
+                playScope.launchIpodListPlay(play = { viewModel.playAtAccepted(i) }, openPlayer = onOpenPlayer)
+            },
+            downloadStates = downloadStates,
+            overlayOpen = deleteTrackCandidate != null,
+            onDismissOverlay = { deleteTrackCandidate = null },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteDownload = { deleteTrackCandidate = it },
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -171,6 +197,7 @@ fun HistoryScreen(
             }
         }
     }
+    }
 
     // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
     // sheet 行点击已 dismiss + 置本态，确认落 vm.deleteTrackDownload）
@@ -224,7 +251,12 @@ fun HistoryScreen(
  */
 @Composable
 private fun SectionHeader(text: String) {
-    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
+    val headerBg = if (isIpodChrome()) {
+        LocalIpodColors.current.background.copy(alpha = 0.92f)
+    } else {
+        PixelColors.pxBg.copy(alpha = 0.85f)
+    }
+    Column(Modifier.fillMaxWidth().background(headerBg)) {
         PixelText(
             text = text,
             style = PixelTypography.caption,
@@ -264,9 +296,9 @@ private fun PlaylistHistoryRow(
         },
         trailing = {
             Icon(
-                imageVector = PixelIcons.ChevronRight,
+                imageVector = chromeIcon(PixelIcons.ChevronRight),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(16.dp),
             )
         },

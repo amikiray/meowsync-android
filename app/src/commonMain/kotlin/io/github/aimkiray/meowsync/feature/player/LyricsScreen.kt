@@ -36,9 +36,11 @@ import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -87,6 +89,12 @@ fun LyricsScreen(
     nav: NavController,
     vm: LyricsViewModel = koinViewModel(),
 ) {
+    // iPod chrome gets the native LCD lyrics page instead of the Pixel screen;
+    // the shared LyricsViewModel data layer is consumed verbatim either way.
+    if (isIpodChrome()) {
+        IpodLyricsPage(nav = nav, vm = vm)
+        return
+    }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
     val queue by vm.queueState.collectAsStateWithLifecycle()
@@ -172,7 +180,11 @@ fun LyricsScreen(
         }
         Scaffold(
             // §0#11：壁纸在场才透明容器透出底图；非 Success/无槽 pxBg 兜底
-            containerColor = if (lyricsBg != null) Color.Transparent else PixelColors.pxBg,
+            containerColor = if (lyricsBg != null) {
+                Color.Transparent
+            } else {
+                chromeColor(PixelColors.pxBg)
+            },
             snackbarHost = { PixelSnackbarHost(snackbarHost) },
             topBar = {
                 LyricsTopBar(

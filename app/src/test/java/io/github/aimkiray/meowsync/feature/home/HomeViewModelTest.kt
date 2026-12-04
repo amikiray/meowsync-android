@@ -159,6 +159,7 @@ class HomeViewModelTest {
             ),
             downloads = manager,
             controller = controller,
+            music = MusicRepository(api, JsonUtil.json),
             settings = settings,
             json = JsonUtil.json,
             appScope = scope,

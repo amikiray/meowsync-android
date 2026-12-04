@@ -16,7 +16,6 @@ import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
 import io.github.aimkiray.meowsync.core.model.ImportPlaylistBody
 import io.github.aimkiray.meowsync.core.model.NeteasePlaylistDetail
 import io.github.aimkiray.meowsync.core.model.Track
-import io.github.aimkiray.meowsync.core.model.TrackAllResponse
 import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.MusicRepository
@@ -65,7 +64,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 详情屏渲染模型（三形态归一） */
 data class PlaylistDetail(
@@ -218,7 +216,7 @@ class PlaylistViewModel(
         return try {
             val detail = music.playlistDetail(remoteId)
                 ?: return ScreenState.Error("远端歌单不存在或不可见", retryable = false)
-            val tracks = fetchNeteaseTracks(remoteId, detail)
+            val tracks = NeteasePlaylistTracks.fetch(music, json, remoteId, detail)
             // 空拉取防御（Web selectPlaylist 同款）：歌单声称有曲却拉到空
             // = 上游瞬时故障，按失败处理而非渲染空歌单
             if (tracks.isEmpty() &&
@@ -340,7 +338,7 @@ class PlaylistViewModel(
                 failLoad(keepContent, "歌单不存在或不可见", retryable = false)
                 return@launch
             }
-            val tracks = fetchNeteaseTracks(r.raw, detail)
+            val tracks = NeteasePlaylistTracks.fetch(music, json, r.raw, detail)
             if (tracks.isEmpty() &&
                 (detail.trackCount > 0 || !detail.trackIds.isNullOrEmpty())
             ) {
@@ -372,56 +370,6 @@ class PlaylistViewModel(
         }
     }
 
-    /**
-     * 远端歌单成员拉取（服务端 `playlist-sync.js` 同口径）：
-     * `trackIds`（detail 自带权威成员表）按 ≤500/批走 `song_detail`——
-     * `playlist_track_all` 的 limit 大值会把全部 id 塞进单个上游请求被 400；
-     * trackIds 缺席时退 `playlist_track_all` 分页（500/页，短页止）。
-     * 按 trackIds 顺序重建（song_detail 回包序不保证 + 版权缺曲保持缺席）。
-     */
-    private suspend fun fetchNeteaseTracks(
-        neteaseId: String,
-        detail: NeteasePlaylistDetail,
-    ): List<Track> {
-        val rawTrackIds = detail.trackIds
-        val trackIds = rawTrackIds?.mapNotNull { it.id?.toString() }
-        return when {
-            rawTrackIds != null && rawTrackIds.isEmpty() -> emptyList()
-            trackIds == null -> fetchTrackAllPaged(neteaseId)
-            // 原始 trackIds 非空但元素全畸形——按上游故障处理（服务端同口径护栏）
-            trackIds.isEmpty() -> throw IllegalStateException("歌单曲目接口返回异常")
-            else -> {
-                val byId = HashMap<String, Track>(trackIds.size)
-                for (chunk in trackIds.chunked(SONG_DETAIL_BATCH)) {
-                    for (song in music.songDetail(chunk)) {
-                        if (song.id.isNotBlank() && song.id !in byId) byId[song.id] = song
-                    }
-                }
-                trackIds.mapNotNull { byId[it] }
-            }
-        }
-    }
-
-    /** `trackIds` 缺席兜底：`playlist_track_all` offset 分页（短页/总量上限收口） */
-    private suspend fun fetchTrackAllPaged(neteaseId: String): List<Track> {
-        val out = ArrayList<Track>()
-        var offset = 0
-        while (true) {
-            val page = music.call(
-                "playlist_track_all",
-                mapOf(
-                    "id" to neteaseId,
-                    "limit" to TRACK_ALL_PAGE.toString(),
-                    "offset" to offset.toString(),
-                ),
-            ).let { json.decodeFromJsonElement<TrackAllResponse>(it).songs }
-            out += page
-            offset += TRACK_ALL_PAGE
-            if (page.size < TRACK_ALL_PAGE || out.size >= TRACK_ALL_CAP) break
-        }
-        return out
-    }
-
     // ── 播放/下载动作（§13.4 头部按钮行 + 行菜单）──
 
     private fun currentTracks(): List<Track> =
@@ -436,23 +384,32 @@ class PlaylistViewModel(
         )
     }
 
-    fun playAt(index: Int) = launch {
-        val tracks = currentTracks()
-        if (tracks.isEmpty()) return@launch
-        runCatching {
-            controller.playQueue(tracks, index.coerceIn(0, tracks.size - 1), queueSource())
-        }.onFailure { notify(it.userMessage()) }
-    }
+    fun playAt(index: Int) = launch { playAtAccepted(index) }
 
     fun playAll() = playAt(0)
 
     /** 乱序播放：建队即 SHUFFLED（§9.4 乱序=整列重排，首曲锚定头位，order 参数原子落） */
-    fun playShuffled() = launch {
+    fun playShuffled() = launch { playShuffledAccepted() }
+
+    /** @return true if the queue command was accepted. Empty/failed play does not navigate. */
+    suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = currentTracks()
-        if (tracks.isEmpty()) return@launch
-        runCatching {
+        if (tracks.isEmpty()) return false
+        return runCatching {
+            controller.playQueue(tracks, index.coerceIn(0, tracks.size - 1), queueSource())
+            true
+        }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
+    }
+
+    suspend fun playAllAccepted(): Boolean = playAtAccepted(0)
+
+    suspend fun playShuffledAccepted(): Boolean {
+        val tracks = currentTracks()
+        if (tracks.isEmpty()) return false
+        return runCatching {
             controller.playQueue(tracks, 0, queueSource(), PlaybackOrder.SHUFFLED)
-        }.onFailure { notify(it.userMessage()) }
+            true
+        }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
     }
 
     fun addNext(track: Track) = launch {
@@ -719,14 +676,6 @@ class PlaylistViewModel(
         viewModelScope.launch { block() }
     }
 
-    private companion object {
-        /** `song_detail` 单批上限（服务端 playlist-sync 同款——超 500 撞上游 400） */
-        const val SONG_DETAIL_BATCH = 500
-        /** `playlist_track_all` 分页页大小（同上，limit 大值被上游拒） */
-        const val TRACK_ALL_PAGE = 500
-        /** 兜底分页总量保险（防 trackCount 滞后导致的无限翻页） */
-        const val TRACK_ALL_CAP = 20_000
-    }
 }
 
 // ── 纯逻辑 helpers（JVM 可测）──

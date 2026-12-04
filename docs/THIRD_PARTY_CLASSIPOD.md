@@ -6,11 +6,11 @@ Source: https://github.com/adeeteya/Classipod
 Revision: `772a6d3533677bfa78f9251a40df8fa8ca3e6180`  
 License: BSD-4-Clause (copyright Aditya R, 2025)
 
-MeowSync vendors two image assets and translates three click-wheel
-custom painters into Compose `DrawScope` drawing code. No Dart sources,
-Helvetica fonts, app icon, or click sound are copied. Neither the name
-Aditya R nor the names of ClassiPod contributors are used to endorse or
-promote MeowSync.
+MeowSync vendors two image assets (body noise bitmap, default album cover).
+Click-wheel glyphs are tannerv SVG paths; see `docs/THIRD_PARTY_IPODJS.md`.
+No Dart sources, Helvetica fonts, app icon, or click sound are copied.
+Neither the name Aditya R nor the names of ClassiPod contributors are used
+to endorse or promote MeowSync.
 
 ## Imported files
 
@@ -18,12 +18,6 @@ promote MeowSync.
 | --- | --- |
 | `assets/images/noise.webp` | `app/src/commonMain/composeResources/drawable/ipod_noise.webp` |
 | `assets/images/default_album_cover.webp` | `app/src/commonMain/composeResources/drawable/ipod_default_cover.webp` |
-
-Translated painters (path-for-path, no Dart files copied):
-
-- `lib/core/custom_painter/previous_button_custom_painter.dart`
-- `lib/core/custom_painter/next_button_custom_painter.dart`
-- `lib/core/custom_painter/play_pause_button_custom_painter.dart`
 
 The same notice is bundled in the APK as
 `composeResources/files/classipod_notice.txt`.

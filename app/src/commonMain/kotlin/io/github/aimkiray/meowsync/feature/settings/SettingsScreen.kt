@@ -50,10 +50,13 @@ import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.GhostTextAction
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialogPanel
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -110,6 +113,10 @@ fun SettingsScreen(
 
     LaunchedEffect(navController) {
         viewModel.navEvents.collect { navController.navigateTo(it) }
+    }
+    if (isIpodChrome()) {
+        IpodSettingsMenu(navController, viewModel, uiState)
+        return
     }
     LaunchedEffect(uiState.notice) {
         uiState.notice?.let {
@@ -434,9 +441,9 @@ private fun SectionHeader(title: String) {
 @Composable
 private fun TileIcon(icon: ImageVector) {
     Icon(
-        imageVector = icon,
+        imageVector = chromeIcon(icon),
         contentDescription = null,
-        tint = PixelColors.pxTextDim,
+        tint = chromeColor(PixelColors.pxTextDim),
         modifier = Modifier.size(20.dp),
     )
 }
@@ -465,9 +472,9 @@ private fun DangerTile(
     ) {
         if (icon != null) {
             Icon(
-                imageVector = icon,
+                imageVector = chromeIcon(icon),
                 contentDescription = null,
-                tint = PixelColors.pxError,
+                tint = chromeColor(PixelColors.pxError),
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(12.dp))
@@ -492,9 +499,9 @@ private fun DangerTile(
         }
         Spacer(Modifier.width(8.dp))
         Icon(
-            imageVector = PixelIcons.ChevronRight,
+            imageVector = chromeIcon(PixelIcons.ChevronRight),
             contentDescription = null,
-            tint = PixelColors.pxTextDim,
+            tint = chromeColor(PixelColors.pxTextDim),
             modifier = Modifier.size(16.dp),
         )
     }
@@ -612,7 +619,7 @@ private fun <T> OptionDialog(
  * 直接用 `Dialog` + 可复用 `PixelDialogPanel`（同模块 internal 面板）。
  */
 @Composable
-private fun TokenDialog(
+internal fun TokenDialog(
     current: String?,
     onSave: (String) -> Unit,
     onClear: () -> Unit,
@@ -687,13 +694,13 @@ private fun TokenDialog(
     }
 }
 
-private fun qualityLabel(br: Int): String = when (br) {
+internal fun qualityLabel(br: Int): String = when (br) {
     SettingsRepository.QUALITY_STANDARD -> "标准（192 kbps）"
     else -> "高音质（320 kbps）"
 }
 
 /** §9.1 循环模式选项文案（NONE/ALL/ONE，Finamp 语义） */
-private fun loopModeLabel(mode: String): String = when (mode) {
+internal fun loopModeLabel(mode: String): String = when (mode) {
     "ALL" -> "列表循环"
     "ONE" -> "单曲循环"
     else -> "关闭"
@@ -701,18 +708,18 @@ private fun loopModeLabel(mode: String): String = when (mode) {
 
 private val THEME_ORDER = listOf("system", "light", "dark")
 
-private fun themeLabel(mode: String): String = when (mode) {
+internal fun themeLabel(mode: String): String = when (mode) {
     "dark" -> "深色"
     "light" -> "浅色"
     else -> "跟随系统"
 }
 
-private fun chromeLabel(chrome: String): String = when (chrome) {
+internal fun chromeLabel(chrome: String): String = when (chrome) {
     SettingsRepository.UI_CHROME_IPOD -> "iPod"
     else -> "像素复古"
 }
 
-private fun deviceColorLabel(color: String): String = when (color) {
+internal fun deviceColorLabel(color: String): String = when (color) {
     SettingsRepository.DEVICE_COLOR_BLACK -> "黑色"
     else -> "银色"
 }

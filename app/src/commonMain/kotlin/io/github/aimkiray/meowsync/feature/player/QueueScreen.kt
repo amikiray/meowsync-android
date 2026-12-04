@@ -2,8 +2,11 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,13 +24,17 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -44,15 +51,19 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -68,11 +79,25 @@ import io.github.aimkiray.meowsync.ui.components.AddToPlaylistSheet
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
 import io.github.aimkiray.meowsync.ui.components.TrackCover
 import io.github.aimkiray.meowsync.ui.components.TrackMenuSheet
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
+import io.github.aimkiray.meowsync.ui.ipod.IpodRawMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeaderHeight
+import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.ipodMenuStepDelta
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
-import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
@@ -84,7 +109,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
 import kotlin.math.roundToInt
@@ -152,6 +176,7 @@ fun QueueScreen(
     // 底槽不空裸，壁纸/透明容器铺满手势区（嵌套 sheet 经集合语义共存）
     SuppressSheetChrome()
 
+    val ipod = isIpodChrome()
     val listState = rememberLazyListState()
     val rowHeightPx = with(LocalDensity.current) {
         QUEUE_ROW_HEIGHT_DP.dp.toPx()
@@ -162,10 +187,81 @@ fun QueueScreen(
     // 节头高按 SectionHeader 推导：top 8dp + caption 行高 + bottom 2dp + 1dp 下线
     // （caption 行高走 sp 随用户字号缩放——读样式现值不沉常量；默认字号 ≈25dp）
     val sectionHeaderHeightPx = with(LocalDensity.current) {
-        ((8.dp + 2.dp + 1.dp).toPx() + PixelTypography.caption.lineHeight.toPx()).roundToInt()
+        if (ipod) {
+            IpodSectionHeaderHeight.toPx().roundToInt()
+        } else {
+            ((8.dp + 2.dp + 1.dp).toPx() + PixelTypography.caption.lineHeight.toPx()).roundToInt()
+        }
     }
     val dragState = remember(rowHeightPx) { QueueDragState(rowHeightPx) }
     var menuFor by remember { mutableStateOf<Pair<Long, Track>?>(null) }   // queueId + track
+
+    var wheelSelectedIndex by rememberSaveable { mutableIntStateOf(queue.currentIndex.coerceAtLeast(0)) }
+    val liveWheelSelectedIndex = rememberLiveSelectionIndex(wheelSelectedIndex)
+    var wheelSelectionInitialized by rememberSaveable { mutableStateOf(queue.items.isNotEmpty()) }
+    LaunchedEffect(queue.items.size, queue.currentIndex) {
+        if (queue.items.isEmpty()) {
+            wheelSelectionInitialized = false
+            wheelSelectedIndex = 0
+        } else if (!wheelSelectionInitialized) {
+            wheelSelectedIndex = queue.currentIndex.coerceIn(0, queue.items.lastIndex)
+            wheelSelectionInitialized = true
+        } else if (wheelSelectedIndex !in queue.items.indices) {
+            wheelSelectedIndex = wheelSelectedIndex.coerceIn(0, queue.items.lastIndex)
+        }
+    }
+    val overlayOpen = menuFor != null ||
+        deleteTrackCandidate != null ||
+        addToPlaylistTarget != null ||
+        sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed
+
+    if (ipod) {
+        IpodRawMenuTarget(
+            onStep = { rotation ->
+                wheelStepIfUnlocked(overlayOpen, ipodMenuStepDelta(rotation, queue.items.size)) { delta ->
+                    val next = liveWheelSelectedIndex.stepClamped(queue.items.size, delta)
+                    if (next >= 0) {
+                        wheelSelectedIndex = next
+                        val lazyIdx = queueItemToLazyIndex(queue, next)
+                        if (lazyIdx >= 0) {
+                            scope.launch {
+                                listState.jumpToSelectedIfHidden(
+                                    index = lazyIdx,
+                                    topInsetPx = sectionHeaderHeightPx,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            onActivate = {
+                wheelActivateIfUnlocked(overlayOpen) {
+                    val target = queue.items.getOrNull(liveWheelSelectedIndex.current) ?: return@wheelActivateIfUnlocked
+                    if (target.queueId == queue.current?.queueId) {
+                        vm.togglePlayPause()
+                    } else {
+                        vm.playAtQueueId(target.queueId)
+                    }
+                }
+            },
+            onLocalBack = {
+                wheelLocalBackOverlay(
+                    overlayOpen = overlayOpen,
+                    dismissOverlay = {
+                        when {
+                            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> sourceVm.dismiss()
+                            addToPlaylistTarget != null -> addToPlaylistTarget = null
+                            deleteTrackCandidate != null -> deleteTrackCandidate = null
+                            menuFor != null -> menuFor = null
+                        }
+                    },
+                ) {
+                    nav.popOrHome()
+                    true
+                }
+            },
+        )
+    }
 
     // 拖动中指尖逼近视口边缘 → 列表自动滚动（滚动量补偿进 offsetY，行停在指下）
     AutoScrollOnDrag(listState, dragState)
@@ -206,20 +302,27 @@ fun QueueScreen(
         containerColor = Color.Transparent,
         snackbarHost = { PixelSnackbarHost(snackbarHost) },
         topBar = {
-            PixelTopBar(
-                title = "播放队列",
-                navigationIcon = PixelIcons.ArrowLeft,
-                // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
-                onNavigation = { nav.popOrHome() },
-                navigationContentDescription = "返回",
-                actions = {
-                    // 循环模式入口——与播放页运输行循环钮同形（§6.8）
-                    QueueLoopButton(
-                        loopMode = queue.loopMode,
-                        onClick = vm::toggleLoop,
-                    )
-                },
-            )
+            if (ipod) {
+                IpodStatusBar(
+                    title = "播放队列",
+                    playing = LocalIpodPlaying.current,
+                )
+            } else {
+                PixelTopBar(
+                    title = "播放队列",
+                    navigationIcon = PixelIcons.ArrowLeft,
+                    // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
+                    onNavigation = { nav.popOrHome() },
+                    navigationContentDescription = "返回",
+                    actions = {
+                        // 循环模式入口——与播放页运输行循环钮同形（§6.8）
+                        QueueLoopButton(
+                            loopMode = queue.loopMode,
+                            onClick = vm::toggleLoop,
+                        )
+                    },
+                )
+            }
         },
         bottomBar = {
             if (queue.items.isNotEmpty()) {
@@ -248,11 +351,14 @@ fun QueueScreen(
                     listState = listState,
                     dragState = dragState,
                     vm = vm,
+                    wheelSelectedIndex = if (ipod) wheelSelectedIndex else -1,
+                    onWheelSelect = { wheelSelectedIndex = it },
                     onMenu = { queueId, track -> menuFor = queueId to track },
                     onClearNextUp = vm::clearNextUp,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (showJumpToCurrent) {
+                    val lcd = if (isIpodChrome()) LocalIpodColors.current else null
                     PixelIconButton(
                         icon = PixelIcons.Waveform,
                         onClick = {
@@ -266,13 +372,18 @@ fun QueueScreen(
                         },
                         contentDescription = "滚动到当前播放",
                         size = 48.dp,
+                        elevated = true,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp)
-                            .pixelShadow(
-                                offset = 4.dp,
-                                color = PixelColors.pxShadow,
-                                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                            .then(
+                                if (lcd != null) {
+                                    Modifier
+                                        .background(lcd.surface, RoundedCornerShape(4.dp))
+                                        .border(1.dp, lcd.divider, RoundedCornerShape(4.dp))
+                                } else {
+                                    Modifier
+                                },
                             ),
                     )
                 }
@@ -356,6 +467,41 @@ fun QueueScreen(
 
 /** §6.11 紧凑行高（拖拽位移模型按本值参数化——改行高无需改拖动逻辑） */
 private const val QUEUE_ROW_HEIGHT_DP = 52
+
+/** LCD row uses IpodListItem selectedBrush + inverted foreground when wheel-selected and not dragging. */
+internal fun queueLcdRowSelected(wheelSelected: Boolean, dragging: Boolean): Boolean =
+    wheelSelected && !dragging
+
+/** Maps a logical [QueueState.items] index to its LazyColumn index accounting for sticky headers. */
+internal fun queueItemToLazyIndex(queue: QueueState, itemIndex: Int): Int {
+    if (itemIndex !in queue.items.indices) return -1
+    var offset = 0
+    if (queue.previousCount > 0) {
+        offset += 1
+        if (itemIndex < queue.previousCount) return offset + itemIndex
+        offset += queue.previousCount
+    }
+    if (queue.current != null) {
+        offset += 1
+        if (itemIndex == queue.currentIndex) return offset
+        offset += 1
+    }
+    val nextUpStart = queue.currentIndex + 1
+    if (queue.nextUp.isNotEmpty()) {
+        offset += 1
+        if (itemIndex < nextUpStart + queue.nextUp.size) {
+            return offset + (itemIndex - nextUpStart)
+        }
+        offset += queue.nextUp.size
+    }
+    val mainStart = nextUpStart + queue.nextUp.size
+    if (queue.mainQueue.isNotEmpty()) {
+        offset += 1
+        return offset + (itemIndex - mainStart)
+    }
+    return -1
+}
+
 private const val AUTO_SCROLL_ZONE_DP = 56
 private const val AUTO_SCROLL_MAX_PX = 18f
 
@@ -477,6 +623,8 @@ private fun QueueList(
     listState: LazyListState,
     dragState: QueueDragState,
     vm: QueueViewModel,
+    wheelSelectedIndex: Int,
+    onWheelSelect: (Int) -> Unit,
     onMenu: (Long, Track) -> Unit,
     onClearNextUp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -512,12 +660,13 @@ private fun QueueList(
                         index = rel,
                         item = qi,
                         isCurrent = false,
+                        wheelSelected = wheelSelectedIndex == rel,
                         isPlaying = isPlaying,
                         draggable = false,
                         dragState = dragState,
                         dragMin = dragMin,
                         dragMax = size - 1,
-                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onClick = { onWheelSelect(rel); vm.playAtQueueId(qi.queueId) },
                         onRemove = { vm.removeByQueueId(qi.queueId) },
                         onMove = vm::move,
                         resolveIndex = resolveIndex,
@@ -535,12 +684,13 @@ private fun QueueList(
                         index = queue.currentIndex,
                         item = cur,
                         isCurrent = true,
+                        wheelSelected = wheelSelectedIndex == queue.currentIndex,
                         isPlaying = isPlaying,
                         draggable = false,
                         dragState = dragState,
                         dragMin = dragMin,
                         dragMax = size - 1,
-                        onClick = { vm.togglePlayPause() },
+                        onClick = { onWheelSelect(queue.currentIndex); vm.togglePlayPause() },
                         onRemove = { vm.removeByQueueId(cur.queueId) },
                         onMove = vm::move,
                         resolveIndex = resolveIndex,
@@ -556,12 +706,35 @@ private fun QueueList(
                     SectionHeader(
                         title = "待播",
                         trailing = {
-                            PixelButton(
-                                label = "清空",
-                                onClick = onClearNextUp,
-                                size = PixelButtonSize.Small,
-                                variant = PixelButtonVariant.Ghost,
-                            )
+                            if (isIpodChrome()) {
+                                val lcd = LocalIpodColors.current
+                                Text(
+                                    text = "清空",
+                                    color = lcd.selectedBottom,
+                                    style = IpodTypography.caption.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.2.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    fontFamily = IpodLcdFontFamily,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onClearNextUp,
+                                        )
+                                        .padding(horizontal = 4.dp),
+                                )
+                            } else {
+                                PixelButton(
+                                    label = "清空",
+                                    onClick = onClearNextUp,
+                                    size = PixelButtonSize.Small,
+                                    variant = PixelButtonVariant.Ghost,
+                                )
+                            }
                         },
                     )
                 }
@@ -574,12 +747,13 @@ private fun QueueList(
                         index = index,
                         item = qi,
                         isCurrent = false,
+                        wheelSelected = wheelSelectedIndex == index,
                         isPlaying = isPlaying,
                         draggable = true,
                         dragState = dragState,
                         dragMin = dragMin,
                         dragMax = size - 1,
-                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onClick = { onWheelSelect(index); vm.playAtQueueId(qi.queueId) },
                         onRemove = { vm.removeByQueueId(qi.queueId) },
                         onMove = vm::move,
                         resolveIndex = resolveIndex,
@@ -601,12 +775,13 @@ private fun QueueList(
                         index = index,
                         item = qi,
                         isCurrent = false,
+                        wheelSelected = wheelSelectedIndex == index,
                         isPlaying = isPlaying,
                         draggable = true,
                         dragState = dragState,
                         dragMin = dragMin,
                         dragMax = size - 1,
-                        onClick = { vm.playAtQueueId(qi.queueId) },
+                        onClick = { onWheelSelect(index); vm.playAtQueueId(qi.queueId) },
                         onRemove = { vm.removeByQueueId(qi.queueId) },
                         onMove = vm::move,
                         resolveIndex = resolveIndex,
@@ -656,6 +831,40 @@ private fun QueueLoopButton(loopMode: LoopMode, onClick: () -> Unit) {
  */
 @Composable
 private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(IpodSectionHeaderHeight)
+                .background(lcd.surface),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    color = lcd.textSecondary,
+                    style = IpodTypography.caption.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 13.2.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    fontFamily = IpodLcdFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.weight(1f))
+                trailing?.invoke()
+            }
+            HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
         Row(
             modifier = Modifier
@@ -693,6 +902,7 @@ private fun QueueRow(
     index: Int,
     item: QueueItem,
     isCurrent: Boolean,
+    wheelSelected: Boolean = false,
     isPlaying: Boolean,
     draggable: Boolean,
     dragState: QueueDragState,
@@ -749,7 +959,11 @@ private fun QueueRow(
     val latestBounds by rememberUpdatedState(dragMin to dragMax)
     val latestResolve by rememberUpdatedState(resolveIndex)
 
-    val accent = PixelColors.pxPrimary
+    val ipod = isIpodChrome()
+    val lcd = if (ipod) LocalIpodColors.current else null
+    val lcdSelected = ipod && queueLcdRowSelected(wheelSelected, isDraggingThis)
+    val accent = if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
+    val currentFg = if (lcdSelected) lcd!!.selectedForeground else null
     val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
 
     SwipeToDismissBox(
@@ -772,34 +986,59 @@ private fun QueueRow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(PixelColors.pxError.copy(alpha = 0.18f))
+                        .background(
+                            (if (ipod) lcd!!.error else PixelColors.pxError)
+                                .copy(alpha = 0.18f),
+                        )
                         .padding(end = 20.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(
-                        PixelIcons.Trash,
+                        chromeIcon(PixelIcons.Trash),
                         contentDescription = "移除",
-                        tint = PixelColors.pxError,
+                        tint = if (ipod) lcd!!.error else PixelColors.pxError,
                     )
                 }
             }
         },
     ) {
+        CompositionLocalProvider(
+            LocalContentColor provides (currentFg ?: LocalContentColor.current),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(QUEUE_ROW_HEIGHT_DP.dp)
                 .graphicsLayer { this.translationY = rowOffset }
-                .background(
+                .then(
                     when {
-                        isDraggingThis -> PixelColors.pxSurfaceHi
-                        isCurrent -> PixelColors.pxPrimary.copy(alpha = 0.08f)
+                        isDraggingThis -> Modifier.background(
+                            if (ipod) lcd!!.surface else PixelColors.pxSurfaceHi,
+                        )
+                        lcdSelected -> Modifier
+                            .background(lcd!!.selectedBrush)
+                            .drawBehind {
+                                val top = 1.dp.toPx()
+                                val bot = 1.dp.toPx()
+                                drawRect(
+                                    lcd.selectedBorderTop,
+                                    size = Size(size.width, top),
+                                )
+                                drawRect(
+                                    lcd.selectedBorderBottom,
+                                    topLeft = Offset(0f, size.height - bot),
+                                    size = Size(size.width, bot),
+                                )
+                            }
+                        isCurrent -> Modifier.background(
+                            if (ipod) lcd!!.selectedBottom.copy(alpha = 0.08f) else PixelColors.pxPrimary.copy(alpha = 0.08f),
+                        )
                         // v5 §0#10：非当前行透底——斑马块消，壁纸/壳层垫底透出
-                        else -> Color.Transparent
+                        else -> Modifier
                     },
                 )
                 .drawBehind {
-                    if (isCurrent) {
+                    if (isCurrent && !ipod) {
                         drawRect(accent, size = Size(3.dp.toPx(), size.height))
                     }
                 }
@@ -845,7 +1084,7 @@ private fun QueueRow(
                     }
                 }
                 // v5 §0#10：行横缘 12→16 与节头/底栏 16dp 约定共线
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = if (ipod) 8.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 前置指示槽（current = Waveform 530ms 方波闪烁，暂停时恒暗不闪；
@@ -856,16 +1095,17 @@ private fun QueueRow(
             Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
                 if (isCurrent) {
                     Icon(
-                        PixelIcons.Waveform,
+                        chromeIcon(PixelIcons.Waveform),
                         contentDescription = "正在播放",
-                        tint = PixelColors.pxPrimary.copy(alpha = if (waveOn) 1f else 0.25f),
+                        tint = (currentFg ?: accent).copy(alpha = if (waveOn) 1f else 0.25f),
                         modifier = Modifier.size(14.dp),
                     )
                 } else if (draggable) {
                     Icon(
-                        PixelIcons.DragDrop,
+                        chromeIcon(PixelIcons.DragDrop),
                         contentDescription = null,
-                        tint = PixelColors.pxTextDim.copy(alpha = 0.35f),
+                        tint = (if (ipod) lcd!!.textSecondary else PixelColors.pxTextDim)
+                            .copy(alpha = 0.35f),
                         modifier = Modifier.size(14.dp),
                     )
                 }
@@ -886,19 +1126,19 @@ private fun QueueRow(
                         PixelMarquee(
                             text = item.track.name,
                             style = PixelTypography.body,
-                            color = if (isCurrent) {
-                                PixelColors.pxPrimary
-                            } else {
-                                PixelColors.pxText
+                            color = when {
+                                currentFg != null -> currentFg
+                                isCurrent -> if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
+                                else -> if (ipod) lcd!!.text else PixelColors.pxText
                             },
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         item.failedReason?.let {
                             Icon(
-                                PixelIcons.SquareAlert,
+                                chromeIcon(PixelIcons.SquareAlert),
                                 // 裸枚举名不朗读——走 §8.8 文案映射（播放页错误带同源）
                                 contentDescription = "失败：${failedReasonLabel(it)}",
-                                tint = PixelColors.pxError,
+                                tint = if (ipod) lcd!!.error else PixelColors.pxError,
                                 modifier = Modifier
                                     .padding(start = 6.dp)
                                     .size(14.dp),
@@ -911,7 +1151,7 @@ private fun QueueRow(
                     PixelText(
                         text = item.track.artistsText,
                         style = PixelTypography.bodySm,
-                        color = PixelColors.pxTextDim,
+                        color = currentFg ?: PixelColors.pxTextDim,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -922,7 +1162,7 @@ private fun QueueRow(
                 PixelText(
                     text = formatDurationMs(item.track.durationMs),
                     style = PixelTypography.mono,
-                    color = PixelColors.pxTextDim,
+                    color = currentFg ?: PixelColors.pxTextDim,
                     maxLines = 1,
                 )
             }
@@ -933,6 +1173,7 @@ private fun QueueRow(
                 boxed = false,
             )
         }
+        }
     }
 }
 
@@ -942,6 +1183,39 @@ private fun QueueRow(
  * `2dp` 顶线；「共 n 首 · 总时长」bodySm。v5 C-3：自持 navBars 垫，bg 覆盖手势区。 */
 @Composable
 private fun QueueFooter(queue: QueueState) {
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(lcd.surface),
+        ) {
+            HorizontalDivider(thickness = 1.dp, color = lcd.divider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    chromeIcon(PixelIcons.BulletList),
+                    contentDescription = null,
+                    tint = lcd.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = queueSummaryText(queue.items.map { it.track.durationMs }),
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                    fontFamily = IpodLcdFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
+    }
     Column(
         Modifier
             .fillMaxWidth()

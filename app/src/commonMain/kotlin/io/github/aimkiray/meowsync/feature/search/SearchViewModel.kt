@@ -192,9 +192,13 @@ class SearchViewModel(
      * 队列级 `state.source` 不改写（插入条目级 source 用本字面量）。
      * 失败（QueueFullException 等）沿用 runCatching→notice 透传文案。
      */
-    fun playAt(index: Int) = viewModelScope.launch {
-        val tracks = (_songs.value as? ScreenState.Ready)?.data ?: return@launch
-        runCatching {
+    fun playAt(index: Int) = viewModelScope.launch { playAtAccepted(index) }
+
+    /** @return true if the queue command was accepted. Empty/failed play does not navigate. */
+    suspend fun playAtAccepted(index: Int): Boolean {
+        val tracks = (_songs.value as? ScreenState.Ready)?.data ?: return false
+        if (tracks.isEmpty()) return false
+        return runCatching {
             queueManager.insertNextAndPlay(
                 tracks[index.coerceIn(0, tracks.size - 1)],
                 QueueSource(
@@ -203,7 +207,8 @@ class SearchViewModel(
                     "搜索：${_keyword.value.ifBlank { "结果" }}",
                 ),
             )
-        }.onFailure { notify(it.userMessage()) }
+            true
+        }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
     }
 
     fun addNext(track: Track) = viewModelScope.launch {

@@ -7,6 +7,7 @@ import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -1791,5 +1792,129 @@ class QueueManagerTest {
         assertEquals(s.nextUpCount, snap.nextUpCount)                 // 计数与终态一致
         assertEquals(1, snap.nextUpCount)
         assertEquals(searchSrc, snap.items[snap.currentIndex].source) // 条目级来源随快照
+    }
+
+    @Test
+    fun `setVolume - exact value reaches fake player and playback mirror`() = runTest {
+        qm = newManager()
+        qm.setVolume(0.74f)
+        assertEquals(0.74f, player.volume, 0.000001f)
+        assertEquals(0.74f, qm.playback.value.volume, 0.000001f)
+        assertTrue(player.ops.any { it == "setVolume(0.74)" })
+
+        qm.setVolume(1.4f)
+        assertEquals(1f, player.volume, 0.000001f)
+        assertEquals(1f, qm.playback.value.volume, 0.000001f)
+    }
+
+    @Test
+    fun `setVolume - never schedules queue snapshot`() = runTest {
+        qm = newManager()
+        qm.playQueue(tracks("v", 2), 0, src)
+        flushSnapshot()
+        val writes = dao.saveCount
+        qm.setVolume(0.36f)
+        flushSnapshot()
+        qm.setVolume(0.72f)
+        flushSnapshot()
+        assertEquals(writes, dao.saveCount)
+    }
+
+    @Test
+    fun `volume scalar survives detach and is replayed on attach`() = runTest {
+        qm = newManager()
+        qm.setVolume(0.23f)
+        qm.detachPlayer()
+        assertEquals(0.23f, qm.playback.value.volume, 0.000001f)
+
+        val nextPlayer = FakeQueuePlayer()
+        qm.attachPlayer(nextPlayer)
+        assertEquals(0.23f, nextPlayer.volume, 0.000001f)
+        assertEquals(0.23f, qm.playback.value.volume, 0.000001f)
+        assertTrue(nextPlayer.ops.any { it == "setVolume(0.23)" })
+    }
+
+    @Test
+    fun `external volume edge writes back mirror and preference without queue snapshot`() = runTest {
+        val settings = testSettingsRepository()
+        qm = newManager(settings)
+        qm.playQueue(tracks("w", 1), 0, src)
+        flushSnapshot()
+        val writes = dao.saveCount
+
+        player.volume = 0.82f
+        runCurrent()
+        assertEquals(0.82f, qm.playback.value.volume, 0.000001f)
+        assertEquals(0.82f, settings.playbackVolume.first(), 0.000001f)
+        flushSnapshot()
+        assertEquals(writes, dao.saveCount)
+    }
+
+    @Test
+    fun `observeSettingsVolume - switches live player across iPod and Pixel without persisting default`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        qm = newManager(settings)
+
+        val job = backgroundScope.launch { qm.observeSettingsVolume() }
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        assertEquals(0.5f, qm.playback.value.volume, 0.000001f)
+
+        // Switching to Pixel with unset saved volume immediately raises live gain to 1.0f.
+        settings.setUiChrome(SettingsRepository.UI_CHROME_PIXEL)
+        runCurrent()
+        assertEquals(1.0f, player.volume, 0.000001f)
+        assertEquals(1.0f, qm.playback.value.volume, 0.000001f)
+
+        // Switching back to iPod returns to 0.5f, proving default volume was never persisted.
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        assertEquals(0.5f, qm.playback.value.volume, 0.000001f)
+
+        // Once explicitly persisted, chrome switches preserve the saved volume.
+        settings.setPlaybackVolume(0.72f)
+        runCurrent()
+        assertEquals(0.72f, player.volume, 0.000001f)
+        settings.setUiChrome(SettingsRepository.UI_CHROME_PIXEL)
+        runCurrent()
+        assertEquals(0.72f, player.volume, 0.000001f)
+        job.cancel()
+    }
+
+    @Test
+    fun `observeSettingsVolume - setVolume 抛错经 onError 上报且不中断后续同步`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        val delegate = FakeQueuePlayer()
+        var failNext = false
+        val flakyPlayer = object : QueuePlayer by delegate {
+            override var volume: Float
+                get() = delegate.volume
+                set(value) {
+                    if (failNext) {
+                        failNext = false
+                        throw IllegalStateException("player volume write failed")
+                    }
+                    delegate.volume = value
+                }
+        }
+        qm = newManager(settings)
+        qm.attachPlayer(flakyPlayer)
+        failNext = true
+        val errors = mutableListOf<Throwable>()
+        val job = backgroundScope.launch {
+            qm.observeSettingsVolume(onError = { errors += it })
+        }
+        runCurrent()
+        assertEquals(1, errors.size)
+        assertTrue(errors.single() is IllegalStateException)
+
+        // Observer stays alive and applies subsequent volume changes cleanly.
+        settings.setPlaybackVolume(0.76f)
+        runCurrent()
+        assertEquals(0.76f, delegate.volume, 0.000001f)
+        job.cancel()
     }
 }

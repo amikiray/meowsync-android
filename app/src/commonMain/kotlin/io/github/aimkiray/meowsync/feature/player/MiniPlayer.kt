@@ -66,6 +66,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelMarquee
 import io.github.aimkiray.meowsync.ui.pixel.PixelProgressBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverflowText
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
@@ -246,19 +247,20 @@ private fun MiniPlayerBody(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                IpodText(
+                IpodOverflowText(
                     text = item.track.name,
-                    style = IpodTypography.body,
                     color = lcd.selectedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = IpodTypography.body,
+                    modifier = Modifier.fillMaxWidth(),
+                    marqueeEnabled = true,
                 )
                 IpodText(
                     text = item.track.artistsText,
-                    style = IpodTypography.caption,
                     color = lcd.selectedForeground,
+                    style = IpodTypography.caption,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             PixelIconButton(

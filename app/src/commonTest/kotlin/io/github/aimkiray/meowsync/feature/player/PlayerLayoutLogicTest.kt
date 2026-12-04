@@ -59,6 +59,35 @@ class PlayerLayoutLogicTest {
         assertEquals(0.dp, twoPaneCoverSize(700.dp, 20.dp))
     }
 
+    // ── ipodNowPlayingCoverSize = min(128, (行高−20)/1.25)，下限 0 ──
+
+    @Test
+    fun `ipodNowPlayingCoverSize - 典型 LCD 预留上下 10dp`() {
+        val rowHeight = 162.4.dp   // 520dpi 整机 LCD：内容 232dp × 70%
+        val cover = ipodNowPlayingCoverSize(rowHeight)
+        assertEquals(113.92f, cover.value, 0.001f)
+        val margin = (rowHeight.value - cover.value * 1.25f) / 2f
+        assertEquals(10f, margin, 0.001f)
+    }
+
+    @Test
+    fun `ipodNowPlayingCoverSize - 高行仍受 128dp 上限`() {
+        assertEquals(128.dp, ipodNowPlayingCoverSize(180.dp))
+        assertEquals(128.dp, ipodNowPlayingCoverSize(240.dp))
+    }
+
+    @Test
+    fun `ipodNowPlayingCoverSize - 紧凑行按倒影装配件收缩`() {
+        assertEquals(64.dp, ipodNowPlayingCoverSize(100.dp))   // (100−20)/1.25
+    }
+
+    @Test
+    fun `ipodNowPlayingCoverSize - 极端行高下限为 0`() {
+        assertEquals(0.dp, ipodNowPlayingCoverSize(20.dp))
+        assertEquals(0.dp, ipodNowPlayingCoverSize(10.dp))
+        assertEquals(0.dp, ipodNowPlayingCoverSize(0.dp))
+    }
+
     // ── queueSummaryText（全部时长已知才拼总时长）──
 
     @Test

@@ -74,10 +74,17 @@ import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.nav.shouldDeliverPending
 import io.github.aimkiray.meowsync.ui.ipod.IpodClickWheel
 import io.github.aimkiray.meowsync.ui.ipod.IpodDeviceFrame
+import io.github.aimkiray.meowsync.ui.ipod.IpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuController
 import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodMenuController
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
-import io.github.aimkiray.meowsync.ui.ipod.UiChrome
+import io.github.aimkiray.meowsync.ui.ipod.ipodFrameEnabled
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.uiChromeForRoute
 import io.github.aimkiray.meowsync.ui.ipod.ipodShellLayout
 import coil3.compose.AsyncImagePainter
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
@@ -264,24 +271,23 @@ fun AppScaffold(
             }
             val shell = ipodShellLayout(usableW.coerceAtLeast(0.dp), usableH.coerceAtLeast(0.dp))
             val compact = shell.compact
-            val persistedIpod = LocalUiChrome.current == UiChrome.Ipod
+            val persistedChrome = LocalUiChrome.current
+            val framed = ipodFrameEnabled(persistedChrome)
             val deviceColor = LocalDeviceColor.current
-            val unframed = routeBaseNow == null ||
-                routeBaseNow == "onboarding" ||
-                routeBaseNow == "login"
-            val framed = persistedIpod && !unframed
             val showWheel = framed && !compact
             val wheelScope = rememberCoroutineScope()
             val navLatest = rememberUpdatedState(navController)
-            val queueLatest = rememberUpdatedState(queue)
-            val routeLatest = rememberUpdatedState(routeBaseNow)
             val playbackLatest = rememberUpdatedState(playbackController)
+            val menuController = remember { IpodMenuController() }
+            val homePageHolder = rememberSaveable(saver = IpodHomePageHolder.Saver) {
+                IpodHomePageHolder()
+            }
+            val menuLatest = rememberUpdatedState(menuController)
+            val homeHolderLatest = rememberUpdatedState(homePageHolder)
             CompositionLocalProvider(
-                LocalUiChrome provides if (unframed && persistedIpod) {
-                    UiChrome.Pixel
-                } else {
-                    LocalUiChrome.current
-                },
+                LocalUiChrome provides uiChromeForRoute(persistedChrome, routeBaseNow),
+                LocalIpodMenuController provides menuController,
+                LocalIpodHomePageHolder provides homePageHolder,
             ) {
                 IpodDeviceFrame(
                     enabled = framed,
@@ -295,6 +301,7 @@ fun AppScaffold(
                             selectDiameter = shell.selectDiameter,
                             playback = playbackController.playback,
                             onMenuClick = {
+                                if (menuLatest.value.localBack()) return@IpodWheelPlayingSlot
                                 val nav = navLatest.value
                                 val prev = routeBase(
                                     nav.previousBackStackEntry?.destination?.route,
@@ -305,9 +312,12 @@ fun AppScaffold(
                             },
                             onMenuLongClick = {
                                 val nav = navLatest.value
-                                if (routeBase(nav.currentBackStackEntry?.destination?.route) ==
-                                    "home"
-                                ) {
+                                val route = routeBase(nav.currentBackStackEntry?.destination?.route)
+                                if (!longMenuHomeAllowed(route, sessionManager.state.value, startDestination)) {
+                                    return@IpodWheelPlayingSlot
+                                }
+                                homeHolderLatest.value.resetToMain()
+                                if (route == "home") {
                                     return@IpodWheelPlayingSlot
                                 }
                                 nav.navigate(Routes.Home) {
@@ -316,13 +326,16 @@ fun AppScaffold(
                                 }
                             },
                             onSelectClick = {
-                                if (routeLatest.value != "player" &&
-                                    queueLatest.value.current != null
-                                ) {
-                                    navLatest.value.navigate(Routes.Player) {
-                                        launchSingleTop = true
-                                    }
-                                }
+                                menuLatest.value.activate()
+                            },
+                            onSelectLongClick = {
+                                menuLatest.value.longActivate()
+                            },
+                            onRotate = { rotation ->
+                                // Keep the tick raw through the frame owner pipeline. Velocity
+                                // expansion belongs to row-selection owners only; Cover Flow and
+                                // scrub ownership consume one tick as exactly one step.
+                                menuLatest.value.step(rotation)
                             },
                             onPlayPauseClick = {
                                 wheelScope.launch { playbackLatest.value.togglePlayPause() }
@@ -336,6 +349,7 @@ fun AppScaffold(
                         )
                     },
                 ) {
+        ProvideIpodPlaying(playbackController.playback) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
@@ -632,10 +646,22 @@ fun AppScaffold(
                 }
             }
         }
+        }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProvideIpodPlaying(
+    playback: StateFlow<PlaybackUiState>,
+    content: @Composable () -> Unit,
+) {
+    val playing by remember(playback) {
+        playback.map { it.playingIntent }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    CompositionLocalProvider(LocalIpodPlaying provides playing, content = content)
 }
 
 /**
@@ -739,9 +765,11 @@ private fun IpodWheelPlayingSlot(
     onMenuClick: () -> Unit,
     onMenuLongClick: () -> Unit,
     onSelectClick: () -> Unit,
+    onSelectLongClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
+    onRotate: (io.github.aimkiray.meowsync.ui.ipod.IpodWheelRotation) -> Unit = {},
 ) {
     val playing by remember(playback) {
         playback.map { it.playingIntent }.distinctUntilChanged()
@@ -754,11 +782,21 @@ private fun IpodWheelPlayingSlot(
         onMenuClick = onMenuClick,
         onMenuLongClick = onMenuLongClick,
         onSelectClick = onSelectClick,
+        onSelectLongClick = onSelectLongClick,
         onPlayPauseClick = onPlayPauseClick,
         onPreviousClick = onPreviousClick,
         onNextClick = onNextClick,
+        onRotate = onRotate,
     )
 }
+
+/** Long-MENU may return Home only when the current route and the normal auth gate allow Home. */
+internal fun longMenuHomeAllowed(
+    route: String?,
+    state: SessionManager.SessionState,
+    startDestination: Any,
+): Boolean =
+    route !in setOf("login", "onboarding") && shouldDeliverPending(state, startDestination)
 
 internal val LocalSheetChromeSuppressed =
     compositionLocalOf<MutableState<Set<Any>>?> { null }
@@ -843,10 +881,12 @@ internal fun isBottomBarEmpty(
 /** 离线细条：同款 OnboardingScreen HTTP 明文警告行样式（PixelBadge + bodySm/pxWarn） */
 @Composable
 private fun OfflineBanner(modifier: Modifier = Modifier) {
+    val lcd = if (isIpodChrome()) LocalIpodColors.current else null
+    val warn = lcd?.text ?: PixelColors.pxWarn
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(PixelColors.pxWarn.copy(alpha = 0.10f))
+            .background(warn.copy(alpha = 0.10f))
             // v6 #3：statusBarsPadding 由调用点移入本链 background 之后——
             // 染色覆盖状态栏区（消「黑绿扫描线→琥珀条→深绿顶栏」三层夹心）；
             // 内容 padding 仍在垫后，行内容区口径不变
@@ -854,12 +894,12 @@ private fun OfflineBanner(modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PixelBadge(label = "离线", color = PixelColors.pxWarn)
+        PixelBadge(label = "离线", color = warn)
         Spacer(Modifier.width(8.dp))
         PixelText(
             text = "网络已断开——展示本地缓存内容",
             style = PixelTypography.bodySm,
-            color = PixelColors.pxWarn,
+            color = warn,
         )
     }
 }

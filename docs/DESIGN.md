@@ -11,7 +11,7 @@
 ## 1. 设计原则
 
 1. **硬边一切**：无圆角、无渐变羽化阴影、无模糊边框。转角一律阶梯切角。
-   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。选中行不透明白字对渐变两端对比度 ≥ 4.5:1；LCD `error` 令牌独立于 `selectedBottom`，对 `background` 同样 ≥ 4.5:1。
+   **例外（iPod chrome）**：`ui_chrome=ipod` 时，机身、LCD 选中行与进度条可使用垂直/水平渐变，且仅限 `ui/ipod/` 与共享控件的 iPod 分支。像素复古 chrome 仍禁止渐变。选中行是 tannerv 两停 `#3CB8FF` → `#347AB5`（白字，见 §12）。LCD `error` 令牌独立于 `selectedBottom`，对 `background` ≥ 4.5:1。
 2. **有限调色板**：深底 + 荧光绿主色，状态色仅 4 个（info/warn/error/playing）。
 3. **像素字体双轨**：正文走 CJK 像素体（Fusion Pixel 12px），拉丁数字展示走街机体
    （Silkscreen——§7 已锁定）。一个 `FontFamily` 内按字形自动回退。
@@ -871,56 +871,451 @@ val path = PathParser().parsePathString("M15 11h-2V9h2z…").toPath()
 
 ## 12. iPod chrome device shell
 
-`ui_chrome=ipod` wraps framed routes in a ClassiPod-style device column
-(`IpodDeviceFrame`). Auth (onboarding/login) stays unframed Pixel. Finish is
+`ui_chrome=ipod` wraps every route, including onboarding and login, in one
+full-bleed device column (`IpodDeviceFrame`). Metrics follow tannerv.com/ipod
+(`ipod-classic-js` `e91d2b6`), not a 370 px desktop widget. App-owned LCD
+content uses LCD styles (`FontFamily.Default` = tannerv `-apple-system, Segoe UI, Roboto, sans-serif`; no Helvetica). Finish is
 `device_color` `silver` | `black`, independent of theme packs.
 
 ### Column and compact rule
 
 Usable viewport is measured **after system insets, before device padding**.
-Padding is `L20 / T30 / R20 / B20` dp. The inner content column is capped at
-`450×960` dp.
+Padding is upstream mobile `L16 / T16 / R16 / B0` dp after system insets
+(body paint still extends behind system bars). The inner content column is
+capped at `450×960` dp.
 
 ```
-columnW = min(usableW - 40, 450)
-columnH = min(usableH - 50, 960)
-preferredDiameter = (columnW + 40) × 0.61
-fittedDiameter = min(preferredDiameter, columnW, columnH - 310 - 8)
-showWheel = usableH ≥ 520 && fittedDiameter ≥ 152
-selectDiameter = fittedDiameter × (0.2175 / 0.61)
-lcdHeight = showWheel ? 310 : min(310, columnH)
+columnW = min(usableW - 32, 450)
+columnH = min(usableH - 16, 960)
+wheelDiameter = usableW ≤ 300 ? 176 : 220
+showWheel = wheelDiameter ≤ usableW && columnH - 260 ≥ wheelDiameter
+selectDiameter = 90
+lcdHeight = showWheel ? 260 : min(260, columnH)
 ```
 
-Compact ≡ `!showWheel`. Height is the compact breakpoint; width only scales the
-wheel. A `152` dp fit floor omits a wheel that cannot host two `48` dp side
-targets plus the center disc. MIX Flip inner `332×720` is full (LCD `310`, wheel
-≈ `203`). Fold cover `372×428` is compact (LCD `310`, no wheel). Non-positive
-space is no-draw.
+Compact ≡ `!showWheel`, a physical-fit fallback rather than continuous wheel
+scaling. The wheel is fixed `220` dp (`176` dp only at viewport width ≤ `300`)
+and center is fixed `90` dp; ratios are exactly `90/220` and `90/176`. MIX Flip
+inner `332×720` is full (LCD `260`, wheel `220`, center `90`). Fold cover
+`372×428` is compact because the fixed wheel cannot fit vertically. Width below
+`176` dp also falls back to compact. Non-positive space is no-draw.
 
-Full layout: LCD is a **fixed `310` dp** window (includes `5` dp black bezel,
-`8` dp outer corners), no `weight`. Remaining height around the wheel is
-ClassiPod's `2:1` gaps (LCD-to-wheel : wheel-to-bottom), ≥ `8` dp total at the
-tightest full fit. Compact: no wheel/gaps; LCD stays `310` when it fits, else
-`columnH`, centered in the column. MiniPlayer ticker is shown only while compact
-(or Pixel); the click wheel replaces it in full iPod mode.
+Full layout: LCD is a **fixed `260` dp** window (includes `4` dp black bezel,
+`8` dp outer corners, `3` dp inner corners), no `weight`. It fades from black
+once (`500` ms) when the frame is enabled. Remaining height around the wheel is split equally above and below, matching
+upstream `margin: auto`; there is no bottom LCD margin. Compact: no wheel/gaps; LCD stays `260` when it fits, else `columnH`,
+centered in the column. MiniPlayer ticker is shown only while compact (or
+Pixel); the click wheel replaces it in full iPod mode.
 
-### Body, noise, wheel, Now Playing
+### LCD menus
 
-The outer surround is black. The body paints `chrome.bodyBrush` plus vendored
-`ipod_noise.webp` (alpha `1` silver / `0.3` black), clipped to the body — bitmap
-only, no procedural noise. The click wheel is a circular `fittedDiameter`
-surface: bold `16` sp `MENU` (a11y 菜单), translated Previous/Next (`20×10`) and
-PlayPause (`26×12`) painters (triangle **and** both pause bars in every playback
-state), and a recessed select disc (`selectDiameter`, noise + inner gradient +
-`1` dp border). Hits are ≥ `48` dp and non-overlapping. No rotate, no hold-seek,
-no `positionMs` on the wheel.
+When `ui_chrome=ipod`, the LCD is hierarchical menus, not a restyle of Pixel
+Home. Status bar is **20 dp** (`#FEFFFF` → `#B1B6B9`, bottom border `#7995A3`,
+title **13 sp / 700**, cyan play/pause `#3DC4F1` at 12 dp, battery **24×12** with
+a **2×4** cap). Menu and settings rows are intrinsic browser rows, measured about **26.67 dp**
+(label **14 sp / 700**, browser-normal line height, 4 dp vertical pad). Track/playlist media rows are **48 dp** with a **48 dp** square
+cover and a 4 dp gap; subtitle is **12 sp / 400** `#646464`. Android extra
+font padding is off so 13/14/16 match the web LCD. Selected row is exactly `rgb(60,184,255)` → `rgb(52,122,181)` (`#3CB8FF` →
+`#347AB5`) with no extra selection border. A selected row always shows the
+chevron; otherwise the currently-playing row shows the volume marker. Menu
+labels ellipsize; selection never enables marquee. In media rows, only the
+selected row's title marquees when overflowing (calm iPod clock with `DstIn`
+edge fade); unselected titles and all subtitles stay static with ellipsis. Selection reveal is nearest-edge
+(`scrollIntoView({block:"nearest"})`), not jump-to-top.
+主菜单 / 音乐 / 设置 use fixed independent split layers and a Ken
+Burns or settings preview. The menu and preview are each fixed at exactly **50%**
+width; layer transitions animate `translationX`/alpha only, never width,
+max-width, weight, or fraction, so rows and text do not squash. The menu pane sits **on top** of the preview
+with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover, half-plane
+0.50 edge alpha), fading smoothly to 0 over the final 25% of hide progress so it
+never pops off in one frame. Hiding the split menu
+translates it left by its own width over **350 ms** after a **50 ms** delay;
+unhiding uses **350 ms** with no delay (both CSS default ease). Cover Flow also
+hides the fixed preview independently by translating it right by its own width
+and fading it out over **350 ms**. Settings uses the same fixed layer statically
+with no hide/show animation. Preview changes are debounced **750 ms** and options
+without previews leave the previous preview in place. Ken
+Burns is a height-filling square, `right: 0`, overflowing under the menu.
+Artwork cycles every **5 s**; outgoing art fades for **2 s** while incoming art
+pans `translateX(0 → 10%)` over **20 s** and does not snap back to origin. No 1 dp cover stroke on that square.
 
-iPod Now Playing is artwork-left / metadata-right: art region up to `150×200`
-with a tilted cover and short faded reflection from the **same** loaded image
-(`ipod_default_cover` if missing). Art scales down on a narrow LCD; text wraps;
-the page keeps D-6 `verticalScroll`. Pixel artwork is unchanged.
+Home has three independent view-manager layers rather than one width-morphing
+pane: Cover Flow is a full-size bottom layer at z0 with a **300 ms** manager
+fade; the fixed half-width split menu is z2; 我的歌单 and 已下载 are opaque
+full-width z3 layers sliding horizontally to/from `+100%` over **350 ms**. Exit
+content remains composed until its animation finishes, but hidden/exit layers do
+not own wheel input. Inside the fixed split half, only 主菜单 ↔ 音乐 use the
+horizontal child-stack `AnimatedContent` (**300 ms**): depth Main `0`, Music `1`.
+The underlying split page remains Music while Cover Flow/full-screen local pages
+are open. Player, playlist songs, and search remain separate full-width routes.
+Selecting a song (or 播放 / 随机播放) on an iPod playlist, search, history, or
+downloads list starts that queue and navigates to the Player route
+(`launchSingleTop`); MENU/Back pops to the list. Cover Flow backside play stays
+embedded and does not take the Player route. Pixel list-play still uses MiniPlayer.
 
-Vendored ClassiPod files and the BSD-4-Clause notice: `docs/THIRD_PARTY_CLASSIPOD.md`
-and `composeResources/files/classipod_notice.txt`. Helvetica is not bundled;
-LCD type is `FontFamily.SansSerif`.
+**Spec switch (supersession):** the Cover Flow visual spec is now **Classipod**
+(`cover_flow_carousel.dart`, `cover_flow_motion.dart`, `album_reflective_art.dart`
+from github.com/adeeteya/Classipod), deliberately replacing the tannerv.com/ipod
+web geometry documented in the struck-through paragraph at the end of this
+section. The wheel-driven functionality, backside flip, and embedded playing
+mode are unchanged; only carousel geometry/motion/reflection rendering moved.
+
+Cover Flow covers are dynamic squares: edge `size = min(carouselWidth * 0.34,
+carouselHeight / 1.3)`. The reflection strip is `size * 0.25` tall, directly
+below the cover with zero gap and **in-bounds** — the measured assembly is
+`size x size * 1.25`, vertically centered in the carousel. The visible window is
+`|pos| < 4` where `pos = index - page` and `page` is a continuous position
+animating to the selected index over **400 ms** with easeOutSine
+(`sin(x * pi/2)`). Covers draw farthest-first so the active cover is on top.
+Horizontal offset from center is proportional to carousel WIDTH:
+`sign(pos) * width * (0.25 * min(d,1) + 0.085 * clamp(d-1, 0, 3))`. Opacity is
+`(4 - d).clamp(0, 1)` on the whole assembly, uniform scale is
+`1 - 0.22 * min(d,1)`, and rotationY is `clamp(pos, -1, 1) * 0.95 rad`
+(±54.431°, sign-mirrored into the established Compose convention). Perspective
+matches Flutter's `setEntry(3, 2, 0.35 / sizePx)`: because Android's RenderNode
+camera math treats the Compose `cameraDistance` value as inches and multiplies
+by 72 into points while positions stay raw pixels, the effective pixel depth is
+`72 * cameraDistance` (which is why `DefaultCameraDistance = 8` reproduces the
+framework default z = -576 pt camera), so the layer uses
+`cameraDistance = sizePx / 25.2` (`= sizePx / (0.35 * 72)`).
+Reflections use the shared `IpodReflectedCover` primitive rewritten to the
+Classipod strip: a vertically flipped copy of the same artwork visual
+mirror-aligned so the cover bottom edge sits at the strip top (the mirror
+of the cover's bottom 25%), with a vertical gradient overlay painted ON TOP —
+40% active LCD background at the seam to 100% opaque LCD background at the strip
+bottom (`#66FFFFFF`→`#FFFFFFFF` on Light LCD, `#66121418`→`#FF121418` on Dark
+LCD) — instead of the old offscreen `DstIn` alpha mask. The strip fades in over **300 ms** with Flutter's
+easeIn cubic (0.42, 0, 1, 1) when a cover first enters composition. Covers carry
+no border. Artwork fit is `ContentScale.Fit` aligned bottom-center so non-square
+art is contained without cropping or stretching, stays flush against the bottom
+reflection seam, and small covers scale smoothly up with `FilterQuality.Medium`;
+the placeholder is hidden once the image has loaded so non-square art never
+bleeds a gray backdrop or placeholder icon.
+The flipped copy is cover-sized inside a strip-height clip window, so its
+measurement violates the incoming height constraint; it is measured and placed
+through a custom `Modifier.layout` (exact square constraints, strip-conforming
+reported size, explicit top-edge placement) because the framework auto-centers
+constraint-violating children regardless of `align` — `requiredSize` +
+`align(TopCenter)` rendered the copy half an overflow too high and the strip
+mirrored the artwork's upper middle instead of its bottom edge (device-verified
+regression, fixed in the reflection-occlusion pass).
+Cover Flow and Ken Burns playlist artwork is density-aware: the measured dynamic
+cover edge is reported upward once laid out (falling back to the former 128 dp
+edge until then), converted to physical px,
+scaled by **1.25×** magnification headroom, clamped to **320..1024 px**, and
+shared by both surfaces so they hit the same CDN URL/Coil cache key. Large iPod
+artwork uses `FilterQuality.Medium` because upstream relies on normal smooth
+browser scaling and has no `image-rendering` hint; Pixel mosaic filtering stays
+Pixel-only. The small 48 dp media rows keep their fixed 160 px thumbnails,
+resolved through the canonical `trackCoverUrls` chain (downloaded `file://`
+head, `file_` artifact, `picUrl ?: al.picUrl`, ytimg degradation) — picUrl-only
+resolution never displays anything for netease tracks, whose artwork lives
+exclusively in `al.picUrl`. The Ken Burns recent-track preview branches use
+the same chain.
+The caption (Browse mode only) sits centered directly beneath the assembly: playlist name in bold
+black **16 sp / 700** over the count in smaller regular **14 sp / 400**.
+
+Superseded tannerv record (kept for history, no longer implemented): covers were
+fixed **128 dp** squares; inactive covers used `scale(1.1)`,
+`translateZ(-65px)` equivalence, `rotateY(±70°)`; camera distance `500/128x`
+cover width; active transform `translate3d(midpoint.x - 60px, 4px, 20px)`;
+inactive x `midpoint - 46 + offset*48` plus `-48`/`+24`; window ±14; reflections
+were full-height out-of-bounds replicas masked in unflipped coordinates through
+an offscreen `DstIn` layer (transparent at 0/70%, ending `rgba(240,240,240,0.2)`),
+with fractional alpha applied only inside exact-bounds leaf layers because
+ancestor offscreen buffers clipped the out-of-bounds replica.
+
+Menu tree (Chinese labels, display order):
+
+- 主菜单: 音乐 | 设置 | 随机播放 | 正在播放
+- 音乐: Cover Flow | 我的歌单 | 已下载 | 播放历史 | 本机下载 | 搜索
+
+Wheel rotate emits raw direction plus upstream velocity through the frame owner
+pipeline. Row/list selection owners convert `>=0/6/10/14` ticks/s to
+`1/3/5/8` row skips on long lists (`> 8` items) while clamping short menus
+(`<= 8` items) to `±1` via `ipodMenuStepDelta` so casual flicks never overshoot;
+Cover Flow consumes one raw tick as exactly one album and scrub consumes raw
+direction as one second. Center activates the selected row and center long press
+is a first-class owner action (playlist, search results, history, and downloads
+tracks long-press to `下载`/`删除已下载` or task options). MENU unwinds a local
+child page then pops the route; long MENU (≥ **500 ms**) returns to 主菜单 only
+outside login/onboarding when the normal auth/session gate allows Home, and does
+not also tap. IME and dialog overlays keep the wheel owner registered: center
+and rotate no-op while the overlay owns input; MENU/Back dismisses the overlay.
+Search LCD tap still activates a suggestion or hot keyword while IME is up.
+Menu and settings rows lock uniformly to `IpodMenuRowHeight` (`26.67 dp`) so
+selection never jumps row height; non-selectable LCD section headers (`18 dp`)
+separate groups in history, search hot keywords, queue, and settings About.
+Settings root keeps a 50/50 split with 7 concise category rows (`服务器` / `账号` /
+`播放` / `下载` / `外观` / `清除缓存` / `关于`) and immediate right-pane previews;
+category sub-pages, full-width `ChoicePage`s (with an independent `✓` on the
+saved option, returning to their parent category), and the native LCD `关于` page
+slide horizontally over 100% LCD width. Queue in iPod chrome uses `IpodStatusBar`
+and Click Wheel selection/activation across sections. Home local pages live in
+one saveable frame holder; long MENU writes 主菜单 synchronously. Compact omits
+the wheel and keeps tap, Back, and selection visuals. Pixel chrome is unchanged.
+已下载 is a `26.67 dp` 导入 row (with a divider) plus 48 dp media rows bound to
+the highlight; center opens a left-aligned options child (打开/刷新/下载/删除).
+本机下载 in-flight rows open 暂停/继续/取消.
+
+### Body, wheel, Now Playing
+
+The outer surround is black. The body is a full-bleed phone column
+(no desktop reflect, no descend animation). Silver body `#E3E3E3` → `#D6D6D6`;
+black body `#7D7C7D` → `#1E1E1E`, with eased stops so a tall phone column
+reads as a lit metal face. An inset vignette is CSS `inset 0 0 2.4em #555`
+(black chrome: black): gaussian half-plane, edge α ≈ 0.5 (σ = blur/2), not
+an opaque linear frame. `noiseAlpha` is `0` (the vendored bitmap is not drawn).
+Body and center-wheel inset-shadow approximations are not retuned speculatively;
+changes require matched Android+iOS screenshot profiles.
+
+The click wheel is one fixed circular `220` dp surface (`176` dp below the width breakpoint) filled with
+`chrome.wheel` and a `1` dp `controlBorder` (`#B9B9B9` silver / `#1A1A1A`
+black). Glyphs are tannerv SVG `ImageVector`s at fixed upstream size, inset `12` dp: MENU CSS box `45×17` (not text; SVG viewBox `61×17`
+with `meet` so letterforms keep their path proportion), Rewind and Fast Forward
+`25×16` (viewBox `33×16`), PlayPause `27×15` (viewBox `39×18`) with the triangle
+**and** both pause bars in every playback state. Icon color is `#AFAFAF` silver /
+`#FFFFFF` black. The center disc is fixed `90` dp and centered in both wheel sizes with an inset shadow (`rgb(191,191,191)` silver,
+`rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the wheel root (rotation may begin anywhere, including center
+or glyph areas): touch steps at **23°**, other pointers at **15°**. Angle deltas use exact shortest-arc circular normalization in `(-180°, 180°]` (`wheelNormalizedAngleDelta`) fed into a continuous angular accumulator (`WheelAngleAccumulator`) that preserves remainder across ticks and emits multi-tick bursts on brisk spins without direction inversion; a center dead-zone guard (`< 0.45 × centerRadius`, `wheelInAngleDeadZone`) prevents polar-singularity micro-jitters from firing phantom rotation ticks or swallowing center taps. Edge clicks
+use padded rectangular glyph hitboxes (MENU about `69×41`, skip `49×40`,
+play/pause `51×39`), not ring sectors. Pan click thresholds are `5 px` non-touch
+/ `15 px` touch; a rotating gesture suppresses the up-click for **50 ms**.
+Velocity is `(15*old + 1000/msSinceLastTick)/16`, reset on direction reversal
+or gaps over **250 ms**. No hold-seek and no `positionMs` on the wheel.
+
+iPod Now Playing is artwork-left / metadata-right. Artwork **max edge** is still
+**up to 128 dp** / `ipodNowPlayingCoverSize`, capped on compact LCDs so the
+in-bounds square-worst-case cover × 1.25 reflection assembly keeps **10 dp** of
+vertical breathing room at both edges of the 70% row
+(`cover = min(128dp, (rowHeight - 20dp)/1.25)`, measured via
+`BoxWithConstraints`, clamped at zero). The painted NP surface matches the
+decoded artwork aspect, contained in that max edge (landscape uses full width,
+portrait uses full height; aspect clamped to `[1/3, 3]`). Non-square art is
+contained, never cropped, never stretched. Cover Flow Browse remains square cards with
+`ContentScale.Fit` bottom-center (placeholder hidden once loaded), while Cover Flow
+embedded Playing caps the max cover edge via `coverFlowPlayingCoverSize` (preserving
+`10 dp` symmetric vertical padding inside the 70% metadata row), centers the assembly
+on that row (`coverFlowPlayingOffsetY`), fits the playing track's decoded aspect inside
+that capped edge, and keeps its 25% reflection clear of the 30% control lane under
+`+35°` perspective projection. The margin is symmetric, so the
+artwork/metadata center line is unchanged while the cover edge shrinks; this
+also keeps the rotateY perspective-projected visible edge clear of the header
+divider and control-lane boundary. Rotation is `rotationY = 35°` with camera
+perspective at the tannerv metadata depth ratio **1000 px camera for a 128 px cover = 7.8125×**
+the **max artwork edge** (not the assembly including the strip): because the
+effective pixel depth is `72 × cameraDistance`
+(see the Cover Flow derivation), the density-invariant value is
+`cameraDistance = maxEdgePx × 7.8125 / 72` — the retired `8 × density` produced a
+fixed `(72×8×density)/(128×density) = 4.5×` depth ratio (shallower than the
+upstream intent) that never scaled with the actual artwork size. No border (Classipod cover
+borders are width 0), and the same shared Classipod strip-reflection primitive —
+strip height is **25% of the painted height** in place of upstream's fixed 50 px
+(`ipod_default_cover` if missing). Its candidate URLs already use the
+density-aware `coverRequestPx` display-pixel policy (320..1600 px clamp), and it
+also renders with `FilterQuality.Medium` for browser-like smooth scaling rather
+than Pixel's deliberate mosaic. Title is **14.72 sp / 600** (`0.92rem`); artist/album are **12 sp / 600** (`0.75rem`)
+secondary. Only the song title marquees when overflowing on a calm iPod Classic
+clock (**22 dp/s**, **1.5 s** initial delay, **3 s** repeat pause, **36 dp**
+spacing) with a soft horizontal `DstIn` alpha edge-fade mask (**6 dp** left
+feather at `0.45→1.0` alpha, **16 dp** right fade to transparent) applied only
+when the measured single-line text exceeds its container; short titles stay
+static with zero offscreen layer overhead, and reduced-motion falls back to
+ellipsis. Artist and album stay static single-line with ellipsis. Status-bar
+titles, Cover Flow browse/backside titles, and MiniPlayer titles share the same
+feathered title marquee (subtitles stay static with ellipsis); media lists
+enable title marquee only on the selected row, keeping unselected rows and
+subtitles static. Menu labels still ellipsize; selection never enables marquee. Each metadata line
+is one line (no 2-line clamp). The 70% metadata row stays non-scrolling.
+Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
+fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
+two horizontal sliding layers that stay composed through `300 ms` CSS-ease
+transitions: the **progress lane** (shared by normal playback and scrub mode,
+sitting in place at `0%` for both and exiting left `-110%` only when volume is
+active) and the **volume lane** (entering from and exiting to `+110%`). Progress
+is a uniform `40 dp / flexible / 40 dp` elapsed/bar/negative-remaining row,
+`16 dp` high, so timestamps never jump width or clip into the bar when toggling
+scrub. MeowSync progress and volume bars remain thumb- and diamond-free
+(product deviation from tannerv): normal and scrub both keep the glossy blue
+fill + track + gloss overlay, and entering scrub morphs in place with a crisp
+`1.5 dp` WCAG AA accent border (`#347AB5` Light / `#3CB8FF` Dark via
+`ipodScrubAccentColor`), a `2 dp` vertical leading-edge highlight hairline drawn
+strictly inside bar bounds, bold accent-tinted elapsed/remaining labels, and a
+centered `"拖动进度"` caption (`11 sp / 600`, `150 ms` fade) `2 dp` above the
+stationary bar. The glossy fill width animates on the upstream
+`transition: width 0.1s` clock. Scrub interaction uses center click to toggle
+scrub mode (two states only — no rating/artwork step), auto-exits after `4 s` of
+inactivity (`IPOD_SCRUB_IDLE_TIMEOUT_MS`, refreshed by wheel rotation including
+boundary ticks and touch-drag completion, paused during active touch drag, and
+flushing any pending seek), and `MENU` exits scrub (flushing pending seek)
+before popping Now Playing or unwinding Cover Flow Playing. Wheel scrub steps
+exactly one second per raw wheel tick clamped `[0, duration]`, boundary ticks at
+the clamp keep scrub alive without re-arming the commit, and the seek commits on
+a `300 ms` trailing debounce (`leading: false`) while playback keeps running.
+Label columns are layout slots only:
+upstream CSS never clips them (no `overflow: hidden`), so wide digit combos
+like `−3:23` overflow the column visually — replicated with single-line
+`softWrap = false` text inside the fixed-width slot, start/end-aligned so the
+overflow extends inward exactly like the grid cells. The scrubber position mirrors live
+playback whenever no commit is in flight — even while scrub mode stays engaged
+(upstream `isActive` semantics: cleared only after `await seekToTime`
+resolves) — so continued rotation after a committed seek increments from the
+advancing playback position; because our seek is fire-and-forget with a polled
+position, the mirror instead holds at the commit target until the owned
+position converges within `1.5 s` (`ipodScrubMirrorMs`). Scrubbing disables
+and hides volume; exiting scrub re-enables it without resurrecting the lane.
+Touch drag operates on the same in-place progress lane: finger down on the
+progress bar enters scrub preview in place without any lane slide (`draggingLane`
+pins `ipodVisibleControlLane`); horizontal drag moves the position linearly with
+the exact bar width (`ipodBarFraction`/`ipodBarDragPositionMs`, clamped at
+both edges) with the fill animation bypassed so the fill tracks 1:1; release
+commits the seek immediately with no debounce, cancel commits nothing. The
+gesture is self-contained: a drag that itself entered scrub mode exits it on
+release, while a drag inside an already wheel-scrubbing session leaves scrub
+engaged (refreshing the `4 s` idle timer). Wheel rotation and center presses
+during a drag are ignored — the finger owns the scrub position (documented
+arbitration) — and a starting drag cancels any pending wheel trailing commit. Non-scrub,
+non-actions rotation is volume ownership. It uses normalized player-media
+volume (never hardware stream volume), default/persisted `0.5`, and exactly
+`±0.04` per raw tick: forward clamps at `1`, backward clamps at wheel floor
+`0.01`, and velocity never multiplies a step. Even boundary rotations reveal
+the transient volume lane; it hides exactly `3 s` after the latest interaction.
+The volume row is mute icon / flexible glossy bar / full icon, `16 dp` high and
+thumb-free. Center long press opens an iPod-native 选项 child exposing 队列 / 歌词 / 下载 / 更多 / 倍速 /
+音质 in a scrollable `LazyColumn` of left-aligned `IpodSettingsRow`s showing live
+speed/quality/download status and chevrons. That child temporarily replaces the
+page while open, steps 1-by-1 via `ipodMenuStepDelta`, center activates, and
+MENU/Back unwinds it before the route;
+product sheets opened from it own input, so wheel center/rotate are gated and
+MENU/Back dismisses the top sheet first. Tapping the Now Playing album cover
+flushes any active scrub and opens Lyrics directly (long-pressing the cover or
+metadata row still opens 选项; Pixel Now Playing likewise opens Lyrics on cover
+tap). The default page remains fixed/non-scrolling
+in the 70%/30% split with no action rows or transport buttons. Pixel artwork is unchanged.
+
+
+### Cover Flow flip, backside data, and embedded playing
+
+Cover Flow has one saveable page state machine: active cover index, selected playlist id,
+embedded-playing boolean, and backside row index. Browse wheel ownership consumes raw direction as
+exactly one album (velocity never multiplies carousel travel). Center on the active cover selects it
+into Backside and does not open the playlist-detail route. Backside blocks carousel movement and its
+rows are ordinary list rows, so row movement uses the shared `wheelSelectionDelta` velocity ladder.
+Center on a valid row asks `HomeViewModel` for `controller.playQueue`; only an accepted command enters
+embedded Playing. Empty or unavailable playlist data shows the in-card fallback row, whose center opens
+the existing full playlist route. MENU exits embedded scrub first (flushing any
+pending seek), then unwinds Playing → Backside → Browse → Music, and the
+physical BackHandler uses the same path. One `IpodRawMenuTarget` owns the entire Cover Flow page and
+branches internally; carousel, backside, and embedded controls never register nested owners.
+
+Backside data stays behind `feature/home/CoverFlowBacksideLoader.kt`. The loader observes only the
+selected raw `synced_playlist` id through `PlaylistCacheRepository`, expands embedded documents through
+`PlaylistDoc` (removed/added/override/order semantics unchanged), and uses the extracted shared
+`feature/playlist/NeteasePlaylistTracks.kt` fetcher for stripped numeric Netease playlists: authoritative
+`trackIds` order, `song_detail` batches of at most 500, malformed non-empty `trackIds` as an error,
+`playlist_track_all` paging at 500/page with the 20,000-track cap. Results merge back through
+`PlaylistDoc`. There is no browse-time prefetch; a tiny insertion-ordered in-memory map capped at eight
+entries is keyed by playlist id + `updatedAt` + the exact raw document string (a 32-bit hash is not an
+identity — colliding documents at one `updatedAt` would alias). Selection changes use `flatMapLatest`
+cancellation, so superseded fetches cannot publish stale rows. `PlaylistViewModel` uses the same extracted
+Netease fetcher rather than a divergent copy.
+
+Compose has no CSS `preserve-3d`/backface model, so the flip is explicit: browse active rotation is `0°`;
+selected active rotation is `-180°`; playing active rotation is `+35°` with the cover's left edge at
+x `midpoint / 9`. These mode-driven corrections compose over the pure pos-driven Classipod
+browse geometry: rotationY values about one axis add, and modes lock carousel scrolling so they only ever
+engage at `pos == 0` where the browse terms are identity. The selected card's backface target carries the
+proportional `translateY(25%)` term (`25%` of the dynamic cover edge — the tannerv `4 dp` lift is gone with
+the spec switch because Classipod vertically centers every cover identically). Backside uses explicit
+front-alpha `0` plus a counter-rotated
+`+180°` panel, fade+scale in `500 ms` and out `300 ms`; reflection is hidden only in Backside
+(the strip keeps occupying its in-bounds height so layouts never jump) and remains visible in
+Browse and embedded Playing, where the active card caps its max edge via
+`coverFlowPlayingCoverSize` (`10 dp` symmetric vertical breathing room inside the 70% metadata
+row), aligns vertically to that row (`coverFlowPlayingOffsetY`), and fits the playing track's
+decoded aspect ratio via `ipodFitCoverInMax` so the `+35°` projected cover + 25% reflection
+never overlaps the 30% control lane. Embedded Now Playing title marquee activates only while
+`mode == CoverFlowMode.Playing` (never hidden behind Backside). Non-active cards
+fade out in Playing. The panel is meowsync's own feature with no Classipod spec and is sized
+from the CAROUSEL, not the cover: width `0.85 × carouselWidth`, height `0.85 × carouselHeight` —
+the retired cover-proportional geometry (`2x`/`1.66x` art, `256×212.48 dp` at 128 dp art) fit only
+~4 rows at the dynamic ~102 dp cover sizes and clipped them at the panel bottom on device. The panel
+keeps `1 dp #D3D3D3` border, white/LCD body,
+`#6585AD → #789AB3` header and `#6D87A3` bottom border. Product data has no playlist artist, so the header
+is playlist title plus `n 首`.
+The panel size is real measured layout via `requiredSize` inside an overlay box exactly matching the cover
+square (ordinary `size` is coerced back to the cover constraints); constraint auto-centering centers the
+panel symmetrically on that square in both axes, so no manual offset correction exists. Compose hit testing
+recurses into
+overflow children whenever no ancestor clips — the
+card layer is unclipped and the fade+scale enter/exit adds no clip — so backside rows are hit-testable at
+their rendered positions through both counter-rotating layers. Sibling stacking keeps the established
+z-order: carousel albums above embedded Now Playing above caption; the caption is a browse-mode element
+visible ONLY in Browse — in Backside the flipped panel owns the visual focus (the caption bled through
+beneath the panel bottom edge on device) and in Playing the embedded Now Playing panel replaces it.
+Embedded controls are wheel-owned (no touch targets), so the
+album-on-top stacking blocks no input. Browse geometry (offset/scale/rotation/opacity) is a pure function
+of the continuous page position animating on the 400 ms easeOutSine clock, so no per-property tweens are
+needed for carousel motion; mode corrections still animate on the 500/300 ms flip clock. Backside track
+rows key by per-id occurrence (`"<ordinal>:<id>"`), which is
+collision-free even when one playlist lists the same song twice. When a sync reorder keeps the selected
+playlist alive, `activeIndex` follows `playlistIds.indexOf(selectedPlaylistId)` so the flipped/playing
+cover never flips the wrong playlist. Natural queue-end completion unwinds Playing → Backside (upstream
+`onHide` on `completed`): the trigger is the rising edge into a non-failure `STATE_ENDED` — repeat modes
+never reach ENDED, mid-queue transitions stay READY/BUFFERING, and iOS failure-derived ENDED
+(`endedIsFailure`, mirrored into `PlaybackUiState`) is an error surface, not completion.
+Embedded Playing keeps the active card visible as artwork — but painted with the PLAYING TRACK's own
+cover resolved through the canonical `trackCoverUrls` chain (downloaded `file://` head, `file_` server
+artifact, `picUrl ?: al.picUrl`, ytimg degradation), resolution-matched to the same density-aware
+large-cover policy. This is a deliberate product deviation from Classipod's album-centric spec driven
+by user feedback: playback surfaces show per-track artwork, so the surface follows the actual song and
+crossfades as tracks advance. Browse/Backside keep the playlist cover; empty track chains fall back to
+the playlist cover rather than the placeholder (`coverFlowArtworkUrls`). It hides the duplicate artwork slot while
+preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, and reuses
+`ui/ipod/IpodNowPlayingControls.kt`: center toggles scrub, scrub is exactly one second per raw tick with
+300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Tapping the
+active playing cover flushes any pending scrub and opens the Lyrics page directly (MENU/Back returns to
+Cover Flow Playing via the saved page and Cover Flow selection state). Global
+wheel play/pause/previous/next remains owned by `AppScaffold` and is not duplicated.
+
+### iPod-native lyrics page
+
+Under `UiChrome.Ipod` the lyrics route renders `feature/player/IpodLyricsPage.kt` instead of the
+Pixel `LyricsScreen`; the branch happens at the top of `LyricsScreen` so Pixel scaffold/top/bottom
+chrome can never leak into the LCD. The page is a full-LCD surface: `IpodStatusBar` titled with the
+track name (content-scoped dynamic titles are the established playlist-screen convention; falls
+back to `歌词` while the track is unknown) over the standard header gradient and border, then one
+of four mutually exclusive content bodies selected by the pure `ipodLyricsContentKind` state machine
+(Loading / Empty / Plain / Synced; hot reloads with previous lines still present never flash the
+loader). Data comes from the shared `LyricsViewModel` verbatim — same repositories, display-mode
+stripping, offset persistence, and owner-stamped line-click seek (`lyricLineClick` bound to the
+composition-frame state snapshot per R7-01, row keys owner-stamped per R6-02); the LCD is
+touch-capable, so tapping a synced line seeks exactly as on the Pixel screen. The iPod page adds
+no data layer of its own.
+
+Synced lyrics reuse the `LyricsScrollEngine` math unchanged: edge-padding
+`LazyColumn`, `centerScrollOffset`/`centerError` centering, 8 px correction threshold, at most two
+settle passes, and plain-text-safe `currentLyricIndex` driven by the owner-paired
+`pairedLyricPosition` sample. The active line renders in the iPod selection gradient brush at `16 sp / Bold`
+(never shrinking below inactive lines, which use `14 sp / Normal` secondary text); Non-synced lyrics render as a static wheel-scrollable
+plain list with no follow logic; loading and empty states are centered LCD-typography text.
+
+The wheel contract is LCD-native: one frame-scoped `IpodMenuTarget` owns the page, so rotation
+arrives already velocity-expanded through `wheelSelectionDelta` like any row-selection menu, and
+each expanded step scrolls `IPOD_LYRIC_WHEEL_STEP_DP` (`40 dp`, roughly one lyric row) — fast
+flicks travel further, matching menu feel. While synced, any rotation arms the same 4 s
+follow-suppression window the Pixel screen uses (`ipodLyricFollowSuppressed` pure predicate), and
+touch drags arm it too, measured from scroll end. When the window lapses naturally a deadline
+effect re-triggers centering even if `currentLine` has not moved (long lines, instrumental
+breaks). While synced, center press re-engages follow immediately by zeroing the window and
+snapping back to the active line — there is no tap-to-seek on the click wheel, so re-arming
+follow is center's only lyric-local meaning; in plain/loading/empty bodies it is a no-op.
+MENU unwinds through `localBack` first (nothing page-local to consume) and then pops
+the route; the physical BackHandler shares that path. The programmatic-scroll flag carries the
+Pixel engine's generation-token guard so a cancelled centering pass cannot clear the flag out
+from under its successor and misclassify the ongoing animation as a user gesture.
+
+Notices: `docs/THIRD_PARTY_IPODJS.md` (MIT, Tanner Villarete, `e91d2b6`) and
+`docs/THIRD_PARTY_CLASSIPOD.md` (noise + default cover). Helvetica is not
+bundled; LCD type is `FontFamily.Default` (tannerv system UI stack).
 

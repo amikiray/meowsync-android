@@ -84,16 +84,20 @@ class HistoryViewModel(
         .map { it.isPlaying }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    fun playAt(index: Int) = viewModelScope.launch {
+    fun playAt(index: Int) = viewModelScope.launch { playAtAccepted(index) }
+
+    /** @return true if the queue command was accepted. Empty/failed play does not navigate. */
+    suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = recentTracks.value
-        if (tracks.isEmpty()) return@launch
-        runCatching {
+        if (tracks.isEmpty()) return false
+        return runCatching {
             controller.playQueue(
                 tracks,
                 index.coerceIn(0, tracks.size - 1),
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
-        }.onFailure { _notice.tryEmit(it.userMessage()) }
+            true
+        }.onFailure { _notice.tryEmit(it.userMessage()) }.getOrDefault(false)
     }
 
     fun addNext(track: Track) = viewModelScope.launch {

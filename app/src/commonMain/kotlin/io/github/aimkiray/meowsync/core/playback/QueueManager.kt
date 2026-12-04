@@ -4,11 +4,19 @@ import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +74,23 @@ class QueueManager(
     private var shouldBePlaying = false
     private var lastPositionMs = 0L
     private var activePositionPollMs = 0L
+
+    /**
+     * 音量标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
+     * `SettingsRepository.playbackVolume`（QueueManager 自身不写队列快照）。
+     */
+    private var playbackVolume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
+
+    /** 在途本地音量持久化计数——> 0 时屏蔽旧中间值回流，待全部写落定后再对账最新快照 */
+    private val pendingVolumeWrites = MutableStateFlow(0)
+
+    internal fun beginVolumeWrite() {
+        pendingVolumeWrites.update { it + 1 }
+    }
+
+    internal fun endVolumeWrite() {
+        pendingVolumeWrites.update { (it - 1).coerceAtLeast(0) }
+    }
 
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
 
@@ -217,6 +242,26 @@ class QueueManager(
             refreshPlayback()
             schedulePersist()
         }
+
+        /**
+         * 外部控制器直写 player-media volume 的回写链。命令路径在写播放器前已
+         * 先更新 [playbackVolume]，同值事件在此短路吸收；异值才持久化——不调度
+         * 队列快照（音量不是 queue snapshot 载荷），也不重断言播放器以保外部写。
+         */
+        override fun onVolumeChanged(volume: Float) {
+            val clamped = clampPlaybackVolume(volume)
+            if (playbackVolume == clamped) return
+            playbackVolume = clamped
+            beginVolumeWrite()
+            scope.launch {
+                try {
+                    runCatching { settings.setPlaybackVolume(clamped) }
+                } finally {
+                    endVolumeWrite()
+                }
+            }
+            refreshPlayback()
+        }
     }
 
     /**
@@ -229,6 +274,7 @@ class QueueManager(
         lastReadyQueueId = null
         player.listener = playerListener
         player.repeatMode = repeatModeFor(store.state.loopMode)
+        player.volume = playbackVolume
         val s = store.state
         if (s.items.isNotEmpty() && s.currentIndex >= 0) {
             player.setQueue(s.items, s.currentIndex, lastPositionMs)
@@ -502,6 +548,51 @@ class QueueManager(
     suspend fun setSpeed(speed: Float) = mutex.withLock {
         player?.setSpeed(speed)
         refreshPlayback()
+    }
+
+    /**
+     * 归一化 player-media volume 命令：mutex 串行（与 setSpeed 同口径）；detach
+     * 期只更新标量镜像并在下次 attach 重放。音量不是队列快照载荷——本路径绝不
+     * `schedulePersist()`，持久化由 `PlaybackControllerCore` 写 SettingsRepository。
+     */
+    suspend fun setVolume(volume: Float) = mutex.withLock {
+        val clamped = clampPlaybackVolume(volume)
+        if (playbackVolume == clamped && (player == null || player?.volume == clamped)) {
+            return@withLock
+        }
+        playbackVolume = clamped
+        player?.volume = playbackVolume
+        refreshPlayback()
+    }
+
+    /**
+     * 持续镜像 `settings.playbackVolume`（含未写键时随 chrome 派生的 1.0/0.5 默认值）
+     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量。
+     * 期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0），延迟至全部本地写收敛
+     * 后再读最新已提交快照，避免快速滚轮突发回流旧中间值导致实时音量回跳。
+     * 由平台播放宿主在主线程亲和 scope 内驱动，宿主销毁/detach 时取消。
+     */
+    suspend fun observeSettingsVolume(onError: (Throwable) -> Unit = {}) {
+        combine(
+            settings.playbackVolume.distinctUntilChanged(),
+            pendingVolumeWrites,
+        ) { _, pending -> pending }
+            .conflate()
+            .onEach { pending ->
+                if (pending == 0) {
+                    runCatching {
+                        setVolume(settings.playbackVolume.first())
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        onError(error)
+                    }
+                }
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                onError(error)
+            }
+            .collect()
     }
 
     // ── 结构编辑 ──
@@ -1018,7 +1109,7 @@ class QueueManager(
             // 防 detach 后 UI 残留陈旧 state/duration/speed。
             // pWR 镜像写 shouldBePlaying：意图存活显 ⏸，与 toggle 判据
             //（未挂接期落 shouldBePlaying 记账位）同口径——图标与意图不漂移
-            projection.refreshDetached(shouldBePlaying, lastPositionMs)
+            projection.refreshDetached(shouldBePlaying, lastPositionMs, playbackVolume)
             return
         }
         // F1：repeatMode = queueState.loopMode 的派生投影——对账即重断言，

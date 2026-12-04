@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 
 /**
  * DESIGN.md §2 调色板——10 语义槽 + 状态色。
@@ -101,4 +103,28 @@ object PixelColors {
     val pxInfo: Color @Composable get() = LocalPixelColors.current.pxInfo
     val pxScrim: Color @Composable get() = LocalPixelColors.current.pxScrim
     val pxShadow: Color @Composable get() = LocalPixelColors.current.pxShadow
+}
+
+/** Map a Pixel token to the LCD equivalent when iPod chrome is on. Unknown colors pass through. */
+@Composable
+internal fun chromeColor(pixel: Color): Color {
+    if (!isIpodChrome()) return pixel
+    val lcd = LocalIpodColors.current
+    val p = LocalPixelColors.current
+    return when (pixel) {
+        p.pxText -> lcd.text
+        p.pxTextDim -> lcd.textSecondary
+        p.pxPrimary -> lcd.selectedBottom
+        p.pxPrimaryDim -> lcd.selectedTop
+        p.pxOnPrimary -> lcd.selectedForeground
+        p.pxError -> lcd.error
+        p.pxBg -> lcd.background
+        p.pxSurface, p.pxSurfaceHi -> lcd.surface
+        p.pxBorder, p.pxBorderHi -> lcd.divider
+        p.pxInfo -> lcd.selectedBottom
+        p.pxWarn -> lcd.text
+        p.pxScrim -> Color.Black.copy(alpha = 0.45f)
+        p.pxShadow -> Color.Transparent
+        else -> pixel
+    }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -26,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
@@ -84,6 +87,7 @@ fun CoverImage(
     steps: Int = -1,
     placeholderPath: String? = null,
     shape: Shape? = null,
+    showBorder: Boolean = true,
 ) {
     CoverImage(
         urls = listOfNotNull(url),
@@ -93,6 +97,7 @@ fun CoverImage(
         steps = steps,
         placeholderPath = placeholderPath,
         shape = shape,
+        showBorder = showBorder,
     )
 }
 
@@ -110,15 +115,14 @@ fun CoverImage(
     steps: Int = -1,
     placeholderPath: String? = null,
     shape: Shape? = null,
+    showBorder: Boolean = true,
 ) {
     // steps >= 0 直通（0 = 显式矩形无切角）；< 0（默认 -1）按 corner 自动推导。
     // v8 §3.1：外部 shape 覆盖（胶囊 MiniPlayer 传 CircleShape 正圆）优先于
     // 像素推导——非 null 时 steps/corner 整组旁路，clip 与描边同用此 shape
-    val resolvedShape: Shape = shape ?: PixelCornerShape(
-        steps = if (steps >= 0) steps else if (corner >= 8.dp) 3 else 2,
-        step = 2.dp,
-    )
-    val borderColor = PixelColors.pxBorder
+    val ipod = isIpodChrome()
+    val resolvedShape: Shape = coverImageShape(ipod, shape, steps, corner)
+    val borderColor = if (ipod) LocalIpodColors.current.divider else PixelColors.pxBorder
     // 候选链游标——remember 键按等值判，换链归零从头取档，同值新实例不重置
     var urlIndex by remember(urls) { mutableIntStateOf(0) }
     val url = urls?.getOrNull(urlIndex)
@@ -140,13 +144,16 @@ fun CoverImage(
                     if (urlIndex < urls.orEmpty().lastIndex) urlIndex++
                 },
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.None,
+                filterQuality = coverImageFilterQuality(ipod),
             )
         }
         // 描边层置顶——盖住图边毛刺，加载与否边框一致。
         // v8 §3.2：outlineBorder 分派——像素 Shape 走 pixelBorder，非像素
         // （CircleShape）走 foundation border 沿真实圆轮廓描
-        Spacer(Modifier.fillMaxSize().outlineBorder(1.dp, borderColor, resolvedShape))
+        // Ken Burns split preview omits the stroke so the square can sit under the menu.
+        if (showBorder) {
+            Spacer(Modifier.fillMaxSize().outlineBorder(1.dp, borderColor, resolvedShape))
+        }
     }
 }
 
@@ -200,6 +207,28 @@ internal fun coverRequestPx(size: Dp): Int =
     with(LocalDensity.current) { size.roundToPx() }.coerceIn(320, 1600)
 
 /**
+ * iPod LCD covers are rectangles unless the caller passed an explicit [shape]
+ * (capsule MiniPlayer CircleShape). Pixel keeps stepped [PixelCornerShape].
+ */
+internal fun coverImageShape(
+    ipodChrome: Boolean,
+    shape: Shape?,
+    steps: Int,
+    corner: Dp,
+): Shape {
+    if (shape != null) return shape
+    if (ipodChrome) return RectangleShape
+    return PixelCornerShape(
+        steps = if (steps >= 0) steps else if (corner >= 8.dp) 3 else 2,
+        step = 2.dp,
+    )
+}
+
+/** Pixel stays mosaic [FilterQuality.None]; LCD uses a non-None filter. */
+internal fun coverImageFilterQuality(ipodChrome: Boolean): FilterQuality =
+    if (ipodChrome) FilterQuality.Low else FilterQuality.None
+
+/**
  * §6.19 像素占位：`pxSurfaceHi` 底 + `PixelIcons.Music` 40% `pxBorder`。
  * themepack-visual-v3 §0#12（修 v2 无门控缺陷——图标透叠在装饰图透明
  * 边缘下）：[path] 非空（主题包 `mini_cover`）时装饰 painter 走
@@ -208,9 +237,15 @@ internal fun coverRequestPx(size: Dp): Int =
  * pxSurfaceHi 底与外层 1dp 描边仍是像素壳件。
  */
 @Composable
-private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
+internal fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null) {
+    val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
+    val bg = if (ipod) {
+        io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.surface
+    } else {
+        PixelColors.pxSurfaceHi
+    }
     Box(
-        modifier = modifier.background(PixelColors.pxSurfaceHi),
+        modifier = modifier.background(bg),
         contentAlignment = Alignment.Center,
     ) {
         val decorPainter = path?.let { rememberDecorPainter(it) }
@@ -225,9 +260,13 @@ private fun CoverPlaceholder(modifier: Modifier = Modifier, path: String? = null
             )
         } else {
             Icon(
-                imageVector = PixelIcons.Music,
+                imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(PixelIcons.Music),
                 contentDescription = null,
-                tint = PixelColors.pxBorder.copy(alpha = 0.4f),
+                tint = if (ipod) {
+                    io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors.current.textSecondary
+                } else {
+                    PixelColors.pxBorder.copy(alpha = 0.4f)
+                },
                 modifier = Modifier.size(20.dp),
             )
         }

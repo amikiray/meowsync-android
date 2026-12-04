@@ -60,6 +60,9 @@ expect class PlaybackController {
     /** §8.2 倍速：生效于当前播放器 + 持久化 DataStore */
     suspend fun setSpeed(speed: Float)
 
+    /** 归一化 player-media volume（0–1）：生效于当前/下次挂接播放器 + 持久化 DataStore */
+    suspend fun setVolume(volume: Float)
+
     /** §8.8 清错误出口（AppScaffold 全局 snackbar 消费后双清源） */
     fun clearError()
 }

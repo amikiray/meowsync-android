@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +69,9 @@ import io.github.aimkiray.meowsync.ui.components.Render
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelBadge
 import io.github.aimkiray.meowsync.ui.pixel.PixelChip
@@ -78,6 +82,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelIconButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSegmented
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
@@ -97,6 +102,7 @@ import org.koin.compose.viewmodel.koinViewModel
 fun SearchScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: SearchViewModel = koinViewModel(),
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -119,6 +125,7 @@ fun SearchScreen(
     val sourceVm: SourcePickerViewModel = koinViewModel()
     val sourcePickerState by sourceVm.pickerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val playScope = rememberCoroutineScope()
     var barExpanded by rememberSaveable { mutableStateOf(false) }
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
@@ -130,13 +137,6 @@ fun SearchScreen(
     // 换源面板成败提示走本屏 snackbar 管线（与 viewModel.notice 同槽共栈）
     LaunchedEffect(sourceVm) {
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
-    }
-
-    // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
-    // 回退重返（query 非空/已搜过）不抢焦。LaunchedEffect 在首帧组合后执行，
-    // 输入框节点已挂载（Nav 转场延后帧 requestFocus 亦安全落在已组合节点）
-    LaunchedEffect(Unit) {
-        if (query.isEmpty() && !searched) focusRequester.requestFocus()
     }
 
     // 收层收口：收起钮/系统返回/提交共用——焦点态即展开态，收起必须清焦点；
@@ -155,6 +155,37 @@ fun SearchScreen(
         collapseBar()
     }
 
+    if (isIpodChrome()) {
+        IpodSearchLcd(
+            query = query,
+            suggestions = suggestions,
+            hot = hot,
+            searched = searched,
+            songs = songs,
+            playlists = playlists,
+            currentTrackId = queueState.current?.track?.id,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onQueryChange = viewModel::onQueryChange,
+            onSubmit = { kw -> viewModel.submit(kw) },
+            onRetry = viewModel::retry,
+            onPlayAt = { i ->
+                playScope.launchIpodListPlay(play = { viewModel.playAtAccepted(i) }, openPlayer = onOpenPlayer)
+            },
+            onOpenPlaylist = onOpenPlaylist,
+            downloadStates = downloadStates,
+            overlayOpen = deleteTrackCandidate != null,
+            onDismissOverlay = { deleteTrackCandidate = null },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteDownload = { deleteTrackCandidate = it },
+        )
+    } else {
+    // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
+    // 必须放在 Pixel 分支内——iPod 分支由 IpodSearchLcd 自持 FocusRequester，
+    // 未挂载 Pixel SearchBarRow 时 requestFocus 会抛 FocusRequester is not initialized。
+    LaunchedEffect(Unit) {
+        if (query.isEmpty() && !searched) focusRequester.requestFocus()
+    }
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -215,6 +246,7 @@ fun SearchScreen(
                 }
             }
         }
+    }
     }
 
     // TrackMenuSheet「删除已下载」单曲轻确认（PlaylistScreen 同惯例——
@@ -291,7 +323,9 @@ private fun SearchBarRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (transparentBar) Color.Transparent else PixelColors.pxSurface)
+            .background(
+                if (transparentBar) Color.Transparent else chromeColor(PixelColors.pxSurface),
+            )
             // C-2：壳层常驻 0-inset，搜索条自持 statusBars（透明底也垫到壁纸下）
             .statusBarsPadding(),
     ) {
@@ -384,9 +418,9 @@ private fun SuggestRow(label: String, onClick: () -> Unit) {
         headline = label,
         leading = {
             Icon(
-                PixelIcons.Search,
+                chromeIcon(PixelIcons.Search),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(18.dp),
             )
         },
@@ -554,9 +588,9 @@ private fun PlaylistResultRow(playlist: NeteasePlaylistBrief, onClick: () -> Uni
         },
         trailing = {
             Icon(
-                PixelIcons.ChevronRight,
+                chromeIcon(PixelIcons.ChevronRight),
                 contentDescription = null,
-                tint = PixelColors.pxTextDim,
+                tint = chromeColor(PixelColors.pxTextDim),
                 modifier = Modifier.size(16.dp),
             )
         },

@@ -30,10 +30,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.lcdTypography
 
 /**
  * DESIGN.md §5.13–5.15 文本/反馈组件。
@@ -50,15 +54,16 @@ fun PixelText(
     overflow: TextOverflow = TextOverflow.Clip,
     textAlign: TextAlign? = null,
 ) {
+    val resolved = if (isIpodChrome()) lcdTypography(style) else style
     Text(
         text = text,
         modifier = modifier,
-        color = color,
-        style = if (isIpodChrome()) style.copy(fontFamily = FontFamily.SansSerif) else style,
+        color = chromeColor(color),
+        style = resolved,
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
-        fontFamily = if (isIpodChrome()) FontFamily.SansSerif else style.fontFamily,
+        fontFamily = if (isIpodChrome()) IpodLcdFontFamily else style.fontFamily,
     )
 }
 
@@ -74,6 +79,7 @@ fun PixelMarquee(
     color: Color = PixelColors.pxText,
 ) {
     val reduced = LocalPixelEffects.current.reducedMotion
+    val resolved = if (isIpodChrome()) lcdTypography(style) else style
     Text(
         text = text,
         modifier = if (reduced) {
@@ -86,8 +92,8 @@ fun PixelMarquee(
                 velocity = 28.dp,
             )
         },
-        color = color,
-        style = style,
+        color = chromeColor(color),
+        style = resolved,
         maxLines = 1,
         overflow = if (reduced) TextOverflow.Ellipsis else TextOverflow.Clip,
     )
@@ -108,7 +114,8 @@ fun PixelLine(
     alignment: Alignment = Alignment.CenterStart,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val slotHeight = with(LocalDensity.current) { style.fontSize.toDp() }
+    val slotStyle = if (isIpodChrome()) lcdTypography(style) else style
+    val slotHeight = with(LocalDensity.current) { slotStyle.fontSize.toDp() }
     Box(
         modifier = modifier.height(slotHeight),
         contentAlignment = alignment,
@@ -140,6 +147,33 @@ fun PixelLoader(
     val a11y = Modifier.semantics {
         stateDescription = loadingLabel
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }
+    if (isIpodChrome()) {
+        val lcd = LocalIpodColors.current
+        val tint = chromeColor(color)
+        val degrees = rememberSpinDegrees()
+        Column(
+            modifier = modifier.then(a11y).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = IpodIcons.Loader,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = degrees },
+            )
+            label?.let {
+                Spacer(Modifier.height(8.dp))
+                IpodText(
+                    text = it,
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                )
+            }
+        }
+        return
     }
     when (style) {
         PixelLoaderStyle.Blink -> {
@@ -231,7 +265,7 @@ fun PixelEmptyState(
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = chromeIcon(icon),
                 contentDescription = null,
                 tint = lcd.textSecondary,
                 modifier = Modifier.size(48.dp),

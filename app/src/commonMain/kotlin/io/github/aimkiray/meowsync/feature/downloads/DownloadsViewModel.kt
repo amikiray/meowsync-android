@@ -322,37 +322,41 @@ class DownloadsViewModel(
      * （COMPLETED+文件存在）校验；miss 给「文件已被删除」提示，不静默走网络流。
      */
     fun playDownloaded(row: DownloadRowUi) {
-        viewModelScope.launch {
-            val audio = try {
-                downloadsManager.audioFile(row.trackId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppNotices.post("操作失败，请重试")
-                return@launch
-            }
-            if (audio == null) {
-                AppNotices.post("下载文件已被删除，请重新下载")
-                return@launch
-            }
-            runCatching {
-                // registry 命中的完整 Track 优先（provider 凭据全，行为不变）；
-                // 否则行快照桩（name/ar/dt 补水——DEF-02/05），`StreamUrlResolver`
-                // 离线优先，本地工件命中不需元信息
-                val track = trackRegistry.get(row.trackId) ?: row.stubTrack()
-                playbackController.playQueue(
-                    items = listOf(track),
-                    startIndex = 0,
-                    source = QueueSource(
-                        type = QueueItemSourceType.SINGLE,
-                        id = row.trackId,
-                        name = row.title,
-                    ),
-                )
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
-                AppNotices.post("播放失败")
-            }
+        viewModelScope.launch { playDownloadedAccepted(row) }
+    }
+
+    /** @return true if the queue command was accepted. Missing file does not navigate. */
+    suspend fun playDownloadedAccepted(row: DownloadRowUi): Boolean {
+        val audio = try {
+            downloadsManager.audioFile(row.trackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppNotices.post("操作失败，请重试")
+            return false
         }
+        if (audio == null) {
+            AppNotices.post("下载文件已被删除，请重新下载")
+            return false
+        }
+        return runCatching {
+            // registry 命中的完整 Track 优先（provider 凭据全，行为不变）；
+            // 否则行快照桩（name/ar/dt 补水——DEF-02/05），`StreamUrlResolver`
+            // 离线优先，本地工件命中不需元信息
+            val track = trackRegistry.get(row.trackId) ?: row.stubTrack()
+            playbackController.playQueue(
+                items = listOf(track),
+                startIndex = 0,
+                source = QueueSource(
+                    type = QueueItemSourceType.SINGLE,
+                    id = row.trackId,
+                    name = row.title,
+                ),
+            )
+            true
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            AppNotices.post("播放失败")
+        }.getOrDefault(false)
     }
 }

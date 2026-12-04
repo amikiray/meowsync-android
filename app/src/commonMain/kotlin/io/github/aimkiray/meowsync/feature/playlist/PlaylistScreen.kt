@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -68,10 +69,14 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
+import io.github.aimkiray.meowsync.ui.pixel.chromeColor
 import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
@@ -118,6 +123,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun PlaylistScreen(
     onBack: () -> Unit,
+    onOpenPlayer: () -> Unit,
     viewModel: PlaylistViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -207,6 +213,39 @@ fun PlaylistScreen(
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    if (isIpodChrome()) {
+        IpodPlaylistLcd(
+            state = state,
+            currentTrackId = queue.current?.track?.id,
+            isPlaying = isPlaying,
+            snackbarHostState = snackbarHostState,
+            onRetry = viewModel::reload,
+            onPlayAll = {
+                coroutineScope.launchIpodListPlay(play = viewModel::playAllAccepted, openPlayer = onOpenPlayer)
+            },
+            onPlayShuffled = {
+                coroutineScope.launchIpodListPlay(play = viewModel::playShuffledAccepted, openPlayer = onOpenPlayer)
+            },
+            onDownloadAll = viewModel::downloadAll,
+            onPlayAt = { i ->
+                coroutineScope.launchIpodListPlay(play = { viewModel.playAtAccepted(i) }, openPlayer = onOpenPlayer)
+            },
+            downloadedCount = downloadMenu.downloaded,
+            onDeleteDownloaded = if (downloadMenu.downloaded > 0) {
+                { confirmDeleteDownloads = true }
+            } else {
+                null
+            },
+            downloadStates = downloadStates,
+            overlayOpen = confirmDeleteDownloads || deleteTrackCandidate != null,
+            onDismissOverlay = {
+                confirmDeleteDownloads = false
+                deleteTrackCandidate = null
+            },
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteTrackDownload = { deleteTrackCandidate = it },
+        )
+    } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
@@ -233,14 +272,27 @@ fun PlaylistScreen(
                                 contentDescription = "更多",
                                 boxed = false,
                             )
+                            val ipodMenu = isIpodChrome()
+                            val lcdMenu = if (ipodMenu) LocalIpodColors.current else null
                             DropdownMenu(
                                 expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
-                                shape = PixelCornerShape(steps = 2, step = 2.dp),
-                                containerColor = PixelColors.pxSurfaceHi,
+                                shape = if (ipodMenu) {
+                                    RectangleShape
+                                } else {
+                                    PixelCornerShape(steps = 2, step = 2.dp)
+                                },
+                                containerColor = if (ipodMenu) {
+                                    lcdMenu!!.surface
+                                } else {
+                                    PixelColors.pxSurfaceHi
+                                },
                                 tonalElevation = 0.dp,
                                 shadowElevation = 0.dp,
-                                border = BorderStroke(1.dp, PixelColors.pxBorder),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (ipodMenu) lcdMenu!!.divider else PixelColors.pxBorder,
+                                ),
                             ) {
                                 when (scope) {
                                     PlaylistIdCodec.Scope.SRV -> {
@@ -426,7 +478,7 @@ fun PlaylistScreen(
                                 Modifier
                                     .width(1.dp)
                                     .fillMaxHeight()
-                                    .background(PixelColors.pxBorder),
+                                    .background(chromeColor(PixelColors.pxBorder)),
                             )
                             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                                 LazyColumn(
@@ -480,6 +532,7 @@ fun PlaylistScreen(
                 }
             }
         }
+    }
     }
 
     // 删除/移除二次确认：srv_ 删除服务端级联清下载队列+音频文件；
@@ -640,6 +693,7 @@ private fun PlaylistHeader(
  */
 @Composable
 private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
+    val ipod = isIpodChrome()
     CoverImage(
         urls = coverThumbUrlCandidates(
             detail.coverImgUrl,
@@ -648,12 +702,19 @@ private fun PlaylistCover(detail: PlaylistDetail, size: Dp) {
         ),
         modifier = Modifier
             .size(size)
-            .pixelShadow(
-                offset = 4.dp,
-                color = PixelColors.pxShadow,
-                shape = PixelCornerShape(steps = 3, step = 2.dp),
+            .then(
+                if (ipod) {
+                    Modifier
+                } else {
+                    Modifier.pixelShadow(
+                        offset = 4.dp,
+                        color = PixelColors.pxShadow,
+                        shape = PixelCornerShape(steps = 3, step = 2.dp),
+                    )
+                },
             ),
-        steps = 3,
+        steps = if (ipod) 0 else 3,
+        shape = if (ipod) RectangleShape else null,
         contentDescription = detail.title,
     )
 }
@@ -706,6 +767,7 @@ private fun PlaylistActionRow(
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ipod = isIpodChrome()
     Row(modifier.fillMaxWidth()) {
         PixelButton(
             label = "播放",
@@ -713,7 +775,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Filled,
-            icon = PixelIcons.Play,
+            icon = if (ipod) null else PixelIcons.Play,
             flat = true,
             fillWidth = true,
         )
@@ -724,7 +786,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Shuffle,
+            icon = if (ipod) null else PixelIcons.Shuffle,
             fillWidth = true,
         )
         Spacer(Modifier.width(8.dp))
@@ -734,7 +796,7 @@ private fun PlaylistActionRow(
             modifier = Modifier.weight(1f),
             size = PixelButtonSize.Medium,
             variant = PixelButtonVariant.Outline,
-            icon = PixelIcons.Download,
+            icon = if (ipod) null else PixelIcons.Download,
             fillWidth = true,
         )
     }
@@ -749,6 +811,7 @@ private fun PlaylistSidePane(
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
 ) {
+    val ipod = isIpodChrome()
     PlaylistCover(detail, coverSize)
     Spacer(Modifier.height(12.dp))
     PlaylistMeta(detail, titleMaxLines = 2, descriptionMaxLines = 4)
@@ -759,7 +822,7 @@ private fun PlaylistSidePane(
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Filled,
-        icon = PixelIcons.Play,
+        icon = if (ipod) null else PixelIcons.Play,
         flat = true,
         fillWidth = true,
     )
@@ -770,18 +833,18 @@ private fun PlaylistSidePane(
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
-        icon = PixelIcons.Shuffle,
+        icon = if (ipod) null else PixelIcons.Shuffle,
         fillWidth = true,
     )
     Spacer(Modifier.height(8.dp))
     PixelButton(
-        // 与 PlaylistActionRow 同口径：label 定死「下载」+ 图标恒挂（S-03）
+        // 与 PlaylistActionRow 同口径：Pixel 恒挂图标；iPod 3-up/fillWidth 让出 CJK
         label = "下载",
         onClick = onDownloadAll,
         modifier = Modifier.fillMaxWidth(),
         size = PixelButtonSize.Medium,
         variant = PixelButtonVariant.Outline,
-        icon = PixelIcons.Download,
+        icon = if (ipod) null else PixelIcons.Download,
         fillWidth = true,
     )
 }

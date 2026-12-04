@@ -21,6 +21,7 @@ import io.github.aimkiray.meowsync.ui.nav.NavTrampolineActivity
 import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -49,6 +50,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     private val settings: SettingsRepository by inject()
 
     private var mediaSession: MediaSession? = null
+    private var volumeSyncJob: Job? = null
 
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -219,6 +221,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
             // §8.2 playbackParameters.speed 持久化恢复
             runCatching { exoPlayer.setPlaybackSpeed(settings.playbackSpeed.first()) }
         }
+        // player-media volume 持续同步——未写键时切换 Pixel↔iPod 立即更新活播放器与投影，
+        // 且仅写 QueueManager/player 不反向持久化默认音量
+        volumeSyncJob?.cancel()
+        volumeSyncJob = serviceScope.launch {
+            queueManager.observeSettingsVolume()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -236,6 +244,8 @@ class MeowSyncPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        volumeSyncJob?.cancel()
+        volumeSyncJob = null
         queueManager.detachPlayer()
         mediaSession?.release()
         mediaSession = null

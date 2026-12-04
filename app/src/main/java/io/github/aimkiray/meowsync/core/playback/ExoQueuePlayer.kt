@@ -74,6 +74,12 @@ class ExoQueuePlayer(
             listener?.onRepeatModeChanged(repeatMode)
         }
 
+        // player-media volume 边沿上抛 QM 镜像回写；命令路径同值事件由 QM 吸收
+        override fun onVolumeChanged(volume: Float) {
+            if (refreshDepth > 0) return
+            listener?.onVolumeChanged(volume)
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -97,6 +103,11 @@ class ExoQueuePlayer(
     override val isPlaying: Boolean get() = player.isPlaying
     override val playWhenReady: Boolean get() = player.playWhenReady
     override val speed: Float get() = player.playbackParameters.speed
+    override var volume: Float
+        get() = player.volume
+        set(value) {
+            player.volume = value.coerceIn(PLAYBACK_VOLUME_MIN, PLAYBACK_VOLUME_MAX)
+        }
     override var repeatMode: Int
         get() = player.repeatMode
         set(value) {
