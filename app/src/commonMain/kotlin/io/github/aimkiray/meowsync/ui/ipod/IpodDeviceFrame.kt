@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,10 +22,12 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
@@ -49,6 +53,8 @@ import org.jetbrains.compose.resources.painterResource
 
 internal val IpodFrameMaxWidth = 450.dp
 internal val IpodFrameMaxHeight = 960.dp
+internal val IpodScaleRefWidth = 375.dp
+internal val IpodScaleRefHeight = 600.dp
 internal val IpodLcdHeight = 260.dp
 internal val IpodLcdBezel = 4.dp
 
@@ -75,6 +81,13 @@ internal fun ipodWheelDiameter(viewportWidth: Dp): Dp =
 internal fun ipodCenterRatio(wheelDiameter: Dp): Float =
     if (wheelDiameter > 0.dp) IpodCenterDiameter / wheelDiameter else 0f
 
+internal fun ipodShellScale(usableWidth: Dp, usableHeight: Dp): Float {
+    if (usableWidth <= IpodFrameMaxWidth) return 1f
+    val widthScale = usableWidth / IpodScaleRefWidth
+    val heightScale = usableHeight / IpodScaleRefHeight
+    return minOf(widthScale, heightScale).coerceAtLeast(1f)
+}
+
 /**
  * Device-column geometry from the usable viewport (after system insets,
  * before decorative device padding). Non-positive space is no-draw.
@@ -87,6 +100,7 @@ data class IpodShellLayout(
     val wheelDiameter: Dp,
     val selectDiameter: Dp,
     val showWheel: Boolean,
+    val scale: Float = 1f,
 ) {
     val compact: Boolean get() = !showWheel
 }
@@ -94,13 +108,16 @@ data class IpodShellLayout(
 fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
     val width = usableWidth.coerceAtLeast(0.dp)
     val height = usableHeight.coerceAtLeast(0.dp)
-    val columnW = minOf(width - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
-    val columnH = minOf(height - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
-    val wheel = ipodWheelDiameter(width)
+    val scale = ipodShellScale(width, height)
+    val virtualW = width / scale
+    val virtualH = height / scale
+    val columnW = minOf(virtualW - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
+    val columnH = minOf(virtualH - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
+    val wheel = ipodWheelDiameter(virtualW)
     val verticalRoom = (columnH - IpodLcdHeight).coerceAtLeast(0.dp)
     // Compact is strictly a physical-fit fallback (not a continuous resizing model):
     // tiny cover screens that cannot contain the fixed upstream wheel omit it.
-    val showWheel = wheel <= width && verticalRoom >= wheel
+    val showWheel = wheel <= virtualW && verticalRoom >= wheel
     val lcd = if (showWheel) IpodLcdHeight else minOf(IpodLcdHeight, columnH)
     return IpodShellLayout(
         columnWidth = columnW,
@@ -109,6 +126,7 @@ fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
         wheelDiameter = if (showWheel) wheel else 0.dp,
         selectDiameter = if (showWheel) IpodCenterDiameter else 0.dp,
         showWheel = showWheel,
+        scale = scale,
     )
 }
 
@@ -192,6 +210,7 @@ fun IpodDeviceFrame(
     showWheel: Boolean,
     deviceColor: String,
     lcdHeight: Dp = IpodLcdHeight,
+    scale: Float = 1f,
     wheel: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -210,144 +229,158 @@ fun IpodDeviceFrame(
             reveal = value
         }
     }
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .then(if (enabled) Modifier.background(Color.Black) else Modifier),
-        contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
-    ) {
-        val imeAdjustment = if (enabled) {
-            val density = LocalDensity.current
-            val systemBars = WindowInsets.systemBars
-            val ime = WindowInsets.ime
-            val systemBarTop = with(density) { systemBars.getTop(this).toDp() }
-            val systemBarBottom = with(density) { systemBars.getBottom(this).toDp() }
-            val imeBottom = with(density) { ime.getBottom(this).toDp() }
-            ipodLcdImeAdjustment(
-                viewportHeight = maxHeight,
-                systemBarTop = systemBarTop,
-                systemBarBottom = systemBarBottom,
-                imeBottom = imeBottom,
-                lcdHeight = screenHeight,
-                showWheel = showWheel,
-            )
+    val baseDensity = LocalDensity.current
+    val effectiveDensity = remember(baseDensity, enabled, scale) {
+        if (enabled && scale > 1f) {
+            Density(density = baseDensity.density * scale, fontScale = baseDensity.fontScale)
         } else {
-            null
+            baseDensity
         }
-        Box(
+    }
+    CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+        BoxWithConstraints(
             Modifier
-                .then(
-                    if (enabled) {
-                        Modifier
-                            .widthIn(max = IpodFrameMaxWidth + IpodLcdMarginH * 2)
-                            .heightIn(max = IpodFrameMaxHeight + IpodLcdMarginT)
-                    } else {
-                        Modifier
-                    },
-                )
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .then(
-                    if (chrome != null) {
-                        Modifier
-                            .clip(RectangleShape)
-                            .background(chrome.bodyBrush)
-                            .ipodInsetVignette(
-                                if (deviceColor == "black") {
-                                    Color.Black
-                                } else {
-                                    Color(0xFF555555)
-                                },
-                            )
-                    } else {
-                        Modifier
-                    },
-                ),
+                .fillMaxSize()
+                .then(if (enabled) Modifier.background(Color.Black) else Modifier),
+            contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
         ) {
-            if (chrome != null && chrome.noiseAlpha > 0f) {
-                IpodNoiseOverlay(
-                    alpha = chrome.noiseAlpha,
-                    modifier = Modifier.matchParentSize(),
-                )
+            val safeBarInsets = if (enabled) {
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            } else {
+                null
             }
-            Column(
+            val imeAdjustment = if (enabled && safeBarInsets != null) {
+                val density = LocalDensity.current
+                val ime = WindowInsets.ime
+                val systemBarTop = with(density) { safeBarInsets.getTop(this).toDp() }
+                val systemBarBottom = with(density) { safeBarInsets.getBottom(this).toDp() }
+                val imeBottom = with(density) { ime.getBottom(this).toDp() }
+                ipodLcdImeAdjustment(
+                    viewportHeight = maxHeight,
+                    systemBarTop = systemBarTop,
+                    systemBarBottom = systemBarBottom,
+                    imeBottom = imeBottom,
+                    lcdHeight = screenHeight,
+                    showWheel = showWheel,
+                )
+            } else {
+                null
+            }
+            Box(
                 Modifier
-                    .fillMaxSize()
                     .then(
                         if (enabled) {
-                            // Body paint above stays behind system bars; insets affect only
-                            // content placement, exactly once. The extra 16 dp is upstream's
-                            // mobile LCD margin (`calc(1rem + env(safe-area-inset-top))`).
                             Modifier
-                                .windowInsetsPadding(WindowInsets.systemBars)
-                                .consumeWindowInsets(WindowInsets.systemBars)
-                                .then(
-                                    if (imeAdjustment?.applyColumnImePadding == true) {
-                                        Modifier
-                                            .imePadding()
-                                            .consumeWindowInsets(WindowInsets.ime)
+                                .widthIn(max = IpodFrameMaxWidth + IpodLcdMarginH * 2)
+                                .heightIn(max = IpodFrameMaxHeight + IpodLcdMarginT)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .then(
+                        if (chrome != null) {
+                            Modifier
+                                .clip(RectangleShape)
+                                .background(chrome.bodyBrush)
+                                .ipodInsetVignette(
+                                    if (deviceColor == "black") {
+                                        Color.Black
                                     } else {
-                                        Modifier
+                                        Color(0xFF555555)
                                     },
-                                )
-                                .padding(
-                                    start = IpodLcdMarginH,
-                                    top = IpodLcdMarginT,
-                                    end = IpodLcdMarginH,
                                 )
                         } else {
                             Modifier
                         },
                     ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = if (enabled && !showWheel) {
-                    Arrangement.Center
-                } else {
-                    Arrangement.Top
-                },
             ) {
-                Box(
-                    Modifier.then(
-                        if (lcd != null) {
-                            Modifier
-                                .fillMaxWidth()
-                                .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (reveal < 1f) {
-                                        Modifier.drawWithContent {
-                                            drawContent()
-                                            drawRect(Color.Black.copy(alpha = 1f - reveal))
-                                        }
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .background(Color.Black)
-                                .padding(IpodLcdBezel)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(lcd.background)
-                                // LCD sits inside a fixed <= 252 dp top bezel; prevent child
-                                // `.imePadding()` calls from subtracting full-window keyboard
-                                // insets out of this slot and collapsing scrollable forms to 0 dp.
-                                .consumeWindowInsets(WindowInsets.ime)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
-                    ),
-                ) {
-                    content()
+                if (chrome != null && chrome.noiseAlpha > 0f) {
+                    IpodNoiseOverlay(
+                        alpha = chrome.noiseAlpha,
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
-                if (showWheel) {
-                    // ClickWheelContainer is `margin: auto`: equal free space above and below.
-                    Spacer(Modifier.weight(1f))
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (enabled && safeBarInsets != null) {
+                                // Body paint above stays behind system bars & cutout; insets affect
+                                // only content placement, exactly once. The extra 16 dp is
+                                // upstream's mobile LCD margin (`calc(1rem + env(safe-area-inset-top))`).
+                                Modifier
+                                    .windowInsetsPadding(safeBarInsets)
+                                    .consumeWindowInsets(safeBarInsets)
+                                    .then(
+                                        if (imeAdjustment?.applyColumnImePadding == true) {
+                                            Modifier
+                                                .imePadding()
+                                                .consumeWindowInsets(WindowInsets.ime)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(
+                                        start = IpodLcdMarginH,
+                                        top = IpodLcdMarginT,
+                                        end = IpodLcdMarginH,
+                                    )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = if (enabled && !showWheel) {
+                        Arrangement.Center
+                    } else {
+                        Arrangement.Top
+                    },
+                ) {
                     Box(
-                        Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
+                        Modifier.then(
+                            if (lcd != null) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (reveal < 1f) {
+                                            Modifier.drawWithContent {
+                                                drawContent()
+                                                drawRect(Color.Black.copy(alpha = 1f - reveal))
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .background(Color.Black)
+                                    .padding(IpodLcdBezel)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(lcd.background)
+                                    // LCD sits inside a fixed <= 252 dp top bezel; prevent child
+                                    // `.imePadding()` calls from subtracting full-window keyboard
+                                    // insets out of this slot and collapsing scrollable forms to 0 dp.
+                                    .consumeWindowInsets(WindowInsets.ime)
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                        ),
                     ) {
-                        wheel()
+                        content()
                     }
-                    Spacer(Modifier.weight(1f))
+                    if (showWheel) {
+                        // ClickWheelContainer is `margin: auto`: equal free space above and below.
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            wheel()
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }

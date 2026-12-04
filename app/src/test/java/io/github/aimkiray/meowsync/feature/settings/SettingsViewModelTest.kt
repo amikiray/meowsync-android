@@ -345,6 +345,27 @@ class SettingsViewModelTest {
             job.cancel()
         }
 
+    @Test
+    fun `ipodFullscreen defaults true and setter writes through`() = runTest(scheduler) {
+        val seen = mutableListOf<Boolean>()
+        val job = launch { vm.uiState.collect { seen += it.ipodFullscreen } }
+        advanceUntilIdle()
+        assertTrue(seen.last())
+        assertTrue(settings.ipodFullscreen.first())
+
+        vm.setIpodFullscreen(false)
+        advanceUntilIdle()
+        assertFalse(seen.last())
+        assertFalse(settings.ipodFullscreen.first())
+
+        vm.setIpodFullscreen(true)
+        advanceUntilIdle()
+        assertTrue(seen.last())
+        assertTrue(settings.ipodFullscreen.first())
+
+        job.cancel()
+    }
+
     /** 复用同一 appScope / 真实 PingRepository，仅替换 settings 源（S1 故障注入用） */
     private fun newVm(
         settings: SettingsRepository,
