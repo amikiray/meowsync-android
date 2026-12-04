@@ -256,6 +256,17 @@ object IpodTypography {
 
     /** Settings split preview value — 14px / 500. */
     val previewValue = lcdStyle(FontWeight.Medium, 14.sp, 16.8.sp)
+
+    /** Tabular monospace track duration — guarantees aligned `:` and digit columns across OEM fonts. */
+    val duration = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 14.4.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+        lineHeightStyle = LcdLineHeightStyle,
+    )
 }
 
 /**
@@ -293,6 +304,7 @@ internal fun IpodText(
     color: Color = LocalIpodColors.current.text,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
     textAlign: TextAlign? = null,
 ) {
     Text(
@@ -302,8 +314,9 @@ internal fun IpodText(
         style = style,
         maxLines = maxLines,
         overflow = overflow,
+        softWrap = softWrap,
         textAlign = textAlign,
-        fontFamily = IpodLcdFontFamily,
+        fontFamily = style.fontFamily ?: IpodLcdFontFamily,
     )
 }
 
