@@ -215,31 +215,30 @@ fun IpodDeviceFrame(
                 },
             ) {
                 Box(
-                    Modifier
-                        .then(
-                            if (lcd != null && reveal < 1f) {
-                                Modifier.drawWithContent {
-                                    drawContent()
-                                    drawRect(Color.Black.copy(alpha = 1f - reveal))
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .then(
-                            if (lcd != null) {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(screenHeight)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black)
-                                    .padding(IpodLcdBezel)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(lcd.background)
-                            } else {
-                                Modifier.fillMaxSize()
-                            },
-                        ),
+                    Modifier.then(
+                        if (lcd != null) {
+                            Modifier
+                                .fillMaxWidth()
+                                .height(screenHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (reveal < 1f) {
+                                        Modifier.drawWithContent {
+                                            drawContent()
+                                            drawRect(Color.Black.copy(alpha = 1f - reveal))
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .background(Color.Black)
+                                .padding(IpodLcdBezel)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(lcd.background)
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    ),
                 ) {
                     content()
                 }
@@ -296,19 +295,18 @@ internal fun ipodInsetGradientStops(
     return (rising + falling).toTypedArray()
 }
 
-/** `box-shadow: inset 0 0 2.4em`. Draw-only; hits pass through. */
+/** `box-shadow: inset 0 0 2.4em`. Draw-only behind children; hits pass through. */
 internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
     this.drawWithCache {
         if (size.width <= 0f || size.height <= 0f) {
-            onDrawWithContent { drawContent() }
+            onDrawBehind {}
         } else {
             val extent = IpodInsetVignetteBlur.toPx() * IpodInsetShadowExtent
             val vf = (extent / size.height).coerceIn(0.02f, 0.5f)
             val hf = (extent / size.width).coerceIn(0.02f, 0.5f)
             val vertical = Brush.verticalGradient(*ipodInsetGradientStops(color, vf))
             val horizontal = Brush.horizontalGradient(*ipodInsetGradientStops(color, hf))
-            onDrawWithContent {
-                drawContent()
+            onDrawBehind {
                 drawRect(vertical)
                 drawRect(horizontal)
             }

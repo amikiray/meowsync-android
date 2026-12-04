@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -532,6 +533,7 @@ private fun PixelSnackbar(data: SnackbarData) {
             Modifier
                 .centeredMaxWidth(AdaptiveWidths.Snackbar)
                 .background(lcd.surface)
+                .border(1.dp, lcd.divider)
                 .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
         ) {

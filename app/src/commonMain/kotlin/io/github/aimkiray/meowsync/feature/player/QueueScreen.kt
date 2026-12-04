@@ -2,8 +2,10 @@ package io.github.aimkiray.meowsync.feature.player
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -79,7 +81,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
-import io.github.aimkiray.meowsync.ui.pixel.PixelCornerShape
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
@@ -91,7 +92,6 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
 import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
 import kotlin.math.roundToInt
@@ -266,6 +266,7 @@ fun QueueScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (showJumpToCurrent) {
+                    val lcd = if (isIpodChrome()) LocalIpodColors.current else null
                     PixelIconButton(
                         icon = PixelIcons.Waveform,
                         onClick = {
@@ -279,13 +280,18 @@ fun QueueScreen(
                         },
                         contentDescription = "滚动到当前播放",
                         size = 48.dp,
+                        elevated = true,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp)
-                            .pixelShadow(
-                                offset = 4.dp,
-                                color = PixelColors.pxShadow,
-                                shape = PixelCornerShape(steps = 2, step = 1.dp),
+                            .then(
+                                if (lcd != null) {
+                                    Modifier
+                                        .background(lcd.surface, RoundedCornerShape(4.dp))
+                                        .border(1.dp, lcd.divider, RoundedCornerShape(4.dp))
+                                } else {
+                                    Modifier
+                                },
                             ),
                     )
                 }

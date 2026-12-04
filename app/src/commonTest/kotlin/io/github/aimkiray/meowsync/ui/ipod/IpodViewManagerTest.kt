@@ -117,6 +117,17 @@ class IpodViewManagerTest {
     }
 
     @Test
+    fun splitShadowAlpha_holdsUntilThreeQuartersThenFadesSmoothlyToZero() {
+        assertEquals(1f, ipodSplitShadowAlpha(0f), 0.001f)
+        assertEquals(1f, ipodSplitShadowAlpha(0.5f), 0.001f)
+        assertEquals(1f, ipodSplitShadowAlpha(0.75f), 0.001f)
+        assertEquals(0.5f, ipodSplitShadowAlpha(0.875f), 0.001f)
+        assertEquals(0f, ipodSplitShadowAlpha(1f), 0.001f)
+        assertEquals(1f, ipodSplitShadowAlpha(-0.2f), 0.001f)
+        assertEquals(0f, ipodSplitShadowAlpha(1.2f), 0.001f)
+    }
+
+    @Test
     fun rawOwnerRotation_isNotVelocityPremultiplied() {
         val controller = IpodMenuController()
         var direction = 0

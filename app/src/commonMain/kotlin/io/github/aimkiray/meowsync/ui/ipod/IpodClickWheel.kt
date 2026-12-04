@@ -25,7 +25,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -383,7 +382,6 @@ fun IpodClickWheel(
                 Modifier
                     .align(Alignment.Center)
                     .size(selectSize)
-                    .graphicsLayer { alpha = if (centerPressed) 0.8f else 1f }
                     .clip(CircleShape)
                     .background(chrome.control)
                     .drawWithContent {
@@ -405,6 +403,13 @@ fun IpodClickWheel(
                             radius = r,
                             center = center,
                         )
+                        if (centerPressed) {
+                            drawCircle(
+                                color = Color.Black.copy(alpha = 0.08f),
+                                radius = r,
+                                center = center,
+                            )
+                        }
                     }
                     .border(1.dp, chrome.controlBorder, CircleShape),
             )

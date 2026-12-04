@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
@@ -167,6 +169,10 @@ fun PixelDialog(
     }
 }
 
+/** Reserve right+bottom window bounds for `PixelPanel(elevated = true)` hard shadow. */
+internal fun pixelDialogShadowPadding(softChrome: Boolean): Dp =
+    if (softChrome) 2.dp else 4.dp
+
 /** Dialog 的可复用面板（gallery/preview 内联渲染也走它）。 */
 @Composable
 internal fun PixelDialogPanel(
@@ -183,7 +189,8 @@ internal fun PixelDialogPanel(
         Column(
             modifier
                 .widthIn(min = 280.dp)
-                .background(lcd.surface),
+                .background(lcd.surface)
+                .border(1.dp, lcd.divider),
         ) {
             Row(
                 Modifier
@@ -225,53 +232,56 @@ internal fun PixelDialogPanel(
         return
     }
     // F-01 切角/描边闭合现稿上移至 PixelPanel 内部（内容层 clip + 顶层描边
-    // 重描）——本函数零改动：标题栏贴边矩形由面板统一收角、闭合 2dp 边框
-    PixelPanel(
-        modifier = modifier.widthIn(min = 280.dp),
-        backgroundColor = PixelColors.pxSurfaceHi,
-        borderColor = PixelColors.pxBorder,
-        borderWidth = 2.dp,
-        steps = 2,
-        step = 2.dp,
-        elevated = true,
-    ) {
-        Column {
-            // DOS 标题栏：pxPrimary 底 + pxOnPrimary 字（destructive=pxError 底）
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(
-                        if (destructive) PixelColors.pxError else PixelColors.pxPrimary,
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                icon?.let {
-                    Icon(
-                        imageVector = it,
-                        contentDescription = null,
-                        tint = PixelColors.pxOnPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                PixelText(
-                    text = title,
-                    style = PixelTypography.title,
-                    color = PixelColors.pxOnPrimary,
-                    maxLines = 1,
-                )
-            }
-            content()
-            if (actions != null) {
+    // 重描）——外层 Box 预留右下硬投影垫，防止 Android Dialog 窗口裁剪硬投影。
+    val shadowPad = pixelDialogShadowPadding(LocalPixelDecor.current.softChrome)
+    Box(modifier.padding(end = shadowPad, bottom = shadowPad)) {
+        PixelPanel(
+            modifier = Modifier.widthIn(min = 280.dp),
+            backgroundColor = PixelColors.pxSurfaceHi,
+            borderColor = PixelColors.pxBorder,
+            borderWidth = 2.dp,
+            steps = 2,
+            step = 2.dp,
+            elevated = true,
+        ) {
+            Column {
+                // DOS 标题栏：pxPrimary 底 + pxOnPrimary 字（destructive=pxError 底）
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .background(
+                            if (destructive) PixelColors.pxError else PixelColors.pxPrimary,
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    actions()
+                    icon?.let {
+                        Icon(
+                            imageVector = it,
+                            contentDescription = null,
+                            tint = PixelColors.pxOnPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    PixelText(
+                        text = title,
+                        style = PixelTypography.title,
+                        color = PixelColors.pxOnPrimary,
+                        maxLines = 1,
+                    )
+                }
+                content()
+                if (actions != null) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        actions()
+                    }
                 }
             }
         }

@@ -35,7 +35,7 @@ class AppScaffoldChromeTest {
         assertEquals(252.dp, kenBurnsSquareSide(252.dp))
         assertEquals(110.dp, kenBurnsUnderMenu(142.dp, 252.dp))
         assertEquals(0.dp, kenBurnsUnderMenu(252.dp, 252.dp))
-        assertEquals(0.85f, IpodSplitPreviewShadowStops.first().second.alpha, 0.001f)
+        assertEquals(0.50f, IpodSplitPreviewShadowStops.first().second.alpha, 0.003f)
         assertEquals(0f, IpodSplitPreviewShadowStops.last().second.alpha, 0.001f)
     }
 

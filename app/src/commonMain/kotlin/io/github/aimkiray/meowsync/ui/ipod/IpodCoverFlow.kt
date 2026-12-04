@@ -617,6 +617,7 @@ private fun CoverFlowBackside(
     carouselHeight: Dp,
 ) {
     val width = coverFlowBacksideWidth(carouselWidth)
+    val lcd = LocalIpodColors.current
     val height = coverFlowBacksideHeight(carouselHeight)
     val title = (result as? CoverFlowBacksideResult.Ready)?.title ?: item.title
     val subtitle = (result as? CoverFlowBacksideResult.Ready)?.subtitle ?: item.subtitle
@@ -645,8 +646,8 @@ private fun CoverFlowBackside(
                 // backface model, and backside text must never render mirrored.
                 rotationY = 180f
             }
-            .border(1.dp, Color(0xFFD3D3D3), RectangleShape)
-            .background(Color.White),
+            .border(1.dp, lcd.divider, RectangleShape)
+            .background(lcd.background),
     ) {
         Column(
             Modifier

@@ -227,8 +227,20 @@ fun PixelButton(
 /**
  * §5.2 图标按钮：boxed = `pxSurface` 底 `1dp pxBorder` 切角框；
  * `active`（toggle 态）= `pxPrimary` 描边+图标+`pxPrimary@18%` 底；
- * pressed 平移 2dp。
+ * `elevated`（默认 `size >= 56.dp`）带硬投影，按压落影（`softChrome` 收敛 2dp，默认 4dp）。
  */
+internal fun pixelIconButtonPressOffsetDp(
+    pressed: Boolean,
+    enabled: Boolean,
+    boxed: Boolean,
+    elevated: Boolean,
+    softChrome: Boolean,
+): Dp = if (pressed && enabled && boxed && elevated) {
+    if (softChrome) 2.dp else 4.dp
+} else {
+    0.dp
+}
+
 @Composable
 fun PixelIconButton(
     icon: ImageVector,
@@ -241,6 +253,7 @@ fun PixelIconButton(
     enabled: Boolean = true,
     /** 图标位附加修饰（缓冲态自旋等——`graphicsLayer` 旋转由调用方喂入） */
     iconModifier: Modifier = Modifier,
+    elevated: Boolean = size >= 56.dp,
 ) {
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
@@ -275,7 +288,16 @@ fun PixelIconButton(
     }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val translatePx = with(LocalDensity.current) { 2.dp.toPx() }
+    val softChrome = LocalPixelDecor.current.softChrome
+    val translatePx = with(LocalDensity.current) {
+        pixelIconButtonPressOffsetDp(
+            pressed = pressed,
+            enabled = enabled,
+            boxed = boxed,
+            elevated = elevated,
+            softChrome = softChrome,
+        ).toPx()
+    }
     val bigButton = size >= 56.dp
 
     val iconTint = when {
@@ -311,7 +333,7 @@ fun PixelIconButton(
         Box(
             Modifier
                 .graphicsLayer {
-                    if (pressed && enabled && boxed) {
+                    if (translatePx > 0f) {
                         translationX = translatePx
                         translationY = translatePx
                     }
@@ -322,7 +344,7 @@ fun PixelIconButton(
                     backgroundColor = bg,
                     borderColor = borderColor,
                     borderWidth = if (boxed) (if (bigButton) 2.dp else 1.dp) else 0.dp,
-                    shadowColor = if (bigButton && boxed && !pressed && enabled) {
+                    shadowColor = if (elevated && boxed && !pressed && enabled) {
                         PixelColors.pxShadow
                     } else {
                         null

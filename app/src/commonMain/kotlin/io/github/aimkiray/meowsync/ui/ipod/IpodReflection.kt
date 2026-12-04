@@ -52,9 +52,10 @@ import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
  *   mirror-aligned so the cover's bottom edge sits at the strip's top edge —
  *   the visible region is the mirror of the cover's bottom 25%;
  * - instead of a DstIn alpha mask, a vertical gradient overlay is painted ON TOP
- *   of the flipped copy: [IpodReflectionOverlayTop] at the seam fading to
- *   [IpodReflectionOverlayBottom] at the strip bottom. The iPod LCD is always
- *   light-themed, so no dark variant is needed;
+ *   of the flipped copy via [ipodReflectionOverlayColors]: the active LCD
+ *   background at [IPOD_REFLECTION_OVERLAY_TOP_ALPHA] (40%) at the seam fading
+ *   to fully opaque LCD background at the strip bottom (Light LCD `#66FFFFFF`
+ *   to `#FFFFFFFF`; Dark LCD `#66121418` to `#FF121418`);
  * - artwork fit is `ContentScale.Inside` aligned `BottomCenter` — the exact
  *   Compose equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square
  *   art is contained, never cropped, never upscaled, and the flipped copy uses
@@ -65,8 +66,14 @@ import io.github.aimkiray.meowsync.ui.components.CoverPlaceholder
  */
 internal const val IPOD_REFLECTION_HEIGHT_FRACTION = 0.25f
 internal const val IPOD_REFLECTION_FADE_MS = 300
+internal const val IPOD_REFLECTION_OVERLAY_TOP_ALPHA = 0.4f
 internal val IpodReflectionOverlayTop = Color(0x66FFFFFF)
 internal val IpodReflectionOverlayBottom = Color(0xFFFFFFFF)
+
+internal fun ipodReflectionOverlayColors(background: Color): List<Color> = listOf(
+    background.copy(alpha = IPOD_REFLECTION_OVERLAY_TOP_ALPHA),
+    background.copy(alpha = 1f),
+)
 
 /** Flutter `Curves.easeIn` = Cubic(0.42, 0.0, 1.0, 1.0). */
 internal val IpodReflectionEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
@@ -127,6 +134,7 @@ internal fun IpodReflectedCover(
     val reflectionHeight = ipodReflectionHeight(coverHeight)
     val coverWidthPx = with(LocalDensity.current) { coverWidth.roundToPx() }
     val coverHeightPx = with(LocalDensity.current) { coverHeight.roundToPx() }
+    val lcdBackground = LocalIpodColors.current.background
     // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
     // the widget is created; keyed composition in the carousel restarts it per
     // cover exactly the way keyed Flutter widgets recreate the state.
@@ -209,7 +217,7 @@ internal fun IpodReflectedCover(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(IpodReflectionOverlayTop, IpodReflectionOverlayBottom),
+                                    ipodReflectionOverlayColors(lcdBackground),
                                 ),
                             ),
                     )

@@ -925,8 +925,9 @@ names marquee when they overflow (same Pixel clock as Now Playing). Selection re
 Burns or settings preview. The menu and preview are each fixed at exactly **50%**
 width; layer transitions animate `translationX`/alpha only, never width,
 max-width, weight, or fraction, so rows and text do not squash. The menu pane sits **on top** of the preview
-with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover), and
-the shadow disappears only when the menu is fully hidden. Hiding the split menu
+with tannerv `box-shadow: 0 0 24px black` (24 dp outward onto the cover, half-plane
+0.50 edge alpha), fading smoothly to 0 over the final 25% of hide progress so it
+never pops off in one frame. Hiding the split menu
 translates it left by its own width over **350 ms** after a **50 ms** delay;
 unhiding uses **350 ms** with no delay (both CSS default ease). Cover Flow also
 hides the fixed preview independently by translating it right by its own width
@@ -980,8 +981,9 @@ Reflections use the shared `IpodReflectedCover` primitive rewritten to the
 Classipod strip: a vertically flipped copy of the same artwork visual
 mirror-aligned so the cover bottom edge sits at the strip top (the mirror
 of the cover's bottom 25%), with a vertical gradient overlay painted ON TOP —
-`#66FFFFFF` at the seam to `#FFFFFFFF` at the strip bottom — instead of the old
-offscreen `DstIn` alpha mask. The strip fades in over **300 ms** with Flutter's
+40% active LCD background at the seam to 100% opaque LCD background at the strip
+bottom (`#66FFFFFF`→`#FFFFFFFF` on Light LCD, `#66121418`→`#FF121418` on Dark
+LCD) — instead of the old offscreen `DstIn` alpha mask. The strip fades in over **300 ms** with Flutter's
 easeIn cubic (0.42, 0, 1, 1) when a cover first enters composition. Covers carry
 no border. Artwork fit is `ContentScale.Inside` aligned bottom-center — the exact
 equivalent of upstream `BoxFit.scaleDown`/`bottomCenter`: non-square art is

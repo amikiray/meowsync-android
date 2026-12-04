@@ -2042,7 +2042,7 @@ private fun FeatureTag(label: String, color: Color, modifier: Modifier = Modifie
 }
 
 /**
- * §5.2/§6.8 播放/暂停主键：68dp `pxPrimary` Filled 大切角块（2dp `pxOnPrimary`
+ * §5.2/§6.8 播放/暂停主键：68dp `pxPrimary` Filled 大切角块（2dp `pxBorderHi`
  * 描边 + 4dp 投影，按压落影）。
  * P1/P3：`playingIntent`（pWR 意图位）定 ⏸/▶——「显⏸点下必 pause」；
  * `buffering`（调用方预筛 `buffering && playingIntent`——无播放意图的缓冲
@@ -2110,7 +2110,7 @@ private fun PlayTransportButton(
                 .pixelFrame(
                     shape = PixelCornerShape(steps = 3, step = 2.dp),
                     backgroundColor = PixelColors.pxPrimary,
-                    borderColor = PixelColors.pxShadow,
+                    borderColor = PixelColors.pxBorderHi,
                     borderWidth = 2.dp,
                     shadowColor = if (pressed) null else PixelColors.pxShadow,
                 ),

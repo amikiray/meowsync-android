@@ -144,13 +144,17 @@ fun ipodFullScreenRenderedPage(
     lastRenderedPage: IpodHomePage?,
 ): IpodHomePage? = activePage ?: lastRenderedPage
 
-/** Outward half of the classic `box-shadow: 0 0 24px black`. */
+/** Outward half of the classic `box-shadow: 0 0 24px black` (half-plane Gaussian edge alpha 0.50). */
 internal val IpodSplitPreviewShadowStops: Array<Pair<Float, Color>> = arrayOf(
-    0f to Color.Black.copy(alpha = 0.85f),
-    0.25f to Color.Black.copy(alpha = 0.45f),
-    0.55f to Color.Black.copy(alpha = 0.18f),
+    0f to Color.Black.copy(alpha = 0.50f),
+    0.25f to Color.Black.copy(alpha = 0.28f),
+    0.55f to Color.Black.copy(alpha = 0.10f),
     1f to Color.Transparent,
 )
+
+/** Full strength until 75% hidden, then fades smoothly to 0 over 0.75..1.0 to avoid a 1-frame pop-off. */
+internal fun ipodSplitShadowAlpha(menuHiddenProgress: Float): Float =
+    ((1f - menuHiddenProgress) / 0.25f).coerceIn(0f, 1f)
 
 /**
  * Fixed-half split layer. Width is layout constant; only translation/alpha animate,
@@ -223,7 +227,8 @@ fun IpodSplitScreenLayer(
                 .background(lcd.background)
                 .drawWithContent {
                     drawContent()
-                    if (ipodSplitShadowVisible(menuHiddenProgress.value)) {
+                    val shadowAlpha = ipodSplitShadowAlpha(menuHiddenProgress.value)
+                    if (shadowAlpha > 0f) {
                         val shadowWidth = IpodSplitPreviewShadowWidth.toPx()
                         drawRect(
                             brush = Brush.horizontalGradient(
@@ -233,6 +238,7 @@ fun IpodSplitScreenLayer(
                             ),
                             topLeft = Offset(size.width, 0f),
                             size = Size(shadowWidth, size.height),
+                            alpha = shadowAlpha,
                         )
                     }
                 },

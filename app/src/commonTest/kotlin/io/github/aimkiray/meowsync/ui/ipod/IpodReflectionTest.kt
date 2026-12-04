@@ -97,14 +97,28 @@ class IpodReflectionTest {
     }
 
     @Test
-    fun overlayGradient_isWhiteSeamFade() {
-        // Upstream light-theme overlay: 40%-white at the seam (strip top)
-        // fading to fully opaque white at the strip bottom, painted ON TOP of
-        // the flipped copy — no DstIn mask anywhere.
+    fun overlayGradient_matchesLightAndDarkLcdBackgrounds() {
+        // Light LCD: 40%-white at the seam fading to opaque white at the bottom.
         assertEquals(Color(0x66FFFFFF), IpodReflectionOverlayTop)
         assertEquals(Color(0xFFFFFFFF), IpodReflectionOverlayBottom)
-        assertNear(0.4f, IpodReflectionOverlayTop.alpha, tol = 0.001f)
-        assertEquals(1f, IpodReflectionOverlayBottom.alpha)
+        val lightStops = ipodReflectionOverlayColors(IpodLightColors.background)
+        assertEquals(2, lightStops.size)
+        assertNear(1f, lightStops[0].red, tol = 0.001f)
+        assertNear(1f, lightStops[0].green, tol = 0.001f)
+        assertNear(1f, lightStops[0].blue, tol = 0.001f)
+        assertNear(IPOD_REFLECTION_OVERLAY_TOP_ALPHA, lightStops[0].alpha, tol = 0.001f)
+        assertEquals(Color(0xFFFFFFFF), lightStops[1])
+
+        // Dark LCD (#121418): 40% dark background at the seam fading to opaque #FF121418.
+        val darkBg = IpodDarkColors.background
+        val darkStops = ipodReflectionOverlayColors(darkBg)
+        assertEquals(2, darkStops.size)
+        assertNear(darkBg.red, darkStops[0].red, tol = 0.001f)
+        assertNear(darkBg.green, darkStops[0].green, tol = 0.001f)
+        assertNear(darkBg.blue, darkStops[0].blue, tol = 0.001f)
+        assertNear(IPOD_REFLECTION_OVERLAY_TOP_ALPHA, darkStops[0].alpha, tol = 0.001f)
+        assertEquals(Color(0xFF121418), darkStops[1])
+        assertEquals(1f, darkStops[1].alpha)
     }
 
     @Test
