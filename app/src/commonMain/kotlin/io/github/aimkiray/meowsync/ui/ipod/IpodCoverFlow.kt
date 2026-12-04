@@ -841,6 +841,7 @@ private fun CoverFlowCard(
                 reflectionVisible = reflectionTargetVisible || reflectionFadeAlpha > 0.001f,
                 reflectionAlphaMultiplier = reflectionFadeAlpha,
                 showPlaceholder = true,
+                showArtworkBorder = true,
             )
         }
         // The backside panel anchors to the cover square (the top coverSize x

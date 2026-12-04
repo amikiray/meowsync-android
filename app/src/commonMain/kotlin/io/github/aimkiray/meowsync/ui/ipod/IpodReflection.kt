@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,8 +26,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -132,6 +135,7 @@ internal fun IpodReflectedCover(
     reflectionVisible: Boolean = true,
     reflectionAlphaMultiplier: Float = 1f,
     showPlaceholder: Boolean = true,
+    showArtworkBorder: Boolean = false,
     coverHeight: Dp = coverSize,
     reflectionBackground: Color = LocalIpodColors.current.background,
 ) {
@@ -140,6 +144,11 @@ internal fun IpodReflectedCover(
     val coverWidthPx = with(LocalDensity.current) { coverWidth.roundToPx() }
     val coverHeightPx = with(LocalDensity.current) { coverHeight.roundToPx() }
     val lcdBackground = reflectionBackground
+    val artworkBorderColor = if (lcdBackground.luminance() < 0.5f) {
+        Color(0xFF2C3038)
+    } else {
+        Color(0xFFE5E5E5)
+    }
     // Upstream AlbumReflectiveArt runs a 300ms easeIn FadeTransition once when
     // the widget is created; keyed composition in the carousel restarts it per
     // cover exactly the way keyed Flutter widgets recreate the state.
@@ -155,7 +164,17 @@ internal fun IpodReflectedCover(
             .width(coverWidth)
             .height(ipodReflectedAssemblyHeight(coverHeight)),
     ) {
-        Box(Modifier.size(coverWidth, coverHeight)) {
+        Box(
+            Modifier
+                .size(coverWidth, coverHeight)
+                .then(
+                    if (showArtworkBorder) {
+                        Modifier.border(1.dp, artworkBorderColor, RectangleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             IpodCoverVisual(
                 painter = painter,
                 contentDescription = contentDescription,

@@ -1,15 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -18,12 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
@@ -376,8 +364,8 @@ internal fun IpodNowPlayingControlState.applyProgressMirror(ownedPositionMs: Lon
 }
 
 /**
- * The overlapping progress (Normal <-> Scrub in-place morph) and Volume lanes
- * shared by Player and Cover Flow embedded playing.
+ * Authentic 3-lane control strip (Normal / Scrub / Volume) with 300 ms horizontal
+ * slide transitions shared by Player and Cover Flow embedded playing.
  */
 @Composable
 fun IpodNowPlayingControlLanes(
@@ -386,34 +374,29 @@ fun IpodNowPlayingControlLanes(
     ownedPositionMs: Long,
     modifier: Modifier = Modifier,
 ) {
-    val lcd = LocalIpodColors.current
-    val scrubAccent = ipodScrubAccentColor(lcd)
     val duration = playback.durationMs
     val visibleLane = ipodVisibleControlLane(
         scrubbing = state.scrubbing,
         volumeActive = state.volumeState.active,
         pinnedLane = state.draggingLane,
     )
-    // Touch drag wiring: the single progress lane stays IN PLACE across Normal
-    // and Scrub (no diamond, no lane slide — a translating lane would drift its
-    // local x under a stationary finger); the lane pin releases when the gesture
-    // ends. The callback instance must be remembered stable: it keys the
-    // pointerInput modifier, and a fresh instance per recomposition would cancel
-    // the in-flight gesture on the very first state update it causes.
-    val progressDragCallbacks = remember(state, duration) {
+    // Touch drag wiring: pinnedLane keeps whichever lane the finger landed on
+    // stationary at 0% for the duration of the gesture so local x never drifts.
+    // Callback instances are remembered stable so pointerInput never restarts
+    // mid-gesture when state updates.
+    val normalDragCallbacks = remember(state, duration) {
         IpodBarDragCallbacks(
-            onDown = { fraction ->
-                val lane = if (state.scrubbing) IpodControlLane.Scrub else IpodControlLane.Normal
-                state.startDrag(lane, fraction, duration)
-            },
+            onDown = { fraction -> state.startDrag(IpodControlLane.Normal, fraction, duration) },
             onDrag = { fraction -> state.dragTo(fraction, duration) },
             onEnd = { commit -> state.endDrag(commit) },
         )
     }
-    val activeProgressLane = if (visibleLane == IpodControlLane.Scrub) {
-        IpodControlLane.Scrub
-    } else {
-        IpodControlLane.Normal
+    val scrubDragCallbacks = remember(state, duration) {
+        IpodBarDragCallbacks(
+            onDown = { fraction -> state.startDrag(IpodControlLane.Scrub, fraction, duration) },
+            onDrag = { fraction -> state.dragTo(fraction, duration) },
+            onEnd = { commit -> state.endDrag(commit) },
+        )
     }
     val displayedPositionMs = ipodDisplayedProgressMs(
         ownedPositionMs = ownedPositionMs,
@@ -422,7 +405,14 @@ fun IpodNowPlayingControlLanes(
         dragging = state.dragging,
         committedScrubMs = state.committedScrubMs,
     ).positionMs
-    // Snap the fill to the finger or commit target; resume the 100 ms
+    val elapsedText = ipodNowPlayingFormatDurationMs(displayedPositionMs)
+    val remainingText = if (duration > 0L) {
+        "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
+    } else {
+        "--:--"
+    }
+    val progressFraction = ipodProgressFraction(displayedPositionMs, duration)
+    // Snap the fill/diamond to the finger or commit target; resume the 100 ms
     // transition only for live owned playback after the hold clears.
     val animateProgressFraction = !state.dragging && state.committedScrubMs == null
     Box(modifier.clipToBounds()) {
@@ -431,56 +421,38 @@ fun IpodNowPlayingControlLanes(
             visibleLane = visibleLane,
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Symmetric top/bottom weights keep IpodProgressRow centered vertically
-            // and stationary when the scrub mode caption fades in/out above it.
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(bottom = 2.dp),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.scrubbing,
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(150)),
-                    ) {
-                        Text(
-                            text = "拖动进度",
-                            color = scrubAccent,
-                            style = IpodTypography.caption.copy(
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                IpodProgressRow(
-                    elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
-                    remaining = if (duration > 0L) {
-                        "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
-                    } else {
-                        "--:--"
-                    },
-                    fraction = ipodProgressFraction(displayedPositionMs, duration),
-                    scrubbing = state.scrubbing,
-                    labelWidth = IpodProgressLabelWidth,
-                    animateFraction = animateProgressFraction,
-                    dragCallbacks = if (ipodLaneAcceptsDrag(activeProgressLane, visibleLane)) {
-                        progressDragCallbacks
-                    } else {
-                        null
-                    },
-                )
-                Spacer(Modifier.weight(1f))
-            }
+            IpodProgressRow(
+                elapsed = elapsedText,
+                remaining = remainingText,
+                fraction = progressFraction,
+                scrubbing = false,
+                labelWidth = IpodProgressLabelWidth,
+                animateFraction = animateProgressFraction,
+                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Normal, visibleLane)) {
+                    normalDragCallbacks
+                } else {
+                    null
+                },
+            )
+        }
+        IpodControlLaneBox(
+            lane = IpodControlLane.Scrub,
+            visibleLane = visibleLane,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            IpodProgressRow(
+                elapsed = elapsedText,
+                remaining = remainingText,
+                fraction = progressFraction,
+                scrubbing = true,
+                labelWidth = IpodProgressLabelWidth,
+                animateFraction = animateProgressFraction,
+                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Scrub, visibleLane)) {
+                    scrubDragCallbacks
+                } else {
+                    null
+                },
+            )
         }
         IpodControlLaneBox(
             lane = IpodControlLane.Volume,

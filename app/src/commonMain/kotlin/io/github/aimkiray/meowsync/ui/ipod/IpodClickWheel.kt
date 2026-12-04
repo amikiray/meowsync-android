@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,11 +22,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -344,6 +351,7 @@ fun IpodClickWheel(
 ) {
     if (diameter <= 0.dp) return
     val chrome = ipodDeviceChrome(deviceColor)
+    val isBlack = deviceColor == "black"
     val playPauseLabel = if (playing) "暂停" else "播放"
     val selectSize = selectDiameter.coerceAtLeast(0.dp)
     val menuClick = rememberUpdatedState(onMenuClick)
@@ -355,13 +363,93 @@ fun IpodClickWheel(
     val nextClick = rememberUpdatedState(onNextClick)
     val rotate = rememberUpdatedState(onRotate)
     val clock = remember { TimeSource.Monotonic.markNow() }
-    var centerPressed by remember { mutableStateOf(false) }
+    var pressedRegion by remember { mutableStateOf(WheelRegion.None) }
+
+    val centerPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Center) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelCenterPress",
+    )
+    val menuPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Menu) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelMenuPress",
+    )
+    val prevPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Previous) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelPrevPress",
+    )
+    val nextPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Next) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelNextPress",
+    )
+    val playPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.PlayPause) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelPlayPress",
+    )
+
+    val wheelSurfaceBrush = remember(isBlack) {
+        if (isBlack) {
+            Brush.verticalGradient(listOf(Color(0xFF2D2D2F), Color(0xFF232325)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF4F5F7)))
+        }
+    }
+    val wellShadow = Color.Black.copy(alpha = if (isBlack) 0.45f else 0.15f)
+    val wellHighlight = Color.White.copy(alpha = if (isBlack) 0.14f else 0.65f)
+    val rimPressTint = if (isBlack) Color.White else Color.Black
+    val rimPressPeakAlpha = if (isBlack) 0.10f else 0.08f
 
     Box(
         modifier
             .size(diameter)
+            .drawWithCache {
+                val ringWidth = 1.dp.toPx()
+                val outerRadius = size.minDimension / 2f + ringWidth / 2f
+                val wellBrush = Brush.verticalGradient(
+                    0.00f to wellShadow,
+                    0.50f to wellShadow.copy(alpha = wellShadow.alpha * 0.45f),
+                    0.82f to wellHighlight.copy(alpha = wellHighlight.alpha * 0.45f),
+                    1.00f to wellHighlight,
+                    startY = -ringWidth,
+                    endY = size.height + ringWidth,
+                )
+                onDrawBehind {
+                    drawCircle(
+                        brush = wellBrush,
+                        radius = outerRadius,
+                        center = center,
+                        style = Stroke(width = ringWidth),
+                    )
+                }
+            }
             .clip(CircleShape)
-            .background(chrome.wheel)
+            .background(wheelSurfaceBrush)
+            .drawBehind {
+                val spotRadius = size.minDimension * 0.28f
+                fun drawRimPress(progress: Float, centerOffset: Offset) {
+                    if (progress <= 0.001f) return
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                rimPressTint.copy(alpha = rimPressPeakAlpha * progress),
+                                Color.Transparent,
+                            ),
+                            center = centerOffset,
+                            radius = spotRadius,
+                        ),
+                        radius = spotRadius,
+                        center = centerOffset,
+                    )
+                }
+                drawRimPress(menuPress, Offset(size.width * 0.5f, size.height * 0.14f))
+                drawRimPress(prevPress, Offset(size.width * 0.14f, size.height * 0.5f))
+                drawRimPress(nextPress, Offset(size.width * 0.86f, size.height * 0.5f))
+                drawRimPress(playPress, Offset(size.width * 0.5f, size.height * 0.86f))
+            }
             .border(1.dp, chrome.controlBorder, CircleShape)
             .pointerInput(selectSize, LocalDensity.current.density) {
                 val velocity = WheelVelocityTracker { clock.elapsedNow().inWholeMilliseconds }
@@ -399,13 +487,14 @@ fun IpodClickWheel(
                     val accumulator = WheelAngleAccumulator(angleThreshold)
                     wheelTrackAngleSample(origin, center, centerRadiusPx, accumulator) {}
                     val downRegion = regionOf(origin)
-                    centerPressed = downRegion == WheelRegion.Center
+                    pressedRegion = downRegion
 
                     fun track(change: PointerInputChange) {
                         latest = change.position
                         if (!change.pressed) return
                         wheelTrackAngleSample(change.position, center, centerRadiusPx, accumulator) { direction ->
                             hasScrolled = true
+                            pressedRegion = WheelRegion.None
                             rotate.value(
                                 IpodWheelRotation(
                                     direction = direction,
@@ -416,27 +505,30 @@ fun IpodClickWheel(
                         }
                     }
 
-                    val releasedBeforeLongPress = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
-                        readUntilUp(pointerId, ::track)
-                        true
-                    } == true
-                    if (!releasedBeforeLongPress) {
-                        if (!hasScrolled) {
-                            when (downRegion) {
-                                WheelRegion.Menu -> {
-                                    longFired = true
-                                    menuLong.value()
+                    try {
+                        val releasedBeforeLongPress = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
+                            readUntilUp(pointerId, ::track)
+                            true
+                        } == true
+                        if (!releasedBeforeLongPress) {
+                            if (!hasScrolled) {
+                                when (downRegion) {
+                                    WheelRegion.Menu -> {
+                                        longFired = true
+                                        menuLong.value()
+                                    }
+                                    WheelRegion.Center -> {
+                                        longFired = true
+                                        selectLong.value()
+                                    }
+                                    else -> Unit
                                 }
-                                WheelRegion.Center -> {
-                                    longFired = true
-                                    selectLong.value()
-                                }
-                                else -> Unit
                             }
+                            readUntilUp(pointerId, ::track)
                         }
-                        readUntilUp(pointerId, ::track)
+                    } finally {
+                        pressedRegion = WheelRegion.None
                     }
-                    centerPressed = false
 
                     val panDistance = (latest - origin).getDistance() / densityScale
                     val isPress = !hasScrolled &&
@@ -463,34 +555,86 @@ fun IpodClickWheel(
     ) {
         if (selectSize > 0.dp) {
             val insetShadow = chrome.wheelInnerTop
+            val centerScale = 1f - 0.025f * centerPress
             Box(
                 Modifier
                     .align(Alignment.Center)
                     .size(selectSize)
+                    .graphicsLayer {
+                        scaleX = centerScale
+                        scaleY = centerScale
+                    }
                     .clip(CircleShape)
                     .background(chrome.control)
                     .drawWithContent {
                         drawContent()
-                        // Approximation of `<color> 0px 1em 3em inset`: diffuse inward
-                        // shadow biased downward, rather than a hard top cap.
+                        // Faithful `box-shadow: <color> 0px 1em 3em inset`: soft
+                        // top-down concave wash + broad perimeter rim biased
+                        // slightly downward + delicate bottom inner catch-light.
                         val r = size.minDimension / 2f
                         drawCircle(
-                            brush = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    0.48f to Color.Transparent,
-                                    0.78f to insetShadow.copy(alpha = 0.28f),
-                                    1f to insetShadow.copy(alpha = 0.72f),
-                                ),
-                                center = Offset(center.x, center.y + r * 0.35f),
-                                radius = r * 1.25f,
+                            brush = Brush.verticalGradient(
+                                colorStops = if (isBlack) {
+                                    arrayOf(
+                                        0.00f to insetShadow.copy(alpha = 0.84f),
+                                        0.32f to insetShadow.copy(alpha = 0.45f),
+                                        0.62f to insetShadow.copy(alpha = 0.14f),
+                                        0.85f to Color.Transparent,
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to insetShadow.copy(alpha = 0.58f),
+                                        0.32f to insetShadow.copy(alpha = 0.30f),
+                                        0.62f to insetShadow.copy(alpha = 0.08f),
+                                        0.85f to Color.Transparent,
+                                    )
+                                },
+                                startY = 0f,
+                                endY = size.height,
                             ),
                             radius = r,
                             center = center,
                         )
-                        if (centerPressed) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.Transparent,
+                                    0.55f to Color.Transparent,
+                                    0.82f to insetShadow.copy(alpha = if (isBlack) 0.28f else 0.18f),
+                                    1.00f to insetShadow.copy(alpha = if (isBlack) 0.65f else 0.44f),
+                                ),
+                                center = Offset(center.x, center.y + r * 0.28f),
+                                radius = r * 1.18f,
+                            ),
+                            radius = r,
+                            center = center,
+                        )
+                        val catchLightInset = 1.2.dp.toPx()
+                        val catchLightDiameter = (size.minDimension - catchLightInset * 2f)
+                            .coerceAtLeast(0f)
+                        if (catchLightDiameter > 0f) {
+                            drawArc(
+                                brush = Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.55f to Color.Transparent,
+                                        1.00f to Color.White.copy(
+                                            alpha = if (isBlack) 0.12f else 0.55f,
+                                        ),
+                                    ),
+                                    startY = 0f,
+                                    endY = size.height,
+                                ),
+                                startAngle = 20f,
+                                sweepAngle = 140f,
+                                useCenter = false,
+                                topLeft = Offset(catchLightInset, catchLightInset),
+                                size = Size(catchLightDiameter, catchLightDiameter),
+                                style = Stroke(width = 1.1.dp.toPx()),
+                            )
+                        }
+                        if (centerPress > 0.001f) {
                             drawCircle(
-                                color = Color.Black.copy(alpha = 0.08f),
+                                color = Color.Black.copy(alpha = 0.09f * centerPress),
                                 radius = r,
                                 center = center,
                             )
@@ -504,6 +648,7 @@ fun IpodClickWheel(
             width = WheelMenuBox.first,
             height = WheelMenuBox.second,
             tint = chrome.icon,
+            alpha = 1f - 0.35f * menuPress,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
         )
         WheelGlyph(
@@ -511,6 +656,7 @@ fun IpodClickWheel(
             width = WheelSkipBox.first,
             height = WheelSkipBox.second,
             tint = chrome.icon,
+            alpha = 1f - 0.35f * prevPress,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
         )
         WheelGlyph(
@@ -518,6 +664,7 @@ fun IpodClickWheel(
             width = WheelSkipBox.first,
             height = WheelSkipBox.second,
             tint = chrome.icon,
+            alpha = 1f - 0.35f * nextPress,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
         )
         WheelGlyph(
@@ -525,6 +672,7 @@ fun IpodClickWheel(
             width = WheelPlayPauseBox.first,
             height = WheelPlayPauseBox.second,
             tint = chrome.icon,
+            alpha = 1f - 0.35f * playPress,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
         )
         WheelA11y(
@@ -559,12 +707,16 @@ fun IpodClickWheel(
     }
 }
 
+/** Tactile press feedback transition duration (ms) for wheel & center buttons. */
+private const val WHEEL_PRESS_ANIMATION_MS = 90
+
 @Composable
 private fun WheelGlyph(
     icon: ImageVector,
     width: Dp,
     height: Dp,
     tint: Color,
+    alpha: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     Image(
@@ -573,6 +725,7 @@ private fun WheelGlyph(
         colorFilter = ColorFilter.tint(tint),
         contentScale = ContentScale.Fit,
         alignment = Alignment.Center,
+        alpha = alpha,
         modifier = modifier.size(width, height),
     )
 }
