@@ -1,7 +1,10 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -30,16 +33,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -59,11 +65,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.Text
 import io.github.aimkiray.meowsync.ui.components.CoverImage
-import kotlinx.coroutines.Job
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelEffects
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun IpodStatusBar(
@@ -641,6 +648,81 @@ internal const val KEN_BURNS_PAN_MS = 20_000
 internal fun kenBurnsRotate(stack: List<List<String>>): List<List<String>> =
     if (stack.size < 2) stack else stack.drop(1) + listOf(stack.first())
 
+@Immutable
+internal data class IpodKenBurnsMotion(
+    val startScale: Float,
+    val endScale: Float,
+    val startOffsetXFrac: Float,
+    val endOffsetXFrac: Float,
+    val startOffsetYFrac: Float,
+    val endOffsetYFrac: Float,
+)
+
+private val IpodKenBurnsMotionPresets = listOf(
+    IpodKenBurnsMotion(
+        startScale = 1.06f,
+        endScale = 1.18f,
+        startOffsetXFrac = -0.045f,
+        endOffsetXFrac = 0.045f,
+        startOffsetYFrac = -0.018f,
+        endOffsetYFrac = 0.018f,
+    ),
+    IpodKenBurnsMotion(
+        startScale = 1.18f,
+        endScale = 1.06f,
+        startOffsetXFrac = 0.045f,
+        endOffsetXFrac = -0.045f,
+        startOffsetYFrac = 0.018f,
+        endOffsetYFrac = -0.018f,
+    ),
+    IpodKenBurnsMotion(
+        startScale = 1.06f,
+        endScale = 1.18f,
+        startOffsetXFrac = 0.040f,
+        endOffsetXFrac = -0.040f,
+        startOffsetYFrac = -0.020f,
+        endOffsetYFrac = 0.020f,
+    ),
+    IpodKenBurnsMotion(
+        startScale = 1.18f,
+        endScale = 1.06f,
+        startOffsetXFrac = -0.040f,
+        endOffsetXFrac = 0.040f,
+        startOffsetYFrac = 0.020f,
+        endOffsetYFrac = -0.020f,
+    ),
+)
+
+internal fun kenBurnsMotionForCycle(cycleIndex: Int): IpodKenBurnsMotion =
+    IpodKenBurnsMotionPresets[cycleIndex.mod(IpodKenBurnsMotionPresets.size)]
+
+internal fun kenBurnsReconcileStack(
+    currentStack: List<List<String>>,
+    newFrames: List<List<String>>,
+): List<List<String>> {
+    if (newFrames.isEmpty()) return emptyList()
+    if (currentStack.isEmpty()) return newFrames
+    val currentFront = currentStack.first().firstOrNull()
+    if (currentFront != null) {
+        val idx = newFrames.indexOfFirst { it.firstOrNull() == currentFront }
+        if (idx >= 0) {
+            return if (idx == 0) newFrames else newFrames.drop(idx) + newFrames.take(idx)
+        }
+    }
+    return newFrames
+}
+
+private data class KenBurnsLayer(
+    val id: String,
+    val cycle: Int,
+    val urls: List<String>,
+    val alpha: Float,
+    val active: Boolean,
+    val singleLoop: Boolean,
+    val motion: IpodKenBurnsMotion,
+    val zIndex: Float,
+)
+
 @Composable
 fun IpodKenBurnsPreview(
     coverUrl: String?,
@@ -650,7 +732,8 @@ fun IpodKenBurnsPreview(
     coverChains: List<List<String>> = coverUrls.map { listOf(it) },
 ) {
     val lcd = LocalIpodColors.current
-    val frames: List<List<String>> = run {
+    val reducedMotion = LocalPixelEffects.current.reducedMotion
+    val frames = remember(coverChains, coverUrls) {
         val fromChains = coverChains
             .map { chain -> chain.filter { url -> url.isNotBlank() } }
             .filter { it.isNotEmpty() }
@@ -660,72 +743,167 @@ fun IpodKenBurnsPreview(
         }
     }
     var stack by remember { mutableStateOf(frames) }
+    var cycleIndex by remember { mutableIntStateOf(0) }
     var transitioning by remember { mutableStateOf(false) }
     val outgoingFade = remember { Animatable(1f) }
     LaunchedEffect(frames) {
-        stack = frames
-        transitioning = false
-        outgoingFade.snapTo(1f)
-    }
-    LaunchedEffect(visible, stack.size >= 2) {
-        if (!visible || stack.size < 2) return@LaunchedEffect
-        while (true) {
-            delay(KEN_BURNS_CYCLE_MS)
-            if (stack.size < 2) break
-            transitioning = true
+        val prevFront = stack.firstOrNull()?.firstOrNull()
+        val reconciled = kenBurnsReconcileStack(stack, frames)
+        val newFront = reconciled.firstOrNull()?.firstOrNull()
+        val frontChanged = prevFront != newFront
+        stack = reconciled
+        if (frontChanged || reconciled.size < 2) {
+            transitioning = false
             outgoingFade.snapTo(1f)
-            // Fade starts 5 s apart: do not block the next cycle on the 2 s fade.
-            launch {
-                outgoingFade.animateTo(0f, tween(KEN_BURNS_FADE_MS))
+        }
+    }
+    val hasMultiple = stack.size >= 2
+    LaunchedEffect(visible, hasMultiple) {
+        if (!visible || !hasMultiple) return@LaunchedEffect
+        val holdMs = (KEN_BURNS_CYCLE_MS - KEN_BURNS_FADE_MS).coerceAtLeast(0L)
+        try {
+            while (true) {
+                delay(holdMs)
+                if (stack.size < 2) break
+                transitioning = true
+                outgoingFade.snapTo(1f)
+                outgoingFade.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(KEN_BURNS_FADE_MS, easing = FastOutSlowInEasing),
+                )
                 stack = kenBurnsRotate(stack)
+                cycleIndex++
                 transitioning = false
                 outgoingFade.snapTo(1f)
             }
+        } finally {
+            transitioning = false
+            outgoingFade.snapTo(1f)
         }
     }
-    Box(modifier.fillMaxSize().background(lcd.background)) {
+    Box(modifier.fillMaxSize().clipToBounds().background(lcd.background)) {
         val front = stack.firstOrNull()
         val next = stack.getOrNull(1)
-        if (next != null) {
-            key(next.first()) {
-                KenBurnsFrame(urls = next, alpha = 1f, pan = transitioning)
+        val layers = buildList {
+            if (next != null) {
+                add(
+                    KenBurnsLayer(
+                        id = next.first(),
+                        cycle = cycleIndex + 1,
+                        urls = next,
+                        alpha = 1f,
+                        active = visible && transitioning,
+                        singleLoop = false,
+                        motion = kenBurnsMotionForCycle(cycleIndex + 1),
+                        zIndex = 0f,
+                    ),
+                )
+            }
+            if (front != null) {
+                add(
+                    KenBurnsLayer(
+                        id = front.first(),
+                        cycle = cycleIndex,
+                        urls = front,
+                        alpha = if (transitioning) outgoingFade.value else 1f,
+                        active = visible,
+                        singleLoop = visible && stack.size == 1,
+                        motion = kenBurnsMotionForCycle(cycleIndex),
+                        zIndex = 1f,
+                    ),
+                )
             }
         }
-        if (front != null) {
-            key(front.first()) {
+        for (layer in layers) {
+            key(layer.id to layer.cycle) {
                 KenBurnsFrame(
-                    urls = front,
-                    alpha = if (transitioning) outgoingFade.value else 1f,
-                    pan = true,
+                    urls = layer.urls,
+                    alpha = layer.alpha,
+                    active = layer.active,
+                    singleLoop = layer.singleLoop,
+                    motion = layer.motion,
+                    reducedMotion = reducedMotion,
+                    modifier = Modifier.zIndex(layer.zIndex),
                 )
             }
         }
     }
 }
 
-/** Height-filling square, right-aligned. Pan holds at the end instead of snapping home. */
+/** Centered overscaled square with subtle iPod Classic Ken Burns pan & zoom. */
 @Composable
-private fun KenBurnsFrame(urls: List<String>, alpha: Float, pan: Boolean) {
-    val shift = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    var panJob by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(pan) {
-        // The upstream CSS animation continues after the 2 s crossfade state ends;
-        // do not let that boolean flip cancel the 20 s incoming pan.
-        if (pan && panJob == null && shift.value == 0f) {
-            panJob = scope.launch {
-                shift.animateTo(0.10f, tween(KEN_BURNS_PAN_MS, easing = LinearEasing))
+private fun KenBurnsFrame(
+    urls: List<String>,
+    alpha: Float,
+    active: Boolean,
+    singleLoop: Boolean,
+    motion: IpodKenBurnsMotion,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(active, singleLoop, reducedMotion) {
+        if (reducedMotion) {
+            progress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        when {
+            singleLoop && active -> {
+                val remaining = (1f - progress.value).coerceIn(0f, 1f)
+                if (remaining > 0.001f) {
+                    val firstLegMs = (KEN_BURNS_PAN_MS * remaining).toInt().coerceAtLeast(1)
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(firstLegMs, easing = FastOutSlowInEasing),
+                    )
+                }
+                progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(KEN_BURNS_PAN_MS, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                )
+            }
+            active -> {
+                val remaining = (1f - progress.value).coerceIn(0f, 1f)
+                if (remaining > 0.001f) {
+                    val durationMs = (KEN_BURNS_PAN_MS * remaining).toInt().coerceAtLeast(1)
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMs, easing = LinearEasing),
+                    )
+                }
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val side = kenBurnsSquareSide(maxHeight)
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val side = maxOf(maxWidth, maxHeight)
+        val density = LocalDensity.current
+        val paneWidthPx = with(density) { maxWidth.toPx() }
+        val paneHeightPx = with(density) { maxHeight.toPx() }
         Box(
             Modifier
-                .align(Alignment.CenterEnd)
+                .align(Alignment.Center)
                 .requiredSize(side)
                 .graphicsLayer {
-                    translationX = size.width * shift.value
+                    if (reducedMotion) {
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationX = 0f
+                        translationY = 0f
+                    } else {
+                        val p = progress.value
+                        val scale = lerp(motion.startScale, motion.endScale, p)
+                        val rawTx = size.width * lerp(motion.startOffsetXFrac, motion.endOffsetXFrac, p)
+                        val rawTy = size.height * lerp(motion.startOffsetYFrac, motion.endOffsetYFrac, p)
+                        val maxSafeTx = ((size.width * scale - paneWidthPx) * 0.5f).coerceAtLeast(0f)
+                        val maxSafeTy = ((size.height * scale - paneHeightPx) * 0.5f).coerceAtLeast(0f)
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = rawTx.coerceIn(-maxSafeTx, maxSafeTx)
+                        translationY = rawTy.coerceIn(-maxSafeTy, maxSafeTy)
+                    }
                     this.alpha = alpha
                     clip = false
                 },
@@ -742,7 +920,7 @@ private fun KenBurnsFrame(urls: List<String>, alpha: Float, pan: Boolean) {
     }
 }
 
-internal const val IPOD_PREVIEW_DEBOUNCE_MS = 750L
+internal const val IPOD_PREVIEW_DEBOUNCE_MS = 220L
 
 /** Debounced sticky split-preview value: options without a preview leave the prior one intact. */
 @Composable
