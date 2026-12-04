@@ -70,7 +70,9 @@ import androidx.compose.ui.zIndex
 import androidx.compose.material3.Text
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelEffects
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun IpodStatusBar(
@@ -699,17 +701,27 @@ internal fun kenBurnsMotionForCycle(cycleIndex: Int): IpodKenBurnsMotion =
 internal fun kenBurnsReconcileStack(
     currentStack: List<List<String>>,
     newFrames: List<List<String>>,
+    preserveNext: Boolean = false,
 ): List<List<String>> {
     if (newFrames.isEmpty()) return emptyList()
     if (currentStack.isEmpty()) return newFrames
-    val currentFront = currentStack.first().firstOrNull()
-    if (currentFront != null) {
-        val idx = newFrames.indexOfFirst { it.firstOrNull() == currentFront }
-        if (idx >= 0) {
-            return if (idx == 0) newFrames else newFrames.drop(idx) + newFrames.take(idx)
+    val currentFront = currentStack.first().firstOrNull() ?: return newFrames
+    val frontIdx = newFrames.indexOfFirst { it.firstOrNull() == currentFront }
+    if (frontIdx < 0) return newFrames
+    val rotated = if (frontIdx == 0) newFrames else newFrames.drop(frontIdx) + newFrames.take(frontIdx)
+    if (!preserveNext) return rotated
+    val currentNext = currentStack.getOrNull(1)?.firstOrNull() ?: return rotated
+    if (currentNext == currentFront) return rotated
+    val nextIdx = rotated.indexOfFirst { it.firstOrNull() == currentNext }
+    if (nextIdx <= 1) return rotated
+    val frontChain = rotated.first()
+    val nextChain = rotated[nextIdx]
+    val remaining = buildList(rotated.size - 2) {
+        for (i in 1 until rotated.size) {
+            if (i != nextIdx) add(rotated[i])
         }
     }
-    return newFrames
+    return listOf(frontChain, nextChain) + remaining
 }
 
 private data class KenBurnsLayer(
@@ -745,28 +757,36 @@ fun IpodKenBurnsPreview(
     var stack by remember { mutableStateOf(frames) }
     var cycleIndex by remember { mutableIntStateOf(0) }
     var transitioning by remember { mutableStateOf(false) }
+    var resetToken by remember { mutableIntStateOf(0) }
     val outgoingFade = remember { Animatable(1f) }
     LaunchedEffect(frames) {
         val prevFront = stack.firstOrNull()?.firstOrNull()
-        val reconciled = kenBurnsReconcileStack(stack, frames)
+        val prevNext = stack.getOrNull(1)?.firstOrNull()
+        val hadMultiple = stack.size >= 2
+        val wasTransitioning = transitioning
+        val reconciled = kenBurnsReconcileStack(stack, frames, preserveNext = wasTransitioning)
         val newFront = reconciled.firstOrNull()?.firstOrNull()
+        val newNext = reconciled.getOrNull(1)?.firstOrNull()
         val frontChanged = prevFront != newFront
+        val nextChangedMidFade = wasTransitioning && prevNext != newNext
         stack = reconciled
-        if (frontChanged || reconciled.size < 2) {
+        if (frontChanged || nextChangedMidFade || (reconciled.size < 2 && (hadMultiple || wasTransitioning))) {
             transitioning = false
-            outgoingFade.snapTo(1f)
+            resetToken++
         }
     }
     val hasMultiple = stack.size >= 2
-    LaunchedEffect(visible, hasMultiple) {
+    LaunchedEffect(visible, hasMultiple, resetToken) {
+        transitioning = false
+        outgoingFade.snapTo(1f)
         if (!visible || !hasMultiple) return@LaunchedEffect
         val holdMs = (KEN_BURNS_CYCLE_MS - KEN_BURNS_FADE_MS).coerceAtLeast(0L)
         try {
             while (true) {
                 delay(holdMs)
                 if (stack.size < 2) break
-                transitioning = true
                 outgoingFade.snapTo(1f)
+                transitioning = true
                 outgoingFade.animateTo(
                     targetValue = 0f,
                     animationSpec = tween(KEN_BURNS_FADE_MS, easing = FastOutSlowInEasing),
@@ -778,7 +798,9 @@ fun IpodKenBurnsPreview(
             }
         } finally {
             transitioning = false
-            outgoingFade.snapTo(1f)
+            withContext(NonCancellable) {
+                outgoingFade.snapTo(1f)
+            }
         }
     }
     Box(modifier.fillMaxSize().clipToBounds().background(lcd.background)) {
