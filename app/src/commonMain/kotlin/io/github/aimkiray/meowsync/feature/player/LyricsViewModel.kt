@@ -194,6 +194,7 @@ class LyricsViewModel(
     private val positionHoldUntil = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
     private val settingsWriteMutex = Mutex()
+    private val offsetSaveMutex = Mutex()
     private var offsetSaveGen = 0L
     private var lastConfirmedOffsetMs = 0
     private var lastConfirmedOffsetGen = 0L
@@ -404,6 +405,8 @@ class LyricsViewModel(
                     source = result.source,
                     ownerId = ownerKey,
                     offsetMs = offset,
+                    savingOffset = false,
+                    offsetSaveFailed = false,
                     // 同步探针——读点在 fetch 内部 manualHitOrNull/resolve 落账之后，键可靠
                     manualBound = lyrics.hasManualBinding(track.id),
                 )
@@ -526,19 +529,23 @@ class LyricsViewModel(
         val gen = ++offsetSaveGen
         _ui.update { it.copy(offsetMs = next, savingOffset = true, offsetSaveFailed = false) }
         viewModelScope.launch {
-            val ok = lyrics.setLyricOffsetMs(ownerKey, next)
-            if (ok && _ui.value.trackId == trackId && gen > lastConfirmedOffsetGen) {
-                lastConfirmedOffsetMs = next
-                lastConfirmedOffsetGen = gen
-            }
-            if (gen != offsetSaveGen) return@launch
-            val rollback = lastConfirmedOffsetMs
-            _ui.update {
-                if (it.trackId != trackId) it else it.copy(
-                    offsetMs = if (ok) it.offsetMs else rollback,   // 失败回滚
-                    savingOffset = false,
-                    offsetSaveFailed = !ok,
-                )
+            offsetSaveMutex.withLock {
+                if (gen != offsetSaveGen || _ui.value.trackId != trackId) return@withLock
+                val ok = lyrics.setLyricOffsetMs(ownerKey, next)
+                if (_ui.value.trackId != trackId) return@withLock
+                if (ok && gen > lastConfirmedOffsetGen) {
+                    lastConfirmedOffsetMs = next
+                    lastConfirmedOffsetGen = gen
+                }
+                if (gen != offsetSaveGen) return@withLock
+                val rollback = lastConfirmedOffsetMs
+                _ui.update {
+                    if (it.trackId != trackId) it else it.copy(
+                        offsetMs = if (ok) it.offsetMs else rollback,   // 失败回滚
+                        savingOffset = false,
+                        offsetSaveFailed = !ok,
+                    )
+                }
             }
         }
     }

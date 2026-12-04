@@ -412,6 +412,34 @@ class IpodLyricsPageTest {
     }
 
     @Test
+    fun settingsRotate_offsetDisabled_clearsAdjustTargetAndEmitsNone() {
+        val unsyncedRows = ipodLyricSettingRows(
+            displayMode = SettingsRepository.LYRIC_MODE_DUAL,
+            hasTranslation = false,
+            synced = false,
+            hasTrack = true,
+            offsetMs = 0,
+            savingOffset = false,
+            offsetSaveFailed = false,
+            fontScale = 1.0f,
+            adjustTarget = null,
+        )
+        val staleOffsetAdjust = IpodLyricSettingsState(
+            open = true,
+            selectedId = IpodLyricSettingId.Offset,
+            adjustTarget = IpodLyricAdjustTarget.Offset,
+        )
+        val res = ipodLyricSettingsRotate(
+            staleOffsetAdjust,
+            unsyncedRows,
+            IpodWheelRotation(direction = +1, velocity = 1f),
+        )
+        assertNull(res.state.adjustTarget)
+        assertEquals(IpodLyricSettingsEffect.None, res.effect)
+        assertTrue(res.consumed)
+    }
+
+    @Test
     fun previewTextsAndHints_coverActiveLineAndFallbacks() {
         val lines = listOf(
             LyricLine(timeMs = 1_000L, text = "First", translation = "第一句"),
