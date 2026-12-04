@@ -398,6 +398,29 @@ class IpodCoverFlowStateTest {
         assertFalse(coverFlowCardClickEnabled(CoverFlowMode.Playing, playingActive = false))
     }
 
+    @Test
+    fun synchronousWheelBurst_advancesCoverFlowThreeStepsWithoutRecomposition() {
+        val fiveIds = listOf("a", "b", "c", "d", "e")
+        val liveState = IpodLiveValue(CoverFlowSelectionState())
+        val accumulator = WheelAngleAccumulator(thresholdDeg = 23f)
+        var emittedTicks = 0
+        // Anchor at 0°, then jump 70° in a single touch sample -> 3 synchronous ticks.
+        accumulator.advance(0) { }
+        accumulator.advance(70) { dir ->
+            emittedTicks++
+            val transition = reduceCoverFlowEvent(
+                state = liveState.value,
+                event = CoverFlowEvent.Wheel(direction = dir, rowDelta = dir),
+                playlistIds = fiveIds,
+                backsideRowCount = 0,
+                backsideHasPlayableTracks = false,
+            )
+            liveState.value = transition.state
+        }
+        assertEquals(3, emittedTicks)
+        assertEquals(3, liveState.value.activeIndex)
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(kotlin.math.abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }

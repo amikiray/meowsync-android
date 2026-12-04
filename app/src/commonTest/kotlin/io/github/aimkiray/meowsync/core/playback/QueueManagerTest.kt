@@ -7,6 +7,7 @@ import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -1847,5 +1848,38 @@ class QueueManagerTest {
         assertEquals(0.82f, settings.playbackVolume.first(), 0.000001f)
         flushSnapshot()
         assertEquals(writes, dao.saveCount)
+    }
+
+    @Test
+    fun `observeSettingsVolume - switches live player across iPod and Pixel without persisting default`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        qm = newManager(settings)
+
+        val job = backgroundScope.launch { qm.observeSettingsVolume() }
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        assertEquals(0.5f, qm.playback.value.volume, 0.000001f)
+
+        // Switching to Pixel with unset saved volume immediately raises live gain to 1.0f.
+        settings.setUiChrome(SettingsRepository.UI_CHROME_PIXEL)
+        runCurrent()
+        assertEquals(1.0f, player.volume, 0.000001f)
+        assertEquals(1.0f, qm.playback.value.volume, 0.000001f)
+
+        // Switching back to iPod returns to 0.5f, proving default volume was never persisted.
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        assertEquals(0.5f, qm.playback.value.volume, 0.000001f)
+
+        // Once explicitly persisted, chrome switches preserve the saved volume.
+        settings.setPlaybackVolume(0.72f)
+        runCurrent()
+        assertEquals(0.72f, player.volume, 0.000001f)
+        settings.setUiChrome(SettingsRepository.UI_CHROME_PIXEL)
+        runCurrent()
+        assertEquals(0.72f, player.volume, 0.000001f)
+        job.cancel()
     }
 }

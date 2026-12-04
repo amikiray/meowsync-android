@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
@@ -12,37 +13,102 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
- * Frame-scoped wheel target. Visible LCD screens register; feature VMs
- * do not know about the wheel. Stale [unregister] must not clear a newer owner.
+ * Frame-scoped wheel target backed by a LIFO owner stack. Visible LCD screens
+ * register; feature VMs do not know about the wheel.
+ *
+ * Stack semantics solve overlapping navigation transitions:
+ * - A stale [unregister] for an older owner removes only that entry, leaving a
+ *   newer top owner untouched.
+ * - A quick push+pop before the previous screen's exit transition disposes it
+ *   pops the transient top owner and immediately restores the retained owner
+ *   beneath it instead of leaving [activeOwner] null.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class IpodMenuController {
-    private val owner = AtomicReference<IpodMenuOwner?>(null)
+    private val owners = AtomicReference<List<IpodMenuOwner>>(emptyList())
+
+    val activeOwner: IpodMenuOwner?
+        get() = owners.load().lastOrNull()
 
     fun register(next: IpodMenuOwner): () -> Unit {
-        owner.store(next)
-        return {
-            owner.compareAndSet(next, null)
+        while (true) {
+            val current = owners.load()
+            val updated = current.filterNot { it === next } + next
+            if (owners.compareAndSet(current, updated)) break
+        }
+        return { unregister(next) }
+    }
+
+    fun unregister(target: IpodMenuOwner) {
+        while (true) {
+            val current = owners.load()
+            val updated = current.filterNot { it === target }
+            if (updated.size == current.size) return
+            if (owners.compareAndSet(current, updated)) return
         }
     }
 
     fun step(rotation: IpodWheelRotation) {
-        owner.load()?.onStep?.invoke(rotation)
+        activeOwner?.onStep?.invoke(rotation)
     }
 
     fun activate() {
-        owner.load()?.onActivate?.invoke()
+        activeOwner?.onActivate?.invoke()
     }
 
     /** Center long-press is a first-class owner action (upstream centerlongclick). */
     fun longActivate() {
-        owner.load()?.onLongActivate?.invoke()
+        activeOwner?.onLongActivate?.invoke()
     }
 
     /** @return true if a local child page consumed MENU/Back. */
-    fun localBack(): Boolean = owner.load()?.onLocalBack?.invoke() == true
+    fun localBack(): Boolean = activeOwner?.onLocalBack?.invoke() == true
 
-    val hasOwner: Boolean get() = owner.load() != null
+    val hasOwner: Boolean get() = activeOwner != null
+}
+
+/**
+ * Mutable synchronous holder for state reduced inside click-wheel callbacks.
+ * A single fast touch sample can emit multiple synchronous ticks from
+ * [WheelAngleAccumulator.advance] before Compose recomposes; updating this
+ * holder immediately lets every tick reduce from the live state.
+ */
+internal class IpodLiveValue<T>(var value: T)
+
+/**
+ * Synchronous selection-index holder for click-wheel lists and menus. Synced to
+ * the composition-resolved index on every recomposition, then advanced in place
+ * on each synchronous tick so multi-tick bursts never drop steps.
+ */
+internal class IpodLiveSelectionIndex(initial: Int = -1) {
+    var current: Int = initial
+
+    fun sync(selectedIndex: Int) {
+        current = selectedIndex
+    }
+
+    fun step(enabled: List<Boolean>, delta: Int): Int {
+        val next = stepSelection(enabled, current, delta)
+        current = next
+        return next
+    }
+
+    fun stepClamped(size: Int, delta: Int): Int {
+        if (size <= 0) {
+            current = -1
+            return -1
+        }
+        val next = (current.coerceIn(0, size - 1) + delta).coerceIn(0, size - 1)
+        current = next
+        return next
+    }
+}
+
+@Composable
+internal fun rememberLiveSelectionIndex(selectedIndex: Int): IpodLiveSelectionIndex {
+    val holder = remember { IpodLiveSelectionIndex(selectedIndex) }
+    holder.sync(selectedIndex)
+    return holder
 }
 
 class IpodMenuOwner(

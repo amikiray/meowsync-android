@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
@@ -235,6 +236,10 @@ fun IpodDeviceFrame(
                                 .padding(IpodLcdBezel)
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(lcd.background)
+                                // LCD sits inside a fixed <= 252 dp top bezel; prevent child
+                                // `.imePadding()` calls from subtracting full-window keyboard
+                                // insets out of this slot and collapsing scrollable forms to 0 dp.
+                                .consumeWindowInsets(WindowInsets.ime)
                         } else {
                             Modifier.fillMaxSize()
                         },

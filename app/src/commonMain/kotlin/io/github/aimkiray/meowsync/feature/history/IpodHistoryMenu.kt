@@ -36,7 +36,7 @@ import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -104,6 +104,7 @@ internal fun IpodHistoryLcd(
         tracks.getOrNull(i ?: -1)?.takeIf { key == "tr:$i:${it.id}" }
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     val base = LocalServerUrlProvider.current
     LaunchedEffect(selectedIndex, playlists.size, tracks.size) {
@@ -136,17 +137,18 @@ internal fun IpodHistoryLcd(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+                selectedId = ids.getOrNull(liveIndex.step(enabled, it))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+            wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
         },
         onLongActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                val row = rows.getOrNull(selectedIndex)
+                val active = liveIndex.current
+                val row = rows.getOrNull(active)
                 if (row is HistoryRow.Song) {
-                    trackOptionsKey = ids.getOrNull(selectedIndex)
+                    trackOptionsKey = ids.getOrNull(active)
                 }
             }
         },

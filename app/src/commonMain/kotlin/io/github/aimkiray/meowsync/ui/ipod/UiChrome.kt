@@ -79,6 +79,13 @@ internal fun authFormCompact(slotHeight: Dp): Boolean = slotHeight < 500.dp
 /** iPod frame already consumed system bars; Pixel auth still pads them. */
 internal fun authFormAppliesStatusBarsPadding(ipodChrome: Boolean): Boolean = !ipodChrome
 
+/**
+ * iPod LCD sits in a fixed-height top bezel (<= 252 dp) above the click wheel;
+ * subtracting window-level IME insets inside that slot collapses auth forms to 0 dp.
+ * Pixel full-screen auth still applies `.imePadding()` so fields scroll above the keyboard.
+ */
+internal fun authFormAppliesImePadding(ipodChrome: Boolean): Boolean = !ipodChrome
+
 /** Extra-tight vertical pad so 登录 / 连接并保存 fit the 260 dp LCD. */
 internal fun authFormVerticalPadding(ipodChrome: Boolean, compact: Boolean): Dp =
     if (ipodChrome && compact) 8.dp else 16.dp

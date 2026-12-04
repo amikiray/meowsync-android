@@ -62,7 +62,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -728,6 +728,7 @@ private fun SettingsRootList(
     val ids = rows.map { it.id }
     val enabled = List(rows.size) { true }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val selected = rows.getOrNull(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
@@ -739,12 +740,12 @@ private fun SettingsRootList(
         itemCount = rows.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                rows.getOrNull(selectedIndex)?.let { onAction(it.action) }
+                rows.getOrNull(liveIndex.current)?.let { onAction(it.action) }
             }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay) },
@@ -798,6 +799,7 @@ private fun SettingsSubPage(
     val ids = rows.map { it.id }
     val enabled = rows.map { it.enabled }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
@@ -808,12 +810,12 @@ private fun SettingsSubPage(
         itemCount = rows.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                rows.getOrNull(selectedIndex)?.let { if (it.enabled) onAction(it.action) }
+                rows.getOrNull(liveIndex.current)?.let { if (it.enabled) onAction(it.action) }
             }
         },
         onLocalBack = {
@@ -859,6 +861,7 @@ private fun <T> ChoicePage(
     var highlight by rememberSaveable {
         mutableStateOf(options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0))
     }
+    val liveHighlight = rememberLiveSelectionIndex(highlight)
     val enabled = List(options.size) { true }
     val listState = rememberLazyListState()
     LaunchedEffect(highlight, options.size) {
@@ -869,12 +872,14 @@ private fun <T> ChoicePage(
         itemCount = options.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                highlight = stepSelection(enabled, highlight, it).coerceAtLeast(0)
+                val next = liveHighlight.step(enabled, it).coerceAtLeast(0)
+                liveHighlight.sync(next)
+                highlight = next
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                options.getOrNull(highlight)?.let { onPick(it.first) }
+                options.getOrNull(liveHighlight.current)?.let { onPick(it.first) }
             }
         },
         onLocalBack = {
@@ -927,6 +932,7 @@ private fun SettingsAboutPage(
     val ids = infoRows.map { it.first } + IPOD_ABOUT_LICENSES.map { it.id }
     val enabled = List(ids.size) { true }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
@@ -944,11 +950,11 @@ private fun SettingsAboutPage(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+            wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
         },
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {

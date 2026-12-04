@@ -4,8 +4,11 @@ import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
@@ -530,9 +533,31 @@ class QueueManager(
      * `schedulePersist()`，持久化由 `PlaybackControllerCore` 写 SettingsRepository。
      */
     suspend fun setVolume(volume: Float) = mutex.withLock {
-        playbackVolume = clampPlaybackVolume(volume)
+        val clamped = clampPlaybackVolume(volume)
+        if (playbackVolume == clamped && (player == null || player?.volume == clamped)) {
+            return@withLock
+        }
+        playbackVolume = clamped
         player?.volume = playbackVolume
         refreshPlayback()
+    }
+
+    /**
+     * 持续镜像 `settings.playbackVolume`（含未写键时随 chrome 派生的 1.0/0.5 默认值）
+     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量。
+     * 由平台播放宿主在主线程亲和 scope 内驱动，宿主销毁/detach 时取消。
+     */
+    suspend fun observeSettingsVolume(onError: (Throwable) -> Unit = {}) {
+        settings.playbackVolume
+            .distinctUntilChanged()
+            .conflate()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                onError(error)
+            }
+            .collect { volume ->
+                setVolume(volume)
+            }
     }
 
     // ── 结构编辑 ──

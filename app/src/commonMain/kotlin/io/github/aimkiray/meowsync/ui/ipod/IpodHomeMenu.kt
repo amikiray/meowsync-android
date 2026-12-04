@@ -29,7 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -448,7 +447,8 @@ private fun IpodCoverFlowPage(
     onCoverSizePx: (Int) -> Unit = {},
 ) {
     val playlistIds = covers.map { it.playlistId }
-    val latestCoverState = rememberUpdatedState(coverState)
+    val liveCoverState = remember { IpodLiveValue(coverState) }
+    liveCoverState.value = coverState
     val rowCount = coverFlowBacksideRowCount(backside)
     val playable = coverFlowBacksideHasPlayableTracks(backside)
     val currentQueueItem = if (coverState.mode == CoverFlowMode.Playing) queueState?.current else null
@@ -470,7 +470,8 @@ private fun IpodCoverFlowPage(
     }
 
     fun applyTransition(transition: CoverFlowTransition) {
-        val oldSelection = coverState.selectedPlaylistId
+        val oldSelection = liveCoverState.value.selectedPlaylistId
+        liveCoverState.value = transition.state
         onCoverState(transition.state)
         if (transition.state.selectedPlaylistId != oldSelection) {
             onSelectBackside(transition.state.selectedPlaylistId)
@@ -479,7 +480,7 @@ private fun IpodCoverFlowPage(
             CoverFlowEffect.CloseCoverFlow -> onClose()
             is CoverFlowEffect.SelectBackside -> Unit // selection callback above starts the only fetch
             is CoverFlowEffect.StartPlayback -> onPlayBackside(effect.trackIndex) { accepted ->
-                val latest = latestCoverState.value
+                val latest = liveCoverState.value
                 if (accepted &&
                     latest.mode == CoverFlowMode.Backside &&
                     latest.selectedPlaylistId == transition.state.selectedPlaylistId
@@ -491,6 +492,7 @@ private fun IpodCoverFlowPage(
                         coverFlowBacksideRowCount(backside),
                         coverFlowBacksideHasPlayableTracks(backside),
                     )
+                    liveCoverState.value = acceptedTransition.state
                     onCoverState(acceptedTransition.state)
                 }
             }
@@ -514,10 +516,11 @@ private fun IpodCoverFlowPage(
         coverFlowPlaybackCompleted(it.playbackState, it.endedIsFailure)
     } == true
     LaunchedEffect(naturallyEnded) {
-        if (naturallyEnded && !wasNaturallyEnded && latestCoverState.value.mode == CoverFlowMode.Playing) {
+        val currentState = liveCoverState.value
+        if (naturallyEnded && !wasNaturallyEnded && currentState.mode == CoverFlowMode.Playing) {
             applyTransition(
                 reduceCoverFlowEvent(
-                    latestCoverState.value,
+                    currentState,
                     CoverFlowEvent.PlaybackCompleted,
                     playlistIds,
                     rowCount,
@@ -546,7 +549,8 @@ private fun IpodCoverFlowPage(
         enabled = wheelEnabled,
         onStep = { rotation ->
             wheelStepIfUnlocked(overlayOpen, rotation.direction) {
-                when (coverState.mode) {
+                val currentState = liveCoverState.value
+                when (currentState.mode) {
                     CoverFlowMode.Playing -> {
                         // Same owner function as Player; Cover Flow has no actions
                         // child. Drag pins scrubbing=true so owner is Scrub and
@@ -577,7 +581,7 @@ private fun IpodCoverFlowPage(
                     }
                     else -> applyTransition(
                         reduceCoverFlowEvent(
-                            coverState,
+                            currentState,
                             CoverFlowEvent.Wheel(
                                 direction = rotation.direction,
                                 rowDelta = wheelSelectionDelta(rotation),
@@ -593,13 +597,14 @@ private fun IpodCoverFlowPage(
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
                 applyTransition(
-                    reduceCoverFlowEvent(coverState, CoverFlowEvent.Center, playlistIds, rowCount, playable),
+                    reduceCoverFlowEvent(liveCoverState.value, CoverFlowEvent.Center, playlistIds, rowCount, playable),
                 )
             }
         },
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
-                if (coverState.mode == CoverFlowMode.Playing && controls?.scrubbing == true) {
+                val currentState = liveCoverState.value
+                if (currentState.mode == CoverFlowMode.Playing && controls?.scrubbing == true) {
                     if (!controls.dragging) {
                         controls.closeScrubAndFlush { positionMs, queueId ->
                             onSeek(positionMs, queueId)
@@ -608,7 +613,7 @@ private fun IpodCoverFlowPage(
                     true
                 } else {
                     applyTransition(
-                        reduceCoverFlowEvent(coverState, CoverFlowEvent.Menu, playlistIds, rowCount, playable),
+                        reduceCoverFlowEvent(currentState, CoverFlowEvent.Menu, playlistIds, rowCount, playable),
                     )
                     true
                 }
@@ -634,20 +639,23 @@ private fun IpodCoverFlowPage(
             currentQueueItem = currentQueueItem,
             nowPlayingControls = controls,
             onSelectIndex = { index ->
-                if (!overlayOpen && coverState.mode == CoverFlowMode.Browse) {
-                    onCoverState(coverState.copy(activeIndex = index.coerceIn(0, covers.lastIndex)))
+                val currentState = liveCoverState.value
+                if (!overlayOpen && currentState.mode == CoverFlowMode.Browse && covers.isNotEmpty()) {
+                    val updated = currentState.copy(activeIndex = index.coerceIn(0, covers.lastIndex))
+                    liveCoverState.value = updated
+                    onCoverState(updated)
                 }
             },
             onSelectActive = {
                 if (!overlayOpen) {
                     applyTransition(
-                        reduceCoverFlowEvent(coverState, CoverFlowEvent.Center, playlistIds, rowCount, playable),
+                        reduceCoverFlowEvent(liveCoverState.value, CoverFlowEvent.Center, playlistIds, rowCount, playable),
                     )
                 }
             },
             onActivateBacksideIndex = { index ->
                 if (!overlayOpen) {
-                    val selectedState = coverState.copy(
+                    val selectedState = liveCoverState.value.copy(
                         backsideIndex = clampCoverFlowBacksideIndex(rowCount, index),
                     )
                     applyTransition(
@@ -657,7 +665,11 @@ private fun IpodCoverFlowPage(
             },
             onSelectBacksideIndex = { index ->
                 if (!overlayOpen) {
-                    onCoverState(coverState.copy(backsideIndex = clampCoverFlowBacksideIndex(rowCount, index)))
+                    val updated = liveCoverState.value.copy(
+                        backsideIndex = clampCoverFlowBacksideIndex(rowCount, index),
+                    )
+                    liveCoverState.value = updated
+                    onCoverState(updated)
                 }
             },
             onPlayingCoverClick = {
@@ -690,6 +702,7 @@ private fun IpodSplitMenu(
     val ids = items.map { it.id.name }
     val enabled = items.map { it.enabled }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
     }
@@ -698,13 +711,13 @@ private fun IpodSplitMenu(
         itemCount = items.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                val next = stepSelection(enabled, selectedIndex, it)
+                val next = liveIndex.step(enabled, it)
                 onSelectedId(ids.getOrNull(next))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                val item = items.getOrNull(selectedIndex)
+                val item = items.getOrNull(liveIndex.current)
                 if (item != null && item.enabled) onActivate(item.id)
             }
         },
@@ -810,6 +823,7 @@ private fun IpodPlaylistCollection(
     val ids = playlists.map { it.playlistId }
     val enabled = playlists.map { true }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
         listState.jumpToSelectedIfHidden(selectedIndex)
@@ -819,13 +833,13 @@ private fun IpodPlaylistCollection(
         itemCount = playlists.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                val next = stepSelection(enabled, selectedIndex, it)
+                val next = liveIndex.step(enabled, it)
                 onSelectedId(ids.getOrNull(next))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                ids.getOrNull(selectedIndex)?.let { onOpenPlaylist(libraryPlaylistRouteId(it)) }
+                ids.getOrNull(liveIndex.current)?.let { onOpenPlaylist(libraryPlaylistRouteId(it)) }
             }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
@@ -926,6 +940,7 @@ private fun IpodArchivesPage(
         )
         return
     }
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
         listState.jumpToSelectedIfHidden(selectedIndex)
@@ -942,11 +957,11 @@ private fun IpodArchivesPage(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)) ?: selectedId)
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)) ?: selectedId)
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+            wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )

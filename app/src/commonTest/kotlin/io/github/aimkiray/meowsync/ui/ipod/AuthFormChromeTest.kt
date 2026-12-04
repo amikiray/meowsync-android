@@ -36,6 +36,12 @@ class AuthFormChromeTest {
     }
 
     @Test
+    fun imePadding_onlyOnPixel() {
+        assertFalse(authFormAppliesImePadding(ipodChrome = true))
+        assertTrue(authFormAppliesImePadding(ipodChrome = false))
+    }
+
+    @Test
     fun verticalPadding_tightOnIpodCompact() {
         assertEquals(8.dp, authFormVerticalPadding(ipodChrome = true, compact = true))
         assertEquals(16.dp, authFormVerticalPadding(ipodChrome = true, compact = false))

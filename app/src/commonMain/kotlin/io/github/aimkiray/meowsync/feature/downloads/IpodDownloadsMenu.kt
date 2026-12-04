@@ -34,7 +34,7 @@ import io.github.aimkiray.meowsync.ui.ipod.downloadsWheelIds
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -72,6 +72,7 @@ internal fun IpodDownloadsLcd(
     val enabled = List(ids.size) { true }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val resolvedId = ids.getOrNull(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
@@ -114,15 +115,15 @@ internal fun IpodDownloadsLcd(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                selectedId = ids.getOrNull(stepSelection(enabled, selectedIndex, it))
+                selectedId = ids.getOrNull(liveIndex.step(enabled, it))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(overlayOpen) { activate(selectedIndex) }
+            wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
         },
         onLongActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                val id = ids.getOrNull(selectedIndex) ?: return@wheelActivateIfUnlocked
+                val id = ids.getOrNull(liveIndex.current) ?: return@wheelActivateIfUnlocked
                 if (id != "wifi" && id != "retry" && id != "cancel_all") {
                     if (rows.any { it.trackId == id }) {
                         optionsTrackId = id

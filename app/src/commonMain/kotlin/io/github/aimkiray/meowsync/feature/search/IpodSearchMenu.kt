@@ -68,8 +68,8 @@ import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.playlistCountLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.searchResultWheelIds
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -303,6 +303,7 @@ private fun WheelLabelList(
     val enabled = List(labels.size) { true }
     var selectedId by rememberSaveable { mutableStateOf(labels.getOrNull(firstEnabledIndex(enabled))) }
     val selectedIndex = preserveSelection(labels, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
         listState.jumpToSelectedIfHidden(selectedIndex)
@@ -311,12 +312,13 @@ private fun WheelLabelList(
         itemCount = labels.size,
         onStep = { delta ->
             wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
-                selectedId = labels.getOrNull(stepSelection(enabled, selectedIndex, it))
+                selectedId = labels.getOrNull(liveIndex.step(enabled, it))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(imeWheelLocked(inputLocked)) {
-                if (selectedIndex >= 0) onActivate(selectedIndex)
+                val active = liveIndex.current
+                if (active >= 0) onActivate(active)
             }
         },
         onLocalBack = { wheelLocalBackOverlay(inputLocked, onDismissIme) },
@@ -367,6 +369,7 @@ private fun ResultsPage(
     val ids = searchResultWheelIds(resultIds)
     val enabled = List(ids.size) { true }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val base = LocalServerUrlProvider.current
     val wheelLocked = imeWheelLocked(inputLocked) || overlayOpen
     LaunchedEffect(selectedIndex, ids) {
@@ -395,16 +398,17 @@ private fun ResultsPage(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(wheelLocked, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(wheelLocked) { activate(selectedIndex) }
+            wheelActivateIfUnlocked(wheelLocked) { activate(liveIndex.current) }
         },
         onLongActivate = {
             wheelActivateIfUnlocked(wheelLocked) {
-                if (tabIndex == 0 && selectedIndex >= 1) {
-                    val resultIndex = selectedIndex - 1
+                val active = liveIndex.current
+                if (tabIndex == 0 && active >= 1) {
+                    val resultIndex = active - 1
                     songList.getOrNull(resultIndex)?.let { track ->
                         onOpenTrackOptions("tr:$resultIndex:${track.id}")
                     }

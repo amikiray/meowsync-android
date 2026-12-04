@@ -40,7 +40,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -229,6 +229,7 @@ private fun PlaylistSongsPage(
     val playEnabled = tracks.isNotEmpty()
     val enabled = List(ids.size) { index -> index != 0 || playEnabled }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, ids) {
         onSelectedId(ids.getOrNull(selectedIndex))
@@ -238,16 +239,17 @@ private fun PlaylistSongsPage(
         itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(ids.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(ids.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                when (selectedIndex) {
+                val active = liveIndex.current
+                when (active) {
                     0 -> if (playEnabled) onPlayAll()
                     1 -> onOpenOptions()
                     else -> {
-                        val trackIndex = selectedIndex - commands.size
+                        val trackIndex = active - commands.size
                         if (trackIndex in tracks.indices) onPlayAt(trackIndex)
                     }
                 }
@@ -255,9 +257,10 @@ private fun PlaylistSongsPage(
         },
         onLongActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                val trackIndex = selectedIndex - commands.size
+                val active = liveIndex.current
+                val trackIndex = active - commands.size
                 if (trackIndex in tracks.indices) {
-                    onOpenTrackOptions(ids[selectedIndex])
+                    onOpenTrackOptions(ids[active])
                 }
             }
         },

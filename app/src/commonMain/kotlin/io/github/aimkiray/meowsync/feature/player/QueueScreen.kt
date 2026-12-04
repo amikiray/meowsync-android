@@ -90,6 +90,7 @@ import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.ipodMenuStepDelta
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
@@ -196,6 +197,7 @@ fun QueueScreen(
     var menuFor by remember { mutableStateOf<Pair<Long, Track>?>(null) }   // queueId + track
 
     var wheelSelectedIndex by rememberSaveable { mutableIntStateOf(queue.currentIndex.coerceAtLeast(0)) }
+    val liveWheelSelectedIndex = rememberLiveSelectionIndex(wheelSelectedIndex)
     var wheelSelectionInitialized by rememberSaveable { mutableStateOf(queue.items.isNotEmpty()) }
     LaunchedEffect(queue.items.size, queue.currentIndex) {
         if (queue.items.isEmpty()) {
@@ -217,9 +219,8 @@ fun QueueScreen(
         IpodRawMenuTarget(
             onStep = { rotation ->
                 wheelStepIfUnlocked(overlayOpen, ipodMenuStepDelta(rotation, queue.items.size)) { delta ->
-                    if (queue.items.isNotEmpty()) {
-                        val next = (wheelSelectedIndex.coerceIn(0, queue.items.lastIndex) + delta)
-                            .coerceIn(0, queue.items.lastIndex)
+                    val next = liveWheelSelectedIndex.stepClamped(queue.items.size, delta)
+                    if (next >= 0) {
                         wheelSelectedIndex = next
                         val lazyIdx = queueItemToLazyIndex(queue, next)
                         if (lazyIdx >= 0) {
@@ -235,7 +236,7 @@ fun QueueScreen(
             },
             onActivate = {
                 wheelActivateIfUnlocked(overlayOpen) {
-                    val target = queue.items.getOrNull(wheelSelectedIndex) ?: return@wheelActivateIfUnlocked
+                    val target = queue.items.getOrNull(liveWheelSelectedIndex.current) ?: return@wheelActivateIfUnlocked
                     if (target.queueId == queue.current?.queueId) {
                         vm.togglePlayPause()
                     } else {

@@ -607,6 +607,34 @@ class IpodSelectionTest {
         assertEquals(2, preserveSelection(search, searchOn, "tr:1:b"))
         assertEquals(0, preserveSelection(search, searchOn, null))
     }
+
+    @Test
+    fun liveSelectionIndex_chainsThreeSynchronousTicksInOneBurst() {
+        val enabled = List(6) { true }
+        val liveIndex = IpodLiveSelectionIndex(initial = 0)
+        val liveQueueIndex = IpodLiveSelectionIndex(initial = 0)
+        val controller = IpodMenuController()
+        val seen = mutableListOf<Int>()
+        controller.register(
+            IpodMenuOwner(
+                onStep = { rotation ->
+                    val delta = ipodMenuStepDelta(rotation, itemCount = enabled.size)
+                    seen += liveIndex.step(enabled, delta)
+                    liveQueueIndex.stepClamped(enabled.size, delta)
+                },
+                onActivate = {},
+                onLocalBack = { false },
+            ),
+        )
+        val accumulator = WheelAngleAccumulator(thresholdDeg = 23f)
+        accumulator.advance(0) { }
+        accumulator.advance(70) { dir ->
+            controller.step(IpodWheelRotation(direction = dir, velocity = 14f))
+        }
+        assertEquals(listOf(1, 2, 3), seen)
+        assertEquals(3, liveIndex.current)
+        assertEquals(3, liveQueueIndex.current)
+    }
 }
 
 class IpodMenuControllerTest {
@@ -653,6 +681,56 @@ class IpodMenuControllerTest {
         controller.step(IpodWheelRotation(direction = -1, velocity = 14f))
         assertEquals(-1, seen?.direction)
         assertEquals(14f, seen?.velocity)
+    }
+
+    @Test
+    fun quickPushAndPop_restoresRetainedOwnerUnderneath() {
+        val controller = IpodMenuController()
+        var homeSteps = 0
+        var playlistSteps = 0
+        val home = IpodMenuOwner(
+            onStep = { homeSteps += it.direction },
+            onActivate = {},
+            onLocalBack = { false },
+        )
+        val playlist = IpodMenuOwner(
+            onStep = { playlistSteps += it.direction },
+            onActivate = {},
+            onLocalBack = { false },
+        )
+        val unregisterHome = controller.register(home)
+        val unregisterPlaylist = controller.register(playlist)
+        assertTrue(controller.activeOwner === playlist)
+
+        // Quick MENU pops Playlist before Home's exit transition disposes Home.
+        unregisterPlaylist()
+        assertTrue(controller.activeOwner === home)
+        assertTrue(controller.hasOwner)
+
+        controller.step(IpodWheelRotation(direction = 1, velocity = 20f))
+        assertEquals(1, homeSteps)
+        assertEquals(0, playlistSteps)
+
+        unregisterHome()
+        assertEquals(null, controller.activeOwner)
+        assertFalse(controller.hasOwner)
+    }
+
+    @Test
+    fun unregisterUnderneath_keepsTopOwnerUntilTopUnregisters() {
+        val controller = IpodMenuController()
+        val first = IpodMenuOwner(onStep = {}, onActivate = {}, onLocalBack = { false })
+        val second = IpodMenuOwner(onStep = {}, onActivate = {}, onLocalBack = { false })
+        val unregisterFirst = controller.register(first)
+        val unregisterSecond = controller.register(second)
+
+        unregisterFirst()
+        assertTrue(controller.activeOwner === second)
+        assertTrue(controller.hasOwner)
+
+        unregisterSecond()
+        assertEquals(null, controller.activeOwner)
+        assertFalse(controller.hasOwner)
     }
 }
 

@@ -143,7 +143,7 @@ import io.github.aimkiray.meowsync.ui.ipod.ipodProgressFraction
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
-import io.github.aimkiray.meowsync.ui.ipod.stepSelection
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelLocalBackOverlay
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
@@ -1614,6 +1614,7 @@ private fun IpodNowPlaying(
     val actionEnabled = actionItems.map { it.enabled }
     var selectedActionId by rememberSaveable(item.queueId) { mutableStateOf<String?>(null) }
     val selectedActionIndex = preserveSelection(actionIds, actionEnabled, selectedActionId)
+    val liveActionIndex = rememberLiveSelectionIndex(selectedActionIndex)
     val actionsListState = rememberLazyListState()
     LaunchedEffect(selectedActionIndex, actionIds) {
         selectedActionId = actionIds.getOrNull(selectedActionIndex)
@@ -1657,9 +1658,8 @@ private fun IpodNowPlaying(
             when (ipodNowPlayingRotationOwner(overlayOpen, actionsOpen, controls.scrubbing)) {
                 IpodNowPlayingRotationOwner.Overlay -> Unit
                 IpodNowPlayingRotationOwner.Actions -> {
-                    val next = stepSelection(
+                    val next = liveActionIndex.step(
                         actionEnabled,
-                        selectedActionIndex,
                         ipodMenuStepDelta(rotation, actionItems.size),
                     )
                     selectedActionId = actionIds.getOrNull(next)
@@ -1677,7 +1677,7 @@ private fun IpodNowPlaying(
         onActivate = {
             if (!overlayOpen) {
                 if (actionsOpen) {
-                    activateAction(selectedActionIndex)
+                    activateAction(liveActionIndex.current)
                 } else {
                     controls.toggleScrub(ownedPositionMs, onSeek)
                 }

@@ -539,6 +539,7 @@ fun IpodOptionsList(
     wheelEnabled: Boolean = true,
 ) {
     val selectedIndex = preserveSelection(labels, enabled, selectedId)
+    val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex, labels) {
         onSelectedId(labels.getOrNull(selectedIndex))
@@ -551,13 +552,14 @@ fun IpodOptionsList(
         itemCount = labels.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
-                onSelectedId(labels.getOrNull(stepSelection(enabled, selectedIndex, it)))
+                onSelectedId(labels.getOrNull(liveIndex.step(enabled, it)))
             }
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                if (selectedIndex in labels.indices && enabled.getOrElse(selectedIndex) { false }) {
-                    onActivate(selectedIndex)
+                val active = liveIndex.current
+                if (active in labels.indices && enabled.getOrElse(active) { false }) {
+                    onActivate(active)
                 }
             }
         },

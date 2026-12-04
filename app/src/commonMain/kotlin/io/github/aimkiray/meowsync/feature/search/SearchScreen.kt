@@ -139,13 +139,6 @@ fun SearchScreen(
         sourceVm.notice.collect { snackbarHostState.showSnackbar(it) }
     }
 
-    // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
-    // 回退重返（query 非空/已搜过）不抢焦。LaunchedEffect 在首帧组合后执行，
-    // 输入框节点已挂载（Nav 转场延后帧 requestFocus 亦安全落在已组合节点）
-    LaunchedEffect(Unit) {
-        if (query.isEmpty() && !searched) focusRequester.requestFocus()
-    }
-
     // 收层收口：收起钮/系统返回/提交共用——焦点态即展开态，收起必须清焦点；
     // 否则输入框持焦残留，再点不触发 onFocusChanged → 联想层无法再展开
     val collapseBar = {
@@ -187,6 +180,12 @@ fun SearchScreen(
             onDeleteDownload = { deleteTrackCandidate = it },
         )
     } else {
+    // S-04 首帧自动聚焦：仅「空查询且未搜过」的纯进场弹键盘；
+    // 必须放在 Pixel 分支内——iPod 分支由 IpodSearchLcd 自持 FocusRequester，
+    // 未挂载 Pixel SearchBarRow 时 requestFocus 会抛 FocusRequester is not initialized。
+    LaunchedEffect(Unit) {
+        if (query.isEmpty() && !searched) focusRequester.requestFocus()
+    }
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,

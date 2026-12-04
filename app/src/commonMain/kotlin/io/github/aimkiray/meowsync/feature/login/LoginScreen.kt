@@ -43,6 +43,7 @@ import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesImePadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
 import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
@@ -144,7 +145,15 @@ private fun LoginContent(
                     Modifier
                 },
             )
-            .imePadding()
+            // Pixel keeps full-window IME padding; iPod LCD sits in a fixed top bezel
+            // where subtracting window IME insets collapses the form slot to 0 dp.
+            .then(
+                if (authFormAppliesImePadding(ipod)) {
+                    Modifier.imePadding()
+                } else {
+                    Modifier
+                },
+            )
             .verticalScroll(rememberScrollState())
             .padding(
                 horizontal = if (compact) 16.dp else 28.dp,

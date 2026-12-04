@@ -34,6 +34,7 @@ import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
+import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesImePadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormAppliesStatusBarsPadding
 import io.github.aimkiray.meowsync.ui.ipod.authFormCompact
 import io.github.aimkiray.meowsync.ui.ipod.authFormVerticalPadding
@@ -146,7 +147,13 @@ private fun OnboardingContent(
                     Modifier
                 },
             )
-            .imePadding()
+            .then(
+                if (authFormAppliesImePadding(ipod)) {
+                    Modifier.imePadding()
+                } else {
+                    Modifier
+                },
+            )
             .verticalScroll(rememberScrollState())
             .padding(
                 horizontal = if (compact) 16.dp else 28.dp,
