@@ -149,6 +149,7 @@ internal sealed class SettingAction {
     data object OpenChrome : SettingAction()
     data object OpenTheme : SettingAction()
     data object OpenDeviceColor : SettingAction()
+    data object ToggleFullscreen : SettingAction()
     data object OpenToken : SettingAction()
     data object TestConnection : SettingAction()
     data object ChangeServer : SettingAction()
@@ -390,6 +391,14 @@ internal fun settingsSubRows(
             navigable = true,
             action = SettingAction.OpenDeviceColor,
         ),
+        SettingRow(
+            id = "ipod_fullscreen",
+            label = "全屏显示",
+            value = onOffLabel(ui.ipodFullscreen),
+            enabled = true,
+            navigable = false,
+            action = SettingAction.ToggleFullscreen,
+        ),
     )
     else -> emptyList()
 }
@@ -468,6 +477,7 @@ internal fun IpodSettingsMenu(
             SettingAction.OpenChrome -> setPage(SettingsLeaf.Chrome)
             SettingAction.OpenTheme -> setPage(SettingsLeaf.Theme)
             SettingAction.OpenDeviceColor -> setPage(SettingsLeaf.DeviceColor)
+            SettingAction.ToggleFullscreen -> viewModel.setIpodFullscreen(!uiState.ipodFullscreen)
             SettingAction.OpenToken -> showToken = true
             SettingAction.TestConnection -> if (!uiState.pingInFlight) viewModel.testConnection()
             SettingAction.ChangeServer -> viewModel.changeServer()

@@ -97,6 +97,7 @@ class SettingsViewModel(
         val themeId: String = SettingsRepository.DEFAULT_THEME_ID,
         val uiChrome: String = SettingsRepository.DEFAULT_UI_CHROME,
         val deviceColor: String = SettingsRepository.DEFAULT_DEVICE_COLOR,
+        val ipodFullscreen: Boolean = SettingsRepository.DEFAULT_IPOD_FULLSCREEN,
         /** 主题包导入在飞态——Sheet「导入主题包」钮据此禁用（AtomicBoolean 不入重组，镜像入 UiState） */
         val themePackImporting: Boolean = false,
     )
@@ -117,11 +118,13 @@ class SettingsViewModel(
         val themeId: String,
         val uiChrome: String,
         val deviceColor: String,
+        val ipodFullscreen: Boolean,
     )
 
     private data class ChromePrefs(
         val uiChrome: String,
         val deviceColor: String,
+        val ipodFullscreen: Boolean,
     )
 
     private data class Ephemeral(
@@ -151,6 +154,7 @@ class SettingsViewModel(
     private val chromePrefsFlow = combine(
         settings.uiChrome,
         settings.deviceColor,
+        settings.ipodFullscreen,
         ::ChromePrefs,
     )
 
@@ -161,7 +165,15 @@ class SettingsViewModel(
         settings.themeId,
         chromePrefsFlow,
     ) { scan, dither, loop, themeId, chrome ->
-        MiscPrefs(scan, dither, loop, themeId, chrome.uiChrome, chrome.deviceColor)
+        MiscPrefs(
+            scan,
+            dither,
+            loop,
+            themeId,
+            chrome.uiChrome,
+            chrome.deviceColor,
+            chrome.ipodFullscreen,
+        )
     }
 
     val uiState: StateFlow<UiState> = combine(
@@ -189,6 +201,7 @@ class SettingsViewModel(
             themeId = misc.themeId,
             uiChrome = misc.uiChrome,
             deviceColor = misc.deviceColor,
+            ipodFullscreen = misc.ipodFullscreen,
             themePackImporting = ep.themePackImporting,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
@@ -304,6 +317,10 @@ class SettingsViewModel(
 
     fun setDeviceColor(value: String) {
         viewModelScope.launch { runCatching { settings.setDeviceColor(value) } }
+    }
+
+    fun setIpodFullscreen(enabled: Boolean) {
+        viewModelScope.launch { runCatching { settings.setIpodFullscreen(enabled) } }
     }
 
     /**

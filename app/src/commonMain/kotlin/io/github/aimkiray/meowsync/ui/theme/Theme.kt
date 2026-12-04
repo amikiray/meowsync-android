@@ -213,7 +213,12 @@ fun MeowSyncTheme(
             else -> null
         }
     }
-    SystemBarAppearanceEffect(dark, schemeOverride)
+    val systemBarDark = if (chrome == UiChrome.Ipod) {
+        deviceColor == SettingsRepository.DEVICE_COLOR_BLACK
+    } else {
+        dark
+    }
+    SystemBarAppearanceEffect(systemBarDark, schemeOverride)
     val ipodColors = if (lcdDark) IpodDarkColors else IpodLightColors
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor

@@ -3,9 +3,12 @@ package io.github.aimkiray.meowsync
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +22,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
@@ -101,6 +107,8 @@ class MainActivity : ComponentActivity() {
     /** 通知权限本进程只申请一次（session 翻转与直达 home 两路共用去重） */
     private var notifPermissionAsked = false
 
+    private var ipodFullscreenActive = false
+
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             // 拒绝也能播（§8.3）——无后续处理
@@ -108,7 +116,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         consumeNavigateExtra(intent)
 
         val restoredDest = savedInstanceState
@@ -198,6 +222,16 @@ class MainActivity : ComponentActivity() {
             val deviceColor by produceState<String?>(null, settings) {
                 settings.deviceColor.collect { value = it }
             }
+            val ipodFullscreen by produceState<Boolean?>(null, settings) {
+                settings.ipodFullscreen.collect { value = it }
+            }
+            LaunchedEffect(uiChrome, ipodFullscreen) {
+                val resolvedChrome = uiChrome ?: return@LaunchedEffect
+                val resolvedFullscreen = ipodFullscreen ?: return@LaunchedEffect
+                applyImmersiveFullscreen(
+                    resolvedChrome == SettingsRepository.UI_CHROME_IPOD && resolvedFullscreen,
+                )
+            }
             val dest by startDestination.collectAsState()
             // LocalThemePackSource 的消费者是 MeowSyncTheme 本体——provider 须包到
             // 其外侧（CompositionLocal 只向下游可见；挂进 content 块则主题层读到
@@ -249,6 +283,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ipodFullscreenActive) {
+            applyImmersiveFullscreen(true)
+        }
+    }
+
+    private fun applyImmersiveFullscreen(fullscreen: Boolean) {
+        ipodFullscreenActive = fullscreen
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (fullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 

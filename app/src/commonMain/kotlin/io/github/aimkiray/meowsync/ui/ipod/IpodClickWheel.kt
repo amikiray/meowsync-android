@@ -32,6 +32,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -362,7 +363,7 @@ fun IpodClickWheel(
             .clip(CircleShape)
             .background(chrome.wheel)
             .border(1.dp, chrome.controlBorder, CircleShape)
-            .pointerInput(selectSize) {
+            .pointerInput(selectSize, LocalDensity.current.density) {
                 val velocity = WheelVelocityTracker { clock.elapsedNow().inWholeMilliseconds }
                 var clickSuppressedUntilMs = Long.MIN_VALUE / 4
                 awaitEachGesture {
