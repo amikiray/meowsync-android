@@ -1676,11 +1676,16 @@ private fun IpodNowPlaying(
                 overlayOpen = overlayOpen,
                 dismissOverlay = onDismissOverlay,
             ) {
-                if (actionsOpen) {
-                    onActionsOpenChange(false)
-                    true
-                } else {
-                    false
+                when {
+                    actionsOpen -> {
+                        onActionsOpenChange(false)
+                        true
+                    }
+                    controls.scrubbing -> {
+                        controls.closeScrubAndFlush(onSeek)
+                        true
+                    }
+                    else -> false
                 }
             }
         },

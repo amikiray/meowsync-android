@@ -17,25 +17,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToLong
 
 internal val IpodProgressLabelWidth = 40.dp
-
-/** Upstream scrubber labels use narrower 30px columns (TrackProgress uses 40px). */
-internal val IpodProgressScrubLabelWidth = 30.dp
 internal val IpodProgressBarHeight = 16.dp
 internal val IpodProgressBarSpacing = 8.dp
+
+/** WCAG AA scrub accent for Light (`selectedBottom` #347AB5) and Dark (`selectedTop` #3CB8FF) LCDs. */
+internal fun ipodScrubAccentColor(lcd: IpodColors): Color =
+    if (lcd.background.luminance() < 0.5f) lcd.selectedTop else lcd.selectedBottom
 
 /** Upstream `transition: width 0.1s` on the glossy fill. */
 internal const val IPOD_PROGRESS_FILL_ANIMATION_MS = 100
@@ -67,12 +73,13 @@ class IpodBarDragCallbacks(
 
 /**
  * TrackProgress/Scrubber row: elapsed label / flexible glossy bar / remaining
- * label. Both states are fill-only (product deviation from tannerv, which
- * hides the fill and draws a diamond bead while scrubbing): glossy blue fill +
- * track + gloss overlay, no diamond, rectangular thumb, or bead. `scrubbing`
- * only selects 30dp vs 40dp labels; callers still pass it. The fill width
- * animates on the upstream 100 ms CSS transition; touch drags bypass the
- * animation so the fill tracks the finger 1:1.
+ * label. Both states are thumb/diamond-free (product deviation from tannerv):
+ * glossy blue fill + track + gloss overlay, keeping uniform 40 dp label
+ * columns so timestamps never jump width or clip into the bar. Active
+ * [scrubbing] morphs in place with a crisp 1.5 dp accent border, a 2 dp
+ * leading-edge highlight hairline strictly inside the bar bounds, and bold
+ * accent-tinted timestamps. The fill width animates on the upstream 100 ms CSS
+ * transition; touch drags bypass the animation so the fill tracks the finger 1:1.
  */
 @Composable
 fun IpodProgressRow(
@@ -81,11 +88,18 @@ fun IpodProgressRow(
     fraction: Float,
     modifier: Modifier = Modifier,
     scrubbing: Boolean = false,
-    labelWidth: Dp = if (scrubbing) IpodProgressScrubLabelWidth else IpodProgressLabelWidth,
+    labelWidth: Dp = IpodProgressLabelWidth,
     animateFraction: Boolean = true,
     dragCallbacks: IpodBarDragCallbacks? = null,
 ) {
     val lcd = LocalIpodColors.current
+    val scrubAccent = ipodScrubAccentColor(lcd)
+    val labelColor = if (scrubbing) scrubAccent else lcd.text
+    val labelStyle = if (scrubbing) {
+        IpodTypography.caption.copy(fontWeight = FontWeight.Bold)
+    } else {
+        IpodTypography.caption
+    }
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = tween(IPOD_PROGRESS_FILL_ANIMATION_MS),
@@ -103,8 +117,8 @@ fun IpodProgressRow(
         Box(Modifier.width(labelWidth)) {
             Text(
                 text = elapsed,
-                color = lcd.text,
-                style = IpodTypography.caption,
+                color = labelColor,
+                style = labelStyle,
                 maxLines = 1,
                 softWrap = false,
                 textAlign = TextAlign.Start,
@@ -160,8 +174,7 @@ fun IpodProgressRow(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(lcd.progressTrack.copy(alpha = 0.35f))
-                    .border(1.dp, lcd.textSecondary.copy(alpha = 0.18f), RectangleShape),
+                    .background(lcd.progressTrack.copy(alpha = 0.35f)),
             )
             Box(
                 Modifier
@@ -193,12 +206,35 @@ fun IpodProgressRow(
                         ),
                     ),
             )
+            // Crisp border + active-scrub leading-edge hairline kept strictly inside bar bounds.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .border(
+                        width = if (scrubbing) 1.5.dp else 1.dp,
+                        color = if (scrubbing) scrubAccent else lcd.textSecondary.copy(alpha = 0.18f),
+                        shape = RectangleShape,
+                    )
+                    .drawWithContent {
+                        drawContent()
+                        if (scrubbing) {
+                            val hairlinePx = 2.dp.toPx()
+                            val maxLeft = (size.width - hairlinePx).coerceAtLeast(0f)
+                            val x = (size.width * shownFraction - hairlinePx / 2f).coerceIn(0f, maxLeft)
+                            drawRect(
+                                color = scrubAccent,
+                                topLeft = Offset(x, 0f),
+                                size = Size(hairlinePx, size.height),
+                            )
+                        }
+                    },
+            )
         }
         Box(Modifier.width(labelWidth)) {
             Text(
                 text = remaining,
-                color = lcd.text,
-                style = IpodTypography.caption,
+                color = labelColor,
+                style = labelStyle,
                 maxLines = 1,
                 softWrap = false,
                 textAlign = TextAlign.End,

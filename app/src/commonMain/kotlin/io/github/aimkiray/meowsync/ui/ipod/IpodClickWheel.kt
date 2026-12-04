@@ -68,6 +68,12 @@ internal const val WHEEL_MENU_LONG_PRESS_MS = WHEEL_LONG_PRESS_MS
 /** Upstream post-gesture click suppression reset. */
 internal const val WHEEL_CLICK_SUPPRESS_RESET_MS = 50L
 
+/** Center disc dead-zone radius ratio: avoids polar singularity jitter on center taps. */
+internal const val WHEEL_CENTER_DEAD_ZONE_RATIO = 0.45f
+
+/** Defensive cap on emitted wheel ticks per single pointer sample. */
+internal const val WHEEL_ACCUMULATOR_MAX_TICKS_PER_SAMPLE = 6
+
 /** Velocity resets after this tick gap, matching upstream/Rockbox. */
 internal const val WHEEL_VELOCITY_TIMEOUT_MS = 250L
 
@@ -143,17 +149,68 @@ private fun jsRound(x: Float): Int = floor(x + 0.5f).toInt()
 internal fun wheelAngleDegrees(pos: Offset, center: Offset): Int =
     jsRound(atan2(pos.y - center.y, pos.x - center.x) * 180f / PI.toFloat())
 
+/** Normalizes a raw degree delta to the shortest circular step in `(-180, 180]`. */
+internal fun wheelNormalizedAngleDelta(angleDeltaDeg: Int): Int {
+    var d = angleDeltaDeg % 360
+    if (d > 180) d -= 360
+    if (d <= -180) d += 360
+    return d
+}
+
 /**
- * Upstream getScrollDirection. Large wraparound deltas reverse their apparent sign.
+ * Circular scroll direction from a raw degree delta. Uses exact shortest-arc
+ * normalization in `(-180, 180]` so brisk spins (> 2×threshold) preserve their
+ * true direction while `±180°` wraparounds still step in the right direction.
  * Positive is clockwise (screen coordinates, forward scroll); negative counter-clockwise.
  */
 internal fun wheelScrollDirection(angleDeltaDeg: Int, thresholdDeg: Float): Int {
-    return if (abs(angleDeltaDeg) > thresholdDeg * 2f) {
-        if (angleDeltaDeg > 0) -1 else 1
-    } else {
-        if (angleDeltaDeg > 0) 1 else -1
+    thresholdDeg
+    return if (wheelNormalizedAngleDelta(angleDeltaDeg) > 0) 1 else -1
+}
+
+/**
+ * Continuous angular accumulator for click-wheel rotation. Preserves fractional
+ * angular remainder across ticks and emits multiple ticks on fast spins without
+ * losing progress or inverting direction past 2×threshold.
+ */
+internal class WheelAngleAccumulator(
+    private val thresholdDeg: Float,
+) {
+    private var lastAngleDeg: Int? = null
+    private var accumulatedDeg: Float = 0f
+
+    fun advance(angleDeg: Int, onTick: (direction: Int) -> Unit) {
+        val prev = lastAngleDeg
+        lastAngleDeg = angleDeg
+        if (prev == null || thresholdDeg <= 0f) return
+        val step = wheelNormalizedAngleDelta(angleDeg - prev)
+        accumulatedDeg += step
+        var emitted = 0
+        while (abs(accumulatedDeg) >= thresholdDeg && emitted < WHEEL_ACCUMULATOR_MAX_TICKS_PER_SAMPLE) {
+            val dir = if (accumulatedDeg > 0f) 1 else -1
+            accumulatedDeg -= dir * thresholdDeg
+            emitted++
+            onTick(dir)
+        }
+    }
+
+    fun reset() {
+        lastAngleDeg = null
+        accumulatedDeg = 0f
     }
 }
+
+/**
+ * Guard around the polar singularity at the exact wheel center: micro-jitters
+ * while tapping the center disc must not emit phantom rotation ticks or cancel
+ * a center click.
+ */
+internal fun wheelInAngleDeadZone(
+    pos: Offset,
+    center: Offset,
+    centerRadiusPx: Float,
+): Boolean = centerRadiusPx > 0f &&
+    hypot(pos.x - center.x, pos.y - center.y) < centerRadiusPx * WHEEL_CENTER_DEAD_ZONE_RATIO
 
 /** CSS-pixel rectangle for one padded wheel glyph container. */
 internal data class WheelRect(
@@ -304,30 +361,31 @@ fun IpodClickWheel(
 
                     val origin = down.position
                     var latest = origin
-                    var panOrigin = origin
                     var hasScrolled = false
                     var longFired = false
                     val center = Offset(size.width / 2f, size.height / 2f)
+                    val centerRadiusPx = (selectSize.value / 2f) * densityScale
+                    val accumulator = WheelAngleAccumulator(angleThreshold)
+                    if (!wheelInAngleDeadZone(origin, center, centerRadiusPx)) {
+                        accumulator.advance(wheelAngleDegrees(origin, center)) {}
+                    }
                     val downRegion = regionOf(origin)
                     centerPressed = downRegion == WheelRegion.Center
 
                     fun track(change: PointerInputChange) {
                         latest = change.position
                         if (!change.pressed) return
-                        val startAngle = wheelAngleDegrees(panOrigin, center)
-                        val currentAngle = wheelAngleDegrees(change.position, center)
-                        val angleDelta = currentAngle - startAngle
-                        if (abs(angleDelta) > angleThreshold) {
-                            val direction = wheelScrollDirection(angleDelta, angleThreshold)
-                            hasScrolled = true
-                            panOrigin = change.position
-                            rotate.value(
-                                IpodWheelRotation(
-                                    direction = direction,
-                                    velocity = velocity.tick(direction),
-                                ),
-                            )
-                            change.consume()
+                        if (!wheelInAngleDeadZone(change.position, center, centerRadiusPx)) {
+                            accumulator.advance(wheelAngleDegrees(change.position, center)) { direction ->
+                                hasScrolled = true
+                                rotate.value(
+                                    IpodWheelRotation(
+                                        direction = direction,
+                                        velocity = velocity.tick(direction),
+                                    ),
+                                )
+                                change.consume()
+                            }
                         }
                     }
 

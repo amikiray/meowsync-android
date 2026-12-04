@@ -530,4 +530,79 @@ class IpodScrubDragTest {
             ),
         )
     }
+
+    // ── Scrub idle auto-exit timeout ──
+
+    @Test
+    fun scrubTimeoutThreshold_isExact4000ms() {
+        assertEquals(4_000L, IPOD_SCRUB_IDLE_TIMEOUT_MS)
+        assertFalse(ipodScrubTimeoutElapsed(3_999L))
+        assertTrue(ipodScrubTimeoutElapsed(4_000L))
+    }
+
+    @Test
+    fun timeoutScrub_activeSerialFlushesAndExits_staleSerialIgnored() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState()
+        assertEquals(0L, state.scrubInteractionSerial)
+        state.toggleScrub(10_000L) { _, _ -> }
+        assertEquals(1L, state.scrubInteractionSerial)
+        state.rotateScrub(120_000L, 1)
+        assertEquals(2L, state.scrubInteractionSerial)
+        assertEquals(11_000L, state.pendingScrubMs)
+
+        // Stale serial (1L) and zero serial must not exit or flush.
+        state.timeoutScrub(0L) { pos, owner -> seeked = pos to owner }
+        state.timeoutScrub(1L) { pos, owner -> seeked = pos to owner }
+        assertTrue(state.scrubbing)
+        assertNull(seeked)
+        assertEquals(11_000L, state.pendingScrubMs)
+
+        // Matching serial (2L) flushes pending seek, retargets committedScrubMs, and exits scrub.
+        state.timeoutScrub(2L) { pos, owner -> seeked = pos to owner }
+        assertFalse(state.scrubbing)
+        assertNull(state.pendingScrubMs)
+        assertEquals(11_000L, state.committedScrubMs)
+        assertEquals(11_000L to 7L, seeked)
+        assertTrue(state.volumeState.enabled)
+        assertFalse(state.volumeState.active)
+    }
+
+    @Test
+    fun timeoutScrub_blockedDuringActiveTouchDrag_andEndDragRefreshesSerial() {
+        var seeked: Pair<Long, Long>? = null
+        val state = newState(onSeek = { pos, owner -> seeked = pos to owner })
+        state.toggleScrub(30_000L) { _, _ -> }
+        val enterSerial = state.scrubInteractionSerial
+        state.startDrag(IpodControlLane.Scrub, 0.5f, 200_000L)
+
+        // Matching serial while dragging must not close scrub.
+        state.timeoutScrub(enterSerial) { _, _ -> }
+        assertTrue(state.scrubbing)
+        assertTrue(state.dragging)
+
+        // Ending drag while still wheel-scrubbing refreshes serial so timer restarts cleanly.
+        state.endDrag(commit = true)
+        assertTrue(state.scrubbing)
+        assertFalse(state.dragging)
+        assertEquals(100_000L to 7L, seeked)
+        assertEquals(enterSerial + 1L, state.scrubInteractionSerial)
+
+        // Old serial is now stale; new serial closes scrub.
+        state.timeoutScrub(enterSerial) { _, _ -> }
+        assertTrue(state.scrubbing)
+        state.timeoutScrub(state.scrubInteractionSerial) { _, _ -> }
+        assertFalse(state.scrubbing)
+    }
+
+    @Test
+    fun rotateScrub_boundaryTickBumpsInteractionSerialWithoutRearmingPendingSeek() {
+        val state = newState()
+        state.toggleScrub(0L) { _, _ -> }
+        val afterEnter = state.scrubInteractionSerial
+        state.rotateScrub(120_000L, -1)
+        assertEquals(0L, state.scrubTimeMs)
+        assertNull(state.pendingScrubMs)
+        assertEquals(afterEnter + 1L, state.scrubInteractionSerial)
+    }
 }

@@ -140,16 +140,20 @@ fun ipodVisibleControlLane(
     else -> IpodControlLane.Normal
 }
 
-/** Normal exits left (-110%); volume/scrub enter from and exit to the right (+110%). */
+/**
+ * Progress side (Normal & Scrub) sits in place at 0% whenever Volume is not
+ * visible and exits left (-110%) when Volume is visible; Volume enters from
+ * and exits to the right (+110%).
+ */
 fun ipodControlLaneTranslationPercent(
     lane: IpodControlLane,
     visibleLane: IpodControlLane,
-): Float = if (lane == visibleLane) {
-    0f
-} else if (lane == IpodControlLane.Normal) {
-    -IPOD_CONTROL_LANE_HIDDEN_PERCENT
-} else {
-    IPOD_CONTROL_LANE_HIDDEN_PERCENT
+): Float = when (lane) {
+    IpodControlLane.Volume ->
+        if (visibleLane == IpodControlLane.Volume) 0f else IPOD_CONTROL_LANE_HIDDEN_PERCENT
+    IpodControlLane.Normal,
+    IpodControlLane.Scrub ->
+        if (visibleLane == IpodControlLane.Volume) -IPOD_CONTROL_LANE_HIDDEN_PERCENT else 0f
 }
 
 /**

@@ -581,10 +581,17 @@ private fun IpodCoverFlowPage(
         },
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
-                applyTransition(
-                    reduceCoverFlowEvent(coverState, CoverFlowEvent.Menu, playlistIds, rowCount, playable),
-                )
-                true
+                if (coverState.mode == CoverFlowMode.Playing && controls?.scrubbing == true) {
+                    controls.closeScrubAndFlush { positionMs, queueId ->
+                        onSeek(positionMs, queueId)
+                    }
+                    true
+                } else {
+                    applyTransition(
+                        reduceCoverFlowEvent(coverState, CoverFlowEvent.Menu, playlistIds, rowCount, playable),
+                    )
+                    true
+                }
             }
         },
     )

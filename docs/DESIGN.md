@@ -1074,7 +1074,7 @@ with `meet` so letterforms keep their path proportion), Rewind and Fast Forward
 **and** both pause bars in every playback state. Icon color is `#AFAFAF` silver /
 `#FFFFFF` black. The center disc is fixed `90` dp and centered in both wheel sizes with an inset shadow (`rgb(191,191,191)` silver,
 `rgb(50,50,50)` black) on center `#FFFFFF` / `#7D7C7D`. One pointer owns the wheel root (rotation may begin anywhere, including center
-or glyph areas): touch steps at **23°**, other pointers at **15°**. Edge clicks
+or glyph areas): touch steps at **23°**, other pointers at **15°**. Angle deltas use exact shortest-arc circular normalization in `(-180°, 180°]` (`wheelNormalizedAngleDelta`) fed into a continuous angular accumulator (`WheelAngleAccumulator`) that preserves remainder across ticks and emits multi-tick bursts on brisk spins without direction inversion; a center dead-zone guard (`< 0.45 × centerRadius`, `wheelInAngleDeadZone`) prevents polar-singularity micro-jitters from firing phantom rotation ticks or swallowing center taps. Edge clicks
 use padded rectangular glyph hitboxes (MENU about `69×41`, skip `49×40`,
 play/pause `51×39`), not ring sectors. Pan click thresholds are `5 px` non-touch
 / `15 px` touch; a rotating gesture suppresses the up-click for **50 ms**.
@@ -1115,23 +1115,30 @@ Menu labels still ellipsize; selection never enables marquee. Each metadata line
 is one line (no 2-line clamp). The 70% metadata row stays non-scrolling.
 Settings preview is **16/14 sp / 500** over `#B1B5C0` → `#686E7A`. The page is
 fixed/non-scrolling in a 70%/30% metadata/controls split. Its control lane is
-one overlap of normal progress, volume, and scrub progress; lanes remain
-composed through their `300 ms` CSS-ease horizontal exits (normal exits `-110%`,
-volume/scrub `+110%`). Progress is a `40 dp / flexible / 40 dp`
-elapsed/bar/negative-remaining row, `16 dp` high. MeowSync progress and volume
-bars are thumb-free (product deviation from tannerv, whose scrubber hides the
-fill and draws a diamond bead): both normal and scrub states keep the glossy
-blue fill + track + gloss overlay, with no diamond, rectangular thumb, or
-bead, so position stays visible after the bead is removed. `scrubbing` only
-selects the `30 dp` vs `40 dp` labels. The glossy fill width animates on the
-upstream `transition: width 0.1s` clock. Scrub interaction still follows
-tannerv `Controls/Scrubber.tsx` + `ProgressBar.tsx`: center click TOGGLES
-scrub mode (two states only — there is no rating/artwork step and no auto-exit
-timeout); exactly one second per raw wheel tick clamped `[0, duration]`,
-boundary ticks at the clamp do not re-arm the commit; the seek commits on a
-300 ms trailing debounce (`leading: false`) while playback keeps running.
-Scrubber labels use narrower `30 dp` columns vs the normal row's `40 dp`, and
-both labels track the scrub position live. Label columns are layout slots only:
+two horizontal sliding layers that stay composed through `300 ms` CSS-ease
+transitions: the **progress lane** (shared by normal playback and scrub mode,
+sitting in place at `0%` for both and exiting left `-110%` only when volume is
+active) and the **volume lane** (entering from and exiting to `+110%`). Progress
+is a uniform `40 dp / flexible / 40 dp` elapsed/bar/negative-remaining row,
+`16 dp` high, so timestamps never jump width or clip into the bar when toggling
+scrub. MeowSync progress and volume bars remain thumb- and diamond-free
+(product deviation from tannerv): normal and scrub both keep the glossy blue
+fill + track + gloss overlay, and entering scrub morphs in place with a crisp
+`1.5 dp` WCAG AA accent border (`#347AB5` Light / `#3CB8FF` Dark via
+`ipodScrubAccentColor`), a `2 dp` vertical leading-edge highlight hairline drawn
+strictly inside bar bounds, bold accent-tinted elapsed/remaining labels, and a
+centered `"拖动进度"` caption (`11 sp / 600`, `150 ms` fade) `4 dp` above the
+stationary bar. The glossy fill width animates on the upstream
+`transition: width 0.1s` clock. Scrub interaction uses center click to toggle
+scrub mode (two states only — no rating/artwork step), auto-exits after `4 s` of
+inactivity (`IPOD_SCRUB_IDLE_TIMEOUT_MS`, refreshed by wheel rotation including
+boundary ticks and touch-drag completion, paused during active touch drag, and
+flushing any pending seek), and `MENU` exits scrub (flushing pending seek)
+before popping Now Playing or unwinding Cover Flow Playing. Wheel scrub steps
+exactly one second per raw wheel tick clamped `[0, duration]`, boundary ticks at
+the clamp keep scrub alive without re-arming the commit, and the seek commits on
+a `300 ms` trailing debounce (`leading: false`) while playback keeps running.
+Label columns are layout slots only:
 upstream CSS never clips them (no `overflow: hidden`), so wide digit combos
 like `−3:23` overflow the column visually — replicated with single-line
 `softWrap = false` text inside the fixed-width slot, start/end-aligned so the
@@ -1143,19 +1150,17 @@ advancing playback position; because our seek is fire-and-forget with a polled
 position, the mirror instead holds at the commit target until the owned
 position converges within `1.5 s` (`ipodScrubMirrorMs`). Scrubbing disables
 and hides volume; exiting scrub re-enables it without resurrecting the lane.
-Touch drag is the new LCD capability on the same state machine: finger down on
-either progress lane's bar enters scrub preview in place — the touched lane
-stays fill-only without any lane slide, because a translating lane would drift
-its local x under a stationary finger (`draggingLane` pins
-`ipodVisibleControlLane`); horizontal drag moves the position linearly with
+Touch drag operates on the same in-place progress lane: finger down on the
+progress bar enters scrub preview in place without any lane slide (`draggingLane`
+pins `ipodVisibleControlLane`); horizontal drag moves the position linearly with
 the exact bar width (`ipodBarFraction`/`ipodBarDragPositionMs`, clamped at
 both edges) with the fill animation bypassed so the fill tracks 1:1; release
 commits the seek immediately with no debounce, cancel commits nothing. The
 gesture is self-contained: a drag that itself entered scrub mode exits it on
 release, while a drag inside an already wheel-scrubbing session leaves scrub
-engaged. Wheel rotation and center presses during a drag are ignored — the
-finger owns the scrub position (documented arbitration) — and a starting drag
-cancels any pending wheel trailing commit. Non-scrub,
+engaged (refreshing the `4 s` idle timer). Wheel rotation and center presses
+during a drag are ignored — the finger owns the scrub position (documented
+arbitration) — and a starting drag cancels any pending wheel trailing commit. Non-scrub,
 non-actions rotation is volume ownership. It uses normalized player-media
 volume (never hardware stream volume), default/persisted `0.5`, and exactly
 `±0.04` per raw tick: forward clamps at `1`, backward clamps at wheel floor
@@ -1181,7 +1186,8 @@ into Backside and does not open the playlist-detail route. Backside blocks carou
 rows are ordinary list rows, so row movement uses the shared `wheelSelectionDelta` velocity ladder.
 Center on a valid row asks `HomeViewModel` for `controller.playQueue`; only an accepted command enters
 embedded Playing. Empty or unavailable playlist data shows the in-card fallback row, whose center opens
-the existing full playlist route. MENU unwinds exactly Playing → Backside → Browse → Music, and the
+the existing full playlist route. MENU exits embedded scrub first (flushing any
+pending seek), then unwinds Playing → Backside → Browse → Music, and the
 physical BackHandler uses the same path. One `IpodRawMenuTarget` owns the entire Cover Flow page and
 branches internally; carousel, backside, and embedded controls never register nested owners.
 

@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class IpodClickWheelTest {
@@ -30,12 +31,92 @@ class IpodClickWheelTest {
     }
 
     @Test
-    fun scrollDirection_normalAndWraparound() {
+    fun normalizedAngleDelta_wrapsToShortestCircularStep() {
+        assertEquals(0, wheelNormalizedAngleDelta(0))
+        assertEquals(55, wheelNormalizedAngleDelta(55))
+        assertEquals(-55, wheelNormalizedAngleDelta(-55))
+        assertEquals(180, wheelNormalizedAngleDelta(180))
+        assertEquals(180, wheelNormalizedAngleDelta(-180))
+        assertEquals(-179, wheelNormalizedAngleDelta(181))
+        assertEquals(179, wheelNormalizedAngleDelta(-181))
+        assertEquals(-10, wheelNormalizedAngleDelta(350))
+        assertEquals(10, wheelNormalizedAngleDelta(-350))
+        assertEquals(0, wheelNormalizedAngleDelta(360))
+        assertEquals(0, wheelNormalizedAngleDelta(-360))
+    }
+
+    @Test
+    fun scrollDirection_preservesFastSpinAndHandlesWraparound() {
         assertEquals(1, wheelScrollDirection(17, WHEEL_POINTER_STEP_DEG))
         assertEquals(-1, wheelScrollDirection(-17, WHEEL_POINTER_STEP_DEG))
-        // Deltas larger than 2×threshold are circular wraparound artifacts and reverse.
-        assertEquals(-1, wheelScrollDirection(179, WHEEL_POINTER_STEP_DEG))
-        assertEquals(1, wheelScrollDirection(-179, WHEEL_POINTER_STEP_DEG))
+        // Brisk spins past 2×threshold must keep their true direction (not invert).
+        assertEquals(1, wheelScrollDirection(55, WHEEL_TOUCH_STEP_DEG))
+        assertEquals(-1, wheelScrollDirection(-55, WHEEL_TOUCH_STEP_DEG))
+        assertEquals(1, wheelScrollDirection(179, WHEEL_POINTER_STEP_DEG))
+        assertEquals(-1, wheelScrollDirection(-179, WHEEL_POINTER_STEP_DEG))
+        // Real ±180° wraparound deltas (> 180° raw) step along the short arc.
+        assertEquals(-1, wheelScrollDirection(350, WHEEL_TOUCH_STEP_DEG))
+        assertEquals(1, wheelScrollDirection(-350, WHEEL_TOUCH_STEP_DEG))
+    }
+
+    @Test
+    fun angleAccumulator_preservesRemainderAndEmitsMultiTickFastSpin() {
+        val acc = WheelAngleAccumulator(WHEEL_TOUCH_STEP_DEG)
+        val ticks = mutableListOf<Int>()
+        acc.advance(0) { ticks += it }
+        acc.advance(15) { ticks += it }
+        assertEquals(emptyList(), ticks)
+        // +15 more => 30° accumulated => 1 tick, 7° remainder preserved.
+        acc.advance(30) { ticks += it }
+        assertEquals(listOf(1), ticks)
+        // +16 more => 23° accumulated => 2nd tick fires cleanly without dropped remainder.
+        acc.advance(46) { ticks += it }
+        assertEquals(listOf(1, 1), ticks)
+
+        // Fast single-frame spin (+55° from 46° -> 101°) emits 2 ticks and keeps 9° remainder.
+        ticks.clear()
+        acc.advance(101) { ticks += it }
+        assertEquals(listOf(1, 1), ticks)
+        acc.advance(115) { ticks += it } // +14 + 9 = 23° => 1 more tick
+        assertEquals(listOf(1, 1, 1), ticks)
+    }
+
+    @Test
+    fun angleAccumulator_handlesWraparoundResetAndDefensiveCap() {
+        val acc = WheelAngleAccumulator(WHEEL_TOUCH_STEP_DEG)
+        val ticks = mutableListOf<Int>()
+        // Clockwise across +180/-180 seam: 170° -> -165° is +25°.
+        acc.advance(170) { ticks += it }
+        acc.advance(-165) { ticks += it }
+        assertEquals(listOf(1), ticks)
+
+        // Counter-clockwise across -180/+180 seam: -170° -> 165° is -25°.
+        acc.reset()
+        ticks.clear()
+        acc.advance(-170) { ticks += it }
+        acc.advance(165) { ticks += it }
+        assertEquals(listOf(-1), ticks)
+
+        // Defensive cap limits emitted ticks per sample.
+        val fineAcc = WheelAngleAccumulator(5f)
+        val burst = mutableListOf<Int>()
+        fineAcc.advance(0) { burst += it }
+        fineAcc.advance(120) { burst += it }
+        assertEquals(WHEEL_ACCUMULATOR_MAX_TICKS_PER_SAMPLE, burst.size)
+        assertTrue(burst.all { it == 1 })
+    }
+
+    @Test
+    fun angleDeadZone_guardsCenterSingularityMicroJitter() {
+        val center = Offset(110f, 110f)
+        val centerRadiusPx = 45f
+        val boundary = centerRadiusPx * WHEEL_CENTER_DEAD_ZONE_RATIO // 20.25f
+        assertTrue(wheelInAngleDeadZone(center, center, centerRadiusPx))
+        assertTrue(wheelInAngleDeadZone(Offset(113f, 108f), center, centerRadiusPx))
+        assertTrue(wheelInAngleDeadZone(Offset(110f + boundary - 0.5f, 110f), center, centerRadiusPx))
+        assertFalse(wheelInAngleDeadZone(Offset(110f + boundary, 110f), center, centerRadiusPx))
+        assertFalse(wheelInAngleDeadZone(Offset(180f, 110f), center, centerRadiusPx))
+        assertFalse(wheelInAngleDeadZone(center, center, 0f))
     }
 
     @Test

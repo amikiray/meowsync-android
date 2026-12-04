@@ -1,6 +1,8 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.ipodVolumeTimeoutElapsed
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
@@ -100,10 +102,32 @@ class IpodVolumeTest {
         assertEquals(IpodControlLane.Normal, ipodVisibleControlLane(false, false))
         assertEquals(IpodControlLane.Volume, ipodVisibleControlLane(false, true))
         assertEquals(IpodControlLane.Scrub, ipodVisibleControlLane(true, true))
+        // Normal and Scrub share the in-place progress lane (0% when not Volume, -110% when Volume).
         assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Normal))
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Scrub))
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Normal))
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Scrub))
         assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, IpodControlLane.Volume))
+        assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Volume))
+        // Volume enters from and exits to the right (+110%).
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Volume))
         assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Normal))
-        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, IpodControlLane.Normal))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, IpodControlLane.Scrub))
+    }
+
+    @Test
+    fun `scrub accent color meets WCAG AA contrast on light and dark LCD`() {
+        fun contrastRatio(a: Color, b: Color): Float {
+            val hi = maxOf(a.luminance(), b.luminance())
+            val lo = minOf(a.luminance(), b.luminance())
+            return (hi + 0.05f) / (lo + 0.05f)
+        }
+        val lightAccent = ipodScrubAccentColor(IpodLightColors)
+        val darkAccent = ipodScrubAccentColor(IpodDarkColors)
+        assertEquals(IpodLightColors.selectedBottom, lightAccent)
+        assertEquals(IpodDarkColors.selectedTop, darkAccent)
+        assertTrue(contrastRatio(lightAccent, IpodLightColors.background) >= 4.5f)
+        assertTrue(contrastRatio(darkAccent, IpodDarkColors.background) >= 4.5f)
     }
 
     @Test

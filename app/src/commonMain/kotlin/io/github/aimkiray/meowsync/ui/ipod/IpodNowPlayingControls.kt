@@ -1,7 +1,15 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -10,13 +18,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.aimkiray.meowsync.core.playback.IPOD_VOLUME_VISIBLE_MS
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.ipodWheelVolume
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+
+/** Authentic iPod Classic idle timeout before scrub mode auto-exits to normal playback. */
+internal const val IPOD_SCRUB_IDLE_TIMEOUT_MS = 4_000L
+
+internal fun ipodScrubTimeoutElapsed(elapsedMs: Long): Boolean =
+    elapsedMs >= IPOD_SCRUB_IDLE_TIMEOUT_MS
 
 /**
  * Shared scrub/volume control state for iPod Now Playing surfaces. It owns no
@@ -39,12 +57,14 @@ class IpodNowPlayingControlState internal constructor(
      * no callback plumbing through the lane composables.
      */
     private val seekInvoker: (Long, Long) -> Unit,
+    scrubInteractionSerialState: MutableState<Long> = mutableStateOf(0L),
 ) {
     var scrubbing by scrubbingState
     var scrubTimeMs by scrubTimeState
     var pendingScrubMs by pendingScrubState
     var volumeState by volumeUiState
     var wheelVolume by wheelVolumeState
+    var scrubInteractionSerial by scrubInteractionSerialState
 
     /** True while a local wheel volume step has not yet been mirrored by playback.volume. */
     var wheelVolumePending: Boolean = false
@@ -73,6 +93,7 @@ class IpodNowPlayingControlState internal constructor(
     fun rotateScrub(durationMs: Long, direction: Int) {
         if (durationMs <= 0L) return
         if (dragging) return
+        scrubInteractionSerial += 1
         val next = ipodNowPlayingScrubPositionMs(scrubTimeMs, durationMs, direction)
         if (next == scrubTimeMs) return
         scrubTimeMs = next
@@ -139,6 +160,8 @@ class IpodNowPlayingControlState internal constructor(
         if (dragEnteredScrub) {
             volumeState = reduceIpodVolumeEvent(volumeState, IpodVolumeEvent.ExitScrub)
             scrubbing = false
+        } else if (scrubbing) {
+            scrubInteractionSerial += 1
         }
         dragEnteredScrub = false
     }
@@ -164,7 +187,18 @@ class IpodNowPlayingControlState internal constructor(
                 committedScrubMs = committedScrubMs,
             ).positionMs
             scrubbing = true
+            scrubInteractionSerial += 1
         }
+    }
+
+    /**
+     * Idle auto-exit for wheel scrub: closes scrub and flushes any pending seek
+     * only when still scrubbing, not touch-dragging, and [serial] matches the
+     * latest scrub interaction.
+     */
+    fun timeoutScrub(serial: Long, onSeek: (Long, Long) -> Unit) {
+        if (!scrubbing || dragging || serial == 0L || serial != scrubInteractionSerial) return
+        closeScrubAndFlush(onSeek)
     }
 
     /** Actions/open-overlay paths leave scrub with the same flush semantics as center-exit. */
@@ -209,6 +243,7 @@ fun rememberIpodNowPlayingControlState(
     val draggingLaneState = remember(queueId) { mutableStateOf<IpodControlLane?>(null) }
     val dragEnteredScrubState = remember(queueId) { mutableStateOf(false) }
     val committedScrubState = remember(queueId) { mutableStateOf<Long?>(null) }
+    val scrubInteractionSerialState = remember(queueId) { mutableStateOf(0L) }
     // Non-delegated State object: the invoker lambda is captured once inside
     // remember(queueId) and must read the latest callback through the stable
     // state instance, never close over the first composition's callback.
@@ -225,6 +260,7 @@ fun rememberIpodNowPlayingControlState(
             dragEnteredScrubState = dragEnteredScrubState,
             committedScrubState = committedScrubState,
             seekInvoker = { pos, owner -> onSeekState.value(pos, owner) },
+            scrubInteractionSerialState = scrubInteractionSerialState,
         )
     }
 
@@ -267,6 +303,12 @@ fun rememberIpodNowPlayingControlState(
         state.committedScrubMs = target
         onSeekState.value(target, queueId)
         if (state.pendingScrubMs == target) state.pendingScrubMs = null
+    }
+    LaunchedEffect(state.scrubbing, state.scrubInteractionSerial, state.dragging, queueId) {
+        val serial = state.scrubInteractionSerial
+        if (!state.scrubbing || state.dragging || serial <= 0L) return@LaunchedEffect
+        delay(IPOD_SCRUB_IDLE_TIMEOUT_MS)
+        state.timeoutScrub(serial) { pos, owner -> onSeekState.value(pos, owner) }
     }
     return state
 }
@@ -333,7 +375,10 @@ internal fun IpodNowPlayingControlState.applyProgressMirror(ownedPositionMs: Lon
     if (!displayed.holding) committedScrubMs = null
 }
 
-/** The overlapping normal/volume/scrub lanes shared by Player and Cover Flow embedded playing. */
+/**
+ * The overlapping progress (Normal <-> Scrub in-place morph) and Volume lanes
+ * shared by Player and Cover Flow embedded playing.
+ */
 @Composable
 fun IpodNowPlayingControlLanes(
     state: IpodNowPlayingControlState,
@@ -341,34 +386,35 @@ fun IpodNowPlayingControlLanes(
     ownedPositionMs: Long,
     modifier: Modifier = Modifier,
 ) {
+    val lcd = LocalIpodColors.current
+    val scrubAccent = ipodScrubAccentColor(lcd)
     val duration = playback.durationMs
     val visibleLane = ipodVisibleControlLane(
         scrubbing = state.scrubbing,
         volumeActive = state.volumeState.active,
         pinnedLane = state.draggingLane,
     )
-    // Touch drag wiring: either progress lane's bar accepts the finger. The
-    // gesture stays IN PLACE with fill-only scrub visuals (no diamond, no
-    // lane slide — a translating lane would drift its local x under a
-    // stationary finger); the lane pin releases when the gesture ends. The
-    // callback instances must be remembered stable: they key the pointerInput
-    // modifier, and a fresh instance per recomposition would cancel the
-    // in-flight gesture on the very first state update it causes.
-    val normalDragCallbacks = remember(state, duration) {
+    // Touch drag wiring: the single progress lane stays IN PLACE across Normal
+    // and Scrub (no diamond, no lane slide — a translating lane would drift its
+    // local x under a stationary finger); the lane pin releases when the gesture
+    // ends. The callback instance must be remembered stable: it keys the
+    // pointerInput modifier, and a fresh instance per recomposition would cancel
+    // the in-flight gesture on the very first state update it causes.
+    val progressDragCallbacks = remember(state, duration) {
         IpodBarDragCallbacks(
-            onDown = { fraction -> state.startDrag(IpodControlLane.Normal, fraction, duration) },
+            onDown = { fraction ->
+                val lane = if (state.scrubbing) IpodControlLane.Scrub else IpodControlLane.Normal
+                state.startDrag(lane, fraction, duration)
+            },
             onDrag = { fraction -> state.dragTo(fraction, duration) },
             onEnd = { commit -> state.endDrag(commit) },
         )
     }
-    val scrubDragCallbacks = remember(state, duration) {
-        IpodBarDragCallbacks(
-            onDown = { fraction -> state.startDrag(IpodControlLane.Scrub, fraction, duration) },
-            onDrag = { fraction -> state.dragTo(fraction, duration) },
-            onEnd = { commit -> state.endDrag(commit) },
-        )
+    val activeProgressLane = if (visibleLane == IpodControlLane.Scrub) {
+        IpodControlLane.Scrub
+    } else {
+        IpodControlLane.Normal
     }
-    val normalDragActive = state.draggingLane == IpodControlLane.Normal
     val displayedPositionMs = ipodDisplayedProgressMs(
         ownedPositionMs = ownedPositionMs,
         scrubTimeMs = state.scrubTimeMs,
@@ -385,26 +431,56 @@ fun IpodNowPlayingControlLanes(
             visibleLane = visibleLane,
             modifier = Modifier.fillMaxSize(),
         ) {
-            IpodProgressRow(
-                elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
-                remaining = if (duration > 0L) {
-                    "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
-                } else {
-                    "--:--"
-                },
-                fraction = ipodProgressFraction(displayedPositionMs, duration),
-                scrubbing = normalDragActive,
-                // In-place morphing keeps this lane's normal 40px labels during
-                // the drag; the upstream 30px scrub columns belong to the
-                // wheel-driven scrub lane (documented deviation).
-                labelWidth = IpodProgressLabelWidth,
-                animateFraction = animateProgressFraction,
-                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Normal, visibleLane)) {
-                    normalDragCallbacks
-                } else {
-                    null
-                },
-            )
+            // Symmetric top/bottom weights keep IpodProgressRow centered vertically
+            // and stationary when the scrub mode caption fades in/out above it.
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.scrubbing,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150)),
+                    ) {
+                        Text(
+                            text = "拖动进度",
+                            color = scrubAccent,
+                            style = IpodTypography.caption.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                IpodProgressRow(
+                    elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
+                    remaining = if (duration > 0L) {
+                        "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
+                    } else {
+                        "--:--"
+                    },
+                    fraction = ipodProgressFraction(displayedPositionMs, duration),
+                    scrubbing = state.scrubbing,
+                    labelWidth = IpodProgressLabelWidth,
+                    animateFraction = animateProgressFraction,
+                    dragCallbacks = if (ipodLaneAcceptsDrag(activeProgressLane, visibleLane)) {
+                        progressDragCallbacks
+                    } else {
+                        null
+                    },
+                )
+                Spacer(Modifier.weight(1f))
+            }
         }
         IpodControlLaneBox(
             lane = IpodControlLane.Volume,
@@ -412,28 +488,6 @@ fun IpodNowPlayingControlLanes(
             modifier = Modifier.fillMaxSize(),
         ) {
             IpodVolumeRow(volume = ipodDisplayedVolume(state.wheelVolume, playback.volume))
-        }
-        IpodControlLaneBox(
-            lane = IpodControlLane.Scrub,
-            visibleLane = visibleLane,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            IpodProgressRow(
-                elapsed = ipodNowPlayingFormatDurationMs(displayedPositionMs),
-                remaining = if (duration > 0L) {
-                    "−${ipodNowPlayingFormatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L))}"
-                } else {
-                    "--:--"
-                },
-                fraction = ipodProgressFraction(displayedPositionMs, duration),
-                scrubbing = true,
-                animateFraction = animateProgressFraction,
-                dragCallbacks = if (ipodLaneAcceptsDrag(IpodControlLane.Scrub, visibleLane)) {
-                    scrubDragCallbacks
-                } else {
-                    null
-                },
-            )
         }
     }
 }
