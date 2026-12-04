@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -44,8 +43,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
 import io.github.aimkiray.meowsync.generated.resources.ipod_noise
@@ -133,6 +134,43 @@ fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
 /** Compact ≡ wheel omitted. [width]/[height] are the usable viewport before padding. */
 internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
     !ipodShellLayout(width, height).showWheel
+
+@Immutable
+internal data class IpodFrameSafeInsets(
+    val left: Dp,
+    val top: Dp,
+    val right: Dp,
+    val bottom: Dp,
+)
+
+/**
+ * Effective safe-area padding inside the centered iPod chassis box.
+ * Any outer letterbox margin already clears the corresponding edge inset,
+ * preventing wide landscape cutouts from pushing a centered chassis off-center.
+ */
+internal fun ipodFrameSafeInsets(
+    viewportWidth: Dp,
+    viewportHeight: Dp,
+    frameMaxWidth: Dp = IpodFrameMaxWidth + IpodLcdMarginH * 2,
+    frameMaxHeight: Dp = IpodFrameMaxHeight + IpodLcdMarginT,
+    leftInset: Dp,
+    topInset: Dp,
+    rightInset: Dp,
+    bottomInset: Dp,
+): IpodFrameSafeInsets {
+    val safeW = viewportWidth.coerceAtLeast(0.dp)
+    val safeH = viewportHeight.coerceAtLeast(0.dp)
+    val outerH = ((safeW - minOf(safeW, frameMaxWidth.coerceAtLeast(0.dp))) / 2f)
+        .coerceAtLeast(0.dp)
+    val outerV = ((safeH - minOf(safeH, frameMaxHeight.coerceAtLeast(0.dp))) / 2f)
+        .coerceAtLeast(0.dp)
+    return IpodFrameSafeInsets(
+        left = (leftInset.coerceAtLeast(0.dp) - outerH).coerceAtLeast(0.dp),
+        top = (topInset.coerceAtLeast(0.dp) - outerV).coerceAtLeast(0.dp),
+        right = (rightInset.coerceAtLeast(0.dp) - outerH).coerceAtLeast(0.dp),
+        bottom = (bottomInset.coerceAtLeast(0.dp) - outerV).coerceAtLeast(0.dp),
+    )
+}
 
 /**
  * Frame-level LCD-vs-IME geometry adjustment.
@@ -249,16 +287,28 @@ fun IpodDeviceFrame(
             } else {
                 null
             }
-            val imeAdjustment = if (enabled && safeBarInsets != null) {
+            val layoutDir = LocalLayoutDirection.current
+            val frameInsets = if (enabled && safeBarInsets != null) {
+                val density = LocalDensity.current
+                ipodFrameSafeInsets(
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    leftInset = with(density) { safeBarInsets.getLeft(this, layoutDir).toDp() },
+                    topInset = with(density) { safeBarInsets.getTop(this).toDp() },
+                    rightInset = with(density) { safeBarInsets.getRight(this, layoutDir).toDp() },
+                    bottomInset = with(density) { safeBarInsets.getBottom(this).toDp() },
+                )
+            } else {
+                null
+            }
+            val imeAdjustment = if (enabled && frameInsets != null) {
                 val density = LocalDensity.current
                 val ime = WindowInsets.ime
-                val systemBarTop = with(density) { safeBarInsets.getTop(this).toDp() }
-                val systemBarBottom = with(density) { safeBarInsets.getBottom(this).toDp() }
                 val imeBottom = with(density) { ime.getBottom(this).toDp() }
                 ipodLcdImeAdjustment(
                     viewportHeight = maxHeight,
-                    systemBarTop = systemBarTop,
-                    systemBarBottom = systemBarBottom,
+                    systemBarTop = frameInsets.top,
+                    systemBarBottom = frameInsets.bottom,
                     imeBottom = imeBottom,
                     lcdHeight = screenHeight,
                     showWheel = showWheel,
@@ -306,12 +356,28 @@ fun IpodDeviceFrame(
                     Modifier
                         .fillMaxSize()
                         .then(
-                            if (enabled && safeBarInsets != null) {
+                            if (enabled && safeBarInsets != null && frameInsets != null) {
                                 // Body paint above stays behind system bars & cutout; insets affect
-                                // only content placement, exactly once. The extra 16 dp is
-                                // upstream's mobile LCD margin (`calc(1rem + env(safe-area-inset-top))`).
+                                // only content placement, minus any outer letterbox margin already
+                                // clearing those edges. The extra 16 dp is upstream's mobile LCD
+                                // margin (`calc(1rem + env(safe-area-inset-top))`).
+                                val startInset = if (layoutDir == LayoutDirection.Ltr) {
+                                    frameInsets.left
+                                } else {
+                                    frameInsets.right
+                                }
+                                val endInset = if (layoutDir == LayoutDirection.Ltr) {
+                                    frameInsets.right
+                                } else {
+                                    frameInsets.left
+                                }
                                 Modifier
-                                    .windowInsetsPadding(safeBarInsets)
+                                    .padding(
+                                        start = startInset,
+                                        top = frameInsets.top,
+                                        end = endInset,
+                                        bottom = frameInsets.bottom,
+                                    )
                                     .consumeWindowInsets(safeBarInsets)
                                     .then(
                                         if (imeAdjustment?.applyColumnImePadding == true) {

@@ -300,6 +300,68 @@ class IpodCompactTest {
         assertDpNear(overlapping.effectiveLcdHeight, 234.dp, 0.05.dp)
     }
 
+    @Test
+    fun frameSafeInsets_y700LandscapeLeftCutout_clearedByOuterLetterbox() {
+        // Y700 landscape: 1040x650 dp total, 36 dp left cutout -> usable 1004x650 dp.
+        val scale = ipodShellScale(1004.dp, 650.dp)
+        val virtualW = 1040.dp / scale
+        val virtualH = 650.dp / scale
+        val virtualLeftCutout = 36.dp / scale
+
+        val adjusted = ipodFrameSafeInsets(
+            viewportWidth = virtualW,
+            viewportHeight = virtualH,
+            leftInset = virtualLeftCutout,
+            topInset = 0.dp,
+            rightInset = 0.dp,
+            bottomInset = 0.dp,
+        )
+        // Outer horizontal letterbox (~239 dp per side) completely clears the left cutout.
+        assertDpNear(adjusted.left, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.right, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.top, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.bottom, 0.dp, 0.001.dp)
+    }
+
+    @Test
+    fun frameSafeInsets_y700PortraitTopCutout_preservedWithoutLetterbox() {
+        // Y700 portrait fullscreen: 650x1040 dp total, 36 dp top cutout -> usable 650x1004 dp.
+        val scale = ipodShellScale(650.dp, 1004.dp)
+        val virtualW = 650.dp / scale
+        val virtualH = 1040.dp / scale
+        val virtualTopCutout = 36.dp / scale
+
+        val adjusted = ipodFrameSafeInsets(
+            viewportWidth = virtualW,
+            viewportHeight = virtualH,
+            leftInset = 0.dp,
+            topInset = virtualTopCutout,
+            rightInset = 0.dp,
+            bottomInset = 0.dp,
+        )
+        assertDpNear(adjusted.top, virtualTopCutout, 0.001.dp)
+        assertDpNear(adjusted.left, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.right, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.bottom, 0.dp, 0.001.dp)
+    }
+
+    @Test
+    fun frameSafeInsets_partialHorizontalLetterbox_trimsOnlyCoveredPortion() {
+        // viewportWidth = 500 dp, frameMaxWidth = 482 dp -> outerH = 9 dp on each side.
+        val adjusted = ipodFrameSafeInsets(
+            viewportWidth = 500.dp,
+            viewportHeight = 600.dp,
+            leftInset = 24.dp,
+            topInset = 12.dp,
+            rightInset = 6.dp,
+            bottomInset = 16.dp,
+        )
+        assertDpNear(adjusted.left, 15.dp, 0.001.dp)
+        assertDpNear(adjusted.right, 0.dp, 0.001.dp)
+        assertDpNear(adjusted.top, 12.dp, 0.001.dp)
+        assertDpNear(adjusted.bottom, 16.dp, 0.001.dp)
+    }
+
     private fun assertFitsColumn(layout: IpodShellLayout) {
         assertTrue(layout.showWheel)
         val used = layout.lcdHeight + layout.wheelDiameter
