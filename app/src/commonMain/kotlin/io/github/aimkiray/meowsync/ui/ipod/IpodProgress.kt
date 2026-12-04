@@ -96,9 +96,12 @@ fun IpodProgressRow(
     val scrubAccent = ipodScrubAccentColor(lcd)
     val labelColor = if (scrubbing) scrubAccent else lcd.text
     val labelStyle = if (scrubbing) {
-        IpodTypography.caption.copy(fontWeight = FontWeight.Bold)
+        IpodTypography.caption.copy(
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum",
+        )
     } else {
-        IpodTypography.caption
+        IpodTypography.caption.copy(fontFeatureSettings = "tnum")
     }
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),

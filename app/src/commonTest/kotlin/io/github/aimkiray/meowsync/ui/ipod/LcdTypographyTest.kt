@@ -85,4 +85,12 @@ class LcdTypographyTest {
             ),
         )
     }
+
+    @Test
+    fun durationStyle_usesMonospaceAndTabularFigures() {
+        assertEquals(FontFamily.Monospace, IpodTypography.duration.fontFamily)
+        assertEquals("tnum", IpodTypography.duration.fontFeatureSettings)
+        assertEquals(12.sp, IpodTypography.duration.fontSize)
+        assertEquals(14.4.sp, IpodTypography.duration.lineHeight)
+    }
 }
