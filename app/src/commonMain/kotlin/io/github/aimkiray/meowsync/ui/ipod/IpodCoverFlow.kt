@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -604,8 +605,10 @@ fun IpodCoverFlow(
         } else {
             null
         }
-        if (currentNowPlayingSnapshot != null) {
-            lastNowPlayingSnapshot = currentNowPlayingSnapshot
+        SideEffect {
+            if (currentNowPlayingSnapshot != null) {
+                lastNowPlayingSnapshot = currentNowPlayingSnapshot
+            }
         }
         AnimatedVisibility(
             visible = showEmbeddedNowPlaying,
@@ -741,11 +744,12 @@ private fun CoverFlowCard(
         animationSpec = tween(CoverFlowNeighborPartAnimMs, easing = FastOutSlowInEasing),
         label = "cfNeighborPartX",
     )
-    val showsBacksideFace = coverFlowShowsBacksideFace(modeRot)
-    // Strict 90° knife-edge swap: front face renders only for |modeRot| < 90°
+    val totalRot = coverFlowRotationY(pos) + modeRot
+    val showsBacksideFace = coverFlowShowsBacksideFace(totalRot)
+    // Strict 90° knife-edge swap: front face renders only for |totalRot| < 90°
     // with zero ghost double-exposure against the backside panel.
-    val frontAlpha = if (coverFlowShowsFrontFace(modeRot)) 1f else 0f
-    val expandProgress = coverFlowBacksideExpandProgress(modeRot)
+    val frontAlpha = if (coverFlowShowsFrontFace(totalRot)) 1f else 0f
+    val expandProgress = coverFlowBacksideExpandProgress(totalRot)
     val backsideWidth = coverFlowBacksideWidth(carouselWidth)
     val backsideHeight = coverFlowBacksideHeight(carouselHeight)
     val backsideScaleX = coverFlowBacksideScaleX(coverSize, backsideWidth, expandProgress)
@@ -761,15 +765,18 @@ private fun CoverFlowCard(
     val isBacksideActive = selected && !playingActive
     var lastBackside by remember(item.playlistId) { mutableStateOf<CoverFlowBacksideResult?>(null) }
     var lastBacksideSelectedIndex by remember(item.playlistId) { mutableIntStateOf(0) }
-    if (isBacksideActive) {
-        if (backside != null) lastBackside = backside
-        lastBacksideSelectedIndex = backsideSelectedIndex
+    SideEffect {
+        if (isBacksideActive) {
+            if (backside != null) lastBackside = backside
+            lastBacksideSelectedIndex = backsideSelectedIndex
+        }
     }
     LaunchedEffect(isBacksideActive, showsBacksideFace) {
         if (!isBacksideActive && !showsBacksideFace) {
             lastBackside = null
         }
     }
+    val cardVisibilityAlpha = coverFlowOpacity(pos) * cardAlpha
     Box(
         modifier
             .offset {
@@ -780,16 +787,17 @@ private fun CoverFlowCard(
             }
             .size(width = coverSize, height = ipodReflectedAssemblyHeight(coverSize))
             .graphicsLayer {
-                rotationY = coverFlowRotationY(pos) + modeRot
+                rotationY = totalRot
                 val totalScale = coverFlowScale(pos)
                 scaleX = totalScale
                 scaleY = totalScale
                 translationY = modeY.toPx()
                 // Browse/Playing use exact cover edge width; when showing the
-                // wider backside face past 90°, expand camera distance to match
-                // the panel width so extreme perspective distortion never occurs.
+                // backside face past 90°, track the panel's actual scaled width
+                // so cameraDistance stays strictly continuous across ±90° and
+                // prevents extreme perspective distortion as it unfolds.
                 val cameraWidthPx = if (showsBacksideFace) {
-                    maxOf(size.width, backsideWidth.toPx())
+                    maxOf(size.width, backsideWidth.toPx() * backsideScaleX)
                 } else {
                     size.width
                 }
@@ -805,7 +813,7 @@ private fun CoverFlowCard(
                 },
             )
             .clickable(
-                enabled = clickEnabled,
+                enabled = clickEnabled && !showsBacksideFace,
                 interactionSource = remember(item.playlistId) {
                     MutableInteractionSource()
                 },
@@ -814,7 +822,7 @@ private fun CoverFlowCard(
                 onClick = onClick,
             ),
     ) {
-        val assemblyAlpha = coverFlowOpacity(pos) * cardAlpha * frontAlpha
+        val assemblyAlpha = cardVisibilityAlpha * frontAlpha
         Box(
             Modifier
                 .fillMaxSize()
@@ -852,6 +860,7 @@ private fun CoverFlowCard(
                     isPlaying = isPlaying,
                     showsBacksideFace = showsBacksideFace,
                     interactive = isBacksideActive && showsBacksideFace,
+                    visibilityAlpha = cardVisibilityAlpha,
                     expandProgress = expandProgress,
                     scaleX = backsideScaleX,
                     scaleY = backsideScaleY,
@@ -874,6 +883,7 @@ private fun CoverFlowBackside(
     isPlaying: Boolean,
     showsBacksideFace: Boolean,
     interactive: Boolean,
+    visibilityAlpha: Float,
     expandProgress: Float,
     scaleX: Float,
     scaleY: Float,
@@ -902,9 +912,9 @@ private fun CoverFlowBackside(
                 rotationY = 180f
                 this.scaleX = scaleX
                 this.scaleY = scaleY
-                alpha = if (showsBacksideFace) 1f else 0f
+                alpha = if (showsBacksideFace) visibilityAlpha else 0f
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
-                shadowElevation = if (showsBacksideFace) 6.dp.toPx() * expandProgress else 0f
+                shadowElevation = if (showsBacksideFace) 6.dp.toPx() * expandProgress * visibilityAlpha else 0f
                 shape = cardShape
                 clip = true
                 ambientShadowColor = Color.Black.copy(alpha = 0.28f)
@@ -982,7 +992,11 @@ private fun CoverFlowBackside(
                     val rowKeys = remember(result.tracks) {
                         coverFlowBacksideRowKeys(result.tracks.map { it.id })
                     }
-                    LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = listState,
+                        userScrollEnabled = interactive,
+                    ) {
                         itemsIndexed(result.tracks, key = { index, _ -> rowKeys[index] }) { index, track ->
                             CoverFlowTrackRow(
                                 track = track,
@@ -1100,8 +1114,8 @@ private fun CoverFlowBacksideFallback(
         IpodMenuRow(
             label = IpodMenuTree.OPEN_TITLE,
             selected = selectedIndex == 0,
-            enabled = interactive,
-            onClick = onOpen,
+            enabled = true,
+            onClick = { if (interactive) onOpen() },
         )
     }
 }
