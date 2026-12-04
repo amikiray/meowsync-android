@@ -798,7 +798,7 @@ private fun CoverFlowEmbeddedNowPlaying(
             modifier = Modifier
                 .weight(3f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp),
         )
     }
 }

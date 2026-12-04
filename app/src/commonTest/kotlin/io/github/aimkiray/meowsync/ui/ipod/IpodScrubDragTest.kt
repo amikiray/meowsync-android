@@ -605,4 +605,25 @@ class IpodScrubDragTest {
         assertNull(state.pendingScrubMs)
         assertEquals(afterEnter + 1L, state.scrubInteractionSerial)
     }
+
+    @Test
+    fun timeoutScrub_noPending_preservesCommittedHoldAndExits() {
+        val state = newState()
+        state.toggleScrub(10_000L) { _, _ -> }
+        // Simulate 300ms trailing debounce having already committed and cleared pendingScrubMs.
+        state.committedScrubMs = 45_000L
+        state.scrubTimeMs = 45_000L
+        assertNull(state.pendingScrubMs)
+
+        var seeked: Pair<Long, Long>? = null
+        state.timeoutScrub(state.scrubInteractionSerial) { pos, owner -> seeked = pos to owner }
+        assertNull(seeked)
+        assertFalse(state.scrubbing)
+        assertTrue(state.volumeState.enabled)
+        assertFalse(state.volumeState.active)
+        assertEquals(45_000L, state.committedScrubMs)
+        val displayed = displayedOf(state, ownedPositionMs = 10_000L)
+        assertEquals(45_000L, displayed.positionMs)
+        assertTrue(displayed.holding)
+    }
 }

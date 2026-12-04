@@ -1613,6 +1613,7 @@ private fun IpodNowPlaying(
     }
 
     fun openActions() {
+        if (controls.dragging) return
         controls.closeScrubAndFlush(onSeek)
         onActionsOpenChange(true)
     }
@@ -1633,8 +1634,12 @@ private fun IpodNowPlaying(
         }
     }
 
-    BackHandler(enabled = actionsOpen && !overlayOpen) {
-        onActionsOpenChange(false)
+    BackHandler(enabled = (actionsOpen || controls.scrubbing) && !overlayOpen) {
+        when {
+            actionsOpen -> onActionsOpenChange(false)
+            controls.dragging -> Unit
+            else -> controls.closeScrubAndFlush(onSeek)
+        }
     }
     IpodRawMenuTarget(
         enabled = wheelEnabled,
@@ -1681,6 +1686,7 @@ private fun IpodNowPlaying(
                         onActionsOpenChange(false)
                         true
                     }
+                    controls.dragging -> true
                     controls.scrubbing -> {
                         controls.closeScrubAndFlush(onSeek)
                         true
@@ -1801,7 +1807,7 @@ private fun IpodNowPlaying(
             Modifier
                 .weight(3f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             IpodNowPlayingControlLanes(

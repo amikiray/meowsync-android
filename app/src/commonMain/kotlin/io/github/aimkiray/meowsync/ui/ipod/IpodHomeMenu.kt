@@ -423,6 +423,7 @@ fun IpodHomeMenu(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun IpodCoverFlowPage(
     covers: List<CoverFlowItem>,
@@ -524,6 +525,20 @@ private fun IpodCoverFlowPage(
         wasNaturallyEnded = naturallyEnded
     }
 
+    BackHandler(
+        enabled = wheelEnabled &&
+            !overlayOpen &&
+            coverState.mode == CoverFlowMode.Playing &&
+            controls?.scrubbing == true,
+    ) {
+        val activeControls = controls ?: return@BackHandler
+        if (!activeControls.dragging) {
+            activeControls.closeScrubAndFlush { positionMs, queueId ->
+                onSeek(positionMs, queueId)
+            }
+        }
+    }
+
     IpodRawMenuTarget(
         enabled = wheelEnabled,
         onStep = { rotation ->
@@ -582,8 +597,10 @@ private fun IpodCoverFlowPage(
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
                 if (coverState.mode == CoverFlowMode.Playing && controls?.scrubbing == true) {
-                    controls.closeScrubAndFlush { positionMs, queueId ->
-                        onSeek(positionMs, queueId)
+                    if (!controls.dragging) {
+                        controls.closeScrubAndFlush { positionMs, queueId ->
+                            onSeek(positionMs, queueId)
+                        }
                     }
                     true
                 } else {

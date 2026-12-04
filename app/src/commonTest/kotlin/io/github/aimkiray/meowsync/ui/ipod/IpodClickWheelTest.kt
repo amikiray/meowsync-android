@@ -97,13 +97,21 @@ class IpodClickWheelTest {
         acc.advance(165) { ticks += it }
         assertEquals(listOf(-1), ticks)
 
-        // Defensive cap limits emitted ticks per sample.
+        // Defensive cap limits emitted ticks per sample and clears excess remainder
+        // so stationary or slightly reversed follow-up samples emit zero phantom ticks.
         val fineAcc = WheelAngleAccumulator(5f)
         val burst = mutableListOf<Int>()
         fineAcc.advance(0) { burst += it }
         fineAcc.advance(120) { burst += it }
         assertEquals(WHEEL_ACCUMULATOR_MAX_TICKS_PER_SAMPLE, burst.size)
         assertTrue(burst.all { it == 1 })
+        assertTrue(abs(fineAcc.accumulatedDeg) < 5f)
+        assertEquals(0f, fineAcc.accumulatedDeg)
+
+        burst.clear()
+        fineAcc.advance(120) { burst += it }
+        fineAcc.advance(118) { burst += it }
+        assertEquals(emptyList(), burst)
     }
 
     @Test
@@ -117,6 +125,31 @@ class IpodClickWheelTest {
         assertFalse(wheelInAngleDeadZone(Offset(110f + boundary, 110f), center, centerRadiusPx))
         assertFalse(wheelInAngleDeadZone(Offset(180f, 110f), center, centerRadiusPx))
         assertFalse(wheelInAngleDeadZone(center, center, 0f))
+    }
+
+    @Test
+    fun trackAngleSample_deadZoneEntryResetsAnchorAcrossCenter() {
+        val center = Offset(110f, 110f)
+        val centerRadiusPx = 45f
+        val acc = WheelAngleAccumulator(WHEEL_TOUCH_STEP_DEG)
+        val ticks = mutableListOf<Int>()
+
+        // Start on ring at right (0°), nudge slightly below threshold (~12°).
+        wheelTrackAngleSample(Offset(180f, 110f), center, centerRadiusPx, acc) { ticks += it }
+        wheelTrackAngleSample(Offset(178f, 125f), center, centerRadiusPx, acc) { ticks += it }
+        assertEquals(emptyList(), ticks)
+
+        // Drag through center dead-zone: resets anchor and remainder.
+        wheelTrackAngleSample(center, center, centerRadiusPx, acc) { ticks += it }
+        assertEquals(0f, acc.accumulatedDeg)
+
+        // Exit on opposite side (180°): re-anchors with zero phantom jump ticks.
+        wheelTrackAngleSample(Offset(40f, 110f), center, centerRadiusPx, acc) { ticks += it }
+        assertEquals(emptyList(), ticks)
+
+        // Continue rotating clockwise ~25° from 180° (-155°): emits one clean tick.
+        wheelTrackAngleSample(Offset(46f, 80f), center, centerRadiusPx, acc) { ticks += it }
+        assertEquals(listOf(1), ticks)
     }
 
     @Test
@@ -157,6 +190,25 @@ class IpodClickWheelTest {
         assertEquals(0f, tracker.tick(-1), "direction reversal resets velocity")
         now = 551
         assertEquals(0f, tracker.tick(-1), "gap over 250 ms resets velocity")
+    }
+
+    @Test
+    fun velocitySmoothing_sameMillisecondBurstStaysFiniteAndDecays() {
+        var now = 0L
+        val tracker = WheelVelocityTracker { now }
+        assertEquals(0f, tracker.tick(1))
+
+        // Synchronous multi-tick burst within the same millisecond (elapsed == 0L).
+        val burst1 = tracker.tick(1)
+        val burst2 = tracker.tick(1)
+        assertTrue(burst1.isFinite() && burst1 > 0f)
+        assertNear(WHEEL_VELOCITY_MAX_INSTANT_RATE / 16f, burst1)
+        assertTrue(burst2.isFinite() && burst2 > burst1)
+
+        // Subsequent slower tick (elapsed = 200ms => instantRate 5f) decays cleanly.
+        now = 200L
+        val decayed = tracker.tick(1)
+        assertTrue(decayed.isFinite() && decayed < burst2)
     }
 
     @Test

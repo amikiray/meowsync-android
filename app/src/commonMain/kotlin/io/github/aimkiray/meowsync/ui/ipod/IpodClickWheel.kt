@@ -77,6 +77,9 @@ internal const val WHEEL_ACCUMULATOR_MAX_TICKS_PER_SAMPLE = 6
 /** Velocity resets after this tick gap, matching upstream/Rockbox. */
 internal const val WHEEL_VELOCITY_TIMEOUT_MS = 250L
 
+/** Instantaneous tick-rate cap (ticks/sec) keeping synchronous multi-tick bursts finite. */
+internal const val WHEEL_VELOCITY_MAX_INSTANT_RATE = 60f
+
 internal enum class WheelRegion {
     None,
     Menu,
@@ -128,7 +131,9 @@ internal class WheelVelocityTracker(
         ) {
             0f
         } else {
-            (15f * velocity + 1000f / elapsed.toFloat()) / 16f
+            val instantRate = (1000f / elapsed.coerceAtLeast(1L).toFloat())
+                .coerceAtMost(WHEEL_VELOCITY_MAX_INSTANT_RATE)
+            (15f * velocity + instantRate) / 16f
         }
         lastTickMs = now
         lastDirection = direction
@@ -177,7 +182,8 @@ internal class WheelAngleAccumulator(
     private val thresholdDeg: Float,
 ) {
     private var lastAngleDeg: Int? = null
-    private var accumulatedDeg: Float = 0f
+    internal var accumulatedDeg: Float = 0f
+        private set
 
     fun advance(angleDeg: Int, onTick: (direction: Int) -> Unit) {
         val prev = lastAngleDeg
@@ -191,6 +197,11 @@ internal class WheelAngleAccumulator(
             accumulatedDeg -= dir * thresholdDeg
             emitted++
             onTick(dir)
+        }
+        // Preserve invariant `abs(accumulatedDeg) < thresholdDeg` even when capped,
+        // so a stationary or slightly reversed follow-up sample never fires phantom ticks.
+        if (abs(accumulatedDeg) >= thresholdDeg) {
+            accumulatedDeg = 0f
         }
     }
 
@@ -211,6 +222,25 @@ internal fun wheelInAngleDeadZone(
     centerRadiusPx: Float,
 ): Boolean = centerRadiusPx > 0f &&
     hypot(pos.x - center.x, pos.y - center.y) < centerRadiusPx * WHEEL_CENTER_DEAD_ZONE_RATIO
+
+/**
+ * Feeds one pointer sample into [accumulator], resetting the angular anchor
+ * whenever the pointer enters the center dead-zone so dragging across the
+ * center re-anchors cleanly on exit without firing phantom jump ticks.
+ */
+internal fun wheelTrackAngleSample(
+    pos: Offset,
+    center: Offset,
+    centerRadiusPx: Float,
+    accumulator: WheelAngleAccumulator,
+    onTick: (direction: Int) -> Unit,
+) {
+    if (wheelInAngleDeadZone(pos, center, centerRadiusPx)) {
+        accumulator.reset()
+    } else {
+        accumulator.advance(wheelAngleDegrees(pos, center), onTick)
+    }
+}
 
 /** CSS-pixel rectangle for one padded wheel glyph container. */
 internal data class WheelRect(
@@ -366,26 +396,22 @@ fun IpodClickWheel(
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val centerRadiusPx = (selectSize.value / 2f) * densityScale
                     val accumulator = WheelAngleAccumulator(angleThreshold)
-                    if (!wheelInAngleDeadZone(origin, center, centerRadiusPx)) {
-                        accumulator.advance(wheelAngleDegrees(origin, center)) {}
-                    }
+                    wheelTrackAngleSample(origin, center, centerRadiusPx, accumulator) {}
                     val downRegion = regionOf(origin)
                     centerPressed = downRegion == WheelRegion.Center
 
                     fun track(change: PointerInputChange) {
                         latest = change.position
                         if (!change.pressed) return
-                        if (!wheelInAngleDeadZone(change.position, center, centerRadiusPx)) {
-                            accumulator.advance(wheelAngleDegrees(change.position, center)) { direction ->
-                                hasScrolled = true
-                                rotate.value(
-                                    IpodWheelRotation(
-                                        direction = direction,
-                                        velocity = velocity.tick(direction),
-                                    ),
-                                )
-                                change.consume()
-                            }
+                        wheelTrackAngleSample(change.position, center, centerRadiusPx, accumulator) { direction ->
+                            hasScrolled = true
+                            rotate.value(
+                                IpodWheelRotation(
+                                    direction = direction,
+                                    velocity = velocity.tick(direction),
+                                ),
+                            )
+                            change.consume()
                         }
                     }
 

@@ -1127,7 +1127,7 @@ fill + track + gloss overlay, and entering scrub morphs in place with a crisp
 `1.5 dp` WCAG AA accent border (`#347AB5` Light / `#3CB8FF` Dark via
 `ipodScrubAccentColor`), a `2 dp` vertical leading-edge highlight hairline drawn
 strictly inside bar bounds, bold accent-tinted elapsed/remaining labels, and a
-centered `"拖动进度"` caption (`11 sp / 600`, `150 ms` fade) `4 dp` above the
+centered `"拖动进度"` caption (`11 sp / 600`, `150 ms` fade) `2 dp` above the
 stationary bar. The glossy fill width animates on the upstream
 `transition: width 0.1s` clock. Scrub interaction uses center click to toggle
 scrub mode (two states only — no rating/artwork step), auto-exits after `4 s` of

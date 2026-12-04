@@ -218,14 +218,16 @@ fun IpodProgressRow(
                     .drawWithContent {
                         drawContent()
                         if (scrubbing) {
-                            val hairlinePx = 2.dp.toPx()
-                            val maxLeft = (size.width - hairlinePx).coerceAtLeast(0f)
-                            val x = (size.width * shownFraction - hairlinePx / 2f).coerceIn(0f, maxLeft)
-                            drawRect(
-                                color = scrubAccent,
-                                topLeft = Offset(x, 0f),
-                                size = Size(hairlinePx, size.height),
-                            )
+                            val hairlinePx = minOf(2.dp.toPx(), size.width)
+                            if (hairlinePx > 0f) {
+                                val maxLeft = (size.width - hairlinePx).coerceAtLeast(0f)
+                                val x = (size.width * shownFraction - hairlinePx / 2f).coerceIn(0f, maxLeft)
+                                drawRect(
+                                    color = scrubAccent,
+                                    topLeft = Offset(x, 0f),
+                                    size = Size(hairlinePx, size.height),
+                                )
+                            }
                         }
                     },
             )

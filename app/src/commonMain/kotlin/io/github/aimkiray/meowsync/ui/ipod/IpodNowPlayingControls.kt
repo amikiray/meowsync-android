@@ -441,7 +441,7 @@ fun IpodNowPlayingControlLanes(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp),
+                        .padding(bottom = 2.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
