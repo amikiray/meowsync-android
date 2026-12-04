@@ -267,6 +267,7 @@ internal fun settingsCategoryRows(
 internal fun settingsSubRows(
     leaf: SettingsLeaf,
     ui: SettingsViewModel.UiState,
+    fullscreenSupported: Boolean = ipodFullscreenSupported,
 ): List<SettingRow> = when (leaf) {
     SettingsLeaf.Server -> listOf(
         SettingRow(
@@ -366,40 +367,50 @@ internal fun settingsSubRows(
             action = SettingAction.OpenToken,
         ),
     )
-    SettingsLeaf.Appearance -> listOf(
-        SettingRow(
-            id = "chrome",
-            label = "界面风格",
-            value = chromeLabel(ui.uiChrome),
-            enabled = true,
-            navigable = true,
-            action = SettingAction.OpenChrome,
-        ),
-        SettingRow(
-            id = "theme",
-            label = "屏幕主题",
-            value = themeLabel(ui.themeMode),
-            enabled = true,
-            navigable = true,
-            action = SettingAction.OpenTheme,
-        ),
-        SettingRow(
-            id = "device",
-            label = "机身颜色",
-            value = deviceColorLabel(ui.deviceColor),
-            enabled = true,
-            navigable = true,
-            action = SettingAction.OpenDeviceColor,
-        ),
-        SettingRow(
-            id = "ipod_fullscreen",
-            label = "全屏显示",
-            value = onOffLabel(ui.ipodFullscreen),
-            enabled = true,
-            navigable = false,
-            action = SettingAction.ToggleFullscreen,
-        ),
-    )
+    SettingsLeaf.Appearance -> buildList {
+        add(
+            SettingRow(
+                id = "chrome",
+                label = "界面风格",
+                value = chromeLabel(ui.uiChrome),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenChrome,
+            ),
+        )
+        add(
+            SettingRow(
+                id = "theme",
+                label = "屏幕主题",
+                value = themeLabel(ui.themeMode),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenTheme,
+            ),
+        )
+        add(
+            SettingRow(
+                id = "device",
+                label = "机身颜色",
+                value = deviceColorLabel(ui.deviceColor),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenDeviceColor,
+            ),
+        )
+        if (fullscreenSupported) {
+            add(
+                SettingRow(
+                    id = "ipod_fullscreen",
+                    label = "全屏显示",
+                    value = onOffLabel(ui.ipodFullscreen),
+                    enabled = true,
+                    navigable = false,
+                    action = SettingAction.ToggleFullscreen,
+                ),
+            )
+        }
+    }
     else -> emptyList()
 }
 

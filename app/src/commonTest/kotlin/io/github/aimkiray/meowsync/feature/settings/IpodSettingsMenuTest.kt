@@ -120,7 +120,7 @@ class IpodSettingsMenuTest {
         assertFalse(download[0].navigable)
         assertTrue(download[1].navigable)
 
-        val appearance = settingsSubRows(SettingsLeaf.Appearance, baseUi)
+        val appearance = settingsSubRows(SettingsLeaf.Appearance, baseUi, fullscreenSupported = true)
         assertEquals(listOf("界面风格", "屏幕主题", "机身颜色", "全屏显示"), appearance.map { it.label })
         assertEquals(listOf("iPod", "深色", "黑色", "开"), appearance.map { it.value })
         assertEquals(listOf(true, true, true, false), appearance.map { it.navigable })
@@ -130,9 +130,19 @@ class IpodSettingsMenuTest {
         val appearanceNotFullscreen = settingsSubRows(
             SettingsLeaf.Appearance,
             baseUi.copy(ipodFullscreen = false),
+            fullscreenSupported = true,
         )
         assertEquals("关", appearanceNotFullscreen[3].value)
         assertEquals(SettingAction.ToggleFullscreen, appearanceNotFullscreen[3].action)
+
+        val appearanceUnsupported = settingsSubRows(
+            SettingsLeaf.Appearance,
+            baseUi,
+            fullscreenSupported = false,
+        )
+        assertEquals(listOf("界面风格", "屏幕主题", "机身颜色"), appearanceUnsupported.map { it.label })
+        assertTrue(appearanceUnsupported.all { it.navigable })
+        assertTrue(appearanceUnsupported.none { it.id == "ipod_fullscreen" })
     }
 
     @Test
