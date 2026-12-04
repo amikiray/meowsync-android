@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
@@ -114,6 +117,67 @@ internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
     !ipodShellLayout(width, height).showWheel
 
 /**
+ * Frame-level LCD-vs-IME geometry adjustment.
+ *
+ * - Compact mode (`showWheel == false`): the outer frame column applies `.imePadding()` so
+ *   the centered LCD lifts above the soft keyboard, and caps the LCD height to the unobstructed
+ *   space above the keyboard so scrollable auth/search forms remain reachable.
+ * - Full wheel mode (`showWheel == true`): the click wheel stays stationary behind the keyboard;
+ *   only actual overlap between the LCD bottom edge and the keyboard top edge trims LCD height
+ *   (tall phones have `imeOverlap == 0.dp` and stay untouched).
+ */
+@Immutable
+internal data class IpodLcdImeAdjustment(
+    val effectiveLcdHeight: Dp,
+    val imeOverlap: Dp,
+    val applyColumnImePadding: Boolean,
+)
+
+internal fun ipodLcdImeAdjustment(
+    viewportHeight: Dp,
+    systemBarTop: Dp,
+    systemBarBottom: Dp,
+    imeBottom: Dp,
+    lcdHeight: Dp,
+    showWheel: Boolean,
+    topMargin: Dp = IpodLcdMarginT,
+): IpodLcdImeAdjustment {
+    val safeViewport = viewportHeight.coerceAtLeast(0.dp)
+    val safeTop = systemBarTop.coerceAtLeast(0.dp)
+    val safeBottom = systemBarBottom.coerceAtLeast(0.dp)
+    val safeIme = imeBottom.coerceAtLeast(0.dp)
+    val safeLcd = lcdHeight.coerceAtLeast(0.dp)
+    val safeMargin = topMargin.coerceAtLeast(0.dp)
+
+    val frameHeight = minOf(safeViewport, IpodFrameMaxHeight + safeMargin)
+    if (!showWheel) {
+        val effectiveBottom = maxOf(safeBottom, safeIme)
+        val available = (frameHeight - safeTop - safeMargin - effectiveBottom)
+            .coerceAtLeast(0.dp)
+        val effectiveLcd = minOf(safeLcd, available)
+        val overlap = (safeLcd - effectiveLcd).coerceAtLeast(0.dp)
+        return IpodLcdImeAdjustment(
+            effectiveLcdHeight = effectiveLcd,
+            imeOverlap = overlap,
+            applyColumnImePadding = true,
+        )
+    }
+    val frameTop = ((safeViewport - frameHeight) / 2f).coerceAtLeast(0.dp)
+    val lcdBottom = frameTop + safeTop + safeMargin + safeLcd
+    val imeTop = (safeViewport - safeIme).coerceAtLeast(0.dp)
+    val overlap = if (safeIme > 0.dp) {
+        (lcdBottom - imeTop).coerceAtLeast(0.dp)
+    } else {
+        0.dp
+    }
+    return IpodLcdImeAdjustment(
+        effectiveLcdHeight = (safeLcd - overlap).coerceAtLeast(0.dp),
+        imeOverlap = overlap,
+        applyColumnImePadding = false,
+    )
+}
+
+/**
  * Presentation-only shell wrapper. One [content] call site in full, compact,
  * and unframed modes so Scaffold/NavHost identity survives Pixel↔iPod and
  * auth↔Home. Disabled = a full-size neutral container (no cap, body paint,
@@ -146,12 +210,30 @@ fun IpodDeviceFrame(
             reveal = value
         }
     }
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .then(if (enabled) Modifier.background(Color.Black) else Modifier),
         contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
     ) {
+        val imeAdjustment = if (enabled) {
+            val density = LocalDensity.current
+            val systemBars = WindowInsets.systemBars
+            val ime = WindowInsets.ime
+            val systemBarTop = with(density) { systemBars.getTop(this).toDp() }
+            val systemBarBottom = with(density) { systemBars.getBottom(this).toDp() }
+            val imeBottom = with(density) { ime.getBottom(this).toDp() }
+            ipodLcdImeAdjustment(
+                viewportHeight = maxHeight,
+                systemBarTop = systemBarTop,
+                systemBarBottom = systemBarBottom,
+                imeBottom = imeBottom,
+                lcdHeight = screenHeight,
+                showWheel = showWheel,
+            )
+        } else {
+            null
+        }
         Box(
             Modifier
                 .then(
@@ -199,6 +281,15 @@ fun IpodDeviceFrame(
                             Modifier
                                 .windowInsetsPadding(WindowInsets.systemBars)
                                 .consumeWindowInsets(WindowInsets.systemBars)
+                                .then(
+                                    if (imeAdjustment?.applyColumnImePadding == true) {
+                                        Modifier
+                                            .imePadding()
+                                            .consumeWindowInsets(WindowInsets.ime)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .padding(
                                     start = IpodLcdMarginH,
                                     top = IpodLcdMarginT,
@@ -220,7 +311,7 @@ fun IpodDeviceFrame(
                         if (lcd != null) {
                             Modifier
                                 .fillMaxWidth()
-                                .height(screenHeight)
+                                .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
                                     if (reveal < 1f) {

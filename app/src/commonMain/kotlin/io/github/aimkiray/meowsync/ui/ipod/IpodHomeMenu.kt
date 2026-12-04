@@ -25,6 +25,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -448,7 +449,7 @@ private fun IpodCoverFlowPage(
 ) {
     val playlistIds = covers.map { it.playlistId }
     val liveCoverState = remember { IpodLiveValue(coverState) }
-    liveCoverState.value = coverState
+    SideEffect { liveCoverState.value = coverState }
     val rowCount = coverFlowBacksideRowCount(backside)
     val playable = coverFlowBacksideHasPlayableTracks(backside)
     val currentQueueItem = if (coverState.mode == CoverFlowMode.Playing) queueState?.current else null

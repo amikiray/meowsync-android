@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -11,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * `_poll` 心跳样本载体（R2 终案——**属主标签投影期判定**）：样本原值
@@ -79,6 +83,10 @@ open class PlaybackControllerCore(
      * 未来写路径被编译期强制走 `emitPoll`。
      */
     private val _poll = MutableStateFlow(PollSample())
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private val volumeWriteSeq = AtomicLong(0L)
+    private val volumePersistMutex = Mutex()
 
     /**
      * P3 三路合一：意图/状态/错误取 `queueManager.playback` 事件镜像（即沿——
@@ -315,14 +323,31 @@ open class PlaybackControllerCore(
     }
 
     /**
-     * 归一化 player-media volume：先写 QueueManager 标量/挂接播放器，再写偏好。
+     * 归一化 player-media volume：先写 QueueManager 标量/挂接播放器，再串行/合并
+     * 落盘到偏好（快速滚轮突发跳过已被覆盖的中间值，且在途期间通过
+     * `beginVolumeWrite`/`endVolumeWrite` 屏蔽旧中间值回流导致实时音量回跳）。
      * 不 `ensureServiceUp`——detach 期音量是偏好/标量，下一次 attach 重放；
      * 不为一次音量调整单独拉起媒体服务。
      */
+    @OptIn(ExperimentalAtomicApi::class)
     suspend fun setVolume(volume: Float) {
         val clamped = clampPlaybackVolume(volume)
-        onPlayerThread { queueManager.setVolume(clamped) }
-        settings.setPlaybackVolume(clamped)
+        val seq = volumeWriteSeq.addAndFetch(1L)
+        queueManager.beginVolumeWrite()
+        try {
+            onPlayerThread {
+                if (volumeWriteSeq.load() == seq) {
+                    queueManager.setVolume(clamped)
+                }
+            }
+            volumePersistMutex.withLock {
+                if (volumeWriteSeq.load() == seq) {
+                    settings.setPlaybackVolume(clamped)
+                }
+            }
+        } finally {
+            queueManager.endVolumeWrite()
+        }
     }
 
     /** 清错误出口：QueueManager 源（合一流的 error 字段由其镜像供——单清源即够） */

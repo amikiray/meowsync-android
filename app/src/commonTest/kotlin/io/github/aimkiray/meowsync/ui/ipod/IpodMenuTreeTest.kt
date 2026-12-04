@@ -635,6 +635,38 @@ class IpodSelectionTest {
         assertEquals(3, liveIndex.current)
         assertEquals(3, liveQueueIndex.current)
     }
+
+    @Test
+    fun liveSelectionIndex_skipsDisabledMidBurst_reversesAndHandlesEmptyList() {
+        val enabled = listOf(true, false, true, false, true, true)
+        val liveIndex = IpodLiveSelectionIndex(initial = 0)
+        val accumulator = WheelAngleAccumulator(thresholdDeg = 23f)
+        val forwardSeen = mutableListOf<Int>()
+        accumulator.advance(0) { }
+        // +70° -> 3 forward ticks skipping disabled indices 1 and 3: 0 -> 2 -> 4 -> 5.
+        accumulator.advance(70) { dir ->
+            forwardSeen += liveIndex.step(enabled, dir)
+        }
+        assertEquals(listOf(2, 4, 5), forwardSeen)
+        assertEquals(5, liveIndex.current)
+
+        // Reverse burst (-70° from anchor 70° -> 0°) -> 3 backward ticks: 5 -> 4 -> 2 -> 0.
+        val reverseSeen = mutableListOf<Int>()
+        accumulator.reset()
+        accumulator.advance(70) { }
+        accumulator.advance(0) { dir ->
+            reverseSeen += liveIndex.step(enabled, dir)
+        }
+        assertEquals(listOf(4, 2, 0), reverseSeen)
+        assertEquals(0, liveIndex.current)
+
+        // Empty list returns -1 for both step() and stepClamped().
+        val emptyLive = IpodLiveSelectionIndex(initial = 2)
+        assertEquals(-1, emptyLive.step(emptyList(), 1))
+        assertEquals(-1, emptyLive.current)
+        assertEquals(-1, emptyLive.stepClamped(0, 1))
+        assertEquals(-1, emptyLive.current)
+    }
 }
 
 class IpodMenuControllerTest {

@@ -1882,4 +1882,39 @@ class QueueManagerTest {
         assertEquals(0.72f, player.volume, 0.000001f)
         job.cancel()
     }
+
+    @Test
+    fun `observeSettingsVolume - setVolume 抛错经 onError 上报且不中断后续同步`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        val delegate = FakeQueuePlayer()
+        var failNext = false
+        val flakyPlayer = object : QueuePlayer by delegate {
+            override var volume: Float
+                get() = delegate.volume
+                set(value) {
+                    if (failNext) {
+                        failNext = false
+                        throw IllegalStateException("player volume write failed")
+                    }
+                    delegate.volume = value
+                }
+        }
+        qm = newManager(settings)
+        qm.attachPlayer(flakyPlayer)
+        failNext = true
+        val errors = mutableListOf<Throwable>()
+        val job = backgroundScope.launch {
+            qm.observeSettingsVolume(onError = { errors += it })
+        }
+        runCurrent()
+        assertEquals(1, errors.size)
+        assertTrue(errors.single() is IllegalStateException)
+
+        // Observer stays alive and applies subsequent volume changes cleanly.
+        settings.setPlaybackVolume(0.76f)
+        runCurrent()
+        assertEquals(0.76f, delegate.volume, 0.000001f)
+        job.cancel()
+    }
 }

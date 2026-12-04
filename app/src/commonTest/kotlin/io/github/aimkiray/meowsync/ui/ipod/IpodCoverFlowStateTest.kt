@@ -421,6 +421,48 @@ class IpodCoverFlowStateTest {
         assertEquals(3, liveState.value.activeIndex)
     }
 
+    @Test
+    fun synchronousWheelBurst_backsideAdvancesAndClampsAtBothBounds() {
+        val liveState = IpodLiveValue(
+            CoverFlowSelectionState(
+                activeIndex = 1,
+                selectedPlaylistId = "b",
+                backsideIndex = 1,
+            ),
+        )
+        val accumulator = WheelAngleAccumulator(thresholdDeg = 23f)
+        // Forward +70° -> 3 synchronous ticks on a 4-row backside: 1 -> 2 -> 3 -> 3 (clamped).
+        accumulator.advance(0) { }
+        accumulator.advance(70) { dir ->
+            val transition = reduceCoverFlowEvent(
+                state = liveState.value,
+                event = CoverFlowEvent.Wheel(direction = dir, rowDelta = dir),
+                playlistIds = ids,
+                backsideRowCount = 4,
+                backsideHasPlayableTracks = true,
+            )
+            liveState.value = transition.state
+        }
+        assertEquals(3, liveState.value.backsideIndex)
+        assertEquals(1, liveState.value.activeIndex)
+
+        // Reverse -95° -> 4 synchronous ticks: 3 -> 2 -> 1 -> 0 -> 0 (clamped at lower bound).
+        accumulator.reset()
+        accumulator.advance(95) { }
+        accumulator.advance(0) { dir ->
+            val transition = reduceCoverFlowEvent(
+                state = liveState.value,
+                event = CoverFlowEvent.Wheel(direction = dir, rowDelta = dir),
+                playlistIds = ids,
+                backsideRowCount = 4,
+                backsideHasPlayableTracks = true,
+            )
+            liveState.value = transition.state
+        }
+        assertEquals(0, liveState.value.backsideIndex)
+        assertEquals(0, stepCoverFlowBacksideIndex(rowCount = 0, current = 2, delta = 3))
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(kotlin.math.abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }

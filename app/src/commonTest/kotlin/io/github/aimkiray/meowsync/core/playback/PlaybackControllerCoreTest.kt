@@ -510,6 +510,48 @@ class PlaybackControllerCoreTest {
     }
 
     @Test
+    fun `setVolume - 并发滚轮突发与 observeSettingsVolume 共行不回跳`() = runTest {
+        val settings = testSettingsRepository()
+        settings.setUiChrome(SettingsRepository.UI_CHROME_IPOD)
+        val qm = QueueManager(
+            FakeQueueSnapshotDao(),
+            JsonUtil.json,
+            TrackRegistry(),
+            settings,
+            backgroundScope,
+        )
+        val player = FakeQueuePlayer()
+        qm.attachPlayer(player)
+        val ctl = TestControllerCore(qm, settings, backgroundScope)
+        val observer = backgroundScope.launch { qm.observeSettingsVolume() }
+        runCurrent()
+        assertEquals(0.5f, player.volume, 0.000001f)
+        player.ops.clear()
+
+        val j1 = launch { ctl.setVolume(0.54f) }
+        val j2 = launch { ctl.setVolume(0.58f) }
+        val j3 = launch { ctl.setVolume(0.62f) }
+        j1.join()
+        j2.join()
+        j3.join()
+        runCurrent()
+
+        val written = player.ops
+            .filter { it.startsWith("setVolume(") }
+            .map { it.removePrefix("setVolume(").removeSuffix(")").toFloat() }
+        assertTrue(written.isNotEmpty())
+        for (i in 1 until written.size) {
+            assertTrue(
+                written[i] >= written[i - 1],
+                "volume regressed backwards in burst: $written",
+            )
+        }
+        assertEquals(0.62f, player.volume, 0.000001f)
+        assertEquals(0.62f, settings.playbackVolume.first(), 0.000001f)
+        observer.cancel()
+    }
+
+    @Test
     fun `clearError - runOnPlayerThread 收口单清源`() = runTest {
         val qm = newManager()
         val ctl = newController(qm)

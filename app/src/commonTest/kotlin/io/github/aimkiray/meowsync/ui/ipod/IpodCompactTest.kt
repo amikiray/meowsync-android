@@ -118,6 +118,82 @@ class IpodCompactTest {
         assertFalse(layout.showWheel)
     }
 
+    @Test
+    fun lcdImeAdjustment_compactFoldCover372x428_liftsAndCapsLcdAboveKeyboard() {
+        val closed = ipodLcdImeAdjustment(
+            viewportHeight = 428.dp,
+            systemBarTop = 24.dp,
+            systemBarBottom = 16.dp,
+            imeBottom = 0.dp,
+            lcdHeight = 260.dp,
+            showWheel = false,
+        )
+        assertTrue(closed.applyColumnImePadding)
+        assertDpNear(closed.effectiveLcdHeight, 260.dp, 0.01.dp)
+        assertDpNear(closed.imeOverlap, 0.dp, 0.01.dp)
+
+        val open = ipodLcdImeAdjustment(
+            viewportHeight = 428.dp,
+            systemBarTop = 24.dp,
+            systemBarBottom = 16.dp,
+            imeBottom = 220.dp,
+            lcdHeight = 260.dp,
+            showWheel = false,
+        )
+        // 428 - 24 (status) - 16 (top margin) - 220 (IME) = 168 dp unobstructed slot.
+        assertTrue(open.applyColumnImePadding)
+        assertDpNear(open.effectiveLcdHeight, 168.dp, 0.01.dp)
+        assertDpNear(open.imeOverlap, 92.dp, 0.01.dp)
+    }
+
+    @Test
+    fun lcdImeAdjustment_compactLandscape800x400_capsLcdToUnobstructedHeight() {
+        val open = ipodLcdImeAdjustment(
+            viewportHeight = 400.dp,
+            systemBarTop = 24.dp,
+            systemBarBottom = 16.dp,
+            imeBottom = 220.dp,
+            lcdHeight = 260.dp,
+            showWheel = false,
+        )
+        // 400 - 24 - 16 - 220 = 140 dp unobstructed slot above IME.
+        assertTrue(open.applyColumnImePadding)
+        assertDpNear(open.effectiveLcdHeight, 140.dp, 0.01.dp)
+        assertDpNear(open.imeOverlap, 120.dp, 0.01.dp)
+    }
+
+    @Test
+    fun lcdImeAdjustment_tallPortrait412x915_zeroOverlapKeepsWheelStationary() {
+        val open = ipodLcdImeAdjustment(
+            viewportHeight = 915.dp,
+            systemBarTop = 32.dp,
+            systemBarBottom = 24.dp,
+            imeBottom = 300.dp,
+            lcdHeight = 260.dp,
+            showWheel = true,
+        )
+        // lcdBottom = 32 + 16 + 260 = 308 dp; imeTop = 915 - 300 = 615 dp -> 0 overlap.
+        assertFalse(open.applyColumnImePadding)
+        assertDpNear(open.imeOverlap, 0.dp, 0.01.dp)
+        assertDpNear(open.effectiveLcdHeight, 260.dp, 0.01.dp)
+    }
+
+    @Test
+    fun lcdImeAdjustment_shortShowWheelWindow_trimsOnlyActualOverlap() {
+        val open = ipodLcdImeAdjustment(
+            viewportHeight = 540.dp,
+            systemBarTop = 24.dp,
+            systemBarBottom = 16.dp,
+            imeBottom = 280.dp,
+            lcdHeight = 260.dp,
+            showWheel = true,
+        )
+        // lcdBottom = 24 + 16 + 260 = 300 dp; imeTop = 540 - 280 = 260 dp -> 40 dp overlap.
+        assertFalse(open.applyColumnImePadding)
+        assertDpNear(open.imeOverlap, 40.dp, 0.01.dp)
+        assertDpNear(open.effectiveLcdHeight, 220.dp, 0.01.dp)
+    }
+
     private fun assertFitsColumn(layout: IpodShellLayout) {
         assertTrue(layout.showWheel)
         val used = layout.lcdHeight + layout.wheelDiameter

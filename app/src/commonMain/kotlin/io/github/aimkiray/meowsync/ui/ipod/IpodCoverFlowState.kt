@@ -181,9 +181,9 @@ fun coverFlowPlaybackCompleted(playbackState: Int, endedIsFailure: Boolean): Boo
 /** Backside rows are normal list rows, so [delta] may already carry velocity skipping. */
 fun stepCoverFlowBacksideIndex(rowCount: Int, current: Int, delta: Int): Int {
     if (rowCount <= 0) return 0
-    if (delta == 0) return current.coerceIn(0, rowCount - 1)
-    val enabled = List(rowCount) { true }
-    return stepSelection(enabled, current.coerceIn(0, rowCount - 1), delta).coerceAtLeast(0)
+    val clamped = current.coerceIn(0, rowCount - 1)
+    if (delta == 0) return clamped
+    return (clamped + delta).coerceIn(0, rowCount - 1)
 }
 
 fun clampCoverFlowBacksideIndex(rowCount: Int, current: Int): Int =

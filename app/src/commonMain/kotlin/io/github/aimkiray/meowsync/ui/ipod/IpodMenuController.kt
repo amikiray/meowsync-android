@@ -2,6 +2,8 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,7 +109,7 @@ internal class IpodLiveSelectionIndex(initial: Int = -1) {
 @Composable
 internal fun rememberLiveSelectionIndex(selectedIndex: Int): IpodLiveSelectionIndex {
     val holder = remember { IpodLiveSelectionIndex(selectedIndex) }
-    holder.sync(selectedIndex)
+    SideEffect { holder.sync(selectedIndex) }
     return holder
 }
 
@@ -121,6 +123,15 @@ class IpodMenuOwner(
 val LocalIpodMenuController = staticCompositionLocalOf<IpodMenuController?> { null }
 
 val LocalIpodPlaying = staticCompositionLocalOf { false }
+
+/**
+ * Whether the enclosing navigation destination is currently the active target
+ * (`transition.targetState == EnterExitState.Visible`). Flipping to `false` on
+ * frame 0 of `exitTransition`/`popExitTransition` lets [IpodRawMenuTarget]
+ * relinquish wheel ownership immediately instead of hijacking input until exit
+ * disposal finishes.
+ */
+val LocalIpodDestinationActive = compositionLocalOf { true }
 
 class IpodHomePageHolder(
     initial: IpodHomePage = IpodHomePage.Main,
@@ -159,12 +170,13 @@ fun IpodRawMenuTarget(
     onLongActivate: () -> Unit = {},
 ) {
     val controller = LocalIpodMenuController.current
+    val effectiveEnabled = enabled && LocalIpodDestinationActive.current
     val step = rememberUpdatedState(onStep)
     val activate = rememberUpdatedState(onActivate)
     val back = rememberUpdatedState(onLocalBack)
     val longActivate = rememberUpdatedState(onLongActivate)
-    DisposableEffect(controller, enabled) {
-        if (controller == null || !enabled) {
+    DisposableEffect(controller, effectiveEnabled) {
+        if (controller == null || !effectiveEnabled) {
             return@DisposableEffect onDispose { }
         }
         val owner = IpodMenuOwner(

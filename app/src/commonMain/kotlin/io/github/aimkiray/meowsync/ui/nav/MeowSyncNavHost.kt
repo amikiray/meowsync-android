@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.nav
 
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -12,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -29,6 +32,7 @@ import io.github.aimkiray.meowsync.feature.player.QueueScreen
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistScreen
 import io.github.aimkiray.meowsync.feature.search.SearchScreen
 import io.github.aimkiray.meowsync.feature.settings.SettingsScreen
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 
 /**
  * §13.1 全路由表装配。
@@ -96,43 +100,55 @@ fun MeowSyncNavHost(
         },
     ) {
         composable<Routes.Onboarding> {
-            OnboardingScreen(navController = navController)
+            IpodDestinationScope {
+                OnboardingScreen(navController = navController)
+            }
         }
         composable<Routes.Login> {
-            LoginScreen(navController = navController)
+            IpodDestinationScope {
+                LoginScreen(navController = navController)
+            }
         }
         composable<Routes.Home> {
-            HomeScreen(
-                tab = homeTab,
-                onSelectHomeTab = onSelectHomeTab,
-                onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
-                onOpenSearch = { navController.navigate(Routes.Search) },
-                onOpenHistory = { navController.navigate(Routes.History) },
-                onOpenDownloads = { navController.navigate(Routes.Downloads) },
-                onOpenSettings = { navController.navigate(Routes.Settings) },
-                onOpenPlayer = openPlayer,
-                onOpenLyrics = openLyrics,
-            )
+            IpodDestinationScope {
+                HomeScreen(
+                    tab = homeTab,
+                    onSelectHomeTab = onSelectHomeTab,
+                    onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
+                    onOpenSearch = { navController.navigate(Routes.Search) },
+                    onOpenHistory = { navController.navigate(Routes.History) },
+                    onOpenDownloads = { navController.navigate(Routes.Downloads) },
+                    onOpenSettings = { navController.navigate(Routes.Settings) },
+                    onOpenPlayer = openPlayer,
+                    onOpenLyrics = openLyrics,
+                )
+            }
         }
         composable<Routes.Playlist> {
-            PlaylistScreen(
-                onBack = { navController.popBackStack() },
-                onOpenPlayer = openPlayer,
-            )
+            IpodDestinationScope {
+                PlaylistScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenPlayer = openPlayer,
+                )
+            }
         }
         composable<Routes.Search> {
-            SearchScreen(
-                onBack = { navController.popBackStack() },
-                onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
-                onOpenPlayer = openPlayer,
-            )
+            IpodDestinationScope {
+                SearchScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
+                    onOpenPlayer = openPlayer,
+                )
+            }
         }
         composable<Routes.History> {
-            HistoryScreen(
-                onBack = { navController.popBackStack() },
-                onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
-                onOpenPlayer = openPlayer,
-            )
+            IpodDestinationScope {
+                HistoryScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
+                    onOpenPlayer = openPlayer,
+                )
+            }
         }
         // §9/§13.4 player 底部弹层动效（Spotify/Apple Music/Finamp sheet 语义）：
         // 自底部滑入覆盖 miniplayer；被 queue/lyrics 前推时原地保层（不位移——
@@ -157,7 +173,9 @@ fun MeowSyncNavHost(
                     fadeOut(animationSpec = tween(280, easing = LinearEasing), targetAlpha = 0.7f)
             },
         ) {
-            PlayerScreen(nav = navController)
+            IpodDestinationScope {
+                PlayerScreen(nav = navController)
+            }
         }
         // v4 §0#5/#6：queue/lyrics 属弹层家族——目的地级 enter 以上滑覆盖为主
         //（1/6 屏幅、260ms LinearOutSlowIn）+ 220ms 短淡辅助；popExit 对称下滑
@@ -172,7 +190,9 @@ fun MeowSyncNavHost(
                     fadeOut(tween(220))
             },
         ) {
-            QueueScreen(nav = navController)
+            IpodDestinationScope {
+                QueueScreen(nav = navController)
+            }
         }
         composable<Routes.Lyrics>(
             enterTransition = {
@@ -184,16 +204,30 @@ fun MeowSyncNavHost(
                     fadeOut(tween(220))
             },
         ) {
-            LyricsScreen(nav = navController)
+            IpodDestinationScope {
+                LyricsScreen(nav = navController)
+            }
         }
         composable<Routes.Downloads> {
-            DownloadsScreen(
-                navController = navController,
-                onOpenPlayer = openPlayer,
-            )
+            IpodDestinationScope {
+                DownloadsScreen(
+                    navController = navController,
+                    onOpenPlayer = openPlayer,
+                )
+            }
         }
         composable<Routes.Settings> {
-            SettingsScreen(navController = navController)
+            IpodDestinationScope {
+                SettingsScreen(navController = navController)
+            }
         }
     }
+}
+
+@Composable
+private fun AnimatedContentScope.IpodDestinationScope(content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalIpodDestinationActive provides (transition.targetState == EnterExitState.Visible),
+        content = content,
+    )
 }

@@ -7,11 +7,16 @@ import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,6 +80,17 @@ class QueueManager(
      * `SettingsRepository.playbackVolume`（QueueManager 自身不写队列快照）。
      */
     private var playbackVolume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
+
+    /** 在途本地音量持久化计数——> 0 时屏蔽旧中间值回流，待全部写落定后再对账最新快照 */
+    private val pendingVolumeWrites = MutableStateFlow(0)
+
+    internal fun beginVolumeWrite() {
+        pendingVolumeWrites.update { it + 1 }
+    }
+
+    internal fun endVolumeWrite() {
+        pendingVolumeWrites.update { (it - 1).coerceAtLeast(0) }
+    }
 
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
 
@@ -236,7 +252,14 @@ class QueueManager(
             val clamped = clampPlaybackVolume(volume)
             if (playbackVolume == clamped) return
             playbackVolume = clamped
-            scope.launch { runCatching { settings.setPlaybackVolume(clamped) } }
+            beginVolumeWrite()
+            scope.launch {
+                try {
+                    runCatching { settings.setPlaybackVolume(clamped) }
+                } finally {
+                    endVolumeWrite()
+                }
+            }
             refreshPlayback()
         }
     }
@@ -545,19 +568,31 @@ class QueueManager(
     /**
      * 持续镜像 `settings.playbackVolume`（含未写键时随 chrome 派生的 1.0/0.5 默认值）
      * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量。
+     * 期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0），延迟至全部本地写收敛
+     * 后再读最新已提交快照，避免快速滚轮突发回流旧中间值导致实时音量回跳。
      * 由平台播放宿主在主线程亲和 scope 内驱动，宿主销毁/detach 时取消。
      */
     suspend fun observeSettingsVolume(onError: (Throwable) -> Unit = {}) {
-        settings.playbackVolume
-            .distinctUntilChanged()
+        combine(
+            settings.playbackVolume.distinctUntilChanged(),
+            pendingVolumeWrites,
+        ) { _, pending -> pending }
             .conflate()
+            .onEach { pending ->
+                if (pending == 0) {
+                    runCatching {
+                        setVolume(settings.playbackVolume.first())
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        onError(error)
+                    }
+                }
+            }
             .catch { error ->
                 if (error is CancellationException) throw error
                 onError(error)
             }
-            .collect { volume ->
-                setVolume(volume)
-            }
+            .collect()
     }
 
     // ── 结构编辑 ──
