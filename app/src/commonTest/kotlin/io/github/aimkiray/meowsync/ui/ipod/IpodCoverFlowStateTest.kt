@@ -390,6 +390,14 @@ class IpodCoverFlowStateTest {
         assertNear(-88.5556f, centerOffset.value, tol = 0.001f)
     }
 
+    @Test
+    fun coverFlowCardClickEnabled_allowsBrowseAndPlayingActiveOnly() {
+        assertTrue(coverFlowCardClickEnabled(CoverFlowMode.Browse, playingActive = false))
+        assertFalse(coverFlowCardClickEnabled(CoverFlowMode.Backside, playingActive = false))
+        assertTrue(coverFlowCardClickEnabled(CoverFlowMode.Playing, playingActive = true))
+        assertFalse(coverFlowCardClickEnabled(CoverFlowMode.Playing, playingActive = false))
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(kotlin.math.abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }

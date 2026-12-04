@@ -83,6 +83,7 @@ fun HomeScreen(
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenLyrics: () -> Unit = {},
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -151,6 +152,7 @@ fun HomeScreen(
             onOpenDownloads = onOpenDownloads,
             onOpenSettings = onOpenSettings,
             onOpenPlayer = onOpenPlayer,
+            onOpenLyrics = onOpenLyrics,
             onShuffle = {
                 homeScope.launch {
                     val ok = viewModel.shuffleAll()

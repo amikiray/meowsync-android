@@ -1187,7 +1187,10 @@ speed/quality/download status and chevrons. That child temporarily replaces the
 page while open, steps 1-by-1 via `ipodMenuStepDelta`, center activates, and
 MENU/Back unwinds it before the route;
 product sheets opened from it own input, so wheel center/rotate are gated and
-MENU/Back dismisses the top sheet first. The default page remains fixed/non-scrolling
+MENU/Back dismisses the top sheet first. Tapping the Now Playing album cover
+flushes any active scrub and opens Lyrics directly (long-pressing the cover or
+metadata row still opens 选项; Pixel Now Playing likewise opens Lyrics on cover
+tap). The default page remains fixed/non-scrolling
 in the 70%/30% split with no action rows or transport buttons. Pixel artwork is unchanged.
 
 
@@ -1219,7 +1222,7 @@ Netease fetcher rather than a divergent copy.
 
 Compose has no CSS `preserve-3d`/backface model, so the flip is explicit: browse active rotation is `0°`;
 selected active rotation is `-180°`; playing active rotation is `+35°` with the cover's left edge at
-x `midpoint / 9` and y `8 dp`. These mode-driven corrections compose over the pure pos-driven Classipod
+x `midpoint / 9`. These mode-driven corrections compose over the pure pos-driven Classipod
 browse geometry: rotationY values about one axis add, and modes lock carousel scrolling so they only ever
 engage at `pos == 0` where the browse terms are identity. The selected card's backface target carries the
 proportional `translateY(25%)` term (`25%` of the dynamic cover edge — the tannerv `4 dp` lift is gone with
@@ -1270,7 +1273,9 @@ crossfades as tracks advance. Browse/Backside keep the playlist cover; empty tra
 the playlist cover rather than the placeholder (`coverFlowArtworkUrls`). It hides the duplicate artwork slot while
 preserving the 70/30 Now Playing layout, changes the LCD title to 正在播放, and reuses
 `ui/ipod/IpodNowPlayingControls.kt`: center toggles scrub, scrub is exactly one second per raw tick with
-300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Global
+300 ms trailing seek, otherwise volume is exactly ±0.04 per raw tick with the 3 s serial timeout. Tapping the
+active playing cover flushes any pending scrub and opens the Lyrics page directly (MENU/Back returns to
+Cover Flow Playing via the saved page and Cover Flow selection state). Global
 wheel play/pause/previous/next remains owned by `AppScaffold` and is not duplicated.
 
 ### iPod-native lyrics page

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -304,6 +305,11 @@ internal fun ipodCoverFlowReflectionVisible(
     playingActive: Boolean,
 ): Boolean = !selected || playingActive
 
+internal fun coverFlowCardClickEnabled(
+    mode: CoverFlowMode,
+    playingActive: Boolean,
+): Boolean = mode == CoverFlowMode.Browse || playingActive
+
 internal fun coverFlowArtworkUrls(
     playlistUrls: List<String>,
     playingTrackUrls: List<String>,
@@ -339,6 +345,7 @@ fun IpodCoverFlow(
     onSelectActive: () -> Unit,
     onActivateBacksideIndex: (Int) -> Unit,
     onSelectBacksideIndex: (Int) -> Unit,
+    onPlayingCoverClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     onCoverSizePx: (Int) -> Unit = {},
 ) {
@@ -426,9 +433,13 @@ fun IpodCoverFlow(
                         onSelectBacksideIndex(row)
                         onActivateBacksideIndex(row)
                     },
-                    clickEnabled = mode == CoverFlowMode.Browse,
+                    clickEnabled = coverFlowCardClickEnabled(mode, playingActive),
                     onClick = {
-                        if (i == index) onSelectActive() else onSelectIndex(i)
+                        when {
+                            playingActive -> onPlayingCoverClick()
+                            i == index -> onSelectActive()
+                            else -> onSelectIndex(i)
+                        }
                     },
                     modifier = Modifier.zIndex(
                         CoverFlowAlbumsZ +
@@ -609,12 +620,20 @@ private fun CoverFlowCard(
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
                 clip = false
             }
+            .then(
+                if (playingActive) {
+                    Modifier.semantics { contentDescription = "查看歌词" }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 enabled = clickEnabled,
                 interactionSource = remember(item.playlistId) {
                     MutableInteractionSource()
                 },
                 indication = null,
+                role = if (playingActive) Role.Button else null,
                 onClick = onClick,
             ),
     ) {

@@ -49,6 +49,9 @@ fun MeowSyncNavHost(
     val openPlayer: () -> Unit = {
         navController.navigate(Routes.Player) { launchSingleTop = true }
     }
+    val openLyrics: () -> Unit = {
+        navController.navigate("lyrics") { launchSingleTop = true }
+    }
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -108,6 +111,7 @@ fun MeowSyncNavHost(
                 onOpenDownloads = { navController.navigate(Routes.Downloads) },
                 onOpenSettings = { navController.navigate(Routes.Settings) },
                 onOpenPlayer = openPlayer,
+                onOpenLyrics = openLyrics,
             )
         }
         composable<Routes.Playlist> {

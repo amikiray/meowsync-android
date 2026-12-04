@@ -91,6 +91,7 @@ fun IpodHomeMenu(
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenLyrics: () -> Unit = {},
     onShuffle: () -> Unit,
     onImport: () -> Unit,
     onRetryArchives: () -> Unit,
@@ -237,6 +238,7 @@ fun IpodHomeMenu(
                 overlayOpen = overlayOpen,
                 onDismissOverlay = onDismissOverlay,
                 onOpenPlaylist = onOpenPlaylist,
+                onOpenLyrics = onOpenLyrics,
                 onClose = { setPage(IpodHomePage.Music) },
                 wheelEnabled = ipodCoverFlowInputEnabled(page),
                 onCoverSizePx = { px ->
@@ -440,6 +442,7 @@ private fun IpodCoverFlowPage(
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenLyrics: () -> Unit = {},
     onClose: () -> Unit,
     wheelEnabled: Boolean,
     onCoverSizePx: (Int) -> Unit = {},
@@ -655,6 +658,14 @@ private fun IpodCoverFlowPage(
             onSelectBacksideIndex = { index ->
                 if (!overlayOpen) {
                     onCoverState(coverState.copy(backsideIndex = clampCoverFlowBacksideIndex(rowCount, index)))
+                }
+            },
+            onPlayingCoverClick = {
+                if (!overlayOpen && controls?.dragging != true) {
+                    controls?.closeScrubAndFlush { positionMs, queueId ->
+                        onSeek(positionMs, queueId)
+                    }
+                    onOpenLyrics()
                 }
             },
             modifier = Modifier.weight(1f),

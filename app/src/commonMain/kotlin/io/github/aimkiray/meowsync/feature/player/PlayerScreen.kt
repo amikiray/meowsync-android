@@ -1018,7 +1018,12 @@ private fun PlayerContent(
                     Modifier.weight(1f).fillMaxHeight(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    PlayerCover(trackId = track.id, coverUrls = coverUrls, size = coverSize)
+                    PlayerCover(
+                        trackId = track.id,
+                        coverUrls = coverUrls,
+                        size = coverSize,
+                        onClick = onLyricsClick,
+                    )
                 }
                 Column(
                     Modifier
@@ -1220,7 +1225,12 @@ private fun PlayerContent(
                     ) {
                         Spacer(Modifier.height(8.dp))
 
-                        PlayerCover(trackId = track.id, coverUrls = coverUrls, size = coverSize)
+                        PlayerCover(
+                            trackId = track.id,
+                            coverUrls = coverUrls,
+                            size = coverSize,
+                            onClick = onLyricsClick,
+                        )
 
                         Spacer(Modifier.height(20.dp))
 
@@ -1764,6 +1774,22 @@ private fun IpodNowPlaying(
                 IpodReflectiveCover(
                     track = track,
                     coverSize = npCoverSize,
+                    modifier = Modifier
+                        .semantics { contentDescription = "查看歌词" }
+                        .combinedClickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            role = Role.Button,
+                            onClick = {
+                                if (!overlayOpen && !actionsOpen && !controls.dragging) {
+                                    controls.closeScrubAndFlush(onSeek)
+                                    onLyricsClick()
+                                }
+                            },
+                            onLongClick = {
+                                if (!overlayOpen && !actionsOpen) openActions()
+                            },
+                        ),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -1896,7 +1922,12 @@ private fun IpodReflectiveCover(
 }
 
 @Composable
-private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
+private fun PlayerCover(
+    trackId: String,
+    coverUrls: List<String>,
+    size: Dp,
+    onClick: (() -> Unit)? = null,
+) {
     val shape = PixelCornerShape(steps = 3, step = 2.dp)
     // themepack-visual-v4 §0#10：`player_cover_default`——占位/失败兜底处
     // painter Success → Image(Crop) 满幅替 72dp Music 图标；非 Success 原样
@@ -1906,7 +1937,20 @@ private fun PlayerCover(trackId: String, coverUrls: List<String>, size: Dp) {
     Box(
         modifier = Modifier
             .size(size)
-            .pixelShadow(offset = 4.dp, color = PixelColors.pxShadow, shape = shape),
+            .pixelShadow(offset = 4.dp, color = PixelColors.pxShadow, shape = shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "查看歌词",
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Crossfade(
             targetState = trackId to coverUrls,
