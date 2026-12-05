@@ -75,7 +75,10 @@ internal fun IpodLcdOverlay(
     val latestDestinationActive by rememberUpdatedState(LocalIpodDestinationActive.current)
     val entryContent = remember {
         @Composable {
-            CompositionLocalProvider(LocalIpodDestinationActive provides latestDestinationActive) {
+            CompositionLocalProvider(
+                LocalIpodDestinationActive provides latestDestinationActive,
+                LocalIpodInOverlay provides true,
+            ) {
                 Box(
                     Modifier
                         .fillMaxSize()

@@ -148,6 +148,7 @@ import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverPainter
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodCoverSourcePx
 import io.github.aimkiray.meowsync.ui.ipod.rememberIpodNowPlayingControlState
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodFitCoverInMax
 import io.github.aimkiray.meowsync.ui.ipod.ipodMenuStepDelta
@@ -2646,14 +2647,14 @@ private fun IpodSpeedOverlay(
     var highlight by remember { mutableIntStateOf(initialIndex) }
     val liveHighlight = rememberLiveSelectionIndex(highlight)
     val enabled = remember { List(SPEED_OPTIONS.size) { true } }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val listState = rememberLazyListState()
 
     IpodLcdOverlay {
         val lcd = LocalIpodColors.current
         LaunchedEffect(highlight) {
             listState.jumpToSelectedIfHidden(highlight)
         }
-        BackHandler { onDismiss() }
+        BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
         IpodMenuTarget(
             itemCount = SPEED_OPTIONS.size,
             onStep = { delta ->
@@ -2721,7 +2722,7 @@ private fun IpodQualityOverlay(
         LaunchedEffect(highlight) {
             listState.jumpToSelectedIfHidden(highlight)
         }
-        BackHandler { onDismiss() }
+        BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
         IpodMenuTarget(
             itemCount = IPOD_QUALITY_OPTIONS.size,
             onStep = { delta ->

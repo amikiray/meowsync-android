@@ -500,12 +500,12 @@ fun IpodDeviceFrame(
                             LocalIpodLcdOverlayHost provides (if (enabled) overlayHost else null),
                         ) {
                             content()
-                        }
-                        if (enabled) {
-                            overlayHost.entries.forEach { entry ->
-                                key(entry.id) {
-                                    Box(Modifier.matchParentSize()) {
-                                        entry.contentState.value()
+                            if (enabled) {
+                                overlayHost.entries.forEach { entry ->
+                                    key(entry.id) {
+                                        Box(Modifier.matchParentSize()) {
+                                            entry.contentState.value()
+                                        }
                                     }
                                 }
                             }

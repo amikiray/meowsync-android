@@ -315,6 +315,10 @@ fun AppScaffold(
                                 }
                             },
                             onMenuLongClick = {
+                                if (menuLatest.value.hasOverlayOwner) {
+                                    menuLatest.value.localBack()
+                                    return@IpodWheelPlayingSlot
+                                }
                                 val nav = navLatest.value
                                 val route = routeBase(nav.currentBackStackEntry?.destination?.route)
                                 if (!longMenuHomeAllowed(route, sessionManager.state.value, startDestination)) {

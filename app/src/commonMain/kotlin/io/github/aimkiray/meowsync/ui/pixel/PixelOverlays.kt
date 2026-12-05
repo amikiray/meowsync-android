@@ -56,6 +56,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodOverlayActionButton
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodLcdOverlayHost
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
@@ -89,7 +90,7 @@ fun PixelBottomSheet(
     if (ipod && LocalIpodLcdOverlayHost.current != null) {
         val lcd = LocalIpodColors.current
         IpodLcdOverlay {
-            BackHandler { onDismiss() }
+            BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
             IpodMenuTarget(
                 itemCount = 0,
                 onStep = {},
@@ -230,7 +231,9 @@ fun PixelDialog(
         }
         val liveFocus = rememberLiveSelectionIndex(focusedIndex)
         IpodLcdOverlay {
-            BackHandler(enabled = properties.dismissOnBackPress) { onDismiss() }
+            BackHandler(enabled = LocalIpodDestinationActive.current) {
+                if (properties.dismissOnBackPress) onDismiss()
+            }
             IpodMenuTarget(
                 itemCount = buttonCount,
                 onStep = { delta ->
