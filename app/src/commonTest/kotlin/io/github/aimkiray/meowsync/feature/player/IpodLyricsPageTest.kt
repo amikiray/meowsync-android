@@ -457,4 +457,13 @@ class IpodLyricsPageTest {
         assertEquals("转动圆环调字号 · 中键/MENU 完成", ipodLyricSettingsHint(IpodLyricAdjustTarget.FontScale))
         assertEquals("中键切换/调整 · MENU 返回歌词", ipodLyricSettingsHint(null))
     }
+
+    @Test
+    fun lyricsSettingsValueIsTabular_onlyForNumericStepperValues() {
+        assertTrue(ipodLyricsSettingsValueIsTabular(IpodLyricSettingId.Offset, enabled = true))
+        assertFalse(ipodLyricsSettingsValueIsTabular(IpodLyricSettingId.Offset, enabled = false))
+        assertTrue(ipodLyricsSettingsValueIsTabular(IpodLyricSettingId.FontScale, enabled = true))
+        assertFalse(ipodLyricsSettingsValueIsTabular(IpodLyricSettingId.DisplayMode, enabled = true))
+        assertFalse(ipodLyricsSettingsValueIsTabular(IpodLyricSettingId.OffsetReset, enabled = true))
+    }
 }

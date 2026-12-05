@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -160,6 +161,17 @@ internal enum class IpodLyricSettingId {
 internal enum class IpodLyricAdjustTarget {
     Offset,
     FontScale,
+}
+
+internal fun ipodLyricsSettingsValueIsTabular(
+    id: IpodLyricSettingId,
+    enabled: Boolean,
+): Boolean = when (id) {
+    IpodLyricSettingId.Offset -> enabled
+    IpodLyricSettingId.FontScale -> true
+    IpodLyricSettingId.DisplayMode,
+    IpodLyricSettingId.OffsetReset,
+    -> false
 }
 
 internal data class IpodLyricSettingRow(
@@ -890,18 +902,27 @@ private fun IpodLyricAdjustableRow(
                     maxLines = 1,
                 )
             }
+            val tabularValue = ipodLyricsSettingsValueIsTabular(row.id, row.enabled)
+            val valueWeight = if (row.adjusting) FontWeight.Bold else FontWeight.Normal
+            val valueStyle = if (tabularValue) {
+                IpodTypography.duration.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 15.6.sp,
+                    fontWeight = valueWeight,
+                )
+            } else {
+                IpodTypography.bodySm.copy(fontWeight = valueWeight)
+            }
             IpodText(
                 text = row.value,
-                style = IpodTypography.bodySm.copy(
-                    fontWeight = if (row.adjusting) FontWeight.Bold else FontWeight.Normal,
-                ),
+                style = valueStyle,
                 color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .padding(horizontal = 3.dp)
-                    .widthIn(min = 42.dp, max = 96.dp),
+                    .widthIn(min = if (tabularValue) 52.dp else 42.dp, max = 96.dp),
             )
             Box(
                 Modifier

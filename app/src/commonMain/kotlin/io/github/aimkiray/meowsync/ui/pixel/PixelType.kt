@@ -84,7 +84,7 @@ object PixelTypography {
 
     /** 10sp 数字串——进度时间、比特率、计数。 */
     val mono: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 10, 14)
+        @Composable get() = pixelStyle(PixelDisplay, 10, 14).copy(fontFeatureSettings = "tnum")
 
     /** 8sp 特性 chip / VIP·HTTP 徽标（拉丁短词专用）。 */
     val chip: TextStyle

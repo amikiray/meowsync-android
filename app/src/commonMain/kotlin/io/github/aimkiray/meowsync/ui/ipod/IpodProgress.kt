@@ -28,16 +28,31 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 internal val IpodProgressLabelWidth = 40.dp
 internal val IpodProgressBarHeight = 16.dp
 internal val IpodProgressBarSpacing = 8.dp
+
+/**
+ * Tabular monospace timestamp style for [IpodProgressRow] elapsed/remaining labels.
+ * Uses [IpodTypography.duration] (`FontFamily.Monospace` + `"tnum"`) at `11.sp` so
+ * `0..9` and `:` share identical advance widths across OEM ROMs (including ZUI where
+ * `FontFamily.Default` ignores `"tnum"`) while fitting up to `−59:59` inside [IpodProgressLabelWidth].
+ */
+internal fun ipodProgressLabelStyle(scrubbing: Boolean): TextStyle =
+    IpodTypography.duration.copy(
+        fontSize = 11.sp,
+        lineHeight = 13.2.sp,
+        fontWeight = if (scrubbing) FontWeight.SemiBold else FontWeight.Normal,
+    )
 
 /** WCAG AA scrub accent for Light (`selectedBottom` #347AB5) and Dark (`selectedTop` #3CB8FF) LCDs. */
 internal fun ipodScrubAccentColor(lcd: IpodColors): Color =
@@ -298,14 +313,7 @@ fun IpodProgressRow(
     val lcd = LocalIpodColors.current
     val scrubAccent = ipodScrubAccentColor(lcd)
     val labelColor = if (scrubbing) scrubAccent else lcd.text
-    val labelStyle = if (scrubbing) {
-        IpodTypography.caption.copy(
-            fontWeight = FontWeight.SemiBold,
-            fontFeatureSettings = "tnum",
-        )
-    } else {
-        IpodTypography.caption.copy(fontFeatureSettings = "tnum")
-    }
+    val labelStyle = ipodProgressLabelStyle(scrubbing)
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = tween(IPOD_PROGRESS_FILL_ANIMATION_MS),
