@@ -274,6 +274,16 @@ object IpodTypography {
  * Already-LCD styles keep their IpodTypography slot.
  */
 internal fun lcdTypography(style: TextStyle): TextStyle {
+    if (style.fontFamily == FontFamily.Monospace) {
+        return if (style.fontFeatureSettings == "tnum") {
+            style
+        } else {
+            style.copy(fontFeatureSettings = "tnum")
+        }
+    }
+    if (style.fontFeatureSettings == "tnum") {
+        return IpodTypography.duration
+    }
     if (style.fontFamily == IpodLcdFontFamily) {
         return when {
             style.fontWeight == FontWeight.Medium &&

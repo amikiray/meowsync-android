@@ -1840,10 +1840,9 @@ private fun IpodNowPlaying(
                     IpodText(
                         text = trackPositionLabel,
                         color = lcd.textSecondary,
-                        style = IpodTypography.caption.copy(
+                        style = IpodTypography.duration.copy(
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
-                            fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,
                         softWrap = false,
