@@ -327,6 +327,38 @@ internal fun wheelPointerRegion(
 }
 
 /**
+ * Single-pass Gaussian CDF radial stops approximating CSS
+ * `box-shadow: <color> 0px 1em 3em inset` on the 90 px center disc
+ * (`R = 45 px`, `offsetY = 0.356 * R`, `maxRadius = 1.356 * R`).
+ */
+internal fun ipodCenterButtonInsetStops(
+    shadowColor: Color,
+    isBlack: Boolean,
+): Array<Pair<Float, Color>> = if (isBlack) {
+    arrayOf(
+        0.00f to Color.Transparent,
+        0.25f to shadowColor.copy(alpha = 0.05f),
+        0.45f to shadowColor.copy(alpha = 0.14f),
+        0.62f to shadowColor.copy(alpha = 0.28f),
+        0.74f to shadowColor.copy(alpha = 0.45f),
+        0.85f to shadowColor.copy(alpha = 0.62f),
+        0.94f to shadowColor.copy(alpha = 0.74f),
+        1.00f to shadowColor.copy(alpha = 0.84f),
+    )
+} else {
+    arrayOf(
+        0.00f to Color.Transparent,
+        0.25f to shadowColor.copy(alpha = 0.03f),
+        0.45f to shadowColor.copy(alpha = 0.09f),
+        0.62f to shadowColor.copy(alpha = 0.20f),
+        0.74f to shadowColor.copy(alpha = 0.33f),
+        0.85f to shadowColor.copy(alpha = 0.47f),
+        0.94f to shadowColor.copy(alpha = 0.59f),
+        1.00f to shadowColor.copy(alpha = 0.68f),
+    )
+}
+
+/**
  * Upstream click wheel: fixed circular surface, rectangular padded glyph hitboxes,
  * rotation originating anywhere on the root, velocity-sensitive ticks, and separate
  * 500 ms MENU/center long presses. A rotation suppresses the release click; the
@@ -576,60 +608,45 @@ fun IpodClickWheel(
                             onDrawBehind {}
                         } else {
                             val centerPoint = Offset(size.width / 2f, size.height / 2f)
-                            // Faithful `box-shadow: <color> 0px 1em 3em inset`: soft
-                            // top-down concave wash + broad perimeter rim biased
-                            // slightly downward + delicate bottom inner catch-light.
-                            val verticalWash = Brush.verticalGradient(
-                                colorStops = if (isBlack) {
-                                    arrayOf(
-                                        0.00f to insetShadow.copy(alpha = 0.84f),
-                                        0.32f to insetShadow.copy(alpha = 0.45f),
-                                        0.62f to insetShadow.copy(alpha = 0.14f),
-                                        0.85f to Color.Transparent,
-                                    )
-                                } else {
-                                    arrayOf(
-                                        0.00f to insetShadow.copy(alpha = 0.58f),
-                                        0.32f to insetShadow.copy(alpha = 0.30f),
-                                        0.62f to insetShadow.copy(alpha = 0.08f),
-                                        0.85f to Color.Transparent,
-                                    )
-                                },
-                                startY = 0f,
-                                endY = size.height,
+                            // Faithful `box-shadow: <color> 0px 1em 3em inset`: single
+                            // smooth radially-symmetric Gaussian CDF concave dish +
+                            // micro top-rim ambient lip + soft bottom inner catch-light.
+                            val concaveDish = Brush.radialGradient(
+                                colorStops = ipodCenterButtonInsetStops(insetShadow, isBlack),
+                                center = Offset(centerPoint.x, centerPoint.y + r * 0.356f),
+                                radius = r * 1.356f,
                             )
-                            val perimeterRim = Brush.radialGradient(
+                            val topLipAmbient = Brush.radialGradient(
                                 colorStops = arrayOf(
                                     0.00f to Color.Transparent,
-                                    0.55f to Color.Transparent,
-                                    0.82f to insetShadow.copy(alpha = if (isBlack) 0.28f else 0.18f),
-                                    1.00f to insetShadow.copy(alpha = if (isBlack) 0.65f else 0.44f),
+                                    0.85f to Color.Transparent,
+                                    1.00f to Color.Black.copy(alpha = if (isBlack) 0.16f else 0.05f),
                                 ),
-                                center = Offset(centerPoint.x, centerPoint.y + r * 0.28f),
-                                radius = r * 1.18f,
+                                center = Offset(centerPoint.x, centerPoint.y + r * 0.08f),
+                                radius = r * 1.02f,
                             )
-                            val catchLightInset = 1.55.dp.toPx()
+                            val catchLightInset = 1.5.dp.toPx()
                             val catchLightDiameter = (size.minDimension - catchLightInset * 2f)
                                 .coerceAtLeast(0f)
                             val catchLightBrush = Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0.55f to Color.Transparent,
                                     1.00f to Color.White.copy(
-                                        alpha = if (isBlack) 0.12f else 0.55f,
+                                        alpha = if (isBlack) 0.10f else 0.42f,
                                     ),
                                 ),
                                 startY = 0f,
                                 endY = size.height,
                             )
-                            val catchLightStroke = Stroke(width = 1.1.dp.toPx())
+                            val catchLightStroke = Stroke(width = 1.dp.toPx())
                             onDrawBehind {
                                 drawCircle(
-                                    brush = verticalWash,
+                                    brush = concaveDish,
                                     radius = r,
                                     center = centerPoint,
                                 )
                                 drawCircle(
-                                    brush = perimeterRim,
+                                    brush = topLipAmbient,
                                     radius = r,
                                     center = centerPoint,
                                 )
