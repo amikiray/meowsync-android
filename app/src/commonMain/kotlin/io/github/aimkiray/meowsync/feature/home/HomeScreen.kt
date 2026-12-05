@@ -54,6 +54,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
@@ -517,11 +518,12 @@ private fun IpodImportPlaylistOverlay(
     } else {
         nearestEnabled(enabledButtons, focusedIndex)
     }
+    LaunchedEffect(resolvedFocus) { focusedIndex = resolvedFocus }
     val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
 
     IpodLcdOverlay {
         val lcd = LocalIpodColors.current
-        BackHandler { onDismiss() }
+        BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
         IpodMenuTarget(
             itemCount = 2,
             onStep = { delta ->
