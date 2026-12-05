@@ -106,6 +106,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.model.Track
@@ -129,6 +130,8 @@ import io.github.aimkiray.meowsync.ui.ipod.IPOD_REFLECTION_HEIGHT_FRACTION
 import io.github.aimkiray.meowsync.ui.ipod.IpodControlLane
 import io.github.aimkiray.meowsync.ui.ipod.IpodCssEase
 import io.github.aimkiray.meowsync.ui.ipod.IpodIcons
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdOverlay
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingAction
 import io.github.aimkiray.meowsync.ui.ipod.IpodNowPlayingRotationOwner
@@ -509,18 +512,34 @@ fun AnimatedContentScope.PlayerScreen(
     }
 
     if (showSpeedSheet) {
-        SpeedSheet(
-            current = playback.speed,
-            onSelect = vm::setSpeed,
-            onDismiss = { showSpeedSheet = false },
-        )
+        if (isIpodChrome()) {
+            IpodSpeedOverlay(
+                current = playback.speed,
+                onSelect = vm::setSpeed,
+                onDismiss = { showSpeedSheet = false },
+            )
+        } else {
+            SpeedSheet(
+                current = playback.speed,
+                onSelect = vm::setSpeed,
+                onDismiss = { showSpeedSheet = false },
+            )
+        }
     }
     if (showQualitySheet) {
-        QualitySheet(
-            currentBr = quality,
-            onSelect = vm::setAudioQuality,
-            onDismiss = { showQualitySheet = false },
-        )
+        if (isIpodChrome()) {
+            IpodQualityOverlay(
+                currentBr = quality,
+                onSelect = vm::setAudioQuality,
+                onDismiss = { showQualitySheet = false },
+            )
+        } else {
+            QualitySheet(
+                currentBr = quality,
+                onSelect = vm::setAudioQuality,
+                onDismiss = { showQualitySheet = false },
+            )
+        }
     }
     if (showMenu) {
         queue.current?.track?.let { track ->
@@ -2605,6 +2624,147 @@ private fun SeekBar(
                 style = PixelTypography.mono,
                 color = dimColor,
             )
+        }
+    }
+}
+
+private val IPOD_QUALITY_OPTIONS = listOf(
+    Triple(SettingsRepository.QUALITY_HIGH, "高音质", "320 kbps"),
+    Triple(SettingsRepository.QUALITY_STANDARD, "标准", "192 kbps"),
+)
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IpodSpeedOverlay(
+    current: Float,
+    onSelect: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialIndex = remember(current) {
+        SPEED_OPTIONS.indexOfFirst { abs(it - current) < 0.001f }.coerceAtLeast(0)
+    }
+    var highlight by remember { mutableIntStateOf(initialIndex) }
+    val liveHighlight = rememberLiveSelectionIndex(highlight)
+    val enabled = remember { List(SPEED_OPTIONS.size) { true } }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+
+    IpodLcdOverlay {
+        val lcd = LocalIpodColors.current
+        LaunchedEffect(highlight) {
+            listState.jumpToSelectedIfHidden(highlight)
+        }
+        BackHandler { onDismiss() }
+        IpodMenuTarget(
+            itemCount = SPEED_OPTIONS.size,
+            onStep = { delta ->
+                val next = liveHighlight.step(enabled, delta).coerceAtLeast(0)
+                liveHighlight.sync(next)
+                highlight = next
+            },
+            onActivate = {
+                SPEED_OPTIONS.getOrNull(liveHighlight.current)?.let { speed ->
+                    onSelect(speed)
+                    onDismiss()
+                }
+            },
+            onLocalBack = {
+                onDismiss()
+                true
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(lcd.background),
+        ) {
+            IpodStatusBar(
+                title = IpodMenuTree.SPEED_TITLE,
+                playing = LocalIpodPlaying.current,
+            )
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                itemsIndexed(SPEED_OPTIONS, key = { _, speed -> speed }) { index, speed ->
+                    IpodSettingsRow(
+                        label = speedLabel(speed),
+                        value = if (abs(speed - 1.0f) < 0.001f) "默认" else null,
+                        selected = index == highlight,
+                        navigable = false,
+                        checked = abs(speed - current) < 0.001f,
+                        onClick = {
+                            highlight = index
+                            onSelect(speed)
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IpodQualityOverlay(
+    currentBr: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialIndex = remember(currentBr) {
+        IPOD_QUALITY_OPTIONS.indexOfFirst { it.first == currentBr }.coerceAtLeast(0)
+    }
+    var highlight by remember { mutableIntStateOf(initialIndex) }
+    val liveHighlight = rememberLiveSelectionIndex(highlight)
+    val enabled = remember { List(IPOD_QUALITY_OPTIONS.size) { true } }
+    val listState = rememberLazyListState()
+
+    IpodLcdOverlay {
+        val lcd = LocalIpodColors.current
+        LaunchedEffect(highlight) {
+            listState.jumpToSelectedIfHidden(highlight)
+        }
+        BackHandler { onDismiss() }
+        IpodMenuTarget(
+            itemCount = IPOD_QUALITY_OPTIONS.size,
+            onStep = { delta ->
+                val next = liveHighlight.step(enabled, delta).coerceAtLeast(0)
+                liveHighlight.sync(next)
+                highlight = next
+            },
+            onActivate = {
+                IPOD_QUALITY_OPTIONS.getOrNull(liveHighlight.current)?.let { (br, _, _) ->
+                    onSelect(br)
+                    onDismiss()
+                }
+            },
+            onLocalBack = {
+                onDismiss()
+                true
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(lcd.background),
+        ) {
+            IpodStatusBar(
+                title = IpodMenuTree.QUALITY_TITLE,
+                playing = LocalIpodPlaying.current,
+            )
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                itemsIndexed(IPOD_QUALITY_OPTIONS, key = { _, (br, _, _) -> br }) { index, (br, label, desc) ->
+                    IpodSettingsRow(
+                        label = label,
+                        value = desc,
+                        selected = index == highlight,
+                        navigable = false,
+                        checked = br == currentBr,
+                        onClick = {
+                            highlight = index
+                            onSelect(br)
+                            onDismiss()
+                        },
+                    )
+                }
+            }
         }
     }
 }

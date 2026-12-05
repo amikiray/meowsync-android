@@ -30,6 +30,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -410,6 +411,7 @@ fun IpodDeviceFrame(
                         Arrangement.Top
                     },
                 ) {
+                    val overlayHost = remember { IpodLcdOverlayHost() }
                     Box(
                         Modifier.then(
                             if (lcd != null) {
@@ -494,7 +496,20 @@ fun IpodDeviceFrame(
                             },
                         ),
                     ) {
-                        content()
+                        CompositionLocalProvider(
+                            LocalIpodLcdOverlayHost provides (if (enabled) overlayHost else null),
+                        ) {
+                            content()
+                        }
+                        if (enabled) {
+                            overlayHost.entries.forEach { entry ->
+                                key(entry.id) {
+                                    Box(Modifier.matchParentSize()) {
+                                        entry.contentState.value()
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (showWheel) {
                         // ClickWheelContainer is `margin: auto`: equal free space above and below.

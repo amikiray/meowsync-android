@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.home
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,21 +13,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
@@ -40,11 +46,21 @@ import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomeMenu
 import io.github.aimkiray.meowsync.ui.ipod.IpodHomePage
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdOverlay
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverlayActionButton
 import io.github.aimkiray.meowsync.ui.ipod.IpodPlaySurface
+import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.listPlayOpensPlayer
+import io.github.aimkiray.meowsync.ui.ipod.nearestEnabled
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.shuffleOpensPlayer
 import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
@@ -169,7 +185,7 @@ fun HomeScreen(
         )
         }
         if (showImportDialog) {
-            ImportPlaylistDialog(
+            IpodImportPlaylistOverlay(
                 busy = busy,
                 onDismiss = { showImportDialog = false },
                 onConfirm = { input ->
@@ -482,5 +498,107 @@ private fun ImportPlaylistDialog(
             ),
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
         )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IpodImportPlaylistOverlay(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val canImport = !busy && input.isNotBlank()
+    val enabledButtons = listOf(true, canImport)
+    var focusedIndex by remember { mutableIntStateOf(0) }
+    val resolvedFocus = if (focusedIndex in enabledButtons.indices && enabledButtons[focusedIndex]) {
+        focusedIndex
+    } else {
+        nearestEnabled(enabledButtons, focusedIndex)
+    }
+    val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
+
+    IpodLcdOverlay {
+        val lcd = LocalIpodColors.current
+        BackHandler { onDismiss() }
+        IpodMenuTarget(
+            itemCount = 2,
+            onStep = { delta ->
+                val next = liveFocus.step(enabledButtons, delta)
+                if (next >= 0) focusedIndex = next
+            },
+            onActivate = {
+                when (liveFocus.current) {
+                    0 -> onDismiss()
+                    1 -> if (canImport) onConfirm(input)
+                }
+            },
+            onLocalBack = {
+                onDismiss()
+                true
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(lcd.background),
+        ) {
+            IpodStatusBar(
+                title = "导入歌单",
+                playing = LocalIpodPlaying.current,
+            )
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                IpodText(
+                    text = "输入网易云歌单 ID 或分享链接，导入后将保存在「云端下载」",
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                PixelTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = "123456789 或分享链接",
+                    singleLine = true,
+                    dense = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canImport) onConfirm(input) },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IpodOverlayActionButton(
+                        label = "取消",
+                        focused = resolvedFocus == 0,
+                        onClick = {
+                            focusedIndex = 0
+                            onDismiss()
+                        },
+                    )
+                    IpodOverlayActionButton(
+                        label = "导入",
+                        focused = resolvedFocus == 1,
+                        enabled = canImport,
+                        primary = true,
+                        onClick = {
+                            focusedIndex = 1
+                            if (canImport) onConfirm(input)
+                        },
+                    )
+                }
+            }
+        }
     }
 }

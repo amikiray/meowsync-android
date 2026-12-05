@@ -156,11 +156,13 @@ class IpodSettingsMenuTest {
         assertEquals(SettingsLeaf.Root, settingsLeafParent(SettingsLeaf.About))
         assertEquals(SettingsLeaf.Playback, settingsLeafParent(SettingsLeaf.Quality))
         assertEquals(SettingsLeaf.Playback, settingsLeafParent(SettingsLeaf.Loop))
+        assertEquals(SettingsLeaf.Download, settingsLeafParent(SettingsLeaf.Token))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.Chrome))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.Theme))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.DeviceColor))
         assertEquals(0, settingsLeafDepth(SettingsLeaf.Root))
         assertEquals(1, settingsLeafDepth(SettingsLeaf.Appearance))
+        assertEquals(2, settingsLeafDepth(SettingsLeaf.Token))
         assertEquals(2, settingsLeafDepth(SettingsLeaf.Theme))
     }
 
