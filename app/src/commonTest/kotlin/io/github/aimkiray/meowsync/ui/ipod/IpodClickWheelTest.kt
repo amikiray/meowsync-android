@@ -246,6 +246,34 @@ class IpodClickWheelTest {
         assertNear(45f * 17f / 61f, inkH, 0.001f)
     }
 
+    @Test
+    fun centerButtonInsetStops_areSmoothMonotonicGaussianCurve() {
+        val silver = ipodCenterButtonInsetStops(IpodSilverChrome.wheelInnerTop, isBlack = false)
+        val black = ipodCenterButtonInsetStops(IpodBlackChrome.wheelInnerTop, isBlack = true)
+        for ((label, stops) in listOf("silver" to silver, "black" to black)) {
+            assertEquals(8, stops.size, "$label stop count")
+            assertNear(0f, stops.first().first)
+            assertNear(0f, stops.first().second.alpha)
+            assertNear(1f, stops.last().first)
+            for (i in stops.indices) {
+                val (pos, color) = stops[i]
+                assertTrue(pos in 0f..1f, "$label stop $i pos=$pos")
+                assertTrue(color.alpha in 0f..1f, "$label stop $i alpha=${color.alpha}")
+                if (i > 0) {
+                    val (prevPos, prevColor) = stops[i - 1]
+                    assertTrue(pos > prevPos, "$label stop $i pos must strictly increase")
+                    val deltaAlpha = color.alpha - prevColor.alpha
+                    assertTrue(deltaAlpha > 0f, "$label stop $i alpha must strictly increase")
+                    assertTrue(deltaAlpha <= 0.20f, "$label stop $i deltaAlpha=$deltaAlpha too abrupt")
+                }
+            }
+        }
+        // Black graphite curve stays deeper than silver pearl at every non-zero stop.
+        for (i in 1 until silver.size) {
+            assertTrue(black[i].second.alpha > silver[i].second.alpha, "stop $i")
+        }
+    }
+
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {
         assertTrue(abs(expected - actual) <= tol, "expected $expected ± $tol, got $actual")
     }
