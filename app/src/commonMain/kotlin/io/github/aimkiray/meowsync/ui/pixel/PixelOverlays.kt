@@ -2,42 +2,63 @@ package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.aimkiray.meowsync.ui.ipod.IpodColors
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdOverlay
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverlayActionButton
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodLcdOverlayHost
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 
 /**
  * DESIGN.md §4.3/5.10 弹层：BottomSheet（M3 行为壳 + 像素换皮）与
@@ -56,7 +77,7 @@ import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
  * `windowInsetsPadding` 保留 consumed-insets 抵扣，截顶只收 iOS
  * home 手势条区视觉死带，不影响已消费路径。）
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun PixelBottomSheet(
     onDismiss: () -> Unit,
@@ -65,6 +86,57 @@ fun PixelBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val ipod = isIpodChrome()
+    if (ipod && LocalIpodLcdOverlayHost.current != null) {
+        val lcd = LocalIpodColors.current
+        IpodLcdOverlay {
+            BackHandler { onDismiss() }
+            IpodMenuTarget(
+                itemCount = 0,
+                onStep = {},
+                onActivate = {},
+                onLocalBack = {
+                    onDismiss()
+                    true
+                },
+            )
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            ) {
+                val sheetShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+                Column(
+                    modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(max = maxHeight * 0.90f)
+                        .clip(sheetShape)
+                        .background(lcd.surface)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    Spacer(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(lcd.divider),
+                    )
+                    Column(Modifier.fillMaxWidth()) {
+                        content()
+                    }
+                }
+            }
+        }
+        return
+    }
     val lcd = if (ipod) LocalIpodColors.current else null
     val hiBorder = if (ipod) lcd!!.divider else PixelColors.pxBorderHi
     ModalBottomSheet(
@@ -72,7 +144,7 @@ fun PixelBottomSheet(
         modifier = modifier,
         sheetState = sheetState,
         shape = if (ipod) {
-            androidx.compose.foundation.shape.RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+            RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
         } else {
             PixelTopCornerShape(steps = 3, step = 2.dp)
         },
@@ -112,6 +184,21 @@ fun PixelBottomSheet(
  * `onDismiss` = 关闭请求（scrim 点击/返回键）；`onDismissClick` = Ghost 取消按钮
  * 点击回调，缺省回落 `onDismiss`。
  */
+/**
+ * Initial click-wheel focus index for iPod LCD dialog action buttons (`[dismiss?, confirm?]`).
+ * Destructive dialogs default focus to dismiss (`0`) to prevent accidental confirmation on Center press.
+ */
+internal fun ipodDialogInitialFocusIndex(
+    hasDismiss: Boolean,
+    hasConfirm: Boolean,
+    confirmDestructive: Boolean,
+): Int = when {
+    hasDismiss && hasConfirm -> if (confirmDestructive) 0 else 1
+    hasDismiss || hasConfirm -> 0
+    else -> -1
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun PixelDialog(
     title: String,
@@ -128,6 +215,164 @@ fun PixelDialog(
     properties: DialogProperties = DialogProperties(),
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    if (isIpodChrome() && LocalIpodLcdOverlayHost.current != null) {
+        val hasDismiss = dismissLabel != null
+        val hasConfirm = onConfirm != null
+        val buttonCount = (if (hasDismiss) 1 else 0) + (if (hasConfirm) 1 else 0)
+        var focusedIndex by remember(hasDismiss, hasConfirm, confirmDestructive) {
+            mutableIntStateOf(
+                ipodDialogInitialFocusIndex(
+                    hasDismiss = hasDismiss,
+                    hasConfirm = hasConfirm,
+                    confirmDestructive = confirmDestructive,
+                ),
+            )
+        }
+        val liveFocus = rememberLiveSelectionIndex(focusedIndex)
+        IpodLcdOverlay {
+            BackHandler(enabled = properties.dismissOnBackPress) { onDismiss() }
+            IpodMenuTarget(
+                itemCount = buttonCount,
+                onStep = { delta ->
+                    if (buttonCount > 0) {
+                        focusedIndex = liveFocus.stepClamped(buttonCount, delta)
+                    }
+                },
+                onActivate = {
+                    val idx = liveFocus.current
+                    when {
+                        hasDismiss && hasConfirm -> when (idx) {
+                            0 -> (onDismissClick ?: onDismiss).invoke()
+                            1 -> onConfirm.invoke()
+                        }
+                        hasDismiss && idx == 0 -> (onDismissClick ?: onDismiss).invoke()
+                        hasConfirm && idx == 0 -> onConfirm.invoke()
+                    }
+                },
+                onLocalBack = {
+                    if (properties.dismissOnBackPress) onDismiss()
+                    true
+                },
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (properties.dismissOnClickOutside) onDismiss()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val lcd = LocalIpodColors.current
+                val panelShape = RoundedCornerShape(6.dp)
+                val headerFg = if (confirmDestructive) {
+                    ipodDestructiveHeaderForeground(lcd)
+                } else {
+                    lcd.text
+                }
+                Column(
+                    modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .widthIn(min = 220.dp, max = 310.dp)
+                        .clip(panelShape)
+                        .background(lcd.surface)
+                        .border(1.dp, lcd.divider, panelShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (confirmDestructive) {
+                                    Modifier.background(lcd.error)
+                                } else {
+                                    Modifier.background(lcd.headerBrush)
+                                },
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        icon?.let {
+                            Icon(
+                                imageVector = io.github.aimkiray.meowsync.ui.ipod.chromeIcon(it),
+                                contentDescription = null,
+                                tint = headerFg,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = title,
+                            style = IpodTypography.statusTitle,
+                            color = headerFg,
+                            fontFamily = IpodLcdFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        text?.let {
+                            Text(
+                                text = it,
+                                style = IpodTypography.bodySm,
+                                color = lcd.text,
+                                fontFamily = IpodLcdFontFamily,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                        content?.invoke(this)
+                    }
+                    if (hasDismiss || hasConfirm) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (hasDismiss) {
+                                IpodOverlayActionButton(
+                                    label = dismissLabel,
+                                    focused = focusedIndex == 0,
+                                    onClick = {
+                                        focusedIndex = 0
+                                        (onDismissClick ?: onDismiss).invoke()
+                                    },
+                                )
+                            }
+                            if (hasConfirm) {
+                                val confirmIdx = if (hasDismiss) 1 else 0
+                                IpodOverlayActionButton(
+                                    label = confirmLabel,
+                                    focused = focusedIndex == confirmIdx,
+                                    destructive = confirmDestructive,
+                                    primary = !confirmDestructive,
+                                    onClick = {
+                                        focusedIndex = confirmIdx
+                                        onConfirm.invoke()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Dialog(onDismissRequest = onDismiss, properties = properties) {
         PixelDialogPanel(
             title = title,

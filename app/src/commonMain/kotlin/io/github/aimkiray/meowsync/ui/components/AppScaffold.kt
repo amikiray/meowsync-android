@@ -291,6 +291,7 @@ fun AppScaffold(
                 LocalIpodMenuController provides menuController,
                 LocalIpodHomePageHolder provides homePageHolder,
             ) {
+                ProvideIpodPlaying(playbackController.playback) {
                 IpodDeviceFrame(
                     enabled = framed,
                     showWheel = showWheel,
@@ -352,7 +353,6 @@ fun AppScaffold(
                         )
                     },
                 ) {
-        ProvideIpodPlaying(playbackController.playback) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
@@ -649,7 +649,7 @@ fun AppScaffold(
                 }
             }
         }
-        }
+                }
                 }
             }
         }
