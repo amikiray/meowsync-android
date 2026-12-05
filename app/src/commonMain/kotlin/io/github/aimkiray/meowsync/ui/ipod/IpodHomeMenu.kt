@@ -986,20 +986,21 @@ private fun IpodPlaylistCollection(
             val base = LocalServerUrlProvider.current
             LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(playlists, key = { _, p -> p.playlistId }) { index, p ->
-                    val count = if (p.fromIndexOnly && p.playlistId in tombstonedIds) {
-                        "已删除"
-                    } else {
-                        playlistCountLabel(p.trackCount)
-                    }
+                    val routeId = libraryPlaylistRouteId(p.playlistId)
+                    val downloaded = downloadedCounts[routeId] ?: 0
                     IpodMediaRow(
                         title = p.name.ifBlank { "(未命名)" },
-                        subtitle = count,
+                        subtitle = ipodPlaylistSubtitle(
+                            trackCount = p.trackCount,
+                            downloadedCount = downloaded,
+                            tombstoned = p.fromIndexOnly && p.playlistId in tombstonedIds,
+                        ),
                         selected = index == selectedIndex,
                         coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow
                             onSelectedId(p.playlistId)
-                            onOpenPlaylist(libraryPlaylistRouteId(p.playlistId))
+                            onOpenPlaylist(routeId)
                         },
                     )
                 }
@@ -1079,7 +1080,7 @@ private fun IpodArchivesPage(
         if (index == 0) {
             if (!archivesBusy) onImport()
         } else {
-            rows.getOrNull(index - 1)?.let { onOptionsId(it.id.toString()) }
+            rows.getOrNull(index - 1)?.let { onOpenPlaylist(PlaylistIdCodec.encodeSrv(it.id)) }
         }
     }
     IpodMenuTarget(
@@ -1092,6 +1093,14 @@ private fun IpodArchivesPage(
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
+        },
+        onLongActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                val active = liveIndex.current
+                if (active > 0) {
+                    rows.getOrNull(active - 1)?.let { onOptionsId(it.id.toString()) }
+                }
+            }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
@@ -1131,8 +1140,8 @@ private fun IpodArchivesPage(
                         item(key = "empty") {
                             EmptyState(
                                 icon = PixelIcons.Archive,
-                                title = "还没有已下载歌单",
-                                subtitle = "导入网易云歌单，或下载时自动建立镜像",
+                                title = "还没有云端下载歌单",
+                                subtitle = "导入网易云歌单，或下载时自动建立云端镜像",
                                 modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                             )
                         }
@@ -1145,6 +1154,11 @@ private fun IpodArchivesPage(
                                 selected = selectedIndex == rowIndex,
                                 coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                                 onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
+                                    onSelectedId(p.id.toString())
+                                    onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
+                                },
+                                onLongClick = {
                                     if (overlayOpen) return@IpodMediaRow
                                     onSelectedId(p.id.toString())
                                     onOptionsId(p.id.toString())

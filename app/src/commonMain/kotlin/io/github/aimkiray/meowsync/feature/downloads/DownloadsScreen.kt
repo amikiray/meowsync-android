@@ -106,7 +106,6 @@ fun DownloadsScreen(
                 showClearAllDialog = false
                 deleteCandidate = null
             },
-            onSetWifiOnly = viewModel::setWifiOnly,
             onRetryFailed = viewModel::retryFailed,
             onCancelAll = { showClearAllDialog = true },
             onPlay = { row ->

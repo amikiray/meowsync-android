@@ -55,7 +55,7 @@ object IpodMenuTree {
     const val COVER_FLOW_TITLE = "Cover Flow"
     const val COVER_FLOW_A11Y = "封面流"
     const val PLAYLISTS_TITLE = "我的歌单"
-    const val ARCHIVES_TITLE = "已下载"
+    const val ARCHIVES_TITLE = "云端下载"
     const val HISTORY_TITLE = "播放历史"
     const val DOWNLOADS_TITLE = "本机下载"
     const val SEARCH_TITLE = "搜索"
@@ -325,6 +325,16 @@ fun stepCoverIndex(count: Int, current: Int, delta: Int): Int {
 
 fun playlistCountLabel(count: Int): String = "$count 首"
 
+internal fun ipodPlaylistSubtitle(
+    trackCount: Int,
+    downloadedCount: Int,
+    tombstoned: Boolean,
+): String {
+    if (tombstoned) return "已删除"
+    val base = playlistCountLabel(trackCount)
+    return if (downloadedCount > 0) "$base · 已下 $downloadedCount" else base
+}
+
 fun onOffLabel(on: Boolean): String = if (on) "开" else "关"
 
 /** Open Player after shuffle only while 主菜单 is still the visible Home page. */
@@ -377,7 +387,6 @@ fun downloadsWheelIds(
 ): List<String> {
     if (!loaded) return emptyList()
     return buildList {
-        add("wifi")
         if (hasRetryableFailed) add("retry")
         if (inFlightCount > 0) add("cancel_all")
         addAll(rowIds)

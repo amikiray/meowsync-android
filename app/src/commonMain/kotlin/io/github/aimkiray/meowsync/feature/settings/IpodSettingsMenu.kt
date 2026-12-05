@@ -253,7 +253,7 @@ internal fun settingsCategoryRows(
     ),
     SettingsCategoryRow(
         id = "download",
-        label = "下载",
+        label = "下载与缓存",
         icon = PixelIcons.Download,
         previewValue = "仅 Wi-Fi ${onOffLabel(ui.wifiOnly)} · ${if (!ui.downloadToken.isNullOrBlank()) "令牌已配" else "令牌未配"}",
         navigable = true,
@@ -266,14 +266,6 @@ internal fun settingsCategoryRows(
         previewValue = "${chromeLabel(ui.uiChrome)} · ${themeLabel(ui.themeMode)} · ${deviceColorLabel(ui.deviceColor)}",
         navigable = true,
         action = SettingAction.OpenAppearance,
-    ),
-    SettingsCategoryRow(
-        id = "cache",
-        label = "清除缓存",
-        icon = PixelIcons.Trash,
-        previewValue = "清空封面与网络缓存",
-        navigable = false,
-        action = SettingAction.ClearCache,
     ),
     SettingsCategoryRow(
         id = "about",
@@ -386,6 +378,14 @@ internal fun settingsSubRows(
             enabled = true,
             navigable = true,
             action = SettingAction.OpenToken,
+        ),
+        SettingRow(
+            id = "clear_cache",
+            label = "清除缓存",
+            value = null,
+            enabled = true,
+            navigable = false,
+            action = SettingAction.ClearCache,
         ),
     )
     SettingsLeaf.Appearance -> buildList {
@@ -595,7 +595,7 @@ internal fun IpodSettingsMenu(
                     onBack = { setPage(SettingsLeaf.Root) },
                 )
                 SettingsLeaf.Download -> SettingsSubPage(
-                    title = "下载",
+                    title = "下载与缓存",
                     rows = settingsSubRows(SettingsLeaf.Download, uiState),
                     playing = playing,
                     overlayOpen = overlayOpen,
