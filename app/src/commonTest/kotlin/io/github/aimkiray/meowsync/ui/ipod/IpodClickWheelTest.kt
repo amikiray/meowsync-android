@@ -248,29 +248,37 @@ class IpodClickWheelTest {
 
     @Test
     fun centerButtonInsetStops_areSmoothMonotonicGaussianCurve() {
-        val silver = ipodCenterButtonInsetStops(IpodSilverChrome.wheelInnerTop, isBlack = false)
-        val black = ipodCenterButtonInsetStops(IpodBlackChrome.wheelInnerTop, isBlack = true)
-        for ((label, stops) in listOf("silver" to silver, "black" to black)) {
-            assertEquals(8, stops.size, "$label stop count")
+        val silver = ipodCenterButtonInsetStops(IpodSilverChrome.wheelInnerTop)
+        val black = ipodCenterButtonInsetStops(IpodBlackChrome.wheelInnerTop)
+        for ((label, stops, expectedRgb) in listOf(
+            Triple("silver", silver, IpodSilverChrome.wheelInnerTop),
+            Triple("black", black, IpodBlackChrome.wheelInnerTop),
+        )) {
+            assertEquals(11, stops.size, "$label stop count")
             assertNear(0f, stops.first().first)
-            assertNear(0f, stops.first().second.alpha)
+            assertNear(0.19f, stops.first().second.alpha, tol = 0.003f)
             assertNear(1f, stops.last().first)
+            assertNear(0.785f, stops.last().second.alpha, tol = 0.003f)
             for (i in stops.indices) {
                 val (pos, color) = stops[i]
                 assertTrue(pos in 0f..1f, "$label stop $i pos=$pos")
                 assertTrue(color.alpha in 0f..1f, "$label stop $i alpha=${color.alpha}")
+                assertNear(expectedRgb.red, color.red)
+                assertNear(expectedRgb.green, color.green)
+                assertNear(expectedRgb.blue, color.blue)
                 if (i > 0) {
                     val (prevPos, prevColor) = stops[i - 1]
                     assertTrue(pos > prevPos, "$label stop $i pos must strictly increase")
                     val deltaAlpha = color.alpha - prevColor.alpha
                     assertTrue(deltaAlpha > 0f, "$label stop $i alpha must strictly increase")
-                    assertTrue(deltaAlpha <= 0.20f, "$label stop $i deltaAlpha=$deltaAlpha too abrupt")
+                    assertTrue(deltaAlpha <= 0.10f, "$label stop $i deltaAlpha=$deltaAlpha too abrupt")
                 }
             }
         }
-        // Black graphite curve stays deeper than silver pearl at every non-zero stop.
-        for (i in 1 until silver.size) {
-            assertTrue(black[i].second.alpha > silver[i].second.alpha, "stop $i")
+        // Silver (#BFBFBF) and Black (#323232) share the exact CSS `0px 1em 3em inset` profile.
+        for (i in silver.indices) {
+            assertNear(silver[i].first, black[i].first)
+            assertNear(silver[i].second.alpha, black[i].second.alpha)
         }
     }
 

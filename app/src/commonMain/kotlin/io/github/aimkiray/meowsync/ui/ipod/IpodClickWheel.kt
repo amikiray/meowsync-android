@@ -22,14 +22,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -327,36 +324,26 @@ internal fun wheelPointerRegion(
 }
 
 /**
- * Single-pass Gaussian CDF radial stops approximating CSS
+ * Single-pass 2D Gaussian radial stops matching CSS
  * `box-shadow: <color> 0px 1em 3em inset` on the 90 px center disc
- * (`R = 45 px`, `offsetY = 0.356 * R`, `maxRadius = 1.356 * R`).
+ * (`R = 45 px`, `offsetY = 16/45 * R = 0.3556 * R`, `maxRadius = 61/45 * R = 1.3556 * R`).
+ * The 3em blur (`σ = 24 px > R/2`) bleeds 19% into the brightest lower-center point.
  */
 internal fun ipodCenterButtonInsetStops(
     shadowColor: Color,
-    isBlack: Boolean,
-): Array<Pair<Float, Color>> = if (isBlack) {
-    arrayOf(
-        0.00f to Color.Transparent,
-        0.25f to shadowColor.copy(alpha = 0.05f),
-        0.45f to shadowColor.copy(alpha = 0.14f),
-        0.62f to shadowColor.copy(alpha = 0.28f),
-        0.74f to shadowColor.copy(alpha = 0.45f),
-        0.85f to shadowColor.copy(alpha = 0.62f),
-        0.94f to shadowColor.copy(alpha = 0.74f),
-        1.00f to shadowColor.copy(alpha = 0.84f),
-    )
-} else {
-    arrayOf(
-        0.00f to Color.Transparent,
-        0.25f to shadowColor.copy(alpha = 0.03f),
-        0.45f to shadowColor.copy(alpha = 0.09f),
-        0.62f to shadowColor.copy(alpha = 0.20f),
-        0.74f to shadowColor.copy(alpha = 0.33f),
-        0.85f to shadowColor.copy(alpha = 0.47f),
-        0.94f to shadowColor.copy(alpha = 0.59f),
-        1.00f to shadowColor.copy(alpha = 0.68f),
-    )
-}
+): Array<Pair<Float, Color>> = arrayOf(
+    0.00f to shadowColor.copy(alpha = 0.19f),
+    0.10f to shadowColor.copy(alpha = 0.21f),
+    0.20f to shadowColor.copy(alpha = 0.24f),
+    0.30f to shadowColor.copy(alpha = 0.29f),
+    0.40f to shadowColor.copy(alpha = 0.355f),
+    0.50f to shadowColor.copy(alpha = 0.43f),
+    0.60f to shadowColor.copy(alpha = 0.51f),
+    0.70f to shadowColor.copy(alpha = 0.60f),
+    0.80f to shadowColor.copy(alpha = 0.68f),
+    0.90f to shadowColor.copy(alpha = 0.75f),
+    1.00f to shadowColor.copy(alpha = 0.785f),
+)
 
 /**
  * Upstream click wheel: fixed circular surface, rectangular padded glyph hitboxes,
@@ -382,7 +369,6 @@ fun IpodClickWheel(
 ) {
     if (diameter <= 0.dp) return
     val chrome = ipodDeviceChrome(deviceColor)
-    val isBlack = deviceColor == "black"
     val playPauseLabel = if (playing) "暂停" else "播放"
     val selectSize = selectDiameter.coerceAtLeast(0.dp)
     val menuClick = rememberUpdatedState(onMenuClick)
@@ -422,65 +408,11 @@ fun IpodClickWheel(
         label = "wheelPlayPress",
     )
 
-    val wheelSurfaceBrush = remember(isBlack) {
-        if (isBlack) {
-            Brush.verticalGradient(listOf(Color(0xFF2D2D2F), Color(0xFF232325)))
-        } else {
-            Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF4F5F7)))
-        }
-    }
-    val wellShadow = Color.Black.copy(alpha = if (isBlack) 0.45f else 0.15f)
-    val wellHighlight = Color.White.copy(alpha = if (isBlack) 0.14f else 0.65f)
-    val rimPressTint = if (isBlack) Color.White else Color.Black
-    val rimPressPeakAlpha = if (isBlack) 0.10f else 0.08f
-
     Box(
         modifier
             .size(diameter)
-            .drawWithCache {
-                val ringWidth = 1.dp.toPx()
-                val outerRadius = size.minDimension / 2f + ringWidth / 2f
-                val wellBrush = Brush.verticalGradient(
-                    0.00f to wellShadow,
-                    0.50f to wellShadow.copy(alpha = wellShadow.alpha * 0.45f),
-                    0.82f to wellHighlight.copy(alpha = wellHighlight.alpha * 0.45f),
-                    1.00f to wellHighlight,
-                    startY = -ringWidth,
-                    endY = size.height + ringWidth,
-                )
-                onDrawBehind {
-                    drawCircle(
-                        brush = wellBrush,
-                        radius = outerRadius,
-                        center = center,
-                        style = Stroke(width = ringWidth),
-                    )
-                }
-            }
             .clip(CircleShape)
-            .background(wheelSurfaceBrush)
-            .drawBehind {
-                val spotRadius = size.minDimension * 0.28f
-                fun drawRimPress(progress: Float, centerOffset: Offset) {
-                    if (progress <= 0.001f) return
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                rimPressTint.copy(alpha = rimPressPeakAlpha * progress),
-                                Color.Transparent,
-                            ),
-                            center = centerOffset,
-                            radius = spotRadius,
-                        ),
-                        radius = spotRadius,
-                        center = centerOffset,
-                    )
-                }
-                drawRimPress(menuPress, Offset(size.width * 0.5f, size.height * 0.14f))
-                drawRimPress(prevPress, Offset(size.width * 0.14f, size.height * 0.5f))
-                drawRimPress(nextPress, Offset(size.width * 0.86f, size.height * 0.5f))
-                drawRimPress(playPress, Offset(size.width * 0.5f, size.height * 0.86f))
-            }
+            .background(chrome.wheel)
             .border(1.dp, chrome.controlBorder, CircleShape)
             .pointerInput(selectSize, LocalDensity.current.density) {
                 val velocity = WheelVelocityTracker { clock.elapsedNow().inWholeMilliseconds }
@@ -596,9 +528,11 @@ fun IpodClickWheel(
                     .align(Alignment.Center)
                     .size(selectSize)
                     .graphicsLayer {
-                        val s = 1f - 0.025f * centerPressState.value
+                        val press = centerPressState.value
+                        val s = 1f - 0.015f * press
                         scaleX = s
                         scaleY = s
+                        alpha = 1f - 0.2f * press
                     }
                     .clip(CircleShape)
                     .background(chrome.control)
@@ -608,67 +542,17 @@ fun IpodClickWheel(
                             onDrawBehind {}
                         } else {
                             val centerPoint = Offset(size.width / 2f, size.height / 2f)
-                            // Faithful `box-shadow: <color> 0px 1em 3em inset`: single
-                            // smooth radially-symmetric Gaussian CDF concave dish +
-                            // micro top-rim ambient lip + soft bottom inner catch-light.
                             val concaveDish = Brush.radialGradient(
-                                colorStops = ipodCenterButtonInsetStops(insetShadow, isBlack),
-                                center = Offset(centerPoint.x, centerPoint.y + r * 0.356f),
-                                radius = r * 1.356f,
+                                colorStops = ipodCenterButtonInsetStops(insetShadow),
+                                center = Offset(centerPoint.x, centerPoint.y + r * 0.3556f),
+                                radius = r * 1.3556f,
                             )
-                            val topLipAmbient = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0.00f to Color.Transparent,
-                                    0.85f to Color.Transparent,
-                                    1.00f to Color.Black.copy(alpha = if (isBlack) 0.16f else 0.05f),
-                                ),
-                                center = Offset(centerPoint.x, centerPoint.y + r * 0.08f),
-                                radius = r * 1.02f,
-                            )
-                            val catchLightInset = 1.5.dp.toPx()
-                            val catchLightDiameter = (size.minDimension - catchLightInset * 2f)
-                                .coerceAtLeast(0f)
-                            val catchLightBrush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.55f to Color.Transparent,
-                                    1.00f to Color.White.copy(
-                                        alpha = if (isBlack) 0.10f else 0.42f,
-                                    ),
-                                ),
-                                startY = 0f,
-                                endY = size.height,
-                            )
-                            val catchLightStroke = Stroke(width = 1.dp.toPx())
                             onDrawBehind {
                                 drawCircle(
                                     brush = concaveDish,
                                     radius = r,
                                     center = centerPoint,
                                 )
-                                drawCircle(
-                                    brush = topLipAmbient,
-                                    radius = r,
-                                    center = centerPoint,
-                                )
-                                if (catchLightDiameter > 0f) {
-                                    drawArc(
-                                        brush = catchLightBrush,
-                                        startAngle = 20f,
-                                        sweepAngle = 140f,
-                                        useCenter = false,
-                                        topLeft = Offset(catchLightInset, catchLightInset),
-                                        size = Size(catchLightDiameter, catchLightDiameter),
-                                        style = catchLightStroke,
-                                    )
-                                }
-                                val press = centerPressState.value
-                                if (press > 0.001f) {
-                                    drawCircle(
-                                        color = Color.Black.copy(alpha = 0.09f * press),
-                                        radius = r,
-                                        center = centerPoint,
-                                    )
-                                }
                             }
                         }
                     }
@@ -680,7 +564,7 @@ fun IpodClickWheel(
             width = WheelMenuBox.first,
             height = WheelMenuBox.second,
             tint = chrome.icon,
-            alpha = 1f - 0.35f * menuPress,
+            alpha = 1f - 0.25f * menuPress,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
         )
         WheelGlyph(
@@ -688,7 +572,7 @@ fun IpodClickWheel(
             width = WheelSkipBox.first,
             height = WheelSkipBox.second,
             tint = chrome.icon,
-            alpha = 1f - 0.35f * prevPress,
+            alpha = 1f - 0.25f * prevPress,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
         )
         WheelGlyph(
@@ -696,7 +580,7 @@ fun IpodClickWheel(
             width = WheelSkipBox.first,
             height = WheelSkipBox.second,
             tint = chrome.icon,
-            alpha = 1f - 0.35f * nextPress,
+            alpha = 1f - 0.25f * nextPress,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
         )
         WheelGlyph(
@@ -704,7 +588,7 @@ fun IpodClickWheel(
             width = WheelPlayPauseBox.first,
             height = WheelPlayPauseBox.second,
             tint = chrome.icon,
-            alpha = 1f - 0.35f * playPress,
+            alpha = 1f - 0.25f * playPress,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
         )
         WheelA11y(
