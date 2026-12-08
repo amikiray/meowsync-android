@@ -205,17 +205,22 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         id: String,
         playlistId: String,
         kind: String,
-    ): String = client.get(placeholder("/downloads/songs/$id/file")) {
+    ): String = client.get(
+        URLBuilder(placeholder("/downloads/songs"))
+            .apply { appendPathSegments(listOf(id, "file")) }
+            .buildString(),
+    ) {
         parameter("playlistId", playlistId)
         parameter("kind", kind)
     }.bodyAsText()
 
     // ── 服务端已下载工件探测（local-file-shortcut 新增面）──
-    // id 取值即判定集（数字/qq_/bv_/yt_——字母数字下划线），字面拼接与原 @Path
-    // encoded 输出等价（同 fileSongArtifact 口径）；playlistId 为服务端歌单行
-    // PK 数字串，query parameter 注入自带转义。
     override suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse =
-        client.get(placeholder("/downloads/songs/$id/status")).body()
+        client.get(
+            URLBuilder(placeholder("/downloads/songs"))
+                .apply { appendPathSegments(listOf(id, "status")) }
+                .buildString(),
+        ).body()
 
     // HEAD 元数据口：2xx → ETag 原文；传输插件对非 2xx 抛 ApiException 归一 null
     // （404 = 工件缺席/已清，调用方回落原链）；CE 属协程取消语义不在归一之列。
@@ -224,7 +229,11 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         playlistId: String,
         kind: String,
     ): String? = try {
-        client.head(placeholder("/downloads/songs/$id/file")) {
+        client.head(
+            URLBuilder(placeholder("/downloads/songs"))
+                .apply { appendPathSegments(listOf(id, "file")) }
+                .buildString(),
+        ) {
             parameter("playlistId", playlistId)
             parameter("kind", kind)
         }.takeIf { it.status.isSuccess() }?.headers?.get(HttpHeaders.ETag)
@@ -243,10 +252,18 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
 
     // ── 歌词偏移校准 ──
     override suspend fun songMeta(songId: String): SongMetaResponse =
-        client.get(placeholder("/song-meta/$songId")).body()
+        client.get(
+            URLBuilder(placeholder("/song-meta"))
+                .apply { appendPathSegments(listOf(songId)) }
+                .buildString(),
+        ).body()
 
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
-        client.put(placeholder("/song-meta/$songId")) { jsonBody(body) }.body()
+        client.put(
+            URLBuilder(placeholder("/song-meta"))
+                .apply { appendPathSegments(listOf(songId)) }
+                .buildString(),
+        ) { jsonBody(body) }.body()
 
     // ── 同步 ──
     override suspend fun syncPull(since: Long): SyncPullResponse =

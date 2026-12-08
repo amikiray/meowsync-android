@@ -76,14 +76,3 @@ class BaseUrlInterceptor(
 
     companion object { const val PLACEHOLDER_HOST = "meowsync.invalid" }
 }
-
-/**
- * §4.5/§8.6 url 形态归一：`http(s)://` 原样；`/` 开头拼到 base URL（含前缀，
- * 如 `/audio-proxy/t/<token>` → `<base>/audio-proxy/t/<token>`）；其他形态判非法。
- */
-fun ServerUrlStore.absoluteUrl(url: String): String? {
-    if (url.startsWith("http://") || url.startsWith("https://")) return url
-    if (!url.startsWith("/")) return null
-    val base = currentHttpUrl() ?: return null
-    return base.toString().removeSuffix("/") + url
-}

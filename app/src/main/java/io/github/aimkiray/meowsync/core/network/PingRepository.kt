@@ -4,14 +4,20 @@ import io.github.aimkiray.meowsync.core.model.PingResponse
 import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * T6c：commonMain `expect class PingRepository` 的 Android 落地——
@@ -35,16 +41,31 @@ class OkHttpPingRepository(
             .encodedQuery(null)
             .fragment(null)
             .build()
-        try {
-            client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
-                when {
-                    !resp.isSuccessful -> PingResult.Fail.Http(resp.code)
-                    bodyOk(resp.body?.string()) -> PingResult.Ok
-                    else -> PingResult.Fail.BadResponse
+        val call = client.newCall(Request.Builder().url(url).get().build())
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(classifyPingFailure(e))
                 }
-            }
-        } catch (e: IOException) {
-            classifyPingFailure(e)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use { resp ->
+                            when {
+                                !resp.isSuccessful -> PingResult.Fail.Http(resp.code)
+                                bodyOk(resp.peekBody(MAX_PING_BODY_BYTES).string()) -> PingResult.Ok
+                                else -> PingResult.Fail.BadResponse
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IOException) {
+                        classifyPingFailure(e)
+                    }
+                    if (cont.isActive) cont.resume(result)
+                }
+            })
         }
     }
 
@@ -54,6 +75,10 @@ class OkHttpPingRepository(
     private fun bodyOk(body: String?): Boolean = runCatching {
         body?.let { json.decodeFromString<PingResponse>(it).ok } == true
     }.getOrDefault(false)
+
+    private companion object {
+        const val MAX_PING_BODY_BYTES = 4_096L
+    }
 }
 
 /**

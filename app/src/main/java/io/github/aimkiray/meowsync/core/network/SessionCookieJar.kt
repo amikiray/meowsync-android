@@ -51,6 +51,7 @@ class OkHttpSessionCookieJar(private val sessionCookies: SessionCookies) : Cooki
     fun clear() = sessionCookies.clear()
     internal fun beginServerSwitch() = sessionCookies.beginServerSwitch()
     internal fun finishServerSwitch() = sessionCookies.finishServerSwitch()
+    internal fun isReady(): Boolean = sessionCookies.generation() != null
 
     private fun Cookie.toSessionCookie(): SessionCookie =
         SessionCookie(

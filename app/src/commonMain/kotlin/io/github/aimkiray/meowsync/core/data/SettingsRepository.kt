@@ -392,8 +392,14 @@ class SettingsRepository internal constructor(
                 raw == null -> emit(default)
                 raw in allowed -> emit(raw)
                 else -> {
-                    dataStore.edit { prefs ->
-                        if (prefs[key] == raw) prefs[key] = default
+                    try {
+                        dataStore.edit { prefs ->
+                            if (prefs[key] == raw) prefs[key] = default
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Self-heal write is best-effort; still emit the safe default.
                     }
                     emit(default)
                 }
