@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.core.playback
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -142,14 +143,13 @@ internal class ArtifactLinkHealer(
     private val healTimeoutMs: Long = StreamResolvingDataSourceFactory.RESOLVE_TIMEOUT_MS,
 ) {
 
-    /** `trackId|host` 一次性自愈预算——LinkedHashSet 写序即摘头序 */
-    private val healedKeys = LinkedHashSet<String>()
+    /** `trackId|host:port` 防环冷却账本——同键在冷却窗内仅自愈一次，超时自然过期可再自愈 */
+    private val healedKeys = LinkedHashMap<String, Long>()
     private val healedLock = Any()
 
     /**
-     * 404 工件链自愈重解：命中判形且预算在 → 新终链 spec（withUri 保
-     * position/headers/key——续播位不丢）；否则 null（原异常上抛）。
-     * CE 传播不吞；其余失败归 null（原 404 归因面更准）。
+     * 404 工件链自愈重解：命中判形且未在冷却窗 → 新终链 spec（保留续播位与 resolved.headers）；
+     * 否则 null（原异常上抛）。CE 传播不吞且回滚预算；其余失败归 null（原 404 归因面更准）。
      */
     fun healSpec(
         dataSpec: DataSpec,
@@ -157,33 +157,41 @@ internal class ArtifactLinkHealer(
     ): DataSpec? {
         if (error.responseCode != 404) return null
         val trackId = artifactTrackIdFromUrl(dataSpec.uri.toString()) ?: return null
-        // host:port 键段——同 host 异端口是不同服务实例，预算不该串账（port=-1=缺省）
         val healKey = "$trackId|${dataSpec.uri.host ?: "none"}:${dataSpec.uri.port}"
+        val nowMs = System.nanoTime() / 1_000_000L
         synchronized(healedLock) {
-            if (!healedKeys.add(healKey)) return null          // 每 trackId 至多一次——防环
-            while (healedKeys.size > HEAL_BUDGET_MAX) healedKeys.remove(healedKeys.first())
+            val prevAt = healedKeys[healKey]
+            if (prevAt != null && nowMs - prevAt < HEAL_COOLDOWN_MS) return null
+            healedKeys.remove(healKey)
+            healedKeys[healKey] = nowMs
+            while (healedKeys.size > HEAL_BUDGET_MAX) healedKeys.remove(healedKeys.keys.first())
         }
         return runBlocking {
             try {
                 withTimeout(healTimeoutMs) {
-                    // forget 逐探测判决（status 重取权威面）+ forceRefresh 逐
-                    // 正缓存——刚死的工件链不得经任何缓存层原样喂回
                     prober.forget(trackId)
-                    dataSpec.withUri(
-                        Uri.parse(resolver.resolve(trackId, forceRefresh = true).uri),
-                    )
+                    val resolved = resolver.resolve(trackId, forceRefresh = true)
+                    val builder = dataSpec.buildUpon().setUri(resolved.uri.toUri())
+                    if (resolved.headers.isNotEmpty()) {
+                        builder.setHttpRequestHeaders(dataSpec.httpRequestHeaders + resolved.headers)
+                    }
+                    builder.build()
                 }
             } catch (e: TimeoutCancellationException) {
-                // withTimeout 超时非真取消（TimeoutCE ⊂ CE——必须先于 CE 臂捕）：
-                // 归 null 让原 404 上抛归因，裸 CE 上抛会吞掉 404 落点面
                 null
             } catch (e: CancellationException) {
+                synchronized(healedLock) {
+                    if (healedKeys[healKey] == nowMs) healedKeys.remove(healKey)
+                }
                 throw e
             } catch (e: Exception) {
-                null        // 重解失败（重预算/断网/unplayable）——原 404 照常上抛
+                null
             }
         }
     }
 
-    private companion object { const val HEAL_BUDGET_MAX = 128 }
+    private companion object {
+        const val HEAL_BUDGET_MAX = 128
+        const val HEAL_COOLDOWN_MS = 60_000L
+    }
 }
