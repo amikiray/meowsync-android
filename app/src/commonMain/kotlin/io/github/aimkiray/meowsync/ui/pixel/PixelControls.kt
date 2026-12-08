@@ -41,8 +41,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
@@ -532,15 +534,18 @@ fun PixelProgressBar(
     color: Color = PixelColors.pxPrimary,
     trackColor: Color = PixelColors.pxSurfaceHi,
 ) {
+    val progressProvider by rememberUpdatedState(progress)
+    // Only recompose when crossing the determinate/indeterminate boundary;
+    // determinate progress updates are read inside Canvas DrawScope directly.
+    val indeterminate by remember { derivedStateOf { progressProvider() < 0f } }
+    val reduced = LocalPixelEffects.current.reducedMotion
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
-        val p = progress()
-        val reduced = LocalPixelEffects.current.reducedMotion
-        val phase = if (p >= 0f || reduced) {
-            0f
+        val phaseState = if (!indeterminate || reduced) {
+            null
         } else {
             val t = rememberInfiniteTransition(label = "ipodProgressIndeterminate")
-            val anim by t.animateFloat(
+            t.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -549,13 +554,13 @@ fun PixelProgressBar(
                 ),
                 label = "phase",
             )
-            anim
         }
         Canvas(modifier.fillMaxWidth().height(height)) {
             drawRect(lcd.progressTrack)
+            val p = progressProvider()
             if (p < 0f) {
                 val w = size.width * 0.35f
-                val x = (size.width - w) * phase
+                val x = (size.width - w) * (phaseState?.value ?: 0f)
                 drawRect(lcd.progressBrush, topLeft = Offset(x, 0f), size = Size(w, size.height))
             } else {
                 val w = size.width * p.coerceIn(0f, 1f)
@@ -566,14 +571,12 @@ fun PixelProgressBar(
         }
         return
     }
-    val p = progress()
-    val reduced = LocalPixelEffects.current.reducedMotion
-    if (p < 0f) {
-        val phase = if (reduced) {
-            0f
+    if (indeterminate) {
+        val phaseState = if (reduced) {
+            null
         } else {
             val t = rememberInfiniteTransition(label = "pixelProgressIndeterminate")
-            val anim by t.animateFloat(
+            t.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -583,13 +586,12 @@ fun PixelProgressBar(
                 ),
                 label = "phase",
             )
-            anim
         }
         Canvas(modifier.fillMaxWidth().height(height)) {
             val pitch = 8.dp.toPx()
             val segW = 6.dp.toPx()
             val n = resolveSegments(size.width, pitch, segmentCount)
-            val lit = scanLitRange(n, phase)
+            val lit = scanLitRange(n, phaseState?.value ?: 0f)
             drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
                 if (i in lit) drawRect(color, Offset(i * pitch, 0f), Size(w, size.height))
             }
@@ -600,7 +602,7 @@ fun PixelProgressBar(
         val pitch = 8.dp.toPx()
         val segW = 6.dp.toPx()
         val n = resolveSegments(size.width, pitch, segmentCount)
-        val filled = p.coerceIn(0f, 1f) * n
+        val filled = progressProvider().coerceIn(0f, 1f) * n
         drawSegments(n, segW, pitch, size.height, trackColor) { i, w ->
             val segFill = if (quantized) {
                 if (i < filled.toInt()) 1f else 0f
@@ -620,8 +622,11 @@ fun PixelProgressBar(
 
 // v5 C-8：floor→ceil——余量不足一整段时补出窄末段（配 drawSegments 右缘
 // clamp 不越界），轨道右端不再缺尾段（§0#6）
-internal fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int =
-    if (explicit > 0) explicit else ceil((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+internal fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int {
+    if (explicit > 0) return explicit
+    if (!widthPx.isFinite() || !pitchPx.isFinite() || widthPx <= 0f || pitchPx <= 0f) return 1
+    return ceil((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+}
 
 /** §5.7 indeterminate 亮窗段数上限。 */
 private const val SCAN_WINDOW_SEGMENTS = 4
@@ -792,7 +797,7 @@ fun PixelSlider(
             contentAlignment = Alignment.CenterStart,
         ) {
             val x = with(LocalDensity.current) {
-                ((maxWidth - thumbW).toPx() * fraction).roundToInt()
+                ((maxWidth - thumbW).coerceAtLeast(0.dp).toPx() * fraction).roundToInt()
             }
             Box(
                 Modifier

@@ -190,6 +190,7 @@ fun PixelTabRow(
             val isSel = index == selectedIndex
             Column(
                 Modifier
+                    .weight(1f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -207,6 +208,7 @@ fun PixelTabRow(
                     style = PixelTypography.body,
                     color = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Spacer(
@@ -340,11 +342,13 @@ internal fun decorTabIconWidthDp(intrinsicW: Float, intrinsicH: Float): Float {
     val ratio = intrinsicW / intrinsicH
     val w = DECOR_TAB_ICON_HEIGHT.value * ratio
     return if (intrinsicW > 0f && intrinsicH > 0f && w.isFinite() && w > 0f) {
-        w
+        w.coerceAtMost(MAX_DECOR_TAB_ICON_WIDTH_DP)
     } else {
         DECOR_TAB_ICON_HEIGHT.value
     }
 }
+
+private const val MAX_DECOR_TAB_ICON_WIDTH_DP = 120f
 
 /** 装饰槽查表：非 null = 槽位已配置（双态成对由装配层保证，decor-v2 §3.4） */
 private fun PixelNavItem.decorTabIcons(decor: PixelDecor): PixelTabIcons? =

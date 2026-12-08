@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.ui.pixel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -83,7 +85,7 @@ import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 fun PixelBottomSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    sheetState: SheetState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val ipod = isIpodChrome()
@@ -118,11 +120,7 @@ fun PixelBottomSheet(
                         .heightIn(max = maxHeight * 0.90f)
                         .clip(sheetShape)
                         .background(lcd.surface)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
+                        .pointerInput(Unit) { detectTapGestures {} },
                 ) {
                     Spacer(
                         Modifier
@@ -138,12 +136,13 @@ fun PixelBottomSheet(
         }
         return
     }
+    val resolvedSheetState = sheetState ?: rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val lcd = if (ipod) LocalIpodColors.current else null
     val hiBorder = if (ipod) lcd!!.divider else PixelColors.pxBorderHi
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
-        sheetState = sheetState,
+        sheetState = resolvedSheetState,
         shape = if (ipod) {
             RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
         } else {
@@ -284,11 +283,7 @@ fun PixelDialog(
                         .clip(panelShape)
                         .background(lcd.surface)
                         .border(1.dp, lcd.divider, panelShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
+                        .pointerInput(Unit) { detectTapGestures {} },
                 ) {
                     Row(
                         Modifier
@@ -382,6 +377,7 @@ fun PixelDialog(
             modifier = modifier,
             icon = icon,
             destructive = confirmDestructive,
+            scrollableBody = true,
             actions = {
                 if (dismissLabel != null) {
                     PixelButton(
@@ -435,6 +431,8 @@ internal fun PixelDialogPanel(
     icon: ImageVector? = null,
     /** F-02：destructive 标题条 `pxError` 底（标题字/图标 tint 仍 `pxOnPrimary`）。 */
     destructive: Boolean = false,
+    /** Bounded dialog windows enable body scrolling so actions stay reachable under IME/landscape. */
+    scrollableBody: Boolean = false,
     actions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -475,9 +473,17 @@ internal fun PixelDialogPanel(
                     color = headerFg,
                     fontFamily = IpodLcdFontFamily,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            content()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .then(if (scrollableBody) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            ) {
+                content()
+            }
             if (actions != null) {
                 Row(
                     Modifier
@@ -530,9 +536,17 @@ internal fun PixelDialogPanel(
                         style = PixelTypography.title,
                         color = PixelColors.pxOnPrimary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                content()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .then(if (scrollableBody) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                ) {
+                    content()
+                }
                 if (actions != null) {
                     Row(
                         Modifier

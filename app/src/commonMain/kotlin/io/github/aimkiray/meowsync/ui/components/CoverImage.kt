@@ -123,25 +123,34 @@ fun CoverImage(
     val ipod = isIpodChrome()
     val resolvedShape: Shape = coverImageShape(ipod, shape, steps, corner)
     val borderColor = if (ipod) LocalIpodColors.current.divider else PixelColors.pxBorder
+    // Filter blank entries up-front so a blank head entry never stalls fallback to later candidates.
+    val validUrls = remember(urls) { urls?.filter { it.isNotBlank() }.orEmpty() }
     // 候选链游标——remember 键按等值判，换链归零从头取档，同值新实例不重置
-    var urlIndex by remember(urls) { mutableIntStateOf(0) }
-    val url = urls?.getOrNull(urlIndex)
+    var urlIndex by remember(validUrls) { mutableIntStateOf(0) }
+    val url = validUrls.getOrNull(urlIndex)
+    val platformContext = LocalPlatformContext.current
+    val request = remember(platformContext, url) {
+        url?.let {
+            ImageRequest.Builder(platformContext)
+                .data(it)
+                .crossfade(true)
+                .build()
+        }
+    }
     // AsyncImage + 底层占位（SubcomposeAsyncImage 每行一个 subcomposition，
     // 千曲列表测量成本高）：占位恒垫底，加载成功盖其上、失败/加载中透出
     Box(modifier.clip(resolvedShape)) {
         CoverPlaceholder(Modifier.fillMaxSize(), path = placeholderPath)
-        if (!url.isNullOrBlank()) {
+        if (request != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalPlatformContext.current)
-                    .data(url)
-                    .crossfade(true)
-                    .build(),
+                model = request,
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
-                // 错误换档：ytimg 固定档位缺档 404 → 顺链降档
-                //（onError 为请求事件回调，在组合外直写游标安全）
-                onError = {
-                    if (urlIndex < urls.orEmpty().lastIndex) urlIndex++
+                // 错误换档：ytimg 固定档位缺档 404 → 顺链降档；仅消费当前 URL 对应的失败回调
+                onError = { err ->
+                    if (err.result.request.data == url && urlIndex < validUrls.lastIndex) {
+                        urlIndex++
+                    }
                 },
                 contentScale = ContentScale.Crop,
                 filterQuality = coverImageFilterQuality(ipod),

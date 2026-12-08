@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -51,7 +52,7 @@ import okio.Path.Companion.toPath
  * 开关经 [LocalPixelEffects]，由 [PixelTheme] 提供。
  */
 @Immutable
-class PixelEffects(
+data class PixelEffects(
     /** CRT 扫描线总开关（默认开、低透明度、仅叠非文本区）。 */
     val scanlines: Boolean = true,
     /** 4×4 Bayer 有序抖动底纹（默认关，播放器底衬等按需开）。 */
@@ -82,13 +83,16 @@ fun PixelTheme(
     content: @Composable () -> Unit,
 ) {
     val reducedMotion = platformReducedMotionEnabled()
-    CompositionLocalProvider(
-        LocalPixelColors provides if (darkTheme) PixelDarkColors else PixelLightColors,
-        LocalPixelEffects provides PixelEffects(
+    val effects = remember(scanlinesEnabled, ditherEnabled, reducedMotion) {
+        PixelEffects(
             scanlines = scanlinesEnabled,
             dither = ditherEnabled,
             reducedMotion = reducedMotion,
-        ),
+        )
+    }
+    CompositionLocalProvider(
+        LocalPixelColors provides if (darkTheme) PixelDarkColors else PixelLightColors,
+        LocalPixelEffects provides effects,
         content = content,
     )
 }
@@ -107,6 +111,7 @@ fun Modifier.pixelScanline(
     val color = LocalPixelColors.current.pxShadow.copy(alpha = alpha)
     val periodPx = with(LocalDensity.current) { period.toPx() }
     val linePx = with(LocalDensity.current) { line.toPx() }
+    if (periodPx <= 0f || linePx <= 0f) return@composed this
     drawWithContent {
         drawContent()
         var y = 0f
@@ -125,7 +130,7 @@ fun Modifier.pixelScanline(
 fun rememberSpinDegrees(): Float {
     if (LocalPixelEffects.current.reducedMotion) return 0f
     val transition = rememberInfiniteTransition(label = "pixelSpinLoader")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = 8f,
         animationSpec = infiniteRepeatable(
@@ -134,7 +139,11 @@ fun rememberSpinDegrees(): Float {
         ),
         label = "phase",
     )
-    return kotlin.math.floor(phase.coerceIn(0f, 7.999f)) * 45f
+    // Quantize inside derivedStateOf so callers recompose at 8 Hz steps rather than every frame.
+    val degrees by remember(phase) {
+        derivedStateOf { kotlin.math.floor(phase.value.coerceIn(0f, 7.999f)) * 45f }
+    }
+    return degrees
 }
 
 /** 530ms 方波闪烁（§8/9）——reduced-motion 时恒 `true`（常显）。 */
@@ -142,16 +151,18 @@ fun rememberSpinDegrees(): Float {
 fun rememberBlink(periodMs: Int = 530): Boolean {
     if (LocalPixelEffects.current.reducedMotion) return true
     val transition = rememberInfiniteTransition(label = "pixelBlink")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = 2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = periodMs * 2, easing = LinearEasing),
+            animation = tween(durationMillis = periodMs.coerceAtLeast(1) * 2, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "phase",
     )
-    return phase < 1f
+    // Quantize inside derivedStateOf so callers recompose only on phase toggles.
+    val lit by remember(phase) { derivedStateOf { phase.value < 1f } }
+    return lit
 }
 
 /** 4×4 Bayer 阈值矩阵（0..15）。 */
@@ -250,9 +261,8 @@ class PixelDecor(
     val playerCoverDefaultPath: String? = null,
     /**
      * 亮包软 chrome（v4 §0#11）：装配值 = `pack != null && !pack.isDark`。
-     * true 时 `pixelShadow`/`pixelFrame`/`pixelPressable` 有效影偏移/按压位移
-     * 收敛 `min(offset, 2.dp)`——柔美壁纸下 4dp 阶梯硬影拖脏灰带；
-     * 无包/暗包恒 false（行为零变化）。
+     * true 时 `pixelShadow`/`pixelFrame`/按钮按压位移收敛 `min(offset, 2.dp)`——
+     * 柔美壁纸下 4dp 阶梯硬影拖脏灰带；无包/暗包恒 false（行为零变化）。
      */
     val softChrome: Boolean = false,
 ) {
@@ -265,7 +275,7 @@ class PixelDecor(
 
 /** tab 双态装饰图对——成对语义见 themepack-decor-v2 §3.4（单态不得入槽） */
 @Immutable
-class PixelTabIcons(val normalPath: String, val selectedPath: String)
+data class PixelTabIcons(val normalPath: String, val selectedPath: String)
 
 val LocalPixelDecor = staticCompositionLocalOf { PixelDecor.None }
 

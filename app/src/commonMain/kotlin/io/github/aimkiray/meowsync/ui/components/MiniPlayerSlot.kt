@@ -58,26 +58,28 @@ import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
 fun MiniPlayerSlot(
     currentRoute: String?,
     onExpand: () -> Unit,
+    /** Whether the parent bottom bar actually painted `nav_bg` for this route. */
+    navBgPainted: Boolean = false,
 ) {
     val borderHi = PixelColors.pxBorderHi
     val ipod = io.github.aimkiray.meowsync.ui.ipod.isIpodChrome()
     val decor = LocalPixelDecor.current
     // themepack-decor-v2 §5.6：(path, painter) 对——解码 Success 才激活胶囊
     // 底图；Loading/Error → null → 原状回落（pxSurface+顶光），无中间态
-    val capsule = decor.miniPlayerBgPath?.let { path ->
-        rememberDecorPainter(path)
-            .takeIf {
-                it.state.collectAsState().value is AsyncImagePainter.State.Success
-            }
-            ?.let { path to it }
+    val capsule = if (ipod) {
+        null
+    } else {
+        decor.miniPlayerBgPath?.let { path ->
+            rememberDecorPainter(path)
+                .takeIf {
+                    it.state.collectAsState().value is AsyncImagePainter.State.Success
+                }
+                ?.let { path to it }
+        }
     }
-    // §8 矩阵格「nav_bg 有而 mini_player_bg 无」：自订阅列底同款 nav_bg
-    // painter（coil 同模型缓存共享、零额外解码），Success 才算激活；
-    // bottomBarEmpty 时 MiniPlayer 早退、槽高为 0（chrome 一笔不画），无需额外门
-    val navBgActive = decor.navBgPath?.let { path ->
-        rememberDecorPainter(path).state.collectAsState().value is
-            AsyncImagePainter.State.Success
-    } == true
+    // §8 矩阵格「nav_bg 有而 mini_player_bg 无」：由宿主 AppScaffold 按真实绘制门
+    // 透传（非 home 路由列底不画 nav_bg 时不再误透出底衬）
+    val navBgActive = !ipod && navBgPainted
     Box(
         Modifier
             .fillMaxWidth()

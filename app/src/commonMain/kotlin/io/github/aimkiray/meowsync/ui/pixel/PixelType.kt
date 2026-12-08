@@ -43,14 +43,14 @@ import org.jetbrains.compose.resources.Font
 val PixelBody: FontFamily
     @Composable get() {
         val fusion = Font(Res.font.fusion_pixel_12, weight = FontWeight.Normal)
-        return remember { FontFamily(listOf(fusion)) }
+        return remember(fusion) { FontFamily(listOf(fusion)) }
     }
 
 val PixelDisplay: FontFamily
     @Composable get() {
         val regular = Font(Res.font.silkfusion_merged_regular, weight = FontWeight.Normal)
         val bold = Font(Res.font.silkfusion_merged_bold, weight = FontWeight.Bold)
-        return remember { FontFamily(listOf(regular, bold)) }
+        return remember(regular, bold) { FontFamily(listOf(regular, bold)) }
     }
 
 /**

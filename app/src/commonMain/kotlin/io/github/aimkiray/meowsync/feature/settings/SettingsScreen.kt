@@ -630,6 +630,7 @@ internal fun TokenDialog(
         PixelDialogPanel(
             title = "下载令牌",
             icon = PixelIcons.Lock,
+            scrollableBody = true,
             actions = {
                 PixelButton(
                     label = "清除",
