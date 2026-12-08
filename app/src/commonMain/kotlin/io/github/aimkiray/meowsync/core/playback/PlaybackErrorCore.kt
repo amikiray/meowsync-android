@@ -50,6 +50,13 @@ open class PlaybackErrorCore(
      */
     protected fun cancelInFlightRetry() {
         retryJob?.cancel()
+        retryJob = null
+    }
+
+    /** Called when playback service/player detaches so ApplicationScope retry timers cannot resurrect a stopped service. */
+    internal fun reset() {
+        cancelInFlightRetry()
+        retryTracker.reset()
     }
 
     /**
@@ -108,7 +115,9 @@ open class PlaybackErrorCore(
         )
         retryJob = launchOnPlayerThread {
             delay(delayMs)
-            queueManager.retryCurrent()
+            if (queueManager.queueState.value.current?.queueId == queueId) {
+                queueManager.retryCurrent()
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
@@ -85,22 +86,20 @@ open class PrefetcherCore(
         collectJob = scope.launch {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             queueManager.queueState
-                // 只在 items/currentIndex/loopMode 变化时重算——loopMode 决定队首/队尾
-                // 是否回卷预热（S3-2）；nextUpIds/revision 等字段抖动不触发新批
-                //（StateFlow 同值发射也被 distinct 挡下）
                 .distinctUntilChanged { old, new ->
-                    old.items == new.items &&
-                        old.currentIndex == new.currentIndex &&
-                        old.loopMode == new.loopMode
+                    old.currentIndex == new.currentIndex &&
+                        old.loopMode == new.loopMode &&
+                        old.items.size == new.items.size &&
+                        old.items.indices.all { i -> old.items[i].queueId == new.items[i].queueId }
                 }
-                .collect { scheduleBatch(it.items, it.currentIndex, it.loopMode) }
+                .map { state -> prefetchTargets(state.items, state.currentIndex, state.loopMode) }
+                .collect { targets -> scheduleBatch(targets) }
         }
     }
 
-    private fun scheduleBatch(items: List<QueueItem>, currentIndex: Int, loopMode: LoopMode) {
+    private fun scheduleBatch(targets: List<QueueItem>) {
         val gen = generation.incrementAndFetch()
         batchJob.load()?.cancel()                    // 世代作废：旧批协程整体取消
-        val targets = prefetchTargets(items, currentIndex, loopMode)
         if (targets.isEmpty()) {
             batchJob.store(null)
             return

@@ -209,7 +209,9 @@ actual class PlaybackController(
                     // 下条命令自然重建；成功则挂断连监听
                     runCatching { future.get() }
                         .onSuccess {
-                            controllerLost = false
+                            synchronized(futureLock) {
+                                if (controllerFuture === future) controllerLost = false
+                            }
                         }
                         .onFailure {
                             synchronized(futureLock) {
@@ -337,8 +339,10 @@ actual class PlaybackController(
             // 已落地但未 yield 成功（取消/竞态）——交外层处置，不再续切片
             if (future.isDone) return null
         }
-        // 挂起 future 末片耗尽：作废——重连环下轮重建不再死等同一 future
-        future.cancel(false)
+        // 挂起 future 末片耗尽：作废——若 cancel 与完成竞态落空，释放孤立 MediaController 防连接泄漏
+        if (!future.cancel(false)) {
+            runCatching { future.get() }.getOrNull()?.let(::releaseController)
+        }
         synchronized(futureLock) {
             if (controllerFuture === future) controllerFuture = null
         }

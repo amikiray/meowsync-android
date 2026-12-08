@@ -216,10 +216,13 @@ class MeowSyncPlaybackService : MediaSessionService() {
         exoPlayer.addListener(playbackErrorHandler)
         queueManager.attachPlayer(ExoQueuePlayer(exoPlayer, mediaItemMapper))
         serviceScope.launch {
+            val savedSpeed = runCatching { settings.playbackSpeed.first() }.getOrNull()
             // 快照恢复在 attachPlayer 之后；不自动播（§9.6）
             runCatching { queueManager.restoreSnapshot() }
-            // §8.2 playbackParameters.speed 持久化恢复
-            runCatching { exoPlayer.setPlaybackSpeed(settings.playbackSpeed.first()) }
+            // §8.2 playbackParameters.speed 持久化恢复（经 QueueManager 同步 UI 投影）
+            if (savedSpeed != null && queueManager.playback.value.speed == 1.0f) {
+                runCatching { queueManager.setSpeed(savedSpeed) }
+            }
         }
         // player-media volume 持续同步——未写键时切换 Pixel↔iPod 立即更新活播放器与投影，
         // 且仅写 QueueManager/player 不反向持久化默认音量
@@ -234,9 +237,9 @@ class MeowSyncPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         serviceScope.launch { queueManager.persistSnapshot() }
-        if (exoPlayer.playWhenReady) {
-            // 播放中（含缓冲意图）：FGS 由系统托管，保活。基类以 isPlaying 判定——
-            // 缓冲中 isPlaying=false 会误停，故保活条件用 playWhenReady。
+        val state = exoPlayer.playbackState
+        if (exoPlayer.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)) {
+            // 仅真正播放中/缓冲中保活；STATE_ENDED/STATE_IDLE 下 playWhenReady 仍可能为 true，不得滞留僵尸服务
             return
         }
         // 交回基类默认：pauseAllPlayersAndStopSelf（清 playWhenReady + stopSelf + 通知账管）
@@ -246,6 +249,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         volumeSyncJob?.cancel()
         volumeSyncJob = null
+        playbackErrorHandler.reset()
         queueManager.detachPlayer()
         mediaSession?.release()
         mediaSession = null
