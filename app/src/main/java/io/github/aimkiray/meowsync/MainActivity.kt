@@ -254,7 +254,10 @@ class MainActivity : ComponentActivity() {
                         LocalServerUrlStore provides serverUrlStore,
                         LocalDownloadedCovers provides downloadedCovers,
                     ) {
-                        when (startupSurface(dest, uiChrome != null, StartupSettingsFailure)) {
+                        val chromePrefsReady = uiChrome != null &&
+                            deviceColor != null &&
+                            ipodFullscreen != null
+                        when (startupSurface(dest, chromePrefsReady, StartupSettingsFailure)) {
                             StartupSurface.Loading -> {
                                 // Q8：探针长等（8s 超时窗）补文案——2.5s 未决即提示，
                                 // 白屏期不再零反馈（轻量版：不加快捷跳过）

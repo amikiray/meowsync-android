@@ -54,7 +54,7 @@ fun MeowSyncNavHost(
         navController.navigate(Routes.Player) { launchSingleTop = true }
     }
     val openLyrics: () -> Unit = {
-        navController.navigate("lyrics") { launchSingleTop = true }
+        navController.navigate(Routes.Lyrics) { launchSingleTop = true }
     }
     NavHost(
         navController = navController,

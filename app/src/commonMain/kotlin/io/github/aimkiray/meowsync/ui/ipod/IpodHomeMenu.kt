@@ -204,8 +204,13 @@ fun IpodHomeMenu(
     var archiveSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var archiveOptionsId by rememberSaveable { mutableStateOf<String?>(null) }
     val archiveListState = rememberLazyListState()
+    LaunchedEffect(page) {
+        if (page != IpodHomePage.Archives && archiveOptionsId != null) {
+            archiveOptionsId = null
+        }
+    }
 
-    BackHandler(enabled = overlayOpen || page != IpodHomePage.Main) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || page != IpodHomePage.Main)) {
         if (overlayOpen) onDismissOverlay() else if (page == IpodHomePage.CoverFlow) {
             val transition = reduceCoverFlowEvent(
                 coverState,
@@ -566,7 +571,8 @@ private fun IpodCoverFlowPage(
     }
 
     BackHandler(
-        enabled = wheelEnabled &&
+        enabled = LocalIpodDestinationActive.current &&
+            wheelEnabled &&
             !overlayOpen &&
             coverState.mode == CoverFlowMode.Playing &&
             controls?.scrubbing == true,
@@ -1043,7 +1049,7 @@ private fun IpodArchivesPage(
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     if (optionsPlaylist != null) {
-        BackHandler { onOptionsId(null) }
+        BackHandler(enabled = LocalIpodDestinationActive.current) { onOptionsId(null) }
         ArchiveOptionsPage(
             playlist = optionsPlaylist,
             archivesBusy = archivesBusy,

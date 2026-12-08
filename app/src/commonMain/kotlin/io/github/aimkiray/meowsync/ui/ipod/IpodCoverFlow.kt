@@ -456,6 +456,7 @@ fun IpodCoverFlow(
             .semantics { contentDescription = IpodMenuTree.COVER_FLOW_A11Y }
             .pointerInput(items.size, mode) {
                 if (modeLatest.value != CoverFlowMode.Browse) return@pointerInput
+                val stepPx = 48.dp.toPx()
                 var acc = 0f
                 detectDragGestures(
                     onDragEnd = { acc = 0f },
@@ -463,10 +464,10 @@ fun IpodCoverFlow(
                 ) { change, dragAmount ->
                     change.consume()
                     acc += dragAmount.x
-                    if (acc <= -48f) {
+                    if (acc <= -stepPx) {
                         acc = 0f
                         selectLatest.value(stepCoverIndex(items.size, indexLatest.value, 1))
-                    } else if (acc >= 48f) {
+                    } else if (acc >= stepPx) {
                         acc = 0f
                         selectLatest.value(stepCoverIndex(items.size, indexLatest.value, -1))
                     }
@@ -509,7 +510,7 @@ fun IpodCoverFlow(
         }
         for (i in items.indices) {
             val pos = i - page
-            if (!coverFlowInWindow(pos)) continue
+            if (i != index && !coverFlowInWindow(pos)) continue
             val delta = i - index
             val item = items[i]
             val selected = item.playlistId == items.getOrNull(index)?.playlistId &&

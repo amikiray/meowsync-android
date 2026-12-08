@@ -33,6 +33,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -473,13 +474,15 @@ fun IpodClickWheel(
                         }
                     }
 
+                    var cleanUp = false
                     try {
-                        val releasedBeforeLongPress = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
+                        val preLongResult = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
                             readUntilUp(pointerId, ::track)
-                            true
-                        } == true
-                        if (!releasedBeforeLongPress) {
-                            if (!hasScrolled) {
+                        }
+                        if (preLongResult != null) {
+                            cleanUp = preLongResult
+                        } else {
+                            if (!hasScrolled && pressedRegion == downRegion) {
                                 when (downRegion) {
                                     WheelRegion.Menu -> {
                                         longFired = true
@@ -492,19 +495,22 @@ fun IpodClickWheel(
                                     else -> Unit
                                 }
                             }
-                            readUntilUp(pointerId, ::track)
+                            cleanUp = readUntilUp(pointerId, ::track)
                         }
                     } finally {
                         pressedRegion = WheelRegion.None
                     }
 
                     val panDistance = (latest - origin).getDistance() / densityScale
-                    val isPress = !hasScrolled &&
+                    val isPress = cleanUp &&
+                        !hasScrolled &&
                         !longFired &&
+                        downRegion != WheelRegion.None &&
+                        regionOf(latest) == downRegion &&
                         clock.elapsedNow().inWholeMilliseconds >= clickSuppressedUntilMs &&
                         panDistance < panThreshold
                     if (isPress) {
-                        when (regionOf(latest)) {
+                        when (downRegion) {
                             WheelRegion.Menu -> menuClick.value()
                             WheelRegion.Previous -> previousClick.value()
                             WheelRegion.Next -> nextClick.value()
@@ -596,22 +602,22 @@ fun IpodClickWheel(
             onClick = onMenuClick,
             onLongClick = onMenuLongClick,
             longClickLabel = "返回首页",
-            modifier = Modifier.align(Alignment.TopCenter).width(69.dp).height(41.dp),
+            modifier = Modifier.align(Alignment.TopCenter).width(MENU_HIT_W.dp).height(MENU_HIT_H.dp),
         )
         WheelA11y(
             contentDescription = "上一曲",
             onClick = onPreviousClick,
-            modifier = Modifier.align(Alignment.CenterStart).width(49.dp).height(40.dp),
+            modifier = Modifier.align(Alignment.CenterStart).width(SKIP_HIT_W.dp).height(SKIP_HIT_H.dp),
         )
         WheelA11y(
             contentDescription = "下一曲",
             onClick = onNextClick,
-            modifier = Modifier.align(Alignment.CenterEnd).width(49.dp).height(40.dp),
+            modifier = Modifier.align(Alignment.CenterEnd).width(SKIP_HIT_W.dp).height(SKIP_HIT_H.dp),
         )
         WheelA11y(
             contentDescription = playPauseLabel,
             onClick = onPlayPauseClick,
-            modifier = Modifier.align(Alignment.BottomCenter).width(51.dp).height(39.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).width(PLAY_HIT_W.dp).height(PLAY_HIT_H.dp),
         )
         WheelA11y(
             contentDescription = "选择",
@@ -672,14 +678,19 @@ private fun WheelA11y(
     )
 }
 
+/**
+ * Reads pointer events until [pointerId] lifts or cancels.
+ * @return true on a clean release, false if the pointer vanished or the gesture was cancelled.
+ */
 private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.readUntilUp(
     pointerId: PointerId,
     onChange: (PointerInputChange) -> Unit,
-) {
+): Boolean {
     while (true) {
         val event = awaitPointerEvent(PointerEventPass.Main)
-        val change = event.changes.firstOrNull { it.id == pointerId } ?: continue
+        val change = event.changes.firstOrNull { it.id == pointerId } ?: return false
+        val cleanUp = change.changedToUp()
         onChange(change)
-        if (!change.pressed) return
+        if (!change.pressed) return cleanUp
     }
 }

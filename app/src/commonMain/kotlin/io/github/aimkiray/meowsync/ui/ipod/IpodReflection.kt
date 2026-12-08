@@ -182,13 +182,18 @@ internal fun IpodReflectedCover(
     } else {
         Color(0xFFE5E5E5)
     }
+    val painterState = if (painter is AsyncImagePainter) {
+        painter.state.collectAsState().value
+    } else {
+        null
+    }
     val imageLoaded = if (painter is AsyncImagePainter) {
-        painter.state.collectAsState().value is AsyncImagePainter.State.Success
+        painterState is AsyncImagePainter.State.Success
     } else {
         true
     }
     val (srcW, srcH) = if (showArtworkBorder) {
-        rememberIpodCoverSourcePx(painter)
+        ipodCoverSourcePx(painter, painterState)
     } else {
         1f to 1f
     }
@@ -246,6 +251,7 @@ internal fun IpodReflectedCover(
                 painter = painter,
                 contentDescription = contentDescription,
                 showPlaceholder = showPlaceholder,
+                imageLoaded = imageLoaded,
             )
         }
         Box(
@@ -285,7 +291,10 @@ internal fun IpodReflectedCover(
                         Modifier
                             .layout { measurable, constraints ->
                                 val placeable = measurable.measure(
-                                    Constraints.fixed(coverWidthPx, coverHeightPx),
+                                    Constraints.fixed(
+                                        coverWidthPx.coerceAtLeast(0),
+                                        coverHeightPx.coerceAtLeast(0),
+                                    ),
                                 )
                                 layout(constraints.maxWidth, constraints.maxHeight) {
                                     placeable.place(0, 0)
@@ -301,6 +310,7 @@ internal fun IpodReflectedCover(
                             painter = painter,
                             contentDescription = null,
                             showPlaceholder = showPlaceholder,
+                            imageLoaded = imageLoaded,
                         )
                     }
                     Box(
@@ -333,12 +343,8 @@ private fun IpodCoverVisual(
     painter: Painter,
     contentDescription: String?,
     showPlaceholder: Boolean,
+    imageLoaded: Boolean,
 ) {
-    val imageLoaded = if (painter is AsyncImagePainter) {
-        painter.state.collectAsState().value is AsyncImagePainter.State.Success
-    } else {
-        true
-    }
     Box(Modifier.fillMaxSize()) {
         if (ipodCoverShouldDrawPlaceholder(showPlaceholder, imageLoaded)) {
             CoverPlaceholder(Modifier.fillMaxSize())
@@ -357,15 +363,11 @@ private fun IpodCoverVisual(
     }
 }
 
-/** Decoded pixel size for aspect-fitted iPod covers: Coil Success image, else intrinsic, else 1×1. */
-@Composable
-internal fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
-    val image = if (painter is AsyncImagePainter) {
-        (painter.state.collectAsState().value as? AsyncImagePainter.State.Success)
-            ?.result?.image
-    } else {
-        null
-    }
+private fun ipodCoverSourcePx(
+    painter: Painter,
+    painterState: AsyncImagePainter.State?,
+): Pair<Float, Float> {
+    val image = (painterState as? AsyncImagePainter.State.Success)?.result?.image
     if (image != null && image.width > 0 && image.height > 0) {
         return image.width.toFloat() to image.height.toFloat()
     }
@@ -376,6 +378,13 @@ internal fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
         return iw to ih
     }
     return 1f to 1f
+}
+
+/** Decoded pixel size for aspect-fitted iPod covers: Coil Success image, else intrinsic, else 1×1. */
+@Composable
+internal fun rememberIpodCoverSourcePx(painter: Painter): Pair<Float, Float> {
+    val state = if (painter is AsyncImagePainter) painter.state.collectAsState().value else null
+    return ipodCoverSourcePx(painter, state)
 }
 
 /**

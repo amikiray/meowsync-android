@@ -133,6 +133,9 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
 /** ThemePackStore 的 CompositionLocal 面——null = 无包能力（未装配/预览壳），theme_id 包值自动退化为 pixel */
 val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
 
+/** Resolved theme_mode scheme override propagated to [IpodDeviceFrame] system bar updates. */
+internal val LocalSystemBarSchemeOverride = staticCompositionLocalOf<Boolean?> { null }
+
 /**
  * §13.3 `theme_mode` 三态：`system`（默认）/ `dark` / `light`。
  * 取值域由 SettingsRepository.THEME_MODES 约束，未知值回落 system。
@@ -172,8 +175,11 @@ fun MeowSyncTheme(
         UiChrome.Pixel
     }
     val source = LocalThemePackSource.current
-    val packId = themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX)
-        .takeIf { themeId != SettingsRepository.THEME_ID_PIXEL }
+    val packId = if (themeId.startsWith(SettingsRepository.THEME_ID_PACK_PREFIX)) {
+        themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX).takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
     // ipod：包休眠——不 load、不按缺失回写 theme_id。applyPack=false 同样跳过。
     val pack by produceState<ThemePack?>(null, packId, source, applyPack) {
         value = if (!applyPack) {
@@ -275,11 +281,13 @@ fun MeowSyncTheme(
             LocalUiChrome provides chrome,
             LocalIpodColors provides ipodColors,
             LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
-            LocalContentColor provides if (ipodOn) ipodColors.text else LocalContentColor.current,
+            LocalSystemBarSchemeOverride provides schemeOverride,
+            LocalContentColor provides if (ipodOn) ipodColors.text else pixelColors.pxText,
         ) {
+            val ipodTypography = remember { ipodMaterialTypography() }
             MaterialTheme(
                 colorScheme = m3,
-                typography = if (ipodOn) ipodMaterialTypography() else MeowTypography,
+                typography = if (ipodOn) ipodTypography else MeowTypography,
                 content = content,
             )
         }
@@ -296,6 +304,8 @@ private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
         onSurface = c.text,
         onSurfaceVariant = c.textSecondary,
         outline = c.divider,
+        error = c.error,
+        onError = c.selectedForeground,
         surfaceContainer = c.surface,
         surfaceContainerHigh = c.surface,
         surfaceContainerHighest = c.surface,
@@ -310,13 +320,14 @@ private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
         onSurface = c.text,
         onSurfaceVariant = c.textSecondary,
         outline = c.divider,
+        error = c.error,
+        onError = c.selectedForeground,
         surfaceContainer = c.surface,
         surfaceContainerHigh = c.surface,
         surfaceContainerHighest = c.surface,
     )
 }
 
-@Composable
 private fun ipodMaterialTypography(): Typography {
     val body = IpodTypography.body
     val title = IpodTypography.title
