@@ -13,6 +13,8 @@ import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -56,6 +58,7 @@ class ThemePackStore(
 
     private val lastLoaded = AtomicReference<CacheSlot?>(null)
     private val cacheGen = AtomicLong(0L)
+    private val writeMutex = Mutex()
 
     /**
      * 测试探针：load 缓存回填前的窗口注入点（S2 竞态钉测模拟「读盘后、
@@ -78,12 +81,6 @@ class ThemePackStore(
      */
     internal var afterCacheGenBumpProbe: (suspend () -> Unit)? = null
 
-    init {
-        // `.wip-*` 暂存残件清扫（进程中断残留；okio FileSystem 为同步阻塞 API，
-        // 构造点即可直接跑，init/import 前置同口径）
-        sweepWipInternal()
-    }
-
     /**
      * 解析→暂存→原子落盘。packId 随 draft 到达（§4.1 规则在 Parser 内派生——
      * 文件名与 content hash 都是解析期已知量）。导入前顺手 [sweepWip] 清上次
@@ -91,18 +88,19 @@ class ThemePackStore(
      */
     suspend fun import(outerZip: Path, fileNameHint: String? = null): ThemePackImportResult =
         withContext(platformIoDispatcher) {
+            writeMutex.withLock {
             try {
                 sweepWipInternal()
                 val parse = ThemePackParser.parse(fs, outerZip, scratchDir, fileNameHint)
                 if (parse is ThemePackParseResult.Err) {
-                    return@withContext ThemePackImportResult.Err(parse.error, parse.detail)
+                    return@withLock ThemePackImportResult.Err(parse.error, parse.detail)
                 }
                 val draft = (parse as ThemePackParseResult.Ok).draft
 
                 // §4.3 已存包数 ≤8——同 packId 重导（幂等覆盖）不计新增
                 val existing = existingPackIds()
                 if (draft.packId !in existing && existing.size >= maxPacks) {
-                    return@withContext ThemePackImportResult.Err(
+                    return@withLock ThemePackImportResult.Err(
                         ThemePackError.PACK_LIMIT, "packs=${existing.size} >= $maxPacks",
                     )
                 }
@@ -167,10 +165,22 @@ class ThemePackStore(
                         throw StoreFail(ThemePackError.IO, "theme.json 回读解码失败")
                     }
 
-                    // 原子发布：同 packId 先删后换名（幂等覆盖）
+                    // 原子发布：旧包先移入 .old-<rand>，新包落位后再清理旧目录；落位失败则回滚旧包
                     val target = themesDir / draft.packId
-                    if (fs.exists(target)) fs.deleteRecursively(target)
-                    fs.atomicMove(wip, target)
+                    val backup = if (fs.exists(target)) {
+                        (themesDir / "$OLD_PREFIX${randomSuffix()}").also { fs.atomicMove(target, it) }
+                    } else {
+                        null
+                    }
+                    try {
+                        fs.atomicMove(wip, target)
+                    } catch (e: IOException) {
+                        if (backup != null && !fs.exists(target)) {
+                            runCatching { fs.atomicMove(backup, target) }
+                        }
+                        throw e
+                    }
+                    if (backup != null) runCatching { fs.deleteRecursively(backup) }
                     // 覆盖导失效单元素缓存——否则 load 回旧快照（陈旧 read-your-writes 违归）
                     invalidateLoadedCache()
                     ThemePackImportResult.Ok(manifest)
@@ -184,24 +194,27 @@ class ThemePackStore(
             } catch (e: IOException) {
                 ThemePackImportResult.Err(ThemePackError.IO, e.message ?: "import io")
             }
+            }
         }
 
     /** 删包目录整棵（回收失败返 false 不抛——调用方据返回值决定是否提示） */
     suspend fun delete(packId: String): Boolean = withContext(platformIoDispatcher) {
         if (!PACK_ID_PATTERN.matches(packId)) return@withContext false
-        val dir = themesDir / packId
-        try {
-            if (!fs.exists(dir)) {
-                // 防幽灵快照（既有边界）：目录已被外部删除/半删时早退，也
-                // 须失效本包槽——否则槽内旧快照会服务至重启/下次失效
+        writeMutex.withLock {
+            val dir = themesDir / packId
+            try {
+                if (!fs.exists(dir)) {
+                    // 防幽灵快照（既有边界）：目录已被外部删除/半删时早退，也
+                    // 须失效本包槽——否则槽内旧快照会服务至重启/下次失效
+                    invalidateLoadedCache()
+                    return@withLock true   // 幂等：不在即删毕
+                }
+                fs.deleteRecursively(dir)
                 invalidateLoadedCache()
-                return@withContext true   // 幂等：不在即删毕
+                true
+            } catch (e: IOException) {
+                false
             }
-            fs.deleteRecursively(dir)
-            invalidateLoadedCache()
-            true
-        } catch (e: IOException) {
-            false
         }
     }
 
@@ -297,12 +310,14 @@ class ThemePackStore(
             // 源判定），命中即剔除该键（文件留盘无害）；读失败视同缺件同口径
             // 剔除（坏件不外露）。非受限键不读盘零 IO 开销。
             .filter { (key, rel) ->
-                key !in GENERIC_GATE_KEYS ||
-                    !runCatching {
-                        ThemePackParser.isGenericTemplateAsset(
-                            fs.read(dir / rel) { readByteString() },
-                        )
-                    }.getOrDefault(true)
+                if (key !in GENERIC_GATE_KEYS) return@filter true
+                val fileSize = fs.metadataOrNull(dir / rel)?.size ?: return@filter false
+                if (fileSize > ThemePackParser.MAX_DECOR_BYTES) return@filter false
+                !runCatching {
+                    ThemePackParser.isGenericTemplateAsset(
+                        fs.read(dir / rel) { readByteString() },
+                    )
+                }.getOrDefault(true)
             }
             .mapValues { (dir / it.value).toString() }
         // v7：npTc 元数据 = manifest 物化 + 存量包内存补齐（派生数据不回写 theme.json）。
@@ -335,8 +350,8 @@ class ThemePackStore(
         ).also { storeLoadedCache(genAtRead, packId, it) }
     }
 
-    /** `.wip-*` 暂存目录清扫（init 与 import 前置调用） */
-    suspend fun sweepWip() = withContext(platformIoDispatcher) { sweepWipInternal() }
+    /** `.wip-*` / `.old-*` 暂存目录清扫（import 前置调用） */
+    suspend fun sweepWip() = withContext(platformIoDispatcher) { writeMutex.withLock { sweepWipInternal() } }
 
     // ── internals ──
 
@@ -378,7 +393,7 @@ class ThemePackStore(
     private fun sweepWipInternal() {
         runCatching {
             val top = fs.listOrNull(themesDir).orEmpty()
-            top.filter { it.name.startsWith(WIP_PREFIX) }
+            top.filter { it.name.startsWith(WIP_PREFIX) || it.name.startsWith(OLD_PREFIX) }
                 .forEach { runCatching { fs.deleteRecursively(it) } }
             // F1：迁移回写暂存件 `theme.json.mig-<rand>` 残件清扫——落在各包
             // 目录内（与 theme.json 同级），按包名形态多扫一层（迁移失败路径
@@ -457,30 +472,24 @@ class ThemePackStore(
         // F1：写回前撞戳复核——探针在复核前一刻（测试在此注入「同包覆盖导」，
         // prod 恒 null）。戳变 → 盘上已是新清单，只做内存迁移、不落盘。
         beforeMigrationWriteProbe?.invoke()
-        if (cacheGen.load() != genAtRead) return migrated
-        runCatching {
-            // F1（§1 评审增补）：原位截断写非原子——并发 load 会读到半写
-            // JSON（decode 败→瞬时返 null），写中途进程死令 theme.json 永损、
-            // 包消失。同 import 纪律：`theme.json.mig-<rand>` 暂存写毕 →
-            // atomicMove 覆盖目标件。
-            val migTmp = dir / "$MIG_TMP_PREFIX${randomSuffix()}"
-            try {
-                writeUtf8(
-                    migTmp,
-                    json.encodeToString(ThemePackManifest.serializer(), migrated),
-                )
-                // 写暂存件后、换名前再复核（「戳检 → atomicMove」非原子步）：
-                // 撞戳即弃写并回收暂存件，把陈旧写窗口压到最小。彻底收口需
-                // 按 packId 的 import/迁移互斥（代价更高），此处取最近复核点。
-                if (cacheGen.load() == genAtRead) {
-                    fs.atomicMove(migTmp, dir / THEME_JSON_NAME)
-                } else {
+        writeMutex.withLock {
+            if (cacheGen.load() != genAtRead) return@withLock
+            runCatching {
+                val migTmp = dir / "$MIG_TMP_PREFIX${randomSuffix()}"
+                try {
+                    writeUtf8(
+                        migTmp,
+                        json.encodeToString(ThemePackManifest.serializer(), migrated),
+                    )
+                    if (cacheGen.load() == genAtRead) {
+                        fs.atomicMove(migTmp, dir / THEME_JSON_NAME)
+                    } else {
+                        runCatching { fs.delete(migTmp) }
+                    }
+                } catch (e: Exception) {
                     runCatching { fs.delete(migTmp) }
+                    throw e
                 }
-            } catch (e: Exception) {
-                // 失败残件就地回收；进程死亡的逃逸件交 sweepWipInternal 兜底
-                runCatching { fs.delete(migTmp) }
-                throw e
             }
         }
         return migrated
@@ -504,6 +513,7 @@ class ThemePackStore(
         const val MAX_PACKS = 8
 
         private const val WIP_PREFIX = ".wip-"
+        private const val OLD_PREFIX = ".old-"
         private const val THEME_JSON_NAME = "theme.json"
         private const val CONFIG_TXT_NAME = "config_rule.txt"   // §4 归档件（迁移钩子输入）
         private const val MIG_TMP_PREFIX = "$THEME_JSON_NAME.mig-" // F1 迁移回写暂存件前缀

@@ -699,8 +699,12 @@ object ThemePackParser {
                     if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
                         tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
                     ) {
-                        eocdIdx = i
-                        break
+                        val commentLen = (tail[i + 20].toInt() and 0xFF) or
+                            ((tail[i + 21].toInt() and 0xFF) shl 8)
+                        if (i + EOCD_FIXED_LEN.toInt() + commentLen == tail.size) {
+                            eocdIdx = i
+                            break
+                        }
                     }
                     i--
                 }
@@ -713,6 +717,7 @@ object ThemePackParser {
                 entryCount = eocd.readShortLe().toLong() and 0xFFFF
                 eocd.skip(4)                                    // cdSize
                 cdOffset = eocd.readIntLe().toLong() and 0xFFFFFFFFL
+                if (cdOffset > size) throw IOException("not a zip: cdOffset out of range")
                 val entries = mutableListOf<RawEntry>()
                 val src = handle.source(cdOffset).buffer()
                 try {
@@ -839,8 +844,8 @@ object ThemePackParser {
             val src = srcFs.source(srcPath).buffer()
             try {
                 var written = 0L
+                val buf = Buffer()
                 while (true) {
-                    val buf = Buffer()
                     val n = src.read(buf, COPY_CHUNK.toLong())
                     if (n == -1L) break
                     written += n

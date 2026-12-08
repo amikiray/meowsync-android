@@ -134,7 +134,7 @@ class SessionCookies(
         }
         if (cookie.expiresAtMs <= nowMs()) {
             cache.remove(origin.key)
-            persist()
+            runCatching { persist() }
             return@withLock emptyList()
         }
         listOf(cookie)
