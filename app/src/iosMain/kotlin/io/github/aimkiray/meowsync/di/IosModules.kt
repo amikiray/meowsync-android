@@ -496,6 +496,7 @@ val iosDownloadModule: Module =
                 networkSignal = get(),
                 scope = get(applicationScopeQualifier),
                 workerDispatcher = platformIoDispatcher,
+                ioDispatcher = platformIoDispatcher,
                 clock = ::epochMillisNow,
                 readyCredentialGeneration = get<SessionCookies>().readyCredentialGeneration,
                 wakeLock = get(),

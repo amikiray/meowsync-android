@@ -339,9 +339,17 @@ actual class PlaybackController(
             // 已落地但未 yield 成功（取消/竞态）——交外层处置，不再续切片
             if (future.isDone) return null
         }
-        // 挂起 future 末片耗尽：作废——若 cancel 与完成竞态落空，释放孤立 MediaController 防连接泄漏
+        // 挂起 future 末片耗尽：作废——若 cancel 与完成竞态落空：
+        // - 若仍是当前活跃 controllerFuture，直接返回刚就绪的 live MediaController（避免误释并发调用方在用连接）；
+        // - 若已被新 future 替换（真正孤立），释放防连接泄漏。
         if (!future.cancel(false)) {
-            runCatching { future.get() }.getOrNull()?.let(::releaseController)
+            val late = runCatching { future.get() }.getOrNull()
+            val keepLive = synchronized(futureLock) {
+                controllerFuture === future && late != null
+            }
+            if (keepLive) return late
+            late?.let(::releaseController)
+            return null
         }
         synchronized(futureLock) {
             if (controllerFuture === future) controllerFuture = null

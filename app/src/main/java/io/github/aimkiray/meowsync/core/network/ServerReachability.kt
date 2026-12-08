@@ -1,6 +1,8 @@
 package io.github.aimkiray.meowsync.core.network
 
 import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -78,8 +80,8 @@ actual class ServerReachability(
     /** 看门狗唤醒口：noteFailure poke 即刻重探（Channel 缓冲不丢唤醒；积存 poke 一拍一探） */
     private val pokes = Channel<Unit>(Channel.BUFFERED)
 
-    /** 最近一次 server host:port HTTP 应答时刻（0 = 无/已作废）；拦截器线程写、看门狗读 */
-    @Volatile private var lastContactAt = 0L
+    /** 最近一次 server host:port HTTP 应答单调时间戳（null = 无/已作废）；拦截器线程写、看门狗读 */
+    @Volatile private var lastContactMark: TimeSource.Monotonic.ValueTimeMark? = null
 
     /** contact 归属 host:port：base 变更（含同 host 换端口）后旧 contact 不算数 */
     @Volatile private var lastContactHost: String? = null
@@ -122,15 +124,13 @@ actual class ServerReachability(
      * 休眠一拍：到点 / poke 戳醒 / base 变更，先到先醒。base 变更发现靠分段
      * 轮询（[BASE_RECHECK_MS] 粒度——currentHttpUrl 读的是内存态，代价可忽略）。
      */
-    private fun nowMonotonicMs(): Long = System.nanoTime() / 1_000_000L
-
     private suspend fun waitNextBeat(probedBase: HttpUrl?) {
         val intervalMs =
             if (_reachable.value) REACHABLE_PROBE_MS else UNREACHABLE_PROBE_MS
-        val deadline = nowMonotonicMs() + intervalMs
+        val deadline = TimeSource.Monotonic.markNow() + intervalMs.milliseconds
         while (true) {
-            val remainMs = deadline - nowMonotonicMs()
-            if (remainMs <= 0) return
+            val remainMs = (deadline - TimeSource.Monotonic.markNow()).inWholeMilliseconds
+            if (remainMs <= 0L) return
             val poked = withTimeoutOrNull(minOf(remainMs, BASE_RECHECK_MS)) {
                 pokes.receive()
             } != null
@@ -147,7 +147,7 @@ actual class ServerReachability(
         if (cur.host != host || cur.port != port) return
         lastContactHost = host
         lastContactPort = port
-        lastContactAt = nowMonotonicMs()
+        lastContactMark = TimeSource.Monotonic.markNow()
         _reachable.value = true
     }
 
@@ -165,26 +165,33 @@ actual class ServerReachability(
      * noteFailure 与连通性边沿共用。
      */
     private fun poke() {
-        lastContactAt = 0L
+        lastContactMark = null
         pokes.trySend(Unit)
     }
 
     /**
      * 单轮裁决：未配置跳过；同 host:port 新鲜 contact 跳过；否则 ping 映射直达。
      * 总时限 [PROBE_TIMEOUT_MS]——超时按失败写 false；探测在途期间到来的
-     * noteContact（lastContactAt > probeStart，更新证据）优先，跳过写回。
+     * noteContact（lastContactMark > probeStart，更新证据）优先，跳过写回。
      */
     private suspend fun probeOnce(base: HttpUrl?) {
         if (base == null) return
-        val probeStart = nowMonotonicMs()
-        val contactFresh = lastContactAt > 0L && probeStart - lastContactAt < FRESH_CONTACT_MS
+        val probeStart = TimeSource.Monotonic.markNow()
+        val contactMark = lastContactMark
+        val contactFresh = contactMark != null &&
+            (probeStart - contactMark).inWholeMilliseconds < FRESH_CONTACT_MS
         if (contactFresh && lastContactHost == base.host && lastContactPort == base.port) {
             return
         }
         val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
             pingRepository().ping(base).toReachable()
         } ?: false
-        if (lastContactAt > probeStart && lastContactHost == base.host && lastContactPort == base.port) return
+        val afterMark = lastContactMark
+        if (afterMark != null && afterMark > probeStart &&
+            lastContactHost == base.host && lastContactPort == base.port
+        ) {
+            return
+        }
         _reachable.value = result
     }
 }

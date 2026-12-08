@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** §6.8 会话事件总线 + 会话状态机 */
 @OptIn(ExperimentalAtomicApi::class)
@@ -104,27 +105,18 @@ class SessionManager(private val cookieJar: SessionCookieJar) {
         _events.emit(SessionEvent.SessionExpired)
     }
 
-    /**
-     * Clear local credentials immediately for voluntary logout before navigating to Login.
-     * Prevents LoginViewModel's initial /auth/status from carrying the old cookie and bouncing back.
-     */
-    fun beginLocalLogout() {
-        sessionGen.incrementAndFetch()
-        if (_state.getAndUpdate { SessionState.LOGGED_OUT } != SessionState.LOGGED_OUT) {
-            voluntaryLogoutEdge.store(true)
-        }
-        _username.value = null
-        runCatching { cookieJar.clear() }
-    }
-
-    suspend fun logout(api: MeowSyncApi) {
+    suspend fun logout(api: MeowSyncApi, timeoutMs: Long = Long.MAX_VALUE) {
         val prevState = _state.value
         val genAtStart = sessionGen.load()
         if (prevState != SessionState.LOGGED_OUT) {
             voluntaryLogoutEdge.store(true)
         }
         try {
-            api.authLogout()
+            if (timeoutMs < Long.MAX_VALUE) {
+                withTimeoutOrNull(timeoutMs) { api.authLogout() }
+            } else {
+                api.authLogout()
+            }
         } catch (e: CancellationException) {
             if (_state.value != SessionState.LOGGED_OUT) {
                 voluntaryLogoutEdge.store(false)

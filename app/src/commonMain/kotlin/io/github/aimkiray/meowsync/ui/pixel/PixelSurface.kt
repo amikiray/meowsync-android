@@ -68,7 +68,7 @@ fun PixelPanel(
     // 尺寸仍由内容决定——描边/切角被贴边内容（DOS 标题栏等直角矩形）
     // 吞线的根因是 pixelFrame 单 drawBehind 全画在内容下层，分层补齐。
     val shape = PixelCornerShape(steps = steps, step = step)
-    Box(modifier) {
+    Box(modifier, propagateMinConstraints = true) {
         // ① 底层：投影 + 主体填充（描边移交顶层——防贴边内容吞线）
         Spacer(
             Modifier.matchParentSize().pixelFrame(

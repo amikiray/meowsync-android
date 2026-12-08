@@ -8,7 +8,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -133,8 +136,12 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
 /** ThemePackStore 的 CompositionLocal 面——null = 无包能力（未装配/预览壳），theme_id 包值自动退化为 pixel */
 val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
 
-/** Resolved theme_mode scheme override propagated to [IpodDeviceFrame] system bar updates. */
-internal val LocalSystemBarSchemeOverride = staticCompositionLocalOf<Boolean?> { null }
+/**
+ * Mutable override slot so [IpodDeviceFrame] can coordinate system-bar icon darkness
+ * (e.g., light icons over black landscape letterbox bars) through [MeowSyncTheme]'s single
+ * [SystemBarAppearanceEffect] without clobbering or leaking across unframed/disposed transitions.
+ */
+internal val LocalSystemBarDarkOverride = compositionLocalOf<MutableState<Boolean?>?> { null }
 
 /**
  * §13.3 `theme_mode` 三态：`system`（默认）/ `dark` / `light`。
@@ -224,7 +231,8 @@ fun MeowSyncTheme(
     } else {
         dark
     }
-    SystemBarAppearanceEffect(systemBarDark, schemeOverride)
+    val systemBarDarkOverride = remember { mutableStateOf<Boolean?>(null) }
+    SystemBarAppearanceEffect(systemBarDarkOverride.value ?: systemBarDark, schemeOverride)
     val ipodColors = if (lcdDark) IpodDarkColors else IpodLightColors
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
@@ -281,7 +289,7 @@ fun MeowSyncTheme(
             LocalUiChrome provides chrome,
             LocalIpodColors provides ipodColors,
             LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
-            LocalSystemBarSchemeOverride provides schemeOverride,
+            LocalSystemBarDarkOverride provides systemBarDarkOverride,
             LocalContentColor provides if (ipodOn) ipodColors.text else pixelColors.pxText,
         ) {
             val ipodTypography = remember { ipodMaterialTypography() }

@@ -488,15 +488,20 @@ class SettingsViewModel(
 
     // ── §14 退出登录：/auth/logout + CookieJar.clear → 回 login ──
 
+    private val logoutInFlight = AtomicBoolean(false)
+
     fun logout() {
+        if (!logoutInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
-            // 先同步清除本地会话与 Cookie 再导航至 login，避免 LoginViewModel.init
-            // 发出 /auth/status 时携带旧 cookie 直接被服务端弹回 home（E-H1）；
-            // 服务端 /auth/logout 注销继续挂 appScope 异步收尾
-            sessionManager.beginLocalLogout()
-            _account.value = null
-            _navEvents.send(NavTarget("login", clearBackStack = true))
-            appScope.launch { runSuspendCatching { sessionManager.logout(api) } }
+            try {
+                // Run bounded server-side /auth/logout BEFORE clearing cookies & navigating to login
+                // so the existing session cookie is actually sent for revocation and cannot race with re-login.
+                withContext(NonCancellable) { sessionManager.logout(api, timeoutMs = 1_500L) }
+                _account.value = null
+                _navEvents.send(NavTarget("login", clearBackStack = true))
+            } finally {
+                logoutInFlight.store(false)
+            }
         }
     }
 

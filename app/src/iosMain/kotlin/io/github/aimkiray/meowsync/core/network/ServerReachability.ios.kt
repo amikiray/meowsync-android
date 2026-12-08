@@ -3,9 +3,10 @@ package io.github.aimkiray.meowsync.core.network
 import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
 import io.ktor.http.Url
 import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -77,8 +78,8 @@ actual class ServerReachability(
     /** 看门狗唤醒口：noteFailure/边沿 poke 即刻重探（缓冲不丢唤醒；积存合并一拍） */
     private val pokes = Channel<Unit>(Channel.BUFFERED)
 
-    /** 最近一次 server host:port HTTP 应答时刻（0 = 无/已作废）；ktor 回调线程写、看门狗读 */
-    private val lastContactAt = AtomicLong(0L)
+    /** 最近一次 server host:port HTTP 应答单调时间戳（null = 无/已作废）；ktor 回调线程写、看门狗读 */
+    private val lastContactMark = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(null)
 
     /** contact 归属 host:port：base 变更（含同 host 换端口）后旧 contact 不算数 */
     private val lastContactHost = AtomicReference<String?>(null)
@@ -124,10 +125,10 @@ actual class ServerReachability(
     private suspend fun waitNextBeat(probedBase: String?) {
         val intervalMs =
             if (_reachable.value) REACHABLE_PROBE_MS else UNREACHABLE_PROBE_MS
-        val deadline = epochMillisNow() + intervalMs
+        val deadline = TimeSource.Monotonic.markNow() + intervalMs.milliseconds
         while (true) {
-            val remainMs = deadline - epochMillisNow()
-            if (remainMs <= 0) return
+            val remainMs = (deadline - TimeSource.Monotonic.markNow()).inWholeMilliseconds
+            if (remainMs <= 0L) return
             val poked = withTimeoutOrNull(minOf(remainMs, BASE_RECHECK_MS)) {
                 pokes.receive()
             } != null
@@ -137,14 +138,15 @@ actual class ServerReachability(
 
     /**
      * 对 server host:port 拿到任意 HTTP 响应（含 4xx/5xx——服务器活着）时记账。
-     * host/port 由传输插件传 request.url 实拍（不重读 provider——应答到手时
-     * base 或已切新 host，重读会把旧应答错记=TOCTOU）。host/port 先写、时刻
-     * 后写：并发读到「新时刻+旧 host:port」至多只是不跳过探测（保守向）。
+     * 先复核 (host, port) 仍匹配当前 serverUrlProvider，避免切服后旧服在途应答污染新服状态。
      */
     fun noteContact(host: String, port: Int) {
+        val cur = serverUrlProvider.currentHttpUrlString()
+            ?.let { runCatching { Url(it) }.getOrNull() } ?: return
+        if (cur.host != host || cur.port != port) return
         lastContactHost.store(host)
         lastContactPort.store(port)
-        lastContactAt.store(epochMillisNow())
+        lastContactMark.store(TimeSource.Monotonic.markNow())
         _reachable.value = true
     }
 
@@ -158,22 +160,22 @@ actual class ServerReachability(
 
     /** 看门狗戳醒：作废新鲜度记账并 poke 即刻重探（noteFailure 与连通性边沿共用） */
     private fun poke() {
-        lastContactAt.store(0L)
+        lastContactMark.store(null)
         pokes.trySend(Unit)
     }
 
     /**
      * 单轮裁决：未配置跳过；同 host:port 新鲜 contact 跳过；否则 ping 映射直达。
      * 总时限 [PROBE_TIMEOUT_MS]——超时按失败写 false；探测在途期间到来的
-     * noteContact（lastContactAt > probeStart，更新证据）优先，跳过写回。
-     * base 重解析失败跳过新鲜度判定直接探测（`currentHttpUrlString` 产物本已
-     * 归一，解析失败只可能是边角输入——保守向多探一拍）。
+     * noteContact（lastContactMark > probeStart，更新证据）优先，跳过写回。
      */
     private suspend fun probeOnce(base: String?) {
         if (base == null) return
-        val probeStart = epochMillisNow()
+        val probeStart = TimeSource.Monotonic.markNow()
         val baseUrl = runCatching { Url(base) }.getOrNull()
-        val contactFresh = probeStart - lastContactAt.load() < FRESH_CONTACT_MS
+        val contactMark = lastContactMark.load()
+        val contactFresh = contactMark != null &&
+            (probeStart - contactMark).inWholeMilliseconds < FRESH_CONTACT_MS
         if (contactFresh && baseUrl != null &&
             lastContactHost.load() == baseUrl.host &&
             lastContactPort.load() == baseUrl.port
@@ -183,7 +185,13 @@ actual class ServerReachability(
         val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
             pingRepository().ping(base).toReachable()
         } ?: false
-        if (lastContactAt.load() > probeStart) return
+        val afterMark = lastContactMark.load()
+        if (afterMark != null && afterMark > probeStart && baseUrl != null &&
+            lastContactHost.load() == baseUrl.host &&
+            lastContactPort.load() == baseUrl.port
+        ) {
+            return
+        }
         _reachable.value = result
     }
 }

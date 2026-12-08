@@ -125,10 +125,12 @@ internal val CoverFlowPadTop = 20.dp
 internal val CoverFlowCaptionGap = 8.dp
 internal val CoverFlowCaptionTitleLine = 19.2.dp
 internal val CoverFlowCaptionSubtitleLine = 16.8.dp
+internal val CoverFlowCaptionBottomMargin = 6.dp
 
-/** Title + subtitle line heights plus the gap under the assembly. */
+/** Title + subtitle line heights plus gap under the assembly and bottom bezel breathing room. */
 internal fun coverFlowCaptionReserve(): Dp =
-    CoverFlowCaptionGap + CoverFlowCaptionTitleLine + CoverFlowCaptionSubtitleLine
+    CoverFlowCaptionGap + CoverFlowCaptionTitleLine + CoverFlowCaptionSubtitleLine +
+        CoverFlowCaptionBottomMargin
 
 /**
  * Top of the cover+reflection assembly when captions are reserved beneath it.

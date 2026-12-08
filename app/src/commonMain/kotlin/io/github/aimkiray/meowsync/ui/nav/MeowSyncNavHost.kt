@@ -26,6 +26,7 @@ import io.github.aimkiray.meowsync.feature.home.HomeScreen
 import io.github.aimkiray.meowsync.feature.home.HomeTab
 import io.github.aimkiray.meowsync.feature.login.LoginScreen
 import io.github.aimkiray.meowsync.feature.onboarding.OnboardingScreen
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.feature.player.LyricsScreen
 import io.github.aimkiray.meowsync.feature.player.PlayerScreen
 import io.github.aimkiray.meowsync.feature.player.QueueScreen
@@ -124,27 +125,27 @@ fun MeowSyncNavHost(
                 )
             }
         }
-        composable<Routes.Playlist> {
+        composable<Routes.Playlist> { entry ->
             IpodDestinationScope {
                 PlaylistScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlayer = openPlayer,
                 )
             }
         }
-        composable<Routes.Search> {
+        composable<Routes.Search> { entry ->
             IpodDestinationScope {
                 SearchScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
                     onOpenPlayer = openPlayer,
                 )
             }
         }
-        composable<Routes.History> {
+        composable<Routes.History> { entry ->
             IpodDestinationScope {
                 HistoryScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
                     onOpenPlayer = openPlayer,
                 )

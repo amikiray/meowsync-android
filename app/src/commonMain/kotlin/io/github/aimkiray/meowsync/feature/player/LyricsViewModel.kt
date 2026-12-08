@@ -20,8 +20,10 @@ import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.util.coverUrl
 import io.github.aimkiray.meowsync.core.util.runSuspendCatching
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -202,7 +204,7 @@ class LyricsViewModel(
     private var offsetSaveGen = 0L
     private var lastConfirmedOffsetMs = 0
     private var lastConfirmedOffsetGen = 0L
-    private var loadGeneration = 0L
+    private val loadGeneration = AtomicLong(0L)
     private var pickerJob: Job? = null
     private val bindingReloads = MutableSharedFlow<QueueItem>(extraBufferCapacity = 16)
 
@@ -351,7 +353,7 @@ class LyricsViewModel(
      * 一致帧）。
      */
     private suspend fun load(item: QueueItem?) {
-        val gen = ++loadGeneration
+        val gen = loadGeneration.incrementAndFetch()
         val publishItem =
             queueState.value.current?.takeIf { it.track.id == item?.track?.id } ?: item
         val track = publishItem?.track
@@ -410,7 +412,7 @@ class LyricsViewModel(
         }
         var applied = false
         _ui.update {
-            if (gen == loadGeneration && it.trackId == track.id) {
+            if (gen == loadGeneration.load() && it.trackId == track.id) {
                 applied = true
                 it.copy(
                     loading = false,
@@ -476,7 +478,7 @@ class LyricsViewModel(
                 // 用结果里的 result.lines（已含 romaji/原译文态）原地补译——不重抓主词
                 val merged = attachTranslations(result.lines, trans)
                 _ui.update {
-                    if (gen == loadGeneration && it.trackId == track.id && it.lines === result.lines) {
+                    if (gen == loadGeneration.load() && it.trackId == track.id && it.lines === result.lines) {
                         it.copy(lines = merged)
                     } else {
                         it
@@ -744,9 +746,9 @@ class LyricsViewModel(
 
 /**
  * §13.4 高亮行：`lines.lastIndexWhere { timeMs <= positionMs + offsetMs }`。
- * `timeMs=-1` 哨兵行（synced=false 纯文本）不参与高亮 → 加 `timeMs >= 0` 守卫
- *（与 spec 公式等价：synced 行 timeMs 恒 ≥0）。
- * 全部行都晚于 pos → -1（无高亮，首行前间奏段）。
+ * Precondition: synced [lines] must be sorted ascending by `timeMs >= 0` (as produced by
+ * `LrcParser.parse`). Unsynced sentinel lines (`timeMs == -1`) or inverted endpoints fall
+ * back to linear scan; all lines after `positionMs + offsetMs` → `-1`.
  */
 internal fun currentLyricIndex(
     lines: List<LyricLine>,
@@ -755,8 +757,6 @@ internal fun currentLyricIndex(
 ): Int {
     if (lines.isEmpty()) return -1
     val target = positionMs + offsetMs
-    // LrcParser 产出的 synced 词表按 timeMs 升序且无 -1 哨兵；O(log N) 二分，
-    // 若遇非单调/混排哨兵则回退线性扫描保语义等价
     if (lines.first().timeMs >= 0L && lines.last().timeMs >= lines.first().timeMs) {
         var lo = 0
         var hi = lines.lastIndex
