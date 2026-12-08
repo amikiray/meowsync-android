@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,8 +58,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
 import io.github.aimkiray.meowsync.generated.resources.ipod_noise
-import io.github.aimkiray.meowsync.ui.theme.LocalSystemBarSchemeOverride
-import io.github.aimkiray.meowsync.ui.theme.SystemBarAppearanceEffect
+import io.github.aimkiray.meowsync.ui.theme.LocalSystemBarDarkOverride
 import org.jetbrains.compose.resources.painterResource
 
 internal val IpodFrameMaxWidth = 450.dp
@@ -314,11 +314,15 @@ fun IpodDeviceFrame(
                 .then(if (enabled) Modifier.background(Color.Black) else Modifier),
             contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
         ) {
-            if (enabled) {
-                SystemBarAppearanceEffect(
-                    dark = ipodSystemBarDark(deviceColor, maxWidth, maxHeight),
-                    schemeOverride = LocalSystemBarSchemeOverride.current,
-                )
+            val systemBarDarkOverride = LocalSystemBarDarkOverride.current
+            val barDarkOverrideTarget = if (enabled) {
+                ipodSystemBarDark(deviceColor, maxWidth, maxHeight)
+            } else {
+                null
+            }
+            DisposableEffect(systemBarDarkOverride, barDarkOverrideTarget) {
+                systemBarDarkOverride?.value = barDarkOverrideTarget
+                onDispose { systemBarDarkOverride?.value = null }
             }
             val safeBarInsets = if (enabled) {
                 WindowInsets.systemBars.union(WindowInsets.displayCutout)

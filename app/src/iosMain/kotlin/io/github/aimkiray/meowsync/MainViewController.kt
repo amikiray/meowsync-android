@@ -207,7 +207,7 @@ private fun IosAppRoot(deps: IosShellDeps) {
                 LocalDownloadedCovers provides deps.downloadedCovers,
             ) {
                 Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
-                    when (startupSurface(dest, uiChrome != null, StartupSettingsFailure)) {
+                    when (startupSurface(dest, uiChrome != null && deviceColor != null, StartupSettingsFailure)) {
                         StartupSurface.Loading -> {
                             // Q8 同款：探针长等 2.5s 未决补「连接中」文案
                             var showProbeHint by remember { mutableStateOf(false) }

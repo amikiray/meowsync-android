@@ -165,8 +165,10 @@ class LyricsRepository(
      */
     private suspend fun hydrateMatchBinding(track: Track) {
         if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
-        val gen = sessionGen.load()
-        if (hydrateTried.putIfAbsent(track.id, true) != null) return
+        val gen = bundleInvalidationLock.withLock {
+            if (hydrateTried.putIfAbsent(track.id, true) != null) return
+            sessionGen.load()
+        }
         val resp = try {
             apiCall(json) { api.matchState(track.id) }
         } catch (e: Throwable) {
@@ -200,8 +202,10 @@ class LyricsRepository(
      */
     suspend fun rematchUnbound(track: Track) {
         if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
-        val gen = sessionGen.load()
-        if (rematchTried.putIfAbsent(track.id, true) != null) return
+        val gen = bundleInvalidationLock.withLock {
+            if (rematchTried.putIfAbsent(track.id, true) != null) return
+            sessionGen.load()
+        }
         val feed = lyricSearchFeedOf(track)
         // provider 块无 artists 字段——authorClean 是剥 ' - Topic'/'VEVO' 后的
         // 真艺人名，一并喂打分器（web retryMatch 同口径）

@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.feature.onboarding
 
 import androidx.navigation.NavController
+import io.github.aimkiray.meowsync.ui.nav.routeBase
 
 /**
  * §13.1 路由跳转统一收口（U7 各屏共用）：
@@ -20,13 +21,26 @@ internal fun NavController.navigateTo(target: NavTarget) {
 }
 
 /**
- * 返回兜底（Q5/S2-4）：`popBackStack` 栈空返回 false 时兜底跳 home 清栈——
- * 通知落地单栈（routeFor 只映射 player/downloads，作 startDestination 时
- * 返回栈为空）返回键/关闭钮不会退壳白屏。queue/lyrics 不会真作落地页，
- * 对它们本收口是防御性兜底。player/queue/lyrics/downloads 四屏共用。
+ * Safe per-entry back pop: ignores duplicate taps from an already-exiting entry and
+ * refuses to pop the last remaining root entry (which would leave NavHost blank).
+ */
+internal fun NavController.popEntrySafely(entryId: String): Boolean {
+    if (currentBackStackEntry?.id != entryId) return false
+    if (previousBackStackEntry == null) return false
+    return popBackStack()
+}
+
+/**
+ * 返回兜底（Q5/S2-4）：有前序栈项时正常 pop（若异常返回 false 则兜底回 home）；
+ * 单栈落地页（通知直达 player/downloads，无前序项）直接回 home，
+ * 绝不 pop 掉根部 home 造成 NavHost 白屏。
  */
 internal fun NavController.popOrHome() {
-    if (!popBackStack()) {
+    if (previousBackStackEntry != null) {
+        if (!popBackStack()) {
+            navigateTo(NavTarget("home", clearBackStack = true))
+        }
+    } else if (routeBase(currentBackStackEntry?.destination?.route) != "home") {
         navigateTo(NavTarget("home", clearBackStack = true))
     }
 }

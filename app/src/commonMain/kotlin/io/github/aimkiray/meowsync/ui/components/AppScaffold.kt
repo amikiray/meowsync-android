@@ -673,13 +673,15 @@ private fun ProvideIpodPlaying(
     playback: StateFlow<PlaybackUiState>,
     content: @Composable () -> Unit,
 ) {
-    if (!enabled) {
-        content()
-        return
+    // Keep a single CompositionLocalProvider call site so toggling Pixel<->iPod or
+    // framed<->unframed never tears down IpodDeviceFrame / NavHost subtree state.
+    val playing = if (enabled) {
+        remember(playback) {
+            playback.map { it.playingIntent }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent).value
+    } else {
+        false
     }
-    val playing by remember(playback) {
-        playback.map { it.playingIntent }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
     CompositionLocalProvider(LocalIpodPlaying provides playing, content = content)
 }
 
