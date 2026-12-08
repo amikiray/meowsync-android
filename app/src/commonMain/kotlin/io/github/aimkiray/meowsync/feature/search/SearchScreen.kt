@@ -548,7 +548,7 @@ private fun SearchResults(
                         EmptyState(icon = PixelIcons.Music, title = "没有找到相关歌单")
                     } else {
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
-                            items(list, key = { it.id }) { pl ->
+                            itemsIndexed(list, key = { i, pl -> "$i:${pl.id}" }) { _, pl ->
                                 PlaylistResultRow(
                                     playlist = pl,
                                     onClick = {

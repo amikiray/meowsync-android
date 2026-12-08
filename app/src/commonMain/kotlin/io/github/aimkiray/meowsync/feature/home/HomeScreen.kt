@@ -33,8 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,11 +60,14 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodHomePageHolder
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.listPlayOpensPlayer
 import io.github.aimkiray.meowsync.ui.ipod.nearestEnabled
 import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.shuffleOpensPlayer
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import kotlinx.coroutines.launch
 import io.github.aimkiray.meowsync.ui.pixel.PixelCard
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
@@ -113,14 +118,9 @@ fun HomeScreen(
     val archivesRefreshing by viewModel.archivesRefreshing.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
-    val coverFlowBackside by viewModel.coverFlowBackside.collectAsStateWithLifecycle()
-    val playback by viewModel.playback.collectAsStateWithLifecycle()
-    val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingArchiveDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val nowPlayingEnabled by viewModel.hasNowPlaying.collectAsStateWithLifecycle()
-    val shuffleEnabled by viewModel.canShuffle.collectAsStateWithLifecycle()
     val homeScope = rememberCoroutineScope()
     val homePageHolder = LocalIpodHomePageHolder.current
 
@@ -129,6 +129,12 @@ fun HomeScreen(
     }
 
     if (isIpodChrome()) {
+        // 仅 iPod 分支订阅 2Hz playback 与 Cover Flow 状态，避免 Pixel 主页随播放进度高频重组
+        val coverFlowBackside by viewModel.coverFlowBackside.collectAsStateWithLifecycle()
+        val playback by viewModel.playback.collectAsStateWithLifecycle()
+        val queueState by viewModel.queueState.collectAsStateWithLifecycle()
+        val nowPlayingEnabled by viewModel.hasNowPlaying.collectAsStateWithLifecycle()
+        val shuffleEnabled by viewModel.canShuffle.collectAsStateWithLifecycle()
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { PixelSnackbarHost(snackbarHostState) },
@@ -509,7 +515,10 @@ private fun IpodImportPlaylistOverlay(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     var input by rememberSaveable { mutableStateOf("") }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val wheelLocked = imeWheelLocked(fieldFocused)
     val canImport = !busy && input.isNotBlank()
     val enabledButtons = listOf(true, canImport)
     var focusedIndex by remember { mutableIntStateOf(0) }
@@ -523,21 +532,37 @@ private fun IpodImportPlaylistOverlay(
 
     IpodLcdOverlay {
         val lcd = LocalIpodColors.current
-        BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
+        BackHandler(enabled = LocalIpodDestinationActive.current) {
+            if (fieldFocused) {
+                fieldFocused = false
+                focusManager.clearFocus()
+            } else {
+                onDismiss()
+            }
+        }
         IpodMenuTarget(
             itemCount = 2,
             onStep = { delta ->
-                val next = liveFocus.step(enabledButtons, delta)
-                if (next >= 0) focusedIndex = next
+                wheelStepIfUnlocked(wheelLocked, delta) {
+                    val next = liveFocus.step(enabledButtons, it)
+                    if (next >= 0) focusedIndex = next
+                }
             },
             onActivate = {
-                when (liveFocus.current) {
-                    0 -> onDismiss()
-                    1 -> if (canImport) onConfirm(input)
+                wheelActivateIfUnlocked(wheelLocked) {
+                    when (liveFocus.current) {
+                        0 -> onDismiss()
+                        1 -> if (canImport) onConfirm(input)
+                    }
                 }
             },
             onLocalBack = {
-                onDismiss()
+                if (fieldFocused) {
+                    fieldFocused = false
+                    focusManager.clearFocus()
+                } else {
+                    onDismiss()
+                }
                 true
             },
         )
@@ -573,7 +598,9 @@ private fun IpodImportPlaylistOverlay(
                     keyboardActions = KeyboardActions(
                         onDone = { if (canImport) onConfirm(input) },
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { fieldFocused = it.hasFocus },
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(

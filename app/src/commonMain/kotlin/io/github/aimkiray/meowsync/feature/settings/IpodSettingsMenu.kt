@@ -44,8 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,8 +79,10 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
 import io.github.aimkiray.meowsync.ui.ipod.nearestEnabled
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
@@ -210,8 +214,9 @@ internal fun settingsAccountSummary(ui: SettingsViewModel.UiState): String {
     val session = ui.session
     return when {
         session == SessionManager.SessionState.UNKNOWN && account == null -> "加载中…"
-        session == SessionManager.SessionState.OPEN || account?.authEnabled == false -> "开放模式"
-        session == SessionManager.SessionState.LOGGED_IN || account?.authenticated == true -> {
+        session == SessionManager.SessionState.OPEN ||
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false) -> "开放模式"
+        session == SessionManager.SessionState.LOGGED_IN -> {
             val user = account?.username?.takeIf { it.isNotBlank() } ?: "已登录"
             val role = account?.role?.takeIf { it.isNotBlank() }
             if (role != null) "$user · $role" else user
@@ -324,8 +329,9 @@ internal fun settingsSubRows(
         )
         val account = ui.account
         val session = ui.session
-        val authDisabled = session == SessionManager.SessionState.OPEN || account?.authEnabled == false
-        val loggedIn = session == SessionManager.SessionState.LOGGED_IN || account?.authenticated == true
+        val authDisabled = session == SessionManager.SessionState.OPEN ||
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false)
+        val loggedIn = session == SessionManager.SessionState.LOGGED_IN
         when {
             authDisabled -> Unit
             loggedIn -> add(
@@ -522,7 +528,7 @@ internal fun IpodSettingsMenu(
         }
     }
 
-    BackHandler(enabled = overlayOpen || page != SettingsLeaf.Root) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || page != SettingsLeaf.Root)) {
         if (overlayOpen) {
             dismissOverlay()
         } else {
@@ -1092,8 +1098,11 @@ private fun SettingsTokenPage(
     onBack: () -> Unit,
 ) {
     val lcd = LocalIpodColors.current
+    val focusManager = LocalFocusManager.current
     var value by rememberSaveable { mutableStateOf(current.orEmpty()) }
     var tokenVisible by rememberSaveable { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val wheelLocked = overlayOpen || imeWheelLocked(fieldFocused)
     val canClear = !current.isNullOrBlank()
     val canSave = value.isNotBlank()
     val enabledButtons = listOf(canClear, true, canSave)
@@ -1112,13 +1121,13 @@ private fun SettingsTokenPage(
         enabled = wheelEnabled,
         itemCount = 3,
         onStep = { delta ->
-            wheelStepIfUnlocked(overlayOpen, delta) {
+            wheelStepIfUnlocked(wheelLocked, delta) {
                 val next = liveFocus.step(enabledButtons, it)
                 if (next >= 0) focusedIndex = next
             }
         },
         onActivate = {
-            wheelActivateIfUnlocked(overlayOpen) {
+            wheelActivateIfUnlocked(wheelLocked) {
                 when (liveFocus.current) {
                     0 -> if (canClear) onClear()
                     1 -> onBack()
@@ -1128,8 +1137,14 @@ private fun SettingsTokenPage(
         },
         onLocalBack = {
             wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
-                onBack()
-                true
+                if (fieldFocused) {
+                    fieldFocused = false
+                    focusManager.clearFocus()
+                    true
+                } else {
+                    onBack()
+                    true
+                }
             }
         },
     )
@@ -1186,7 +1201,9 @@ private fun SettingsTokenPage(
                 keyboardActions = KeyboardActions(
                     onDone = { if (canSave) onSave(value) },
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { fieldFocused = it.hasFocus },
             )
             Spacer(Modifier.height(8.dp))
             Row(

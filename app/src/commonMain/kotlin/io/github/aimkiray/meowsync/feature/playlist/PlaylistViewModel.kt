@@ -30,6 +30,7 @@ import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
@@ -54,6 +55,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -115,10 +117,6 @@ class PlaylistViewModel(
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
 
-    /** §4.7 凭据态缓存（供 isUnplayable 谓词/播放链判定，UI 不再降灰） */
-    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     /** 本地删除返回上级页（lib/srv 删除成功后消费一次） */
     private val _close = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val close: SharedFlow<Unit> = _close.asSharedFlow()
@@ -144,17 +142,18 @@ class PlaylistViewModel(
         reload()
         // /qq/status 冷启兜底刷新（§4.7——凭据态下 qq 曲视为可播）
         viewModelScope.launch {
-            runCatching { apiCall(json) { api.qqStatus() } }
+            runSuspendCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
         }
-        // 「检查音源更新」终态 → 屏级 snackbar：ownerKey 过滤只报本屏发起轮
-        // （扫描器 appScope 单飞，Done 驻留——他屏/他单终态不吃）
+        // 「检查音源更新」终态 → 屏级 snackbar：ownerKey 过滤只报本屏发起轮，
+        // 播报后立即消费 Done 终态，避免离开再进页重复弹出同一条完成提示
         viewModelScope.launch {
             refresher.state.collect { s ->
                 if (s is DownloadRefreshScanner.ScanState.Done &&
                     s.ownerKey == ref?.encoded
                 ) {
                     notify(scanSummaryText(s))
+                    refresher.consumeDone(ref?.encoded)
                 }
             }
         }
@@ -182,10 +181,14 @@ class PlaylistViewModel(
      * rawJson/deleted 未变不重演（远端单重演会重打 detail+分片拉取）。
      */
     private fun observeLib(r: Ref): Job = viewModelScope.launch {
+        if (_state.value is ScreenState.Error) {
+            _state.value = ScreenState.Loading
+        }
         playlistCache.observePlaylist(r.raw)
             .distinctUntilChangedBy { it?.let { e -> e.rawJson to e.deleted } }
             .map { entity -> entity to PlaylistDoc.rawObject(entity?.rawJson, json) }
             .flowOn(Dispatchers.Default)
+            .catch { e -> _state.value = ScreenState.Error(e.userMessage()) }
             // collectLatest：新文档发射作废在途远端拉取（同步连写时只渲染最新态）
             .collectLatest { (entity, doc) -> _state.value = renderLib(r, entity, doc) }
     }
@@ -395,7 +398,7 @@ class PlaylistViewModel(
     suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = currentTracks()
         if (tracks.isEmpty()) return false
-        return runCatching {
+        return runSuspendCatching {
             controller.playQueue(tracks, index.coerceIn(0, tracks.size - 1), queueSource())
             true
         }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
@@ -406,20 +409,20 @@ class PlaylistViewModel(
     suspend fun playShuffledAccepted(): Boolean {
         val tracks = currentTracks()
         if (tracks.isEmpty()) return false
-        return runCatching {
+        return runSuspendCatching {
             controller.playQueue(tracks, 0, queueSource(), PlaybackOrder.SHUFFLED)
             true
         }.onFailure { notify(it.userMessage()) }.getOrDefault(false)
     }
 
     fun addNext(track: Track) = launch {
-        runCatching { queueManager.addNext(track) }
+        runSuspendCatching { queueManager.addNext(track) }
             .onSuccess { notify("已添加到下一首播放") }
             .onFailure { notify(it.userMessage()) }
     }
 
     fun addToQueue(track: Track) = launch {
-        runCatching { queueManager.addToQueue(listOf(track)) }
+        runSuspendCatching { queueManager.addToQueue(listOf(track)) }
             .onSuccess { notify("已加入队列") }
             .onFailure { notify(it.userMessage()) }
     }
@@ -542,13 +545,17 @@ class PlaylistViewModel(
      * 收口；成败 notice 按 [playlistAppendNotice] 文案口径（异常路径
      * `userMessage` 兜底——web useAddToPlaylist 同款）。
      */
-    fun addToPlaylist(track: Track, playlistId: String) = launch {
-        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
-            .onSuccess { notify(playlistAppendNotice(it, track.name)) }
-            .onFailure { notify(it.userMessage()) }
+    fun addToPlaylist(track: Track, playlistId: String) {
+        appScope.launch {
+            runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
+                .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+                .onFailure { notify(it.userMessage()) }
+        }
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──
+
+    private val refreshServerInFlight = AtomicBoolean(false)
 
     /**
      * srv_ 服务端歌单刷新（上游重拉）。守卫收紧为 [PlaylistDetail.refreshable]
@@ -559,18 +566,27 @@ class PlaylistViewModel(
         if (r.scope != Scope.SRV) return
         if ((_state.value as? ScreenState.Ready)?.data?.refreshable != true) return
         val dbId = r.raw.toLongOrNull() ?: return
+        if (!refreshServerInFlight.compareAndSet(false, true)) return
+        _pullRefreshing.value = true
         viewModelScope.launch {
-            runCatching { apiCall(json) { api.refreshPlaylist(dbId) } }
-                .onSuccess {
-                    if (it.code == 200) {
-                        notify("已刷新")
-                        loadJob?.cancel()
-                        loadJob = loadSrv(r)
-                    } else {
-                        notify("刷新失败 (${it.code})")
+            try {
+                runSuspendCatching { apiCall(json) { api.refreshPlaylist(dbId) } }
+                    .onSuccess {
+                        if (it.code == 200) {
+                            notify("已刷新")
+                            loadJob?.cancel()
+                            val nextJob = loadSrv(r)
+                            loadJob = nextJob
+                            nextJob?.join()
+                        } else {
+                            notify("刷新失败 (${it.code})")
+                        }
                     }
-                }
-                .onFailure { notify(it.userMessage()) }
+                    .onFailure { notify(it.userMessage()) }
+            } finally {
+                _pullRefreshing.value = false
+                refreshServerInFlight.store(false)
+            }
         }
     }
 
@@ -612,17 +628,16 @@ class PlaylistViewModel(
                         }
                 }
             }
-            Scope.LIB -> viewModelScope.launch {
-                runCatching { sync.deleteSyncedPlaylist(r.raw) }
+            Scope.LIB -> appScope.launch {
+                runSuspendCatching { sync.deleteSyncedPlaylist(r.raw) }
                     .onSuccess {
                         // 对齐 web usePlaylistLibrary：删我的歌单顺带清服务端镜像+文件。
                         // fire-and-forget 挂 appScope——_close 后屏 pop/VM 销毁，在途调用不丢
-                        appScope.launch { runCatching { api.removeLocalMirror(r.raw) } }
+                        appScope.launch { runSuspendCatching { api.removeLocalMirror(r.raw) } }
                         AppNotices.post("已从曲库移除")
                         _close.tryEmit(Unit)
                     }
                     .onFailure { e ->
-                        if (e is CancellationException) throw e    // 协程取消不可吞
                         notify(e.userMessage())
                     }
             }

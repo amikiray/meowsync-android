@@ -36,6 +36,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
@@ -77,10 +78,13 @@ internal fun IpodPlaylistLcd(
         val i = key.substringBefore(':').toIntOrNull() ?: return@let null
         tracks.getOrNull(i)?.takeIf { key == "$i:${it.id}" }
     }
-    BackHandler(enabled = overlayOpen || showOptions || trackOptionsKey != null) {
+    LaunchedEffect(trackOptionsKey, tracks) {
+        if (trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
+    }
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || showOptions || optionsTrack != null)) {
         when {
             overlayOpen -> onDismissOverlay()
-            trackOptionsKey != null -> trackOptionsKey = null
+            optionsTrack != null -> trackOptionsKey = null
             else -> showOptions = false
         }
     }

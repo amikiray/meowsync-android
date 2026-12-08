@@ -545,7 +545,9 @@ private fun LibraryPlaylistCard(
         // fromIndexOnly 幽灵行不可点（同列表行口径）
         onClick = if (brief.fromIndexOnly) null else onClick,
         elevated = true,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (brief.fromIndexOnly) 0.55f else 1f),
     ) {
         CoverImage(
             // base 喂白名单图床 /img-proxy 包装（ytimg 等直连会裂图）
@@ -590,6 +592,7 @@ private fun LibraryPlaylistCard(
                 color = PixelColors.pxTextDim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (downloaded > 0) {
                 Spacer(Modifier.width(6.dp))
