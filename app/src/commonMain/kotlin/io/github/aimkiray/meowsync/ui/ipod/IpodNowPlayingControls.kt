@@ -263,6 +263,14 @@ fun rememberIpodNowPlayingControlState(
             state.wheelVolumePending = false
         }
     }
+    // Safety release: if the player is detached or a volume write fails without echoing
+    // playback.volume, never keep wheelVolumePending latched forever.
+    LaunchedEffect(state.volumeState.interactionSerial, queueId) {
+        if (!state.wheelVolumePending) return@LaunchedEffect
+        delay(1_500L)
+        state.wheelVolumePending = false
+        state.wheelVolume = playback.volume
+    }
     LaunchedEffect(state.volumeState.interactionSerial, queueId) {
         val serial = state.volumeState.interactionSerial
         if (!state.volumeState.enabled || serial == 0L) return@LaunchedEffect

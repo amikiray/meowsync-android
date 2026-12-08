@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
 import io.github.aimkiray.meowsync.generated.resources.ipod_noise
+import io.github.aimkiray.meowsync.ui.theme.LocalSystemBarSchemeOverride
+import io.github.aimkiray.meowsync.ui.theme.SystemBarAppearanceEffect
 import org.jetbrains.compose.resources.painterResource
 
 internal val IpodFrameMaxWidth = 450.dp
@@ -90,10 +92,33 @@ internal fun ipodCenterRatio(wheelDiameter: Dp): Float =
     if (wheelDiameter > 0.dp) IpodCenterDiameter / wheelDiameter else 0f
 
 internal fun ipodShellScale(usableWidth: Dp, usableHeight: Dp): Float {
-    if (usableWidth <= IpodFrameMaxWidth) return 1f
+    if (!usableWidth.value.isFinite() || !usableHeight.value.isFinite() ||
+        usableWidth <= IpodFrameMaxWidth || usableHeight <= 0.dp
+    ) {
+        return 1f
+    }
     val widthScale = usableWidth / IpodScaleRefWidth
     val heightScale = usableHeight / IpodScaleRefHeight
-    return minOf(widthScale, heightScale).coerceAtLeast(1f)
+    val raw = minOf(widthScale, heightScale)
+    return if (raw.isFinite()) raw.coerceAtLeast(1f) else 1f
+}
+
+/**
+ * Whether system status/navigation bar icons should use light-on-dark appearance
+ * when the iPod chassis is enabled. A black chassis always wants light icons; a
+ * silver chassis also wants light icons whenever the viewport exceeds the capped
+ * chassis box and exposes `#000000` black letterbox behind the status bar icons
+ * (e.g. landscape tablets).
+ */
+internal fun ipodSystemBarDark(
+    deviceColor: String,
+    virtualWidth: Dp,
+    virtualHeight: Dp,
+): Boolean {
+    if (deviceColor == "black") return true
+    val maxChassisW = IpodFrameMaxWidth + IpodLcdMarginH * 2
+    val maxChassisH = IpodFrameMaxHeight + IpodLcdMarginT
+    return virtualWidth > maxChassisW || virtualHeight > maxChassisH
 }
 
 /**
@@ -124,8 +149,8 @@ fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
     val wheel = ipodWheelDiameter(virtualW)
     val verticalRoom = (columnH - IpodLcdHeight).coerceAtLeast(0.dp)
     // Compact is strictly a physical-fit fallback (not a continuous resizing model):
-    // tiny cover screens that cannot contain the fixed upstream wheel omit it.
-    val showWheel = wheel <= virtualW && verticalRoom >= wheel
+    // tiny cover screens whose inner column cannot fit the fixed upstream wheel omit it.
+    val showWheel = wheel <= columnW && verticalRoom >= wheel
     val lcd = if (showWheel) IpodLcdHeight else minOf(IpodLcdHeight, columnH)
     return IpodShellLayout(
         columnWidth = columnW,
@@ -245,7 +270,7 @@ internal fun ipodLcdImeAdjustment(
  * and unframed modes so Scaffold/NavHost identity survives Pixel↔iPod and
  * auth↔Home. Disabled = a full-size neutral container (no cap, body paint,
  * padding, bezel, or wheel). Enabled = centered column (inner cap 450×960
- * after L20/T30/R20/B20 padding) that owns body gradient, inset vignette,
+ * inside 16dp horizontal / 16dp top LCD margins) that owns body gradient, inset vignette,
  * and bezel. Noise alpha is 0. Compact/roomy only toggles [showWheel] and LCD height.
  * The LCD runs fadeFromBlack once per time the frame is enabled.
  */
@@ -289,6 +314,12 @@ fun IpodDeviceFrame(
                 .then(if (enabled) Modifier.background(Color.Black) else Modifier),
             contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
         ) {
+            if (enabled) {
+                SystemBarAppearanceEffect(
+                    dark = ipodSystemBarDark(deviceColor, maxWidth, maxHeight),
+                    schemeOverride = LocalSystemBarSchemeOverride.current,
+                )
+            }
             val safeBarInsets = if (enabled) {
                 WindowInsets.systemBars.union(WindowInsets.displayCutout)
             } else {

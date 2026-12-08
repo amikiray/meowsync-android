@@ -15,7 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -116,165 +116,183 @@ internal fun IpodAquaGlossTrack(
     val borderColor = lcd.textSecondary.copy(alpha = 0.22f)
 
     Box(
-        modifier.drawWithContent {
-            drawContent()
+        modifier.drawWithCache {
             val w = size.width
             val h = size.height
-            if (w <= 0f || h <= 0f) return@drawWithContent
-
-            val fillW = if (showFill) (w * clampedFraction).coerceIn(0f, w) else 0f
-
-            // 1. Track base.
-            drawRect(color = baseColor, topLeft = Offset.Zero, size = Size(w, h))
-
-            // 2. Exact `gloss-blue.svg` luminous aqua fill (bottom glow #2DD7FF).
-            if (showFill && fillW > 0f) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color(0xFF3C94DE),
-                            0.45f to Color(0xFF17A1E9),
-                            0.55f to Color(0xFF18A0EA),
-                            1.00f to Color(0xFF2DD7FF),
-                        ),
-                        startY = 0f,
-                        endY = h,
-                    ),
-                    topLeft = Offset.Zero,
-                    size = Size(fillW, h),
-                )
+            if (w <= 0f || h <= 0f) {
+                return@drawWithCache onDrawWithContent { drawContent() }
             }
-
-            // 3. Exact `gloss-overlay.svg` glass glaze across the full track.
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color(0x38575757),
-                        0.42f to Color(0x14FFFFFF),
-                        0.55f to Color(0x00FBFBFB),
-                        1.00f to Color(0x3B242424),
-                    ),
-                    startY = 0f,
-                    endY = h,
+            val fillBrush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFF3C94DE),
+                    0.45f to Color(0xFF17A1E9),
+                    0.55f to Color(0xFF18A0EA),
+                    1.00f to Color(0xFF2DD7FF),
                 ),
-                topLeft = Offset.Zero,
-                size = Size(w, h),
+                startY = 0f,
+                endY = h,
             )
-
-            // 4. Crisp 1 dp outer glass hairline border.
+            val glossOverlayBrush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0x38575757),
+                    0.42f to Color(0x14FFFFFF),
+                    0.55f to Color(0x00FBFBFB),
+                    1.00f to Color(0x3B242424),
+                ),
+                startY = 0f,
+                endY = h,
+            )
             val strokePx = 1.dp.toPx()
             val halfStroke = strokePx / 2f
-            drawRect(
-                color = borderColor,
-                topLeft = Offset(halfStroke, halfStroke),
-                size = Size(
-                    (w - strokePx).coerceAtLeast(0f),
-                    (h - strokePx).coerceAtLeast(0f),
-                ),
-                style = Stroke(width = strokePx),
+            val borderStroke = Stroke(width = strokePx)
+            val borderSize = Size(
+                (w - strokePx).coerceAtLeast(0f),
+                (h - strokePx).coerceAtLeast(0f),
             )
+            val reflH = IpodAquaTrackReflectionHeight.toPx()
+            val reflTrackBrush = if (reflH > 0f) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        lcd.progressTrack.copy(alpha = if (isDarkLcd) 0.14f else 0.11f),
+                        Color.Transparent,
+                    ),
+                    startY = h,
+                    endY = h + reflH,
+                )
+            } else {
+                null
+            }
+            val reflFillBrush = if (reflH > 0f) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
+                        0.50f to Color(0xFF18A0EA).copy(alpha = 0.08f),
+                        1.00f to Color.Transparent,
+                    ),
+                    startY = h,
+                    endY = h + reflH,
+                )
+            } else {
+                null
+            }
+            val specStroke = 0.8.dp.toPx()
+            val diamondStroke = Stroke(width = specStroke)
+            val diamondSide = minOf(IpodScrubberDiamondSide.toPx(), h / sqrt(2f))
+            val diamondHalfDiag = diamondSide * sqrt(2f) / 2f
+            val cornerPx = minOf(IpodScrubberDiamondCornerRadius.toPx(), diamondSide * 0.25f)
+            val diamondSize = Size(diamondSide, diamondSide)
+            val diamondCorner = CornerRadius(cornerPx, cornerPx)
 
-            // 5. Exact `scrubber.svg` gleaming Aqua Diamond (Scrub mode).
-            var diamondCenterX = 0f
-            var diamondHalfDiag = 0f
-            if (showDiamond) {
-                val side = minOf(IpodScrubberDiamondSide.toPx(), h / sqrt(2f))
-                diamondHalfDiag = side * sqrt(2f) / 2f
-                diamondCenterX = ipodScrubberDiamondCenterX(clampedFraction, w, diamondHalfDiag)
-                val cy = h / 2f
-                val cornerPx = minOf(IpodScrubberDiamondCornerRadius.toPx(), side * 0.25f)
-                val topLeft = Offset(diamondCenterX - side / 2f, cy - side / 2f)
-                val diamondSize = Size(side, side)
-                val corner = CornerRadius(cornerPx, cornerPx)
+            onDrawWithContent {
+                drawContent()
+                val fillW = if (showFill) (w * clampedFraction).coerceIn(0f, w) else 0f
 
-                rotate(degrees = 45f, pivot = Offset(diamondCenterX, cy)) {
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF2DD7FF), Color(0xFF18A0EA)),
-                            center = Offset(diamondCenterX, cy),
-                            radius = (side * 0.72f).coerceAtLeast(1f),
-                        ),
-                        topLeft = topLeft,
-                        size = diamondSize,
-                        cornerRadius = corner,
-                    )
-                    val specStroke = 0.8.dp.toPx()
-                    val specInset = specStroke * 0.8f
-                    val specSide = (side - specInset * 2f).coerceAtLeast(0f)
-                    if (specSide > 0f) {
-                        drawRoundRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.45f),
-                                    Color.Transparent,
-                                ),
-                                start = Offset(topLeft.x + specInset, topLeft.y + specInset),
-                                end = Offset(diamondCenterX, cy),
-                            ),
-                            topLeft = Offset(topLeft.x + specInset, topLeft.y + specInset),
-                            size = Size(specSide, specSide),
-                            cornerRadius = CornerRadius(
-                                (cornerPx - specInset * 0.5f).coerceAtLeast(0f),
-                            ),
-                            style = Stroke(width = specStroke),
-                        )
-                    }
-                    drawRoundRect(
-                        color = Color(0xFF0F6EB0),
-                        topLeft = topLeft,
-                        size = diamondSize,
-                        cornerRadius = corner,
-                        style = Stroke(width = 0.8.dp.toPx()),
+                // 1. Track base.
+                drawRect(color = baseColor, topLeft = Offset.Zero, size = Size(w, h))
+
+                // 2. Exact `gloss-blue.svg` luminous aqua fill (bottom glow #2DD7FF).
+                if (showFill && fillW > 0f) {
+                    drawRect(
+                        brush = fillBrush,
+                        topLeft = Offset.Zero,
+                        size = Size(fillW, h),
                     )
                 }
-            }
 
-            // 6. Subtle 6 dp glass floor reflection directly beneath the 16 dp bar.
-            val reflH = IpodAquaTrackReflectionHeight.toPx()
-            if (reflH > 0f) {
-                clipRect(left = 0f, top = h, right = w, bottom = h + reflH) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                lcd.progressTrack.copy(alpha = if (isDarkLcd) 0.14f else 0.11f),
-                                Color.Transparent,
+                // 3. Exact `gloss-overlay.svg` glass glaze across the full track.
+                drawRect(
+                    brush = glossOverlayBrush,
+                    topLeft = Offset.Zero,
+                    size = Size(w, h),
+                )
+
+                // 4. Crisp 1 dp outer glass hairline border.
+                drawRect(
+                    color = borderColor,
+                    topLeft = Offset(halfStroke, halfStroke),
+                    size = borderSize,
+                    style = borderStroke,
+                )
+
+                // 5. Exact `scrubber.svg` gleaming Aqua Diamond (Scrub mode).
+                var diamondCenterX = 0f
+                if (showDiamond) {
+                    diamondCenterX = ipodScrubberDiamondCenterX(clampedFraction, w, diamondHalfDiag)
+                    val cy = h / 2f
+                    val topLeft = Offset(diamondCenterX - diamondSide / 2f, cy - diamondSide / 2f)
+
+                    rotate(degrees = 45f, pivot = Offset(diamondCenterX, cy)) {
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF2DD7FF), Color(0xFF18A0EA)),
+                                center = Offset(diamondCenterX, cy),
+                                radius = (diamondSide * 0.72f).coerceAtLeast(1f),
                             ),
-                            startY = h,
-                            endY = h + reflH,
-                        ),
-                        topLeft = Offset(0f, h),
-                        size = Size(w, reflH),
-                    )
-                    if (showFill && fillW > 0f) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
-                                    0.50f to Color(0xFF18A0EA).copy(alpha = 0.08f),
-                                    1.00f to Color.Transparent,
+                            topLeft = topLeft,
+                            size = diamondSize,
+                            cornerRadius = diamondCorner,
+                        )
+                        val specInset = specStroke * 0.8f
+                        val specSide = (diamondSide - specInset * 2f).coerceAtLeast(0f)
+                        if (specSide > 0f) {
+                            drawRoundRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.45f),
+                                        Color.Transparent,
+                                    ),
+                                    start = Offset(topLeft.x + specInset, topLeft.y + specInset),
+                                    end = Offset(diamondCenterX, cy),
                                 ),
-                                startY = h,
-                                endY = h + reflH,
-                            ),
-                            topLeft = Offset(0f, h),
-                            size = Size(fillW, reflH),
+                                topLeft = Offset(topLeft.x + specInset, topLeft.y + specInset),
+                                size = Size(specSide, specSide),
+                                cornerRadius = CornerRadius(
+                                    (cornerPx - specInset * 0.5f).coerceAtLeast(0f),
+                                ),
+                                style = diamondStroke,
+                            )
+                        }
+                        drawRoundRect(
+                            color = Color(0xFF0F6EB0),
+                            topLeft = topLeft,
+                            size = diamondSize,
+                            cornerRadius = diamondCorner,
+                            style = diamondStroke,
                         )
                     }
-                    if (showDiamond && diamondHalfDiag > 0f) {
-                        val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
-                                    0.55f to Color(0xFF18A0EA).copy(alpha = 0.08f),
-                                    1.00f to Color.Transparent,
-                                ),
-                                center = Offset(diamondCenterX, h),
-                                radius = glowRadius,
-                            ),
-                            radius = glowRadius,
-                            center = Offset(diamondCenterX, h),
+                }
+
+                // 6. Subtle 6 dp glass floor reflection directly beneath the 16 dp bar.
+                if (reflH > 0f && reflTrackBrush != null && reflFillBrush != null) {
+                    clipRect(left = 0f, top = h, right = w, bottom = h + reflH) {
+                        drawRect(
+                            brush = reflTrackBrush,
+                            topLeft = Offset(0f, h),
+                            size = Size(w, reflH),
                         )
+                        if (showFill && fillW > 0f) {
+                            drawRect(
+                                brush = reflFillBrush,
+                                topLeft = Offset(0f, h),
+                                size = Size(fillW, reflH),
+                            )
+                        }
+                        if (showDiamond && diamondHalfDiag > 0f) {
+                            val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
+                                        0.55f to Color(0xFF18A0EA).copy(alpha = 0.08f),
+                                        1.00f to Color.Transparent,
+                                    ),
+                                    center = Offset(diamondCenterX, h),
+                                    radius = glowRadius,
+                                ),
+                                radius = glowRadius,
+                                center = Offset(diamondCenterX, h),
+                            )
+                        }
                     }
                 }
             }
@@ -372,6 +390,9 @@ fun IpodProgressRow(
                                     if (wentUp) {
                                         commit = true
                                         change.consume()
+                                        break
+                                    }
+                                    if (!change.pressed) {
                                         break
                                     }
                                 }

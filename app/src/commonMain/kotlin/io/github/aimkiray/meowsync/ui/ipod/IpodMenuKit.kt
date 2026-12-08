@@ -728,7 +728,7 @@ private data class KenBurnsLayer(
     val id: String,
     val cycle: Int,
     val urls: List<String>,
-    val alpha: Float,
+    val alphaProvider: () -> Float,
     val active: Boolean,
     val singleLoop: Boolean,
     val motion: IpodKenBurnsMotion,
@@ -813,7 +813,7 @@ fun IpodKenBurnsPreview(
                         id = next.first(),
                         cycle = cycleIndex + 1,
                         urls = next,
-                        alpha = 1f,
+                        alphaProvider = { 1f },
                         active = visible && transitioning,
                         singleLoop = false,
                         motion = kenBurnsMotionForCycle(cycleIndex + 1),
@@ -827,7 +827,7 @@ fun IpodKenBurnsPreview(
                         id = front.first(),
                         cycle = cycleIndex,
                         urls = front,
-                        alpha = if (transitioning) outgoingFade.value else 1f,
+                        alphaProvider = { if (transitioning) outgoingFade.value else 1f },
                         active = visible,
                         singleLoop = visible && stack.size == 1,
                         motion = kenBurnsMotionForCycle(cycleIndex),
@@ -840,7 +840,7 @@ fun IpodKenBurnsPreview(
             key(layer.id to layer.cycle) {
                 KenBurnsFrame(
                     urls = layer.urls,
-                    alpha = layer.alpha,
+                    alphaProvider = layer.alphaProvider,
                     active = layer.active,
                     singleLoop = layer.singleLoop,
                     motion = layer.motion,
@@ -856,7 +856,7 @@ fun IpodKenBurnsPreview(
 @Composable
 private fun KenBurnsFrame(
     urls: List<String>,
-    alpha: Float,
+    alphaProvider: () -> Float,
     active: Boolean,
     singleLoop: Boolean,
     motion: IpodKenBurnsMotion,
@@ -926,7 +926,7 @@ private fun KenBurnsFrame(
                         translationX = rawTx.coerceIn(-maxSafeTx, maxSafeTx)
                         translationY = rawTy.coerceIn(-maxSafeTy, maxSafeTy)
                     }
-                    this.alpha = alpha
+                    this.alpha = alphaProvider()
                     clip = false
                 },
         ) {

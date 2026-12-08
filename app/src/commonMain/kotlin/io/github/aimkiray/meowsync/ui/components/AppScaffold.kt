@@ -329,7 +329,7 @@ fun AppScaffold(
                                     return@IpodWheelPlayingSlot
                                 }
                                 nav.navigate(Routes.Home) {
-                                    popUpTo(Routes.Home) { inclusive = false }
+                                    popUpTo(0) { inclusive = true }
                                     launchSingleTop = true
                                 }
                             },

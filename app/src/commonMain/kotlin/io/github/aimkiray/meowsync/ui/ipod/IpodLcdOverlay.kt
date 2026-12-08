@@ -70,9 +70,10 @@ internal fun IpodLcdOverlay(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val host = LocalIpodLcdOverlayHost.current ?: return
+    val destinationActive = LocalIpodDestinationActive.current
     val id = remember { Any() }
     val latestContent by rememberUpdatedState(content)
-    val latestDestinationActive by rememberUpdatedState(LocalIpodDestinationActive.current)
+    val latestDestinationActive by rememberUpdatedState(destinationActive)
     val entryContent = remember {
         @Composable {
             CompositionLocalProvider(
@@ -95,8 +96,12 @@ internal fun IpodLcdOverlay(
             }
         }
     }
-    DisposableEffect(host, id) {
-        host.register(id, entryContent)
+    DisposableEffect(host, id, destinationActive) {
+        if (destinationActive) {
+            host.register(id, entryContent)
+        } else {
+            host.unregister(id)
+        }
         onDispose { host.unregister(id) }
     }
 }
