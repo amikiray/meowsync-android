@@ -6,6 +6,7 @@ import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.normalizeHttpUrlOrNull
+import io.github.aimkiray.meowsync.core.data.serverSwitchKey
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.PingRepository
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
@@ -184,6 +185,9 @@ class OnboardingViewModel(
                     _uiState.update { it.copy(error = message) }
                     return@launch
                 }
+                val previousUrl = settings.serverUrl.first().trim()
+                val switchedServer = previousUrl.isNotEmpty() &&
+                    serverSwitchKey(previousUrl) != serverSwitchKey(url)
                 pendingSwitchResumer.saveServer(url)
                 val status = try {
                     apiCall(json) { api.authStatus() }.data
@@ -200,7 +204,7 @@ class OnboardingViewModel(
                     sessionManager.state.value == SessionManager.SessionState.LOGGED_OUT -> "login"
                     else -> "home"
                 }
-                _navEvents.send(NavTarget(route, clearBackStack = route == "home"))
+                _navEvents.send(NavTarget(route, clearBackStack = route == "home" || switchedServer))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -361,7 +362,6 @@ fun PlaylistScreen(
                                             )
                                         }
                                     }
-                                    else -> Unit
                                 }
                                 // ── 下载域（download-refresh §5.2：管理项之后
                                 // 垫底；uploads 伪单同样有效——file_ 行可删，
@@ -417,7 +417,7 @@ fun PlaylistScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(36.dp)
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

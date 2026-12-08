@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,6 +97,12 @@ fun DownloadsScreen(
     val playScope = rememberCoroutineScope()
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(deleteCandidate, uiState.rows) {
+        val candidate = deleteCandidate ?: return@LaunchedEffect
+        if (uiState.rows.none { it.trackId == candidate }) {
+            deleteCandidate = null
+        }
+    }
 
     if (isIpodChrome()) {
         val overlayOpen = showClearAllDialog || deleteCandidate != null

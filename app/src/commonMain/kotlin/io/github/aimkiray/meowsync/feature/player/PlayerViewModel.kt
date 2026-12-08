@@ -17,6 +17,7 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.download.DownloadedCoverIndex
 import io.github.aimkiray.meowsync.core.util.coverUrl
 import io.github.aimkiray.meowsync.core.util.coverUrls
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
@@ -114,19 +115,19 @@ class PlayerViewModel(
 
     /** §8.2 倍速：生效 + DataStore 持久化（PlaybackController 内部处理） */
     fun setSpeed(speed: Float) = launch {
-        runCatching { controller.setSpeed(speed) }
+        runSuspendCatching { controller.setSpeed(speed) }
             .onFailure { notify("倍速设置失败") }
     }
 
     /** player-media volume：当前/下次挂接播放器生效 + DataStore 持久化 */
     fun setVolume(volume: Float) = launch {
-        runCatching { controller.setVolume(volume) }
+        runSuspendCatching { controller.setVolume(volume) }
             .onFailure { notify("音量设置失败") }
     }
 
     /** §14 默认音质单选（320000/192000；SettingsRepository 已约束取值域） */
     fun setAudioQuality(br: Int) = launch {
-        runCatching { settings.setAudioQuality(br) }
+        runSuspendCatching { settings.setAudioQuality(br) }
             .onFailure { notify("音质设置失败") }
     }
 
@@ -134,14 +135,14 @@ class PlayerViewModel(
 
     /** §9.3 插到 currentIndex+1（「下一首播放」）；队列满 → QueueFullException → 提示 */
     fun addNext(track: Track) = launch {
-        runCatching { queueManager.addNext(track) }
+        runSuspendCatching { queueManager.addNext(track) }
             .onSuccess { notify("已添加到下一首播放") }
             .onFailure { notify(queueFailureMessage(it)) }
     }
 
     /** §9.3 追加 Main queue 尾（「加入队列」） */
     fun addToQueue(track: Track) = launch {
-        runCatching { queueManager.addToQueue(listOf(track)) }
+        runSuspendCatching { queueManager.addToQueue(listOf(track)) }
             .onSuccess { notify("已加入队列") }
             .onFailure { notify(queueFailureMessage(it)) }
     }
@@ -180,7 +181,7 @@ class PlayerViewModel(
      * `userMessage` 兜底——web useAddToPlaylist 同款）。
      */
     fun addToPlaylist(track: Track, playlistId: String) = launch {
-        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+        runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
             .onFailure { notify(it.userMessage()) }
     }

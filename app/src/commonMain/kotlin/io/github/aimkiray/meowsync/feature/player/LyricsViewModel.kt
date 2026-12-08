@@ -19,18 +19,22 @@ import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.util.coverUrl
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -198,6 +202,9 @@ class LyricsViewModel(
     private var offsetSaveGen = 0L
     private var lastConfirmedOffsetMs = 0
     private var lastConfirmedOffsetGen = 0L
+    private var loadGeneration = 0L
+    private var pickerJob: Job? = null
+    private val bindingReloads = MutableSharedFlow<QueueItem>(extraBufferCapacity = 16)
 
     init {
         viewModelScope.launch {
@@ -252,11 +259,14 @@ class LyricsViewModel(
             }
         }
 
-        // UGC 自动首配命中 → 当前曲热重载走绑定词源（web rematchUnbound→loadLyrics 同语义）；
-        // 整条目进 load——trackId/queueId 配对同源（R5-01）
+        // UGC 自动首配 / 手选词源绑定变更 → 仅当当前曲仍为该 id 时发出热重载事件，
+        // 与换曲流合入同一 collectLatest 管道，确保同曲并发 load 互斥且按世代裁决（D-H3）
         viewModelScope.launch {
             lyrics.bindingEvents.collect { id ->
-                if (_ui.value.trackId == id) queueState.value.current?.let { load(it) }
+                val cur = queueState.value.current
+                if (_ui.value.trackId == id && cur?.track?.id == id) {
+                    bindingReloads.tryEmit(cur)
+                }
             }
         }
 
@@ -283,21 +293,24 @@ class LyricsViewModel(
                 }
         }
 
-        // 换曲 → 重新取词（collectLatest：上一曲请求未完直接丢弃）；
-        // 手选面板同清——残留候选池跨曲挂载即污染（候选/绑定态全是旧曲的）。
-        // R5-01：捕**整条目**而非裸 Track——collectLatest 取消-join 窗内 current
-        // 可再翻（捕 B 时 current 已 C），load() 用所捕条目保证 trackId/queueId
-        // 始终同源配对。活 queue 的仅一回读是 load() 发布期的同曲择优——
-        // 仅当活条目 track.id 与所捕一致才采纳其 queueId，异曲活条目不回灌；
-        // 这是后续改动必须保的不变式（无守卫回读会发布 (B.trackId, C.queueId) 混配帧）
+        // 换曲 + 同曲绑定热重载合流进同一 collectLatest：上一趟未完直接取消，
+        // 避免 bindingEvents 与换曲 load() 并发落笔覆盖彼此；仅真换曲才关手选面板
+        // 并取消在途 pickerJob（同曲热重载保留面板由 pick/unbind 自行决定收留）
         viewModelScope.launch {
-            queueState
+            val trackChanges: Flow<Pair<QueueItem?, Boolean>> = queueState
                 .map { it.current }
                 .distinctUntilChanged { a, b -> a?.track?.id == b?.track?.id }
-                .collectLatest { item ->
+                .map { it to true }
+            val reloads: Flow<Pair<QueueItem?, Boolean>> = bindingReloads
+                .map { it to false }
+            merge(trackChanges, reloads).collectLatest { (item, trackChanged) ->
+                if (trackChanged) {
+                    pickerJob?.cancel()
+                    pickerJob = null
                     _candidateState.value = LyricPickerState.Closed
-                    load(item)
                 }
+                load(item)
+            }
         }
     }
 
@@ -338,6 +351,7 @@ class LyricsViewModel(
      * 一致帧）。
      */
     private suspend fun load(item: QueueItem?) {
+        val gen = ++loadGeneration
         val publishItem =
             queueState.value.current?.takeIf { it.track.id == item?.track?.id } ?: item
         val track = publishItem?.track
@@ -383,20 +397,20 @@ class LyricsViewModel(
         val preKey = lyrics.preOwnerKey(track)
         val (result, ownerKey, offset) = coroutineScope {
             val resultDeferred = async {
-                runCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
+                runSuspendCatching { lyrics.fetch(track) }.getOrNull() ?: LyricsResult.Empty
             }
             val offsetDeferred = preKey?.let { key ->
-                async { runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0) }
+                async { runSuspendCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0) }
             }
             val r = resultDeferred.await()
             val key = preKey ?: (r.ownerId ?: track.id)
             val off = offsetDeferred?.await()
-                ?: runCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0)
+                ?: runSuspendCatching { lyrics.lyricOffsetMs(key) }.getOrDefault(0)
             Triple(r, key, off)
         }
         var applied = false
         _ui.update {
-            if (it.trackId == track.id) {
+            if (gen == loadGeneration && it.trackId == track.id) {
                 applied = true
                 it.copy(
                     loading = false,
@@ -410,14 +424,14 @@ class LyricsViewModel(
                     // 同步探针——读点在 fetch 内部 manualHitOrNull/resolve 落账之后，键可靠
                     manualBound = lyrics.hasManualBinding(track.id),
                 )
-            } else it   // 取词返回时曲目已切换 → 丢弃
+            } else it   // 取词返回时曲目已切换或同曲已启动新一轮热重载 → 丢弃
         }
         if (applied) {
             offsetSaveGen++
             lastConfirmedOffsetMs = offset
             lastConfirmedOffsetGen = offsetSaveGen
+            postProcessTranslation(track, result, gen)
         }
-        postProcessTranslation(track, result)
         // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
         // 「有字」不算「有词」）→ 未绑定 UGC 曲后台自动首配一次（web
         // rematchUnbound：绑上网易词源换滚动词是严格升级）。非阻塞后台链——
@@ -440,7 +454,7 @@ class LyricsViewModel(
      * 跑在注入的 ApplicationScope（非 viewModelScope）：切歌不中止在途翻译，
      * 服务端完成即落库、下次命中零成本（web 同策略）；回写前查 trackId 属主。
      */
-    private fun postProcessTranslation(track: Track, result: LyricsResult) {
+    private fun postProcessTranslation(track: Track, result: LyricsResult, gen: Long) {
         if (!result.synced ||
             result.lines.none { it.timeMs >= 0L } ||
             result.lines.any { it.translation != null }
@@ -449,20 +463,24 @@ class LyricsViewModel(
         }
         val lyricId = lyrics.translatableLyricId(track, result) ?: return
         appScope.launch {
-            runCatching {
-                if (!lyrics.aiEnabled()) return@runCatching
-                val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runCatching
+            runSuspendCatching {
+                if (!lyrics.aiEnabled()) return@runSuspendCatching
+                val tlyric = lyrics.lyricTranslation(lyricId) ?: return@runSuspendCatching
                 // 服务端某路径漏发 [offset:] 时用主词 offset 兜底——否则译文整体失窗
                 // 静默不附着。rawLrc 走 bundleCached 零成本复用在途 bundle；
                 // file_ 词源虽携 raw 原文，但 file_ 曲不可达此路径——
                 // translatableLyricId 对 file_ id 恒归 null
                 val fb = LrcParser.offsetMs(lyrics.rawLrc(track))
                 val trans = LrcParser.parse(tlyric, fallbackOffsetMs = fb)
-                if (trans.isEmpty()) return@runCatching
+                if (trans.isEmpty()) return@runSuspendCatching
                 // 用结果里的 result.lines（已含 romaji/原译文态）原地补译——不重抓主词
                 val merged = attachTranslations(result.lines, trans)
                 _ui.update {
-                    if (it.trackId == track.id) it.copy(lines = merged) else it
+                    if (gen == loadGeneration && it.trackId == track.id && it.lines === result.lines) {
+                        it.copy(lines = merged)
+                    } else {
+                        it
+                    }
                 }
             }
         }
@@ -596,11 +614,12 @@ class LyricsViewModel(
         // 再发一遍候选池+绑定读口是纯双发，Ready 重进也无刷新语义只会盖现态
         if (_candidateState.value != LyricPickerState.Closed) return
         _candidateState.value = LyricPickerState.Loading
-        viewModelScope.launch {
+        pickerJob?.cancel()
+        pickerJob = viewModelScope.launch {
             val (list, bound) = coroutineScope {
                 val candidates = async { lyrics.manualLyricCandidates(track) }
                 val binding = async { lyrics.manualLyricBinding(track) }
-                candidates.await() to binding.await()
+                candidates.await().distinctBy { it.extId } to binding.await()
             }
             _candidateState.update {
                 if (it is LyricPickerState.Loading &&
@@ -615,6 +634,8 @@ class LyricsViewModel(
     }
 
     fun dismissPicker() {
+        pickerJob?.cancel()
+        pickerJob = null
         _candidateState.value = LyricPickerState.Closed
     }
 
@@ -636,11 +657,18 @@ class LyricsViewModel(
             val ok = lyrics.pickManualLyric(track, candidate)
             if (ok) {
                 _notice.trySend("已切换为 ${lyricSourceLabel(candidate.source)} 词源")
-                _candidateState.value = LyricPickerState.Closed
+                _candidateState.update { st ->
+                    if (st is LyricPickerState.Ready && st.trackId == track.id) {
+                        LyricPickerState.Closed
+                    } else {
+                        st
+                    }
+                }
             } else {
                 _notice.trySend("切换词源失败，请稍后再试")
                 _candidateState.update { st ->
                     if (st is LyricPickerState.Ready &&
+                        st.trackId == track.id &&
                         queueState.value.current?.track?.id == track.id
                     ) {
                         st.copy(busy = false)
@@ -669,6 +697,7 @@ class LyricsViewModel(
             _notice.trySend(if (ok) "已恢复自动匹配" else "操作失败，请稍后再试")
             _candidateState.update { st ->
                 if (st is LyricPickerState.Ready &&
+                    st.trackId == track.id &&
                     queueState.value.current?.track?.id == track.id
                 ) {
                     st.copy(bound = if (ok) null else st.bound, busy = false)
@@ -723,7 +752,34 @@ internal fun currentLyricIndex(
     lines: List<LyricLine>,
     positionMs: Long,
     offsetMs: Long,
-): Int = lines.indexOfLast { it.timeMs >= 0L && it.timeMs <= positionMs + offsetMs }
+): Int {
+    if (lines.isEmpty()) return -1
+    val target = positionMs + offsetMs
+    // LrcParser 产出的 synced 词表按 timeMs 升序且无 -1 哨兵；O(log N) 二分，
+    // 若遇非单调/混排哨兵则回退线性扫描保语义等价
+    if (lines.first().timeMs >= 0L && lines.last().timeMs >= lines.first().timeMs) {
+        var lo = 0
+        var hi = lines.lastIndex
+        var ans = -1
+        var ordered = true
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val t = lines[mid].timeMs
+            if (t < 0L) {
+                ordered = false
+                break
+            }
+            if (t <= target) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (ordered) return ans
+    }
+    return lines.indexOfLast { it.timeMs >= 0L && it.timeMs <= target }
+}
 
 /** 偏移展示：+500→"+0.5s"、-1500→"-1.5s"、0→"0.0s" */
 internal fun formatOffsetMs(offsetMs: Int): String {

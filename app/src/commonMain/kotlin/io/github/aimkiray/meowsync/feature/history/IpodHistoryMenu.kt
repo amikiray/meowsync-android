@@ -30,6 +30,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeader
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.firstEnabledIndex
 import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
@@ -90,10 +91,10 @@ internal fun IpodHistoryLcd(
         playlists.forEach { add(HistoryRow.Playlist(it)) }
         tracks.forEachIndexed { i, t -> add(HistoryRow.Song(i, t)) }
     }
-    val ids = rows.map {
-        when (it) {
-            is HistoryRow.Playlist -> "pl:${it.entry.id}"
-            is HistoryRow.Song -> "tr:${it.index}:${it.track.id}"
+    val ids = rows.mapIndexed { idx, row ->
+        when (row) {
+            is HistoryRow.Playlist -> "pl:$idx:${row.entry.id}"
+            is HistoryRow.Song -> "tr:${row.index}:${row.track.id}"
         }
     }
     val enabled = List(ids.size) { true }
@@ -102,6 +103,9 @@ internal fun IpodHistoryLcd(
     val optionsTrack = trackOptionsKey?.let { key ->
         val i = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
         tracks.getOrNull(i ?: -1)?.takeIf { key == "tr:$i:${it.id}" }
+    }
+    LaunchedEffect(trackOptionsKey, tracks) {
+        if (trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val liveIndex = rememberLiveSelectionIndex(selectedIndex)
@@ -118,7 +122,7 @@ internal fun IpodHistoryLcd(
             null -> Unit
         }
     }
-    BackHandler(enabled = overlayOpen || trackOptionsKey != null) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || optionsTrack != null)) {
         if (overlayOpen) onDismissOverlay() else trackOptionsKey = null
     }
     if (optionsTrack != null) {
@@ -174,7 +178,7 @@ internal fun IpodHistoryLcd(
                         item(key = "hdr_playlists") {
                             IpodSectionHeader(title = "最近歌单")
                         }
-                        itemsIndexed(playlists, key = { _, p -> "pl:${p.id}" }) { index, entry ->
+                        itemsIndexed(playlists, key = { index, p -> "pl:$index:${p.id}" }) { index, entry ->
                             IpodMediaRow(
                                 title = entry.name.ifBlank { "(未命名歌单)" },
                                 subtitle = entry.trackCount?.let { playlistCountLabel(it) } ?: "歌单",

@@ -196,22 +196,6 @@ private fun MiniPlayerBody(
     val currentOnSkipNext by rememberUpdatedState(vm::next)
     val currentOnSkipPrevious by rememberUpdatedState(vm::previous)
 
-    // themepack-visual-v3 §0#8/§4+§1 评审增补（S-1）：胶囊态判定改 painter
-    // Success 门控——自订阅与 MiniPlayerSlot 同源的 coil Path 链（同模型请求
-    // 共享缓存、零额外解码），Success 时槽侧同帧画胶囊 → 进度线内缩骑胶囊
-    // 平顶；path 在场但 Loading/Error 时槽侧无胶囊 → 进度线保通栏原状
-    val decor = LocalPixelDecor.current
-    val capsuleActive = decor.miniPlayerBgPath
-        ?.let { rememberDecorPainter(it) }
-        ?.state?.collectAsState()?.value is AsyncImagePainter.State.Success
-    // §0#8/§2 `mini_pendant` 挂件（260×40 条，6190 音符/星/兔）：Success
-    // 门控同胶囊——才进树；挂在下方内容 Box 最末子节点，随早退（隐藏路由/
-    // 空队列）自动消亡（旧法挂槽 Box 实体子节点，内容早退后仍渲染孤儿帧）
-    val pendant = decor.miniPendantPath
-        ?.let { rememberDecorPainter(it) }
-        ?.takeIf {
-            it.state.collectAsState().value is AsyncImagePainter.State.Success
-        }
     // 轮询追平 pending 目标即提前归还实时进度
     LaunchedEffect(positionMs, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
@@ -286,6 +270,16 @@ private fun MiniPlayerBody(
         }
         }
     } else {
+    // 仅非 iPod 路径才订阅 Pixel 装饰包 painter，避免 iPod 模式白做无用订阅
+    val decor = LocalPixelDecor.current
+    val capsuleActive = decor.miniPlayerBgPath
+        ?.let { rememberDecorPainter(it) }
+        ?.state?.collectAsState()?.value is AsyncImagePainter.State.Success
+    val pendant = decor.miniPendantPath
+        ?.let { rememberDecorPainter(it) }
+        ?.takeIf {
+            it.state.collectAsState().value is AsyncImagePainter.State.Success
+        }
     // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
     // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56→64
     //（行高加高 8dp，帽半径 24→28、封面 40→48 同步重锚——链见文件底常量），
@@ -464,6 +458,13 @@ private fun MiniPlayerBody(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .then(
+                        if (capsuleActive) {
+                            Modifier.padding(horizontal = MINI_PROGRESS_INSET)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .height(SEEK_BAND_HEIGHT)
                     .semantics {
                         contentDescription = "拖动调整播放进度"

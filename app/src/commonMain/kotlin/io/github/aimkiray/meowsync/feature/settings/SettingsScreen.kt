@@ -24,7 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,8 +90,8 @@ fun SettingsScreen(
     navController: NavController,
     viewModel: SettingsViewModel = koinViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val themePacks by viewModel.themePacks.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val themePacks by viewModel.themePacks.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalPlatformContext.current
 
@@ -529,15 +529,14 @@ private fun AccountSection(
             )
         }
         session == SessionManager.SessionState.OPEN ||
-            account?.authEnabled == false -> {
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false) -> {
             PixelSettingTile(
                 headline = "未启用鉴权",
                 supporting = "该部署为开放模式，无需登录",
                 leading = { TileIcon(PixelIcons.User) },
             )
         }
-        session == SessionManager.SessionState.LOGGED_IN ||
-            account?.authenticated == true -> {
+        session == SessionManager.SessionState.LOGGED_IN -> {
             PixelSettingTile(
                 headline = account?.username ?: "已登录",
                 supporting = "角色：${account?.role ?: "user"}",

@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
@@ -106,16 +108,21 @@ fun LyricsScreen(
         vm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
-    // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
-    //（防御性兜底：routeFor 不映射 lyrics，不会真作通知落地 startDestination）
-    BackHandler { nav.popOrHome() }
+    // 系统返回键与顶栏返回同语义——栈可弹时交还 NavHost（支持预测性返回）；
+    // 仅栈顶且无法 pop 时兜底回 home
+    val currentEntry by nav.currentBackStackEntryAsState()
+    val isLyricsTop = routeBase(currentEntry?.destination?.route) == "lyrics"
+    val canPop = isLyricsTop && nav.previousBackStackEntry != null
+    BackHandler(enabled = isLyricsTop && !canPop) { nav.popOrHome() }
 
     // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 lyrics 时
     // 底槽不空裸（无歌单 TabBar/MiniPlayer 槽），队列/歌词页壁纸铺满手势区
     SuppressSheetChrome()
 
     // 词内无译文/罗马音时三态无义可切 → 顶栏切换钮隐藏（§13.4）
-    val showModeToggle = ui.lines.any { it.translation != null || it.romaji != null }
+    val showModeToggle = remember(ui.lines) {
+        ui.lines.any { it.translation != null || it.romaji != null }
+    }
 
     val pxBg = PixelColors.pxBg
     // themepack-visual-v3 §0#11/§2：`lyrics_bg` 底图（链 player_theme_lyric_bg
@@ -362,6 +369,9 @@ fun LyricsScreen(
                         // 闭包持旧实例 → 携旧条目戳+旧偏移（命令内不回读 _ui），
                         // QM 锁内变异点校验拒动新条目；null 属主 fail-closed
                         val uiState = ui
+                        val onLineClick = remember(uiState.queueId, uiState.offsetMs) {
+                            vm.lyricLineClick(uiState)
+                        }
                         SyncedLyrics(
                             trackId = uiState.trackId,
                             lines = shownLines,
@@ -369,7 +379,7 @@ fun LyricsScreen(
                             linesOwnerQueueId = uiState.queueId,
                             offsetMs = uiState.offsetMs,
                             fontScale = uiState.fontScale,
-                            onLineClick = vm.lyricLineClick(uiState),
+                            onLineClick = onLineClick,
                             legibleRef = legibleRef,
                         )
                     }

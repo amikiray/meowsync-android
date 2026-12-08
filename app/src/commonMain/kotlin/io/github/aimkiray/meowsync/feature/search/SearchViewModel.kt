@@ -17,6 +17,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
@@ -25,7 +26,6 @@ import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -92,35 +92,48 @@ class SearchViewModel(
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
 
-    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** 提交搜索后抑制同词的滞后防抖 suggest，避免已切结果态仍触发多余联想请求/回填 */
+    private var suppressedSuggestKeyword: String? = null
+    private var suggestGen = 0L
+    private var suggestJob: Job? = null
 
     init {
         viewModelScope.launch {
-            runCatching { music.searchHot() }
+            runSuspendCatching { music.searchHot() }
                 .onSuccess { _hot.value = it }
         }
         viewModelScope.launch {
             query.debounce(SUGGEST_DEBOUNCE_MS)
                 .distinctUntilChanged()
-                // collectLatest：新词作在途联想请求（旧回包不得覆盖新词的 suggest）
+                // collectLatest：新词作废在途联想请求（旧回包不得覆盖新词的 suggest）
                 .collectLatest { kw ->
-                    if (kw.isBlank()) {
+                    val trimmed = kw.trim()
+                    if (trimmed.isEmpty() || trimmed == suppressedSuggestKeyword) {
                         _suggestions.value = emptyList()
                         return@collectLatest
                     }
-                    try {
-                        _suggestions.value = music.searchSuggest(kw.trim()).take(SUGGEST_CAP)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        _suggestions.value = emptyList()
+                    val gen = suggestGen
+                    suggestJob?.cancel()
+                    suggestJob = viewModelScope.launch {
+                        try {
+                            val items = music.searchSuggest(trimmed).take(SUGGEST_CAP)
+                            if (gen == suggestGen && trimmed != suppressedSuggestKeyword) {
+                                _suggestions.value = items
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (gen == suggestGen) _suggestions.value = emptyList()
+                        }
                     }
                 }
         }
     }
 
     fun onQueryChange(value: String) {
+        suppressedSuggestKeyword = null
+        suggestGen++
+        suggestJob?.cancel()
         query.value = value
         if (value.isBlank()) {
             _suggestions.value = emptyList()
@@ -136,10 +149,13 @@ class SearchViewModel(
     /** 在途搜索 job——新提交作废旧请求（回包晚到不得覆盖新关键词的三态） */
     private var searchJob: Job? = null
 
-    /** 提交搜索：单曲/歌单两路并发，各自落三态（一路挂不影响另一路） */
+    /** 提交搜索：单曲/歌单两路独立并发写回（任一路先回即渲染，互不阻塞） */
     fun submit(rawKeyword: String = query.value) {
         val kw = rawKeyword.trim()
         if (kw.isEmpty()) return
+        suppressedSuggestKeyword = kw
+        suggestGen++
+        suggestJob?.cancel()
         query.value = kw
         _suggestions.value = emptyList()
         _keyword.value = kw
@@ -148,35 +164,17 @@ class SearchViewModel(
         searchJob = viewModelScope.launch {
             _songs.value = ScreenState.Loading
             _playlists.value = ScreenState.Loading
-            val songsJob = async {
-                try {
-                    Result.success(music.cloudSearch(kw, limit = 50))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-            val plJob = async {
-                try {
-                    Result.success(music.searchPlaylists(kw, limit = 50))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-            try {
-                _songs.value = songsJob.await().fold(
+            launch {
+                _songs.value = runSuspendCatching { music.cloudSearch(kw, limit = 50) }.fold(
                     onSuccess = { ScreenState.Ready(it.songs) },
                     onFailure = { ScreenState.Error(it.userMessage()) },
                 )
-                _playlists.value = plJob.await().fold(
+            }
+            launch {
+                _playlists.value = runSuspendCatching { music.searchPlaylists(kw, limit = 50) }.fold(
                     onSuccess = { ScreenState.Ready(it.playlists) },
                     onFailure = { ScreenState.Error(it.userMessage()) },
                 )
-            } catch (e: CancellationException) {
-                throw e
             }
         }
     }
@@ -198,7 +196,7 @@ class SearchViewModel(
     suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = (_songs.value as? ScreenState.Ready)?.data ?: return false
         if (tracks.isEmpty()) return false
-        return runCatching {
+        return runSuspendCatching {
             queueManager.insertNextAndPlay(
                 tracks[index.coerceIn(0, tracks.size - 1)],
                 QueueSource(
@@ -212,13 +210,13 @@ class SearchViewModel(
     }
 
     fun addNext(track: Track) = viewModelScope.launch {
-        runCatching { queueManager.addNext(track) }
+        runSuspendCatching { queueManager.addNext(track) }
             .onSuccess { notify("已添加到下一首播放") }
             .onFailure { notify(it.userMessage()) }
     }
 
     fun addToQueue(track: Track) = viewModelScope.launch {
-        runCatching { queueManager.addToQueue(listOf(track)) }
+        runSuspendCatching { queueManager.addToQueue(listOf(track)) }
             .onSuccess { notify("已加入队列") }
             .onFailure { notify(it.userMessage()) }
     }
@@ -255,7 +253,7 @@ class SearchViewModel(
      * `userMessage` 兜底——web useAddToPlaylist 同款）。
      */
     fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
-        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+        runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
             .onFailure { notify(it.userMessage()) }
     }

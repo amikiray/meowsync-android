@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.UnlockCandidate
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
+import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.PixelTag
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
@@ -174,6 +176,12 @@ private fun ColumnScope.SourcePickerReadyBody(
     onUnbind: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val isExtTrack = isUnlockManualTrackId(state.trackId) && !isNeteaseManualUnlockableId(state.trackId)
+    val unboundHint = if (isExtTrack) {
+        "未绑定手选媒体源，当前为默认音源"
+    } else {
+        "未绑定手选媒体源，当前为自动匹配结果"
+    }
     if (isIpodChrome()) {
         // iPod LCD height (~227 dp at 90% of <= 252 dp) cannot fit fixed siblings
         // above/below a weighted LazyColumn without collapsing candidates to 0 dp
@@ -187,9 +195,9 @@ private fun ColumnScope.SourcePickerReadyBody(
         ) {
             item(key = "bound_status") {
                 state.bound?.let { hit ->
-                    BoundSourceRow(hit = hit, busy = state.busy, onUnbind = onUnbind)
+                    BoundSourceRow(hit = hit, isExtTrack = isExtTrack, busy = state.busy, onUnbind = onUnbind)
                 } ?: PixelText(
-                    text = "未绑定手选媒体源，当前为自动匹配结果",
+                    text = unboundHint,
                     style = PixelTypography.caption,
                     color = PixelColors.pxTextDim,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -365,11 +373,11 @@ private fun ColumnScope.SourcePickerReadyBody(
         return
     }
 
-    // 绑定态区：有绑挂「恢复自动匹配」钮；无绑灰注说明本列语义
+    // 绑定态区：有绑挂解绑钮（数值曲恢复自动匹配 / 外源曲解除手动绑定）；无绑灰注说明本列语义
     state.bound?.let { hit ->
-        BoundSourceRow(hit = hit, busy = state.busy, onUnbind = onUnbind)
+        BoundSourceRow(hit = hit, isExtTrack = isExtTrack, busy = state.busy, onUnbind = onUnbind)
     } ?: PixelText(
-        text = "未绑定手选媒体源，当前为自动匹配结果",
+        text = unboundHint,
         style = PixelTypography.caption,
         color = PixelColors.pxTextDim,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -559,6 +567,7 @@ private fun ColumnScope.SourcePickerReadyBody(
 @Composable
 private fun BoundSourceRow(
     hit: UnlockManualHit,
+    isExtTrack: Boolean,
     busy: Boolean,
     onUnbind: () -> Unit,
 ) {
@@ -603,7 +612,7 @@ private fun BoundSourceRow(
             }
         }
         PixelButton(
-            label = "恢复自动匹配",
+            label = if (isExtTrack) "解除手动绑定" else "恢复自动匹配",
             onClick = onUnbind,
             size = PixelButtonSize.Small,
             variant = PixelButtonVariant.Outline,

@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
@@ -72,17 +73,18 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.IpodWheelRotation
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.ipod.ipodMenuStepDelta
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.stepSelection
 import io.github.aimkiray.meowsync.ui.ipod.wheelSelectionDelta
 import kotlin.math.abs
-import kotlin.time.Clock
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
 /**
  * iPod-chrome lyrics page — the native 歌词 child inside the LCD experience,
@@ -413,8 +415,8 @@ internal fun IpodLyricsPage(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val lcd = LocalIpodColors.current
     val playing = LocalIpodPlaying.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val wheelScrollQueue = remember(ui.trackId) { Channel<Pair<Boolean, Float>>(Channel.UNLIMITED) }
 
     val kind = ipodLyricsContentKind(ui.loading, ui.lines.size, ui.synced)
     val displayLines = remember(ui.lines, ui.displayMode) {
@@ -507,6 +509,28 @@ internal fun IpodLyricsPage(
         }
     }
 
+    LaunchedEffect(wheelScrollQueue, syncedListState, plainListState) {
+        for ((syncedTarget, firstStep) in wheelScrollQueue) {
+            var total = firstStep
+            var targetSynced = syncedTarget
+            while (true) {
+                val next = wheelScrollQueue.tryReceive().getOrNull() ?: break
+                if (next.first == targetSynced) {
+                    total += next.second
+                } else {
+                    if (total != 0f) {
+                        (if (targetSynced) syncedListState else plainListState).scrollBy(total)
+                    }
+                    targetSynced = next.first
+                    total = next.second
+                }
+            }
+            if (total != 0f) {
+                (if (targetSynced) syncedListState else plainListState).scrollBy(total)
+            }
+        }
+    }
+
     // Single hoisted raw wheel owner eliminates any race between background lyrics and settings overlay.
     IpodRawMenuTarget(
         onStep = { rotation ->
@@ -529,10 +553,10 @@ internal fun IpodLyricsPage(
                     when (kind) {
                         IpodLyricsContentKind.Synced -> {
                             suppressedUntilMs = nowMs() + IPOD_LYRIC_FOLLOW_PAUSE_MS
-                            scope.launch { syncedListState.scrollBy(stepPx) }
+                            wheelScrollQueue.trySend(true to stepPx)
                         }
                         IpodLyricsContentKind.Plain -> {
-                            scope.launch { plainListState.scrollBy(stepPx) }
+                            wheelScrollQueue.trySend(false to stepPx)
                         }
                         IpodLyricsContentKind.Loading,
                         IpodLyricsContentKind.Empty -> Unit
@@ -571,7 +595,10 @@ internal fun IpodLyricsPage(
     )
 
     // System back gestures mirror the frame MENU button: unwind adjust mode -> close settings -> pop to Now Playing.
-    BackHandler {
+    val currentEntry by nav.currentBackStackEntryAsState()
+    val isLyricsTop = routeBase(currentEntry?.destination?.route) == "lyrics"
+    val canPop = isLyricsTop && nav.previousBackStackEntry != null
+    BackHandler(enabled = LocalIpodDestinationActive.current && (settingsState.open || !canPop)) {
         val result = ipodLyricSettingsBack(liveSettings.value)
         if (result.consumed) {
             updateSettings(result.state)
@@ -603,6 +630,9 @@ internal fun IpodLyricsPage(
                         // R7-01 同口径：本帧非委托快照——行回调闭包持本实例属主戳+
                         // 偏移，残行旧 lambda 不可能携新帧戳误 seek 新条目。
                         val uiState = ui
+                        val onLineClick = remember(uiState.queueId, uiState.offsetMs) {
+                            vm.lyricLineClick(uiState)
+                        }
                         IpodSyncedLyrics(
                             trackId = uiState.trackId,
                             listState = syncedListState,
@@ -615,7 +645,7 @@ internal fun IpodLyricsPage(
                             onSuppressedUntilChange = { suppressedUntilMs = it },
                             followToken = followToken,
                             onBumpFollowToken = { followToken++ },
-                            onLineClick = vm.lyricLineClick(uiState),
+                            onLineClick = onLineClick,
                         )
                     }
                 }
@@ -967,10 +997,12 @@ private fun IpodLyricsSettingsPreview(
 ) {
     val lcd = LocalIpodColors.current
     val currentIndex = if (synced) {
-        val sample by positionFlow.collectAsStateWithLifecycle()
-        val positionMs by rememberUpdatedState(pairedLyricPosition(sample, linesOwnerQueueId))
-        val derived by remember(displayLines, offsetMs) {
-            derivedStateOf { currentLyricIndex(displayLines, positionMs, offsetMs.toLong()) }
+        val sampleState = positionFlow.collectAsStateWithLifecycle()
+        val derived by remember(displayLines, offsetMs, linesOwnerQueueId) {
+            derivedStateOf {
+                val posMs = pairedLyricPosition(sampleState.value, linesOwnerQueueId)
+                currentLyricIndex(displayLines, posMs, offsetMs.toLong())
+            }
         }
         derived
     } else {
@@ -1069,19 +1101,22 @@ private fun IpodSyncedLyrics(
     onBumpFollowToken: () -> Unit,
     onLineClick: (LyricLine) -> Unit,
 ) {
-    val sample by positionFlow.collectAsStateWithLifecycle()
-    // Same terminal pairing as the Pixel engine: stale owner samples read as 0.
-    val positionMs by rememberUpdatedState(pairedLyricPosition(sample, linesOwnerQueueId))
-    val currentLine by remember(lines, offsetMs) {
-        derivedStateOf { currentLyricIndex(lines, positionMs, offsetMs.toLong()) }
+    val sampleState = positionFlow.collectAsStateWithLifecycle()
+    // Same terminal pairing as the Pixel engine: defer State.value read into derivedStateOf (D-H4).
+    val currentLine by remember(lines, offsetMs, linesOwnerQueueId) {
+        derivedStateOf {
+            val posMs = pairedLyricPosition(sampleState.value, linesOwnerQueueId)
+            currentLyricIndex(lines, posMs, offsetMs.toLong())
+        }
     }
 
-    var userScrollSeen by remember { mutableStateOf(false) }
-    var programmaticScroll by remember { mutableStateOf(false) }
+    var userScrollSeen by remember(trackId) { mutableStateOf(false) }
+    var programmaticScroll by remember(trackId) { mutableStateOf(false) }
     var firstPositioned by remember(trackId) { mutableStateOf(false) }
     // Generation token (Pixel engine 同口径): a cancelled older centering pass
     // must not clear programmaticScroll out from under its successor.
-    var scrollGeneration by remember { mutableIntStateOf(0) }
+    var scrollGeneration by remember(trackId) { mutableIntStateOf(0) }
+    var lastFollowToken by remember(trackId) { mutableIntStateOf(followToken) }
 
     // Touch drags arm the same suppression window, measured from scroll end.
     LaunchedEffect(listState) {
@@ -1115,11 +1150,16 @@ private fun IpodSyncedLyrics(
         val fallbackRowPx = with(density) { IPOD_LYRIC_ROW_FALLBACK_DP.dp.roundToPx() }
 
         LaunchedEffect(currentLine, vpH, lines, fontScale, followToken) {
+            val explicitFollow = followToken != lastFollowToken
+            lastFollowToken = followToken
             if (vpH <= 0 || currentLine < 0 ||
                 ipodLyricFollowSuppressed(suppressedUntilMs, nowMs()) ||
-                listState.isScrollInProgress
+                (!explicitFollow && listState.isScrollInProgress)
             ) {
                 return@LaunchedEffect
+            }
+            if (explicitFollow) {
+                userScrollSeen = false
             }
             val farJump = abs(currentLine - listState.firstVisibleItemIndex) > IPOD_LYRIC_FAR_JUMP_LINES
             programmaticScroll = true
@@ -1258,7 +1298,7 @@ private suspend fun LazyListState.centerIpodLyricLine(
     }
 }
 
-private fun nowMs(): Long = Clock.System.now().toEpochMilliseconds()
+private fun nowMs(): Long = platformUptimeMillis()
 
 private const val IPOD_LYRIC_ROW_FALLBACK_DP = 44
 private const val IPOD_LYRIC_FAR_JUMP_LINES = 10

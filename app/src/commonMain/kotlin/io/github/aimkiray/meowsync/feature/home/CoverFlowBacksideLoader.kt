@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flow
@@ -87,10 +88,26 @@ class CoverFlowBacksideLoader(
                     }
                 }
                 .transformLatest { entity ->
-                    emit(CoverFlowBacksideResult.Loading(rawPlaylistId))
-                    emit(load(rawPlaylistId, entity))
+                    val hit = entity?.takeIf { !it.deleted }?.let { e ->
+                        cached(
+                            CoverFlowBacksideCacheKey(
+                                playlistId = rawPlaylistId,
+                                updatedAt = e.updatedAt,
+                                rawJson = e.rawJson,
+                                deleted = e.deleted,
+                            ),
+                        )
+                    }
+                    if (hit != null) {
+                        emit(hit)
+                    } else {
+                        emit(CoverFlowBacksideResult.Loading(rawPlaylistId))
+                        emit(load(rawPlaylistId, entity))
+                    }
                 },
         )
+    }.catch { e ->
+        emit(CoverFlowBacksideResult.Unavailable(rawPlaylistId, e.userMessage()))
     }.flowOn(Dispatchers.Default)
 
     private suspend fun load(

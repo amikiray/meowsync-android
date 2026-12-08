@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -59,7 +63,17 @@ internal fun LyricPickerSheet(
     onUnbind: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    PixelBottomSheet(onDismiss = onDismiss) {
+    val ready = state as? LyricsViewModel.LyricPickerState.Ready
+    val latestBusy by rememberUpdatedState(ready?.busy == true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { v -> v != SheetValue.Hidden || !latestBusy },
+    )
+    val dismissible = ready?.busy != true
+    PixelBottomSheet(
+        onDismiss = { if (dismissible) onDismiss() },
+        sheetState = sheetState,
+    ) {
         PixelText(
             text = "手动选择歌词",
             style = PixelTypography.title,

@@ -278,17 +278,40 @@ fun AnimatedContentScope.PlayerScreen(
     val canPop = isPlayerTop && nav.previousBackStackEntry != null
     BackHandler(enabled = isPlayerTop && !canPop) { nav.popOrHome() }
 
-    // 下拉关闭手势：全屏内容上拖出位移，过阈值或甩动速度达标 → popOrHome
-    // （不手动补滑——NavHost popExitTransition 自冻结 offset 接续外滑，动量连续），
-    // 否则线性回弹归位；内容区滚到顶时下拉由 nestedScroll 接管（overscroll 收层，
-    // Spotify 同款），滚动区外（顶栏等）仍走下方 pointerInput 拖拽
+    val ipodLcd = isIpodChrome()
+
+    // 下拉关闭手势（仅 Pixel 全屏播放页；iPod 固定 LCD 内禁用以免误触关闭播放页）
     val dismissOffset = remember { Animatable(0f) }
     val dismissThresholdPx = with(LocalDensity.current) { DISMISS_THRESHOLD_DP.dp.toPx() }
+    var dismissDispatched by remember { mutableStateOf(false) }
+    LaunchedEffect(isPlayerTop) {
+        if (isPlayerTop) dismissDispatched = false
+    }
+    fun dispatchDismissOnce() {
+        if (!dismissDispatched) {
+            dismissDispatched = true
+            nav.popOrHome()
+        }
+    }
 
     // 内容列 verticalScroll 先赢 touch slop：滚到顶后剩余的向下增量（available.y>0）
-    // 沿嵌套滚动链上交，父层吃成 dismissOffset；松手经 onPostFling 复用同一解散判定
-    val nestedScrollConnection = remember {
+    // 沿嵌套滚动链上交，父层吃成 dismissOffset；上推时 onPreScroll 先收回已拉出的
+    // dismissOffset；松手仅在已有下拉位移时才允许 fling-dismiss
+    val nestedScrollConnection = remember(dismissThresholdPx) {
         object : NestedScrollConnection {
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (available.y < 0f && source == NestedScrollSource.UserInput && dismissOffset.value > 0f) {
+                    val next = (dismissOffset.value + available.y).coerceAtLeast(0f)
+                    val consumedY = next - dismissOffset.value
+                    scope.launch { dismissOffset.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
@@ -306,9 +329,9 @@ fun AnimatedContentScope.PlayerScreen(
                 available: Velocity,
             ): Velocity {
                 if (dismissOffset.value > dismissThresholdPx ||
-                    available.y > FLING_DISMISS_VELOCITY
+                    (dismissOffset.value > 0f && available.y > FLING_DISMISS_VELOCITY)
                 ) {
-                    nav.popOrHome()
+                    dispatchDismissOnce()
                 } else if (dismissOffset.value > 0f) {
                     dismissOffset.animateTo(0f, tween(150, easing = LinearEasing))
                 }
@@ -319,7 +342,7 @@ fun AnimatedContentScope.PlayerScreen(
 
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
-    var showMenu by remember { mutableStateOf(false) }
+    var menuTrack by remember { mutableStateOf<Track?>(null) }
     // download-refresh §5.4：sheet「删除已下载」确认候选
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
     // 候选规格 B §E：「添加到歌单」picker 候选 + 目标曲（恒当前曲——菜单只出当前曲入口）
@@ -332,7 +355,7 @@ fun AnimatedContentScope.PlayerScreen(
     LaunchedEffect(queue.current?.queueId) {
         ipodActionsOpen = false
     }
-    val playerOverlayOpen = showSpeedSheet || showQualitySheet || showMenu ||
+    val playerOverlayOpen = showSpeedSheet || showQualitySheet || menuTrack != null ||
         deleteTrackCandidate != null || addToPlaylistTarget != null ||
         sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed
 
@@ -340,8 +363,11 @@ fun AnimatedContentScope.PlayerScreen(
         when {
             deleteTrackCandidate != null -> deleteTrackCandidate = null
             addToPlaylistTarget != null -> addToPlaylistTarget = null
-            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> sourceVm.dismiss()
-            showMenu -> showMenu = false
+            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> {
+                val busy = (sourcePickerState as? SourcePickerViewModel.SourcePickerState.Ready)?.busy == true
+                if (!busy) sourceVm.dismiss()
+            }
+            menuTrack != null -> menuTrack = null
             showQualitySheet -> showQualitySheet = false
             showSpeedSheet -> showSpeedSheet = false
         }
@@ -358,14 +384,12 @@ fun AnimatedContentScope.PlayerScreen(
     // 其余尺寸骤变源（回归窗口内的新转场等）。
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val (sheetWidth, sheetHeight) = rememberSettledViewport(exiting, maxWidth, maxHeight)
-        Box(
-            modifier = Modifier
-                .wrapContentWidth(Alignment.End, unbounded = true)
-                .requiredWidth(sheetWidth)
-                .wrapContentHeight(Alignment.Top, unbounded = true)
-                .requiredHeight(sheetHeight)
+        val dismissGestureModifier = if (ipodLcd) {
+            Modifier
+        } else {
+            Modifier
                 .nestedScroll(nestedScrollConnection)
-                .pointerInput(Unit) {
+                .pointerInput(dismissThresholdPx) {
                     val velocityTracker = VelocityTracker()
                     detectVerticalDragGestures(
                         onDragStart = { startOffset ->
@@ -385,12 +409,12 @@ fun AnimatedContentScope.PlayerScreen(
                         onDragEnd = {
                             val velocity = velocityTracker.calculateVelocity().y
                             scope.launch {
-                                // 位移过半阈值或低幅度快甩（Spotify 同款 fling）均关层；
+                                // 位移过半阈值或已有下拉位移且快甩均关层；
                                 // 松手→pop 转场接续滑出，非瞬切
                                 if (dismissOffset.value > dismissThresholdPx ||
-                                    velocity > FLING_DISMISS_VELOCITY
+                                    (dismissOffset.value > 0f && velocity > FLING_DISMISS_VELOCITY)
                                 ) {
-                                    nav.popOrHome()
+                                    dispatchDismissOnce()
                                 } else {
                                     // §9 禁弹性：线性归位（原 spring 回弹为柔动，违反硬边语言）
                                     dismissOffset.animateTo(0f, tween(150, easing = LinearEasing))
@@ -407,10 +431,17 @@ fun AnimatedContentScope.PlayerScreen(
                 .graphicsLayer {
                     translationY = dismissOffset.value
                     alpha = (1f - dismissOffset.value / (dismissThresholdPx * 3f)).coerceIn(0.3f, 1f)
-                },
+                }
+        }
+        Box(
+            modifier = Modifier
+                .wrapContentWidth(Alignment.End, unbounded = true)
+                .requiredWidth(sheetWidth)
+                .wrapContentHeight(Alignment.Top, unbounded = true)
+                .requiredHeight(sheetHeight)
+                .then(dismissGestureModifier),
         ) {
             // §6.8 马赛克底衬（垫在 Scaffold 之下，透明容器透出）
-            val ipodLcd = isIpodChrome()
             val playerWash = if (ipodLcd) {
                 null
             } else {
@@ -499,7 +530,7 @@ fun AnimatedContentScope.PlayerScreen(
                             onDownloadClick = { vm.download(item.track) },
                             // 已下载为终态：点击跳下载管理页而非重走下载入队
                             onDownloadedClick = { nav.navigate("downloads") },
-                            onMoreClick = { showMenu = true },
+                            onMoreClick = { menuTrack = item.track },
                         ),
                         ipodActionsOpen = ipodActionsOpen,
                         onIpodActionsOpenChange = { ipodActionsOpen = it },
@@ -542,22 +573,20 @@ fun AnimatedContentScope.PlayerScreen(
             )
         }
     }
-    if (showMenu) {
-        queue.current?.track?.let { track ->
-            TrackMenuSheet(
-                track = track,
-                isCurrent = true,
-                onPlayNext = { vm.addNext(track) },
-                onAddToQueue = { vm.addToQueue(track) },
-                onDownload = { vm.download(track) },
-                onRemove = null,
-                onDismiss = { showMenu = false },
-                onSwitchSource = { sourceVm.openPicker(track) },
-                downloadState = downloadStates[track.id],
-                onDeleteDownload = { deleteTrackCandidate = track },
-                onAddToPlaylist = { addToPlaylistTarget = track },
-            )
-        }
+    menuTrack?.let { track ->
+        TrackMenuSheet(
+            track = track,
+            isCurrent = queue.current?.track?.id == track.id,
+            onPlayNext = { vm.addNext(track) },
+            onAddToQueue = { vm.addToQueue(track) },
+            onDownload = { vm.download(track) },
+            onRemove = null,
+            onDismiss = { menuTrack = null },
+            onSwitchSource = { sourceVm.openPicker(track) },
+            downloadState = downloadStates[track.id],
+            onDeleteDownload = { deleteTrackCandidate = track },
+            onAddToPlaylist = { addToPlaylistTarget = track },
+        )
     }
 
     // 「添加到歌单」picker：菜单点击已置本态 + dismiss TrackMenuSheet；
@@ -1931,7 +1960,7 @@ private fun IpodNowPlaying(
                 ) { targetItem ->
                     val targetTrack = targetItem.track
                     val isCurrentSlot = targetItem.queueId == item.queueId
-                    val slotFailureHint = targetItem.failedReason
+                    val slotFailureHint = targetItem.failedReason?.let { "播放失败：${failedReasonLabel(it)}" }
                         ?: if (isCurrentSlot) failureHint else null
                     Row(
                         Modifier
@@ -2023,16 +2052,6 @@ private fun IpodNowPlaying(
             )
         }
     }
-}
-
-@Composable
-private fun IpodNowPlayingChevron() {
-    Icon(
-        imageVector = IpodIcons.ChevronRight,
-        contentDescription = null,
-        tint = LocalIpodColors.current.textSecondary,
-        modifier = Modifier.size(16.dp),
-    )
 }
 
 /** tannerv metadata perspective depth ratio: 1000px camera for a 128px cover. */
@@ -2629,11 +2648,6 @@ private fun SeekBar(
     }
 }
 
-private val IPOD_QUALITY_OPTIONS = listOf(
-    Triple(SettingsRepository.QUALITY_HIGH, "高音质", "320 kbps"),
-    Triple(SettingsRepository.QUALITY_STANDARD, "标准", "192 kbps"),
-)
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun IpodSpeedOverlay(
@@ -2710,11 +2724,11 @@ private fun IpodQualityOverlay(
     onDismiss: () -> Unit,
 ) {
     val initialIndex = remember(currentBr) {
-        IPOD_QUALITY_OPTIONS.indexOfFirst { it.first == currentBr }.coerceAtLeast(0)
+        QUALITY_OPTIONS.indexOfFirst { it.first == currentBr }.coerceAtLeast(0)
     }
     var highlight by remember { mutableIntStateOf(initialIndex) }
     val liveHighlight = rememberLiveSelectionIndex(highlight)
-    val enabled = remember { List(IPOD_QUALITY_OPTIONS.size) { true } }
+    val enabled = remember { List(QUALITY_OPTIONS.size) { true } }
     val listState = rememberLazyListState()
 
     IpodLcdOverlay {
@@ -2724,14 +2738,14 @@ private fun IpodQualityOverlay(
         }
         BackHandler(enabled = LocalIpodDestinationActive.current) { onDismiss() }
         IpodMenuTarget(
-            itemCount = IPOD_QUALITY_OPTIONS.size,
+            itemCount = QUALITY_OPTIONS.size,
             onStep = { delta ->
                 val next = liveHighlight.step(enabled, delta).coerceAtLeast(0)
                 liveHighlight.sync(next)
                 highlight = next
             },
             onActivate = {
-                IPOD_QUALITY_OPTIONS.getOrNull(liveHighlight.current)?.let { (br, _, _) ->
+                QUALITY_OPTIONS.getOrNull(liveHighlight.current)?.let { (br, _, _) ->
                     onSelect(br)
                     onDismiss()
                 }
@@ -2751,7 +2765,7 @@ private fun IpodQualityOverlay(
                 playing = LocalIpodPlaying.current,
             )
             LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                itemsIndexed(IPOD_QUALITY_OPTIONS, key = { _, (br, _, _) -> br }) { index, (br, label, desc) ->
+                itemsIndexed(QUALITY_OPTIONS, key = { _, (br, _, _) -> br }) { index, (br, label, desc) ->
                     IpodSettingsRow(
                         label = label,
                         value = desc,
