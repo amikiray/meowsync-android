@@ -37,15 +37,51 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 /**
- * F-08 兜底通道状态：Kotlin 桥 `IosStatusBarAppearance` 的 @Published 镜像——
- * `.preferredColorScheme(schemeOverride)` 覆写宿主 traitCollection.
- * userInterfaceStyle → 状态栏/键盘外观随应用主题（强制深色 → lightContent
- * 白字、强制浅色 → darkContent 深字）；nil=随系统（`isSystemInDarkTheme`
- * 读真系统值、无自锁）。与容器 `preferredStatusBarStyle` 同源同值、永不互斥。
+ * F-08 兜底通道 + iPod 沉浸式全屏状态：Kotlin 桥 `IosStatusBarAppearance` 的 @Published 镜像。
+ * - `windowSchemeOverride`：强制主题下跟随状态栏背景明暗（`darkTheme`），确保 iPod 浅色 LCD +
+ *   黑色机身/黑边等跨轴组合状态栏字色可读；system 模式下为 nil，不覆写宿主 traitCollection，
+ *   防止 `isSystemInDarkTheme()` 自锁。
+ * - `statusBarHidden`：iPod 全屏显示开关状态，驱动 SwiftUI `.statusBar(hidden:)` 与 iOS 16+
+ *   `.persistentSystemOverlays` / `.defersSystemGestures`。
+ * - 构造期单次订阅并在 `deinit` 注销，避免 `.onAppear` 重入导致全局单例监听器泄漏。
  */
 final class StatusBarTheme: ObservableObject {
-    @Published var schemeOverride: ColorScheme? = nil
-    @Published var dark: Bool = false
+    @Published var windowSchemeOverride: ColorScheme? = nil
+    @Published var statusBarHidden: Bool = false
+    private var unsubscribe: (() -> Void)?
+
+    init() {
+        let bridge = IosStatusBarAppearance.shared
+        sync(from: bridge)
+        unsubscribe = bridge.addListener { [weak self] in
+            DispatchQueue.main.async {
+                self?.sync(from: IosStatusBarAppearance.shared)
+            }
+        }
+    }
+
+    deinit {
+        unsubscribe?()
+    }
+
+    private func sync(from bridge: IosStatusBarAppearance) {
+        windowSchemeOverride = bridge.windowSchemeOverride.map { $0.boolValue ? .dark : .light }
+        statusBarHidden = bridge.statusBarHidden
+    }
+}
+
+private struct IpodFullscreenOverlayModifier: ViewModifier {
+    let hidden: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content
+                .persistentSystemOverlays(hidden ? .hidden : .automatic)
+                .defersSystemGestures(on: hidden ? [.top, .bottom] : [])
+        } else {
+            content
+        }
+    }
 }
 
 @main
@@ -60,25 +96,9 @@ struct iOSApp: App {
             // AppScaffold 单层消费，底衬 pxBg+扫描线透到状态栏/导航区）。
             ContentView()
                 .ignoresSafeArea()
-                // F-08 兜底通道：祖先链不转发 childViewControllerForStatusBarStyle
-                // 时的保险（UIHostingController 转发非 API 承诺）——覆写宿主
-                // traitCollection.userInterfaceStyle，子树含键盘/UIAlertController/
-                // 系统上下文菜单随强制主题。
-                .preferredColorScheme(statusBarTheme.schemeOverride)   // nil=随系统
-                .onAppear {
-                    let bridge = IosStatusBarAppearance.shared
-                    bridge.addListener {
-                        DispatchQueue.main.async {
-                            statusBarTheme.dark = bridge.darkTheme
-                            statusBarTheme.schemeOverride =
-                                bridge.schemeOverride.map { $0.boolValue ? .dark : .light }
-                        }
-                    }
-                    // 注册即读——兜「首次组合先于 onAppear」的首帧值
-                    statusBarTheme.dark = bridge.darkTheme
-                    statusBarTheme.schemeOverride =
-                        bridge.schemeOverride.map { $0.boolValue ? .dark : .light }
-                }
+                .preferredColorScheme(statusBarTheme.windowSchemeOverride)   // nil=随系统
+                .statusBar(hidden: statusBarTheme.statusBarHidden)
+                .modifier(IpodFullscreenOverlayModifier(hidden: statusBarTheme.statusBarHidden))
         }
     }
 }
@@ -93,23 +113,32 @@ struct ContentView: UIViewControllerRepresentable {
 }
 
 /**
- * F-08 状态栏前景收口容器：Compose VC 作子 VC 嵌入、约束四边填满——
- * `preferredStatusBarStyle` 读 `IosStatusBarAppearance.shared.darkTheme`
- * （Kotlin `SystemBarAppearanceEffect` 校写的真值）答 light/darkContent；
- * `viewDidLoad` 挂 `addListener` → `setNeedsStatusBarAppearanceUpdate`
- * （写值不推 UIKit，App 内切主题须沿回调即时翻转）。
- * 兜底通道：容器自身 `overrideUserInterfaceStyle` 随 `schemeOverride`
- * （nil→.unspecified/true→.dark/false→.light）——traitCollection 沿 VC
- * 层级带 Compose 子树及自其弹出的键盘/UIAlertController/系统上下文菜单
- * 随应用强制主题；system 模式 nil 不覆写、随系统。
- * `childForStatusBarStyle` 保持 nil 默认——容器自答、不问子 VC；
- * `Info.plist` 不加 `UIViewControllerBasedStatusBarAppearance`（缺省 true=VC 制）。
+ * F-08 状态栏前景与沉浸式全屏收口容器：Compose VC 作子 VC 嵌入、约束四边填满——
+ * - `preferredStatusBarStyle` 读 `IosStatusBarAppearance.shared.darkTheme` 答 light/darkContent；
+ * - `prefersStatusBarHidden` / `prefersHomeIndicatorAutoHidden` /
+ *   `preferredScreenEdgesDeferringSystemGestures` 随 `statusBarHidden` 同步；
+ * - `overrideUserInterfaceStyle` 随 `schemeOverride`（nil→.unspecified/true→.dark/false→.light），
+ *   使键盘/UIAlertController/系统上下文菜单随 LCD/内容主题，而不影响外层状态栏对比度；
+ * - `deinit` 注销监听器，避免容器重建泄漏。
  */
 final class HostingContainerViewController: UIViewController {
     private let composeVC = MainViewControllerKt.MainViewController()
+    private var statusBarUnsubscribe: (() -> Void)?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         IosStatusBarAppearance.shared.darkTheme ? .lightContent : .darkContent
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        IosStatusBarAppearance.shared.statusBarHidden
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        IosStatusBarAppearance.shared.statusBarHidden
+    }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        IosStatusBarAppearance.shared.statusBarHidden ? [.top, .bottom] : []
     }
 
     override func viewDidLoad() {
@@ -126,12 +155,21 @@ final class HostingContainerViewController: UIViewController {
             composeVC.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         composeVC.didMove(toParent: self)
-        IosStatusBarAppearance.shared.addListener { [weak self] in
-            self?.applySchemeOverride()
-            self?.setNeedsStatusBarAppearanceUpdate()
+        statusBarUnsubscribe = IosStatusBarAppearance.shared.addListener { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.applySchemeOverride()
+                self.setNeedsStatusBarAppearanceUpdate()
+                self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+            }
         }
         // 注册即读——兜「组合期 update 先于 viewDidLoad 注册」的首帧值
         applySchemeOverride()
+    }
+
+    deinit {
+        statusBarUnsubscribe?()
     }
 
     /// schemeOverride（KotlinBoolean?）→ overrideUserInterfaceStyle：

@@ -46,7 +46,7 @@ internal actual val appVersionCode: String
     get() = NSBundle.mainBundle
         .objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "?"
 
-internal actual val ipodFullscreenSupported: Boolean = false
+internal actual val ipodFullscreenSupported: Boolean = true
 
 /**
  * 拷贝层硬上限（§4.3 外层 32MiB 护栏之前的粗筛）：超限截断保留残件——
