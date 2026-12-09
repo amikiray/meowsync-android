@@ -1,6 +1,5 @@
 package io.github.aimkiray.meowsync.core.playback
 
-import io.github.aimkiray.meowsync.core.download.PlatformConcurrentMap
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver.ResolveSnapshot
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
@@ -36,8 +35,8 @@ import kotlinx.coroutines.supervisorScope
  * 原三分叉统一（F-06 漂移合并）：
  * - 计数器/世代号：`kotlin.concurrent.atomics`（JVM 即 `java.util.concurrent.atomic`
  *   同源实现——`compareAndSet`/`incrementAndFetch`/`load` 逐语义等价）；
- * - `inflight` 去重：`PlatformConcurrentMap`（android actual 即
- *   `ConcurrentHashMap` typealias，`putIfAbsent` 原子判重 ≡ 原 `newKeySet().add`）；
+ * - 同批同曲去重：`scheduleBatch` 入口 `targets.distinctBy { it.track.id }` 单点完成，
+ *   配合 `batchJob.cancel()` 与 `generation` 世代栅栏消除跨批取消竞态；
  * - `batchJob`：`AtomicReference` 承载原 android `@Volatile var` 同序可见性
  *   （仓内 `@Volatile`→common 迁移惯例；iOS 原裸 var 语义是原子面的子集）。
  */
@@ -61,12 +60,6 @@ open class PrefetcherCore(
      */
     private val batchJob = AtomicReference<Job?>(null)
     private var collectJob: Job? = null
-
-    /**
-     * 同曲在途去重表（trackId → 属主 batch gen）：允许新批接管已被取消但尚未执行
-     * finally 的旧批条目，避免切批/切循环模式时把同曲预热误吞；finally 仅条件移除本代。
-     */
-    private val inflight = PlatformConcurrentMap<String, Long>()
 
     /**
      * 首字节 GET 段——internal 可变供单测注入计数/挂起 fake（默认实参=平台壳
@@ -115,7 +108,6 @@ open class PrefetcherCore(
     /** 单目标：`resolve`（走 §3.1 正缓存）→ http(s) 终链才发首字节 GET */
     private suspend fun prefetchOne(item: QueueItem, gen: Long) {
         val trackId = item.track.id
-        if (inflight.put(trackId, gen) == gen) return   // 同批同曲去重
         try {
             if (gen != generation.load()) return     // 批已作废——不发起解析
             val snapshot = resolver.resolveEpochSnapshot(trackId)
@@ -127,8 +119,6 @@ open class PrefetcherCore(
             warmFirstByte(trackId, resolved.uri, snapshot)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-        } finally {
-            inflight.remove(trackId, gen)
         }
     }
 

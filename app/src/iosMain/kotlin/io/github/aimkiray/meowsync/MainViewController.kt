@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -179,9 +180,9 @@ private fun IosAppRoot(deps: IosShellDeps) {
     val ipodFullscreen by produceState<Boolean?>(null, deps, appearanceRevision) {
         deps.settings.ipodFullscreen.collect { value = it }
     }
-    LaunchedEffect(uiChrome, ipodFullscreen) {
-        val resolvedChrome = uiChrome ?: return@LaunchedEffect
-        val resolvedFullscreen = ipodFullscreen ?: return@LaunchedEffect
+    SideEffect {
+        val resolvedChrome = uiChrome ?: return@SideEffect
+        val resolvedFullscreen = ipodFullscreen ?: return@SideEffect
         IosStatusBarAppearance.updateFullscreen(
             resolvedChrome == SettingsRepository.UI_CHROME_IPOD && resolvedFullscreen,
         )

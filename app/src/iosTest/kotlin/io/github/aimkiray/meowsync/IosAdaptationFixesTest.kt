@@ -29,33 +29,40 @@ class IosAdaptationFixesTest {
     }
 
     @Test
-    fun statusBarBridgeSeparatesWindowSchemeFromContentSchemeAndUnsubscribesCleanly() {
+    fun statusBarBridgeTracksAppearanceAndSupportsReentrantUnsubscribe() {
         val prevDark = IosStatusBarAppearance.darkTheme
         val prevScheme = IosStatusBarAppearance.schemeOverride
         val prevHidden = IosStatusBarAppearance.statusBarHidden
         var calls = 0
+        var reentrantCalls = 0
         lateinit var unsubscribe: () -> Unit
+        lateinit var selfRemoving: () -> Unit
         unsubscribe = IosStatusBarAppearance.addListener {
             calls++
         }
+        selfRemoving = IosStatusBarAppearance.addListener {
+            reentrantCalls++
+            // Must not deadlock or throw ConcurrentModificationException when unsubscribing inside callback.
+            selfRemoving()
+            assertEquals(IosStatusBarAppearance.darkTheme, IosStatusBarAppearance.darkTheme)
+        }
         try {
-            // Light LCD + Black iPod chassis: content stays light (false), status bar window must be dark (true).
+            // Light LCD + Black iPod chassis: content stays light (false), status bar background is dark (true).
             IosStatusBarAppearance.update(dark = true, schemeOverride = false)
             assertTrue(IosStatusBarAppearance.darkTheme)
             assertEquals(false, IosStatusBarAppearance.schemeOverride)
-            assertEquals(true, IosStatusBarAppearance.windowSchemeOverride)
+            assertEquals(1, reentrantCalls)
 
-            // Dark LCD + Silver iPod chassis: content stays dark (true), status bar window must be light (false).
+            // Dark LCD + Silver iPod chassis: content stays dark (true), status bar background is light (false).
             IosStatusBarAppearance.update(dark = false, schemeOverride = true)
             assertFalse(IosStatusBarAppearance.darkTheme)
             assertEquals(true, IosStatusBarAppearance.schemeOverride)
-            assertEquals(false, IosStatusBarAppearance.windowSchemeOverride)
+            assertEquals(1, reentrantCalls) // selfRemoving stayed unsubscribed
 
-            // System theme mode: windowSchemeOverride stays null so isSystemInDarkTheme() never self-locks.
+            // System theme mode: darkTheme tracks chassis/letterbox orthogonally while schemeOverride stays null.
             IosStatusBarAppearance.update(dark = true, schemeOverride = null)
             assertTrue(IosStatusBarAppearance.darkTheme)
             assertNull(IosStatusBarAppearance.schemeOverride)
-            assertNull(IosStatusBarAppearance.windowSchemeOverride)
 
             // Fullscreen toggle notifies only on change.
             val beforeFs = calls
@@ -73,6 +80,7 @@ class IosAdaptationFixesTest {
             assertEquals(afterUnsub, calls)
         } finally {
             unsubscribe()
+            selfRemoving()
             IosStatusBarAppearance.update(prevDark, prevScheme)
             IosStatusBarAppearance.updateFullscreen(prevHidden)
         }
@@ -88,13 +96,15 @@ class IosAdaptationFixesTest {
     }
 
     @Test
-    fun cacheClearSkipsSystemManagedDirectoriesOnly() {
-        assertTrue(shouldSkipIosCacheEntry("Snapshots"))
-        assertTrue(shouldSkipIosCacheEntry("com.apple.nsurlsessiond"))
-        assertTrue(shouldSkipIosCacheEntry("com.apple.dyld"))
-        assertFalse(shouldSkipIosCacheEntry("coil3_disk_cache"))
-        assertFalse(shouldSkipIosCacheEntry("themepack-scratch"))
-        assertFalse(shouldSkipIosCacheEntry("io.github.aimkiray.meowsync.ios"))
+    fun cacheClearSkipsSystemAndLiveUrlCacheDirectoriesOnly() {
+        val bundleId = "io.github.aimkiray.meowsync.ios"
+        assertTrue(shouldSkipIosCacheEntry("Snapshots", bundleId))
+        assertTrue(shouldSkipIosCacheEntry("com.apple.nsurlsessiond", bundleId))
+        assertTrue(shouldSkipIosCacheEntry("com.apple.dyld", bundleId))
+        assertTrue(shouldSkipIosCacheEntry(bundleId, bundleId))
+        assertFalse(shouldSkipIosCacheEntry("coil3_disk_cache", bundleId))
+        assertFalse(shouldSkipIosCacheEntry("themepack-scratch", bundleId))
+        assertFalse(shouldSkipIosCacheEntry(bundleId, null))
     }
 
     @Test
