@@ -20,6 +20,8 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
@@ -240,6 +242,13 @@ internal fun applicationSupportDirectoryPath(): String {
         attributes = null,
         error = null,
     )
+    // Align with Android backup_rules.xml: exclude Room DB, DataStore prefs, and settings-kv.json
+    // from iCloud/iTunes backup so restoring onto a new device without ThisDeviceOnly Keychain
+    // credentials cannot brick startup (`Missing initialized Keychain record`) or leak stale DB rows.
+    runCatching {
+        NSURL.fileURLWithPath(path)
+            .setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+    }
     return path
 }
 

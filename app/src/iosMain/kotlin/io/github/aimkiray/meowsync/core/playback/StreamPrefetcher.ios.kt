@@ -74,7 +74,6 @@ class StreamPrefetcher(
         scope.launch(Dispatchers.Main) {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             var batch: Job? = null
-            val inFlight = mutableSetOf<String>()
             queueManager.queueState.distinctUntilChanged { old, new ->
                 old.currentIndex == new.currentIndex &&
                     old.loopMode == new.loopMode &&
@@ -83,11 +82,12 @@ class StreamPrefetcher(
             }.collect { state ->
                 batch?.cancel()
                 val context = resolution.capture()
+                val targets = prefetchTargets(state.items, state.currentIndex, state.loopMode)
+                    .distinctBy { it.track.id }
                 batch = launch {
                     supervisorScope {
-                        for (item in prefetchTargets(state.items, state.currentIndex, state.loopMode)) launch prefetch@{
+                        for (item in targets) launch prefetch@{
                             val trackId = item.track.id
-                            if (!inFlight.add(trackId)) return@prefetch
                             try {
                                 val snapshot = resolution.snapshot(trackId, context)
                                 val stream = resolver.resolve(snapshot)
@@ -101,8 +101,6 @@ class StreamPrefetcher(
                                 throw e
                             } catch (_: Exception) {
                                 // Prewarm is best-effort; playback owns failure reporting.
-                            } finally {
-                                inFlight.remove(trackId)
                             }
                         }
                     }

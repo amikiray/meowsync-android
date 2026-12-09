@@ -63,11 +63,10 @@ open class PrefetcherCore(
     private var collectJob: Job? = null
 
     /**
-     * 同曲在途去重集（trackId）：prev/next 目标可能同曲（同 id 两次入队），批间
-     * 切换也可能撞在途——`putIfAbsent` 原子判重（PlatformConcurrentMap 语义），
-     * 完成即移除允许下批重热。
+     * 同曲在途去重表（trackId → 属主 batch gen）：允许新批接管已被取消但尚未执行
+     * finally 的旧批条目，避免切批/切循环模式时把同曲预热误吞；finally 仅条件移除本代。
      */
-    private val inflight = PlatformConcurrentMap<String, Unit>()
+    private val inflight = PlatformConcurrentMap<String, Long>()
 
     /**
      * 首字节 GET 段——internal 可变供单测注入计数/挂起 fake（默认实参=平台壳
@@ -100,14 +99,15 @@ open class PrefetcherCore(
     private fun scheduleBatch(targets: List<QueueItem>) {
         val gen = generation.incrementAndFetch()
         batchJob.load()?.cancel()                    // 世代作废：旧批协程整体取消
-        if (targets.isEmpty()) {
+        val uniqueTargets = targets.distinctBy { it.track.id }
+        if (uniqueTargets.isEmpty()) {
             batchJob.store(null)
             return
         }
         batchJob.store(scope.launch {
             // supervisorScope：单目标失败不连坐另一目标（双曲并发隔离）
             supervisorScope {
-                for (item in targets) launch { prefetchOne(item, gen) }
+                for (item in uniqueTargets) launch { prefetchOne(item, gen) }
             }
         })
     }
@@ -115,7 +115,7 @@ open class PrefetcherCore(
     /** 单目标：`resolve`（走 §3.1 正缓存）→ http(s) 终链才发首字节 GET */
     private suspend fun prefetchOne(item: QueueItem, gen: Long) {
         val trackId = item.track.id
-        if (inflight.putIfAbsent(trackId, Unit) != null) return   // 同曲在途——去重
+        if (inflight.put(trackId, gen) == gen) return   // 同批同曲去重
         try {
             if (gen != generation.load()) return     // 批已作废——不发起解析
             val snapshot = resolver.resolveEpochSnapshot(trackId)
@@ -128,7 +128,7 @@ open class PrefetcherCore(
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
         } finally {
-            inflight.remove(trackId)
+            inflight.remove(trackId, gen)
         }
     }
 

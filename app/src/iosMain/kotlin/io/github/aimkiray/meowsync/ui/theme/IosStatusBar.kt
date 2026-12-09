@@ -20,25 +20,55 @@ package io.github.aimkiray.meowsync.ui.theme
  * true=VC 制，正是本桥所需（SPEC-components F-08）。
  */
 object IosStatusBarAppearance {
-    /** true=深底（App 深色主题）→ VC 应报 lightContent */
+    /** true=深底（状态栏后为深色机身/黑边/深色主题）→ VC 应报 lightContent */
     var darkTheme: Boolean = false
         private set
 
-    /** 强制色板：dark/light → true/false，system → null（nil=不覆写、随系统） */
+    /** 应用内容强制色板：dark/light → true/false，system → null（nil=不覆写、随系统） */
     var schemeOverride: Boolean? = null
+        private set
+
+    /**
+     * SwiftUI WindowGroup 顶层色板覆写：在强制主题模式下跟随 [darkTheme]（解决 iPod
+     * 「浅色 LCD + 黑色机身/黑边」或「深色 LCD + 银色机身」时 UIHostingController 状态栏
+     * 字色与机身底色冲突）；system 模式下保持 null 防止覆写 traitCollection 导致
+     * `isSystemInDarkTheme()` 自锁。
+     */
+    val windowSchemeOverride: Boolean?
+        get() = if (schemeOverride != null) darkTheme else null
+
+    /** true = iPod 沉浸式全屏（隐藏状态栏与 Home 指示条、边缘手势二次确认） */
+    var statusBarHidden: Boolean = false
         private set
 
     private val listeners = mutableListOf<() -> Unit>()
 
-    /** Swift 容器/Scene 注册：值变更后沿回调刷状态栏字色与色板覆写 */
-    fun addListener(block: () -> Unit) {
+    /** Swift 容器/Scene 注册：值变更后沿回调刷状态栏字色/显隐与色板覆写；返回幂等注销闭包 */
+    fun addListener(block: () -> Unit): () -> Unit {
         listeners += block
+        var active = true
+        return {
+            if (active) {
+                active = false
+                listeners.remove(block)
+            }
+        }
     }
 
     internal fun update(dark: Boolean, schemeOverride: Boolean?) {
         if (darkTheme == dark && this.schemeOverride == schemeOverride) return
         darkTheme = dark
         this.schemeOverride = schemeOverride
-        listeners.forEach { it() }
+        notifyListeners()
+    }
+
+    internal fun updateFullscreen(hidden: Boolean) {
+        if (statusBarHidden == hidden) return
+        statusBarHidden = hidden
+        notifyListeners()
+    }
+
+    private fun notifyListeners() {
+        listeners.toList().forEach { it() }
     }
 }
