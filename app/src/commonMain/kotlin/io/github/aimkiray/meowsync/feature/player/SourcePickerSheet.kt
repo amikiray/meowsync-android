@@ -36,8 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.model.UnlockCandidate
 import io.github.aimkiray.meowsync.core.model.UnlockManualHit
+import io.github.aimkiray.meowsync.core.util.isNeteaseManualUnlockableId
+import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.PixelTag
+import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
@@ -173,11 +176,208 @@ private fun ColumnScope.SourcePickerReadyBody(
     onUnbind: () -> Unit,
     onRetry: () -> Unit,
 ) {
-    // 绑定态区：有绑挂「恢复自动匹配」钮；无绑灰注说明本列语义
+    val isExtTrack = isUnlockManualTrackId(state.trackId) && !isNeteaseManualUnlockableId(state.trackId)
+    val unboundHint = if (isExtTrack) {
+        "未绑定手选媒体源，当前为默认音源"
+    } else {
+        "未绑定手选媒体源，当前为自动匹配结果"
+    }
+    if (isIpodChrome()) {
+        // iPod LCD height (~227 dp at 90% of <= 252 dp) cannot fit fixed siblings
+        // above/below a weighted LazyColumn without collapsing candidates to 0 dp
+        // and clipping the direct-bind form. Render the entire ready body in one
+        // unified LazyColumn so every section scrolls cleanly inside the LCD.
+        var directText by remember { mutableStateOf("") }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+        ) {
+            item(key = "bound_status") {
+                state.bound?.let { hit ->
+                    BoundSourceRow(hit = hit, isExtTrack = isExtTrack, busy = state.busy, onUnbind = onUnbind)
+                } ?: PixelText(
+                    text = unboundHint,
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                PixelDivider(thickness = 1.dp)
+            }
+            item(key = "search_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PixelTextField(
+                        value = state.query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier.weight(1f),
+                        placeholder = "检索词",
+                        dense = true,
+                        enabled = !state.busy,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                    )
+                    if (state.refreshing) {
+                        PixelLoader(
+                            style = PixelLoaderStyle.Spin,
+                            loadingLabel = "检索中",
+                        )
+                    } else {
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    PixelButton(
+                        label = "检索",
+                        onClick = onSearch,
+                        size = PixelButtonSize.Small,
+                        enabled = !state.busy && !state.refreshing,
+                    )
+                }
+            }
+            if (state.query != state.defaultKeyword) {
+                item(key = "restore_default") {
+                    PixelButton(
+                        label = "恢复默认",
+                        onClick = onRestoreDefault,
+                        size = PixelButtonSize.Small,
+                        variant = PixelButtonVariant.Ghost,
+                        enabled = !state.busy,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+            if (state.errors.isNotEmpty()) {
+                item(key = "partial_errors") {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        PixelText(
+                            text = "部分源检索失败：" +
+                                state.errors.mapNotNull { it.source }.joinToString("、"),
+                            style = PixelTypography.caption,
+                            color = PixelColors.pxWarn,
+                        )
+                        state.errors.forEach { e ->
+                            PixelText(
+                                text = "${e.source ?: "未知"}：${e.msg ?: ""}",
+                                style = PixelTypography.caption,
+                                color = PixelColors.pxWarn,
+                            )
+                        }
+                    }
+                }
+            }
+            when {
+                state.loadFailed != null -> item(key = "load_failed") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        PixelEmptyState(
+                            icon = PixelIcons.SquareAlert,
+                            title = state.loadFailed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp),
+                        )
+                        PixelButton(
+                            label = "重试",
+                            onClick = onRetry,
+                            size = PixelButtonSize.Small,
+                            variant = PixelButtonVariant.Outline,
+                            enabled = !state.busy,
+                        )
+                    }
+                }
+                state.candidates.isEmpty() -> item(key = "empty_candidates") {
+                    PixelEmptyState(
+                        icon = PixelIcons.Waveform,
+                        title = "\"${state.keyword}\"没有候选媒体源",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp),
+                    )
+                }
+                else -> items(
+                    state.candidates,
+                    key = { it.source to it.mediaId },
+                ) { candidate ->
+                    Box(Modifier.alpha(if (state.refreshing) 0.6f else 1f)) {
+                        UnlockCandidateRow(
+                            candidate = candidate,
+                            trackDurationMs = state.trackDurationMs,
+                            bound = state.bound,
+                            coverUrl = coverUrl(candidate.cover),
+                            busy = state.busy,
+                            onClick = { onPick(candidate) },
+                        )
+                    }
+                }
+            }
+            item(key = "direct_divider") {
+                PixelDivider(thickness = 1.dp)
+            }
+            item(key = "direct_bind") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PixelTextField(
+                        value = directText,
+                        onValueChange = { directText = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = "粘贴 BV 号 / bilibili / YouTube 链接 / 视频 ID",
+                        dense = true,
+                        enabled = !state.busy,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (directText.isNotBlank()) onBindDirect(directText) },
+                        ),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    PixelButton(
+                        label = "直绑",
+                        onClick = { onBindDirect(directText) },
+                        size = PixelButtonSize.Small,
+                        variant = PixelButtonVariant.Outline,
+                        enabled = !state.busy && directText.isNotBlank(),
+                    )
+                }
+            }
+            item(key = "direct_hint") {
+                PixelText(
+                    text = "支持 BV 号、bilibili.com 视频链接、youtube.com/youtu.be 链接、" +
+                        "11 位 YouTube 视频 ID；av 号与 b23.tv 短链经服务端解析",
+                    style = PixelTypography.caption,
+                    color = PixelColors.pxTextDim,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            state.pickError?.let { err ->
+                item(key = "pick_error") {
+                    PixelText(
+                        text = err,
+                        style = PixelTypography.caption,
+                        color = PixelColors.pxError,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            item(key = "bottom_spacer") {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+        return
+    }
+
+    // 绑定态区：有绑挂解绑钮（数值曲恢复自动匹配 / 外源曲解除手动绑定）；无绑灰注说明本列语义
     state.bound?.let { hit ->
-        BoundSourceRow(hit = hit, busy = state.busy, onUnbind = onUnbind)
+        BoundSourceRow(hit = hit, isExtTrack = isExtTrack, busy = state.busy, onUnbind = onUnbind)
     } ?: PixelText(
-        text = "未绑定手选媒体源，当前为自动匹配结果",
+        text = unboundHint,
         style = PixelTypography.caption,
         color = PixelColors.pxTextDim,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -367,6 +567,7 @@ private fun ColumnScope.SourcePickerReadyBody(
 @Composable
 private fun BoundSourceRow(
     hit: UnlockManualHit,
+    isExtTrack: Boolean,
     busy: Boolean,
     onUnbind: () -> Unit,
 ) {
@@ -411,7 +612,7 @@ private fun BoundSourceRow(
             }
         }
         PixelButton(
-            label = "恢复自动匹配",
+            label = if (isExtTrack) "解除手动绑定" else "恢复自动匹配",
             onClick = onUnbind,
             size = PixelButtonSize.Small,
             variant = PixelButtonVariant.Outline,

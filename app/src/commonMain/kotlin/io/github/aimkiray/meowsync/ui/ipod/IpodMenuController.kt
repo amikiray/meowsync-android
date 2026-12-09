@@ -30,7 +30,13 @@ class IpodMenuController {
     private val owners = AtomicReference<List<IpodMenuOwner>>(emptyList())
 
     val activeOwner: IpodMenuOwner?
-        get() = owners.load().lastOrNull()
+        get() {
+            val list = owners.load()
+            return list.lastOrNull { it.isOverlay } ?: list.lastOrNull()
+        }
+
+    val hasOverlayOwner: Boolean
+        get() = owners.load().any { it.isOverlay }
 
     fun register(next: IpodMenuOwner): () -> Unit {
         while (true) {
@@ -118,9 +124,12 @@ class IpodMenuOwner(
     val onActivate: () -> Unit,
     val onLocalBack: () -> Boolean,
     val onLongActivate: () -> Unit = {},
+    val isOverlay: Boolean = false,
 )
 
 val LocalIpodMenuController = staticCompositionLocalOf<IpodMenuController?> { null }
+
+internal val LocalIpodInOverlay = staticCompositionLocalOf { false }
 
 val LocalIpodPlaying = staticCompositionLocalOf { false }
 
@@ -171,11 +180,12 @@ fun IpodRawMenuTarget(
 ) {
     val controller = LocalIpodMenuController.current
     val effectiveEnabled = enabled && LocalIpodDestinationActive.current
+    val inOverlay = LocalIpodInOverlay.current
     val step = rememberUpdatedState(onStep)
     val activate = rememberUpdatedState(onActivate)
     val back = rememberUpdatedState(onLocalBack)
     val longActivate = rememberUpdatedState(onLongActivate)
-    DisposableEffect(controller, effectiveEnabled) {
+    DisposableEffect(controller, effectiveEnabled, inOverlay) {
         if (controller == null || !effectiveEnabled) {
             return@DisposableEffect onDispose { }
         }
@@ -184,6 +194,7 @@ fun IpodRawMenuTarget(
             onActivate = { activate.value() },
             onLocalBack = { back.value() },
             onLongActivate = { longActivate.value() },
+            isOverlay = inOverlay,
         )
         val unregister = controller.register(owner)
         onDispose { unregister() }

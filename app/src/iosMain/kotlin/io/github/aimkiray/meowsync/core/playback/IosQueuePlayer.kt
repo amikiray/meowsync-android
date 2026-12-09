@@ -512,11 +512,14 @@ class IosQueuePlayer(
             Triple(it.playerItem != null, it.failed, it.linkHealed)
         }
 
-    /** loop NONE 越界 hack：seek 至曲尾触发 DidPlayToEnd 自然推进/结束（§9.4） */
+    /** loop NONE 越界：清 playWhenReady 并在有加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
     override fun seekCurrentToEnd() {
-        val item = player.currentItem ?: return
-        val durMs = itemDurationMs(item)
-        seekLoadedItem(durMs.takeIf { it > 0 })
+        setPlayWhenReady(false)
+        val item = player.currentItem
+        if (item != null) {
+            val durMs = itemDurationMs(item)
+            seekLoadedItem(durMs.takeIf { it > 0 })
+        }
         emitStateChanged()
     }
 

@@ -11,33 +11,52 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -51,15 +70,21 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodCssEase
 import io.github.aimkiray.meowsync.ui.ipod.IpodLcdFontFamily
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverlayActionButton
 import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeader
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsPreview
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodSplitScreenLayer
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.chromeIcon
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
+import io.github.aimkiray.meowsync.ui.ipod.nearestEnabled
 import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
@@ -69,6 +94,7 @@ import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelDialog
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
+import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 
 private const val IPOD_ABOUT_REPO_URL = "https://github.com/aimkiray/meowsync"
 private const val IPOD_ABOUT_REPO_DISPLAY = "github.com/aimkiray/meowsync"
@@ -83,6 +109,7 @@ internal enum class SettingsLeaf {
     About,
     Quality,
     Loop,
+    Token,
     Chrome,
     Theme,
     DeviceColor,
@@ -98,6 +125,7 @@ internal fun settingsLeafParent(leaf: SettingsLeaf): SettingsLeaf? = when (leaf)
     SettingsLeaf.About -> SettingsLeaf.Root
     SettingsLeaf.Quality,
     SettingsLeaf.Loop -> SettingsLeaf.Playback
+    SettingsLeaf.Token -> SettingsLeaf.Download
     SettingsLeaf.Chrome,
     SettingsLeaf.Theme,
     SettingsLeaf.DeviceColor -> SettingsLeaf.Appearance
@@ -113,6 +141,7 @@ internal fun settingsLeafDepth(leaf: SettingsLeaf): Int = when (leaf) {
     SettingsLeaf.About -> 1
     SettingsLeaf.Quality,
     SettingsLeaf.Loop,
+    SettingsLeaf.Token,
     SettingsLeaf.Chrome,
     SettingsLeaf.Theme,
     SettingsLeaf.DeviceColor -> 2
@@ -149,6 +178,7 @@ internal sealed class SettingAction {
     data object OpenChrome : SettingAction()
     data object OpenTheme : SettingAction()
     data object OpenDeviceColor : SettingAction()
+    data object ToggleFullscreen : SettingAction()
     data object OpenToken : SettingAction()
     data object TestConnection : SettingAction()
     data object ChangeServer : SettingAction()
@@ -184,8 +214,9 @@ internal fun settingsAccountSummary(ui: SettingsViewModel.UiState): String {
     val session = ui.session
     return when {
         session == SessionManager.SessionState.UNKNOWN && account == null -> "加载中…"
-        session == SessionManager.SessionState.OPEN || account?.authEnabled == false -> "开放模式"
-        session == SessionManager.SessionState.LOGGED_IN || account?.authenticated == true -> {
+        session == SessionManager.SessionState.OPEN ||
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false) -> "开放模式"
+        session == SessionManager.SessionState.LOGGED_IN -> {
             val user = account?.username?.takeIf { it.isNotBlank() } ?: "已登录"
             val role = account?.role?.takeIf { it.isNotBlank() }
             if (role != null) "$user · $role" else user
@@ -231,7 +262,7 @@ internal fun settingsCategoryRows(
     ),
     SettingsCategoryRow(
         id = "download",
-        label = "下载",
+        label = "下载与缓存",
         icon = PixelIcons.Download,
         previewValue = "仅 Wi-Fi ${onOffLabel(ui.wifiOnly)} · ${if (!ui.downloadToken.isNullOrBlank()) "令牌已配" else "令牌未配"}",
         navigable = true,
@@ -246,14 +277,6 @@ internal fun settingsCategoryRows(
         action = SettingAction.OpenAppearance,
     ),
     SettingsCategoryRow(
-        id = "cache",
-        label = "清除缓存",
-        icon = PixelIcons.Trash,
-        previewValue = "清空封面与网络缓存",
-        navigable = false,
-        action = SettingAction.ClearCache,
-    ),
-    SettingsCategoryRow(
         id = "about",
         label = "关于",
         icon = PixelIcons.InfoBox,
@@ -266,6 +289,7 @@ internal fun settingsCategoryRows(
 internal fun settingsSubRows(
     leaf: SettingsLeaf,
     ui: SettingsViewModel.UiState,
+    fullscreenSupported: Boolean = ipodFullscreenSupported,
 ): List<SettingRow> = when (leaf) {
     SettingsLeaf.Server -> listOf(
         SettingRow(
@@ -305,8 +329,9 @@ internal fun settingsSubRows(
         )
         val account = ui.account
         val session = ui.session
-        val authDisabled = session == SessionManager.SessionState.OPEN || account?.authEnabled == false
-        val loggedIn = session == SessionManager.SessionState.LOGGED_IN || account?.authenticated == true
+        val authDisabled = session == SessionManager.SessionState.OPEN ||
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false)
+        val loggedIn = session == SessionManager.SessionState.LOGGED_IN
         when {
             authDisabled -> Unit
             loggedIn -> add(
@@ -364,33 +389,59 @@ internal fun settingsSubRows(
             navigable = true,
             action = SettingAction.OpenToken,
         ),
-    )
-    SettingsLeaf.Appearance -> listOf(
         SettingRow(
-            id = "chrome",
-            label = "界面风格",
-            value = chromeLabel(ui.uiChrome),
+            id = "clear_cache",
+            label = "清除缓存",
+            value = null,
             enabled = true,
-            navigable = true,
-            action = SettingAction.OpenChrome,
-        ),
-        SettingRow(
-            id = "theme",
-            label = "屏幕主题",
-            value = themeLabel(ui.themeMode),
-            enabled = true,
-            navigable = true,
-            action = SettingAction.OpenTheme,
-        ),
-        SettingRow(
-            id = "device",
-            label = "机身颜色",
-            value = deviceColorLabel(ui.deviceColor),
-            enabled = true,
-            navigable = true,
-            action = SettingAction.OpenDeviceColor,
+            navigable = false,
+            action = SettingAction.ClearCache,
         ),
     )
+    SettingsLeaf.Appearance -> buildList {
+        add(
+            SettingRow(
+                id = "chrome",
+                label = "界面风格",
+                value = chromeLabel(ui.uiChrome),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenChrome,
+            ),
+        )
+        add(
+            SettingRow(
+                id = "theme",
+                label = "屏幕主题",
+                value = themeLabel(ui.themeMode),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenTheme,
+            ),
+        )
+        add(
+            SettingRow(
+                id = "device",
+                label = "机身颜色",
+                value = deviceColorLabel(ui.deviceColor),
+                enabled = true,
+                navigable = true,
+                action = SettingAction.OpenDeviceColor,
+            ),
+        )
+        if (fullscreenSupported) {
+            add(
+                SettingRow(
+                    id = "ipod_fullscreen",
+                    label = "全屏显示",
+                    value = onOffLabel(ui.ipodFullscreen),
+                    enabled = true,
+                    navigable = false,
+                    action = SettingAction.ToggleFullscreen,
+                ),
+            )
+        }
+    }
     else -> emptyList()
 }
 
@@ -427,7 +478,6 @@ internal fun IpodSettingsMenu(
     var leaf by rememberSaveable { mutableStateOf(SettingsLeaf.Root.name) }
     val page = SettingsLeaf.entries.firstOrNull { it.name == leaf } ?: SettingsLeaf.Root
     fun setPage(next: SettingsLeaf) { leaf = next.name }
-    var showToken by rememberSaveable { mutableStateOf(false) }
     var showLogout by rememberSaveable { mutableStateOf(false) }
     var showClear by rememberSaveable { mutableStateOf(false) }
     val playing = LocalIpodPlaying.current
@@ -448,9 +498,8 @@ internal fun IpodSettingsMenu(
     var appearanceSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var aboutSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val overlayOpen = showToken || showLogout || showClear
+    val overlayOpen = showLogout || showClear
     fun dismissOverlay() {
-        showToken = false
         showLogout = false
         showClear = false
     }
@@ -468,7 +517,8 @@ internal fun IpodSettingsMenu(
             SettingAction.OpenChrome -> setPage(SettingsLeaf.Chrome)
             SettingAction.OpenTheme -> setPage(SettingsLeaf.Theme)
             SettingAction.OpenDeviceColor -> setPage(SettingsLeaf.DeviceColor)
-            SettingAction.OpenToken -> showToken = true
+            SettingAction.ToggleFullscreen -> viewModel.setIpodFullscreen(!uiState.ipodFullscreen)
+            SettingAction.OpenToken -> setPage(SettingsLeaf.Token)
             SettingAction.TestConnection -> if (!uiState.pingInFlight) viewModel.testConnection()
             SettingAction.ChangeServer -> viewModel.changeServer()
             SettingAction.Logout -> showLogout = true
@@ -478,7 +528,7 @@ internal fun IpodSettingsMenu(
         }
     }
 
-    BackHandler(enabled = overlayOpen || page != SettingsLeaf.Root) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || page != SettingsLeaf.Root)) {
         if (overlayOpen) {
             dismissOverlay()
         } else {
@@ -555,7 +605,7 @@ internal fun IpodSettingsMenu(
                     onBack = { setPage(SettingsLeaf.Root) },
                 )
                 SettingsLeaf.Download -> SettingsSubPage(
-                    title = "下载",
+                    title = "下载与缓存",
                     rows = settingsSubRows(SettingsLeaf.Download, uiState),
                     playing = playing,
                     overlayOpen = overlayOpen,
@@ -624,6 +674,22 @@ internal fun IpodSettingsMenu(
                     },
                     onBack = { setPage(SettingsLeaf.Playback) },
                 )
+                SettingsLeaf.Token -> SettingsTokenPage(
+                    current = uiState.downloadToken,
+                    playing = playing,
+                    overlayOpen = overlayOpen,
+                    wheelEnabled = wheelOn,
+                    onDismissOverlay = ::dismissOverlay,
+                    onSave = {
+                        viewModel.setDownloadToken(it)
+                        setPage(SettingsLeaf.Download)
+                    },
+                    onClear = {
+                        viewModel.setDownloadToken(null)
+                        setPage(SettingsLeaf.Download)
+                    },
+                    onBack = { setPage(SettingsLeaf.Download) },
+                )
                 SettingsLeaf.Chrome -> ChoicePage(
                     title = "界面风格",
                     options = listOf(
@@ -680,14 +746,6 @@ internal fun IpodSettingsMenu(
         }
     }
 
-    if (showToken) {
-        TokenDialog(
-            current = uiState.downloadToken,
-            onSave = { viewModel.setDownloadToken(it); showToken = false },
-            onClear = { viewModel.setDownloadToken(null); showToken = false },
-            onDismiss = { showToken = false },
-        )
-    }
     if (showLogout) {
         PixelDialog(
             title = "退出登录",
@@ -1023,6 +1081,169 @@ private fun SettingsAboutPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun SettingsTokenPage(
+    current: String?,
+    playing: Boolean,
+    overlayOpen: Boolean,
+    wheelEnabled: Boolean,
+    onDismissOverlay: () -> Unit,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val lcd = LocalIpodColors.current
+    val focusManager = LocalFocusManager.current
+    var value by rememberSaveable { mutableStateOf(current.orEmpty()) }
+    var tokenVisible by rememberSaveable { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val wheelLocked = overlayOpen || imeWheelLocked(fieldFocused)
+    val canClear = !current.isNullOrBlank()
+    val canSave = value.isNotBlank()
+    val enabledButtons = listOf(canClear, true, canSave)
+    var focusedIndex by remember {
+        mutableIntStateOf(if (current.orEmpty().isNotBlank()) 2 else 1)
+    }
+    val resolvedFocus = if (focusedIndex in enabledButtons.indices && enabledButtons[focusedIndex]) {
+        focusedIndex
+    } else {
+        nearestEnabled(enabledButtons, focusedIndex)
+    }
+    LaunchedEffect(resolvedFocus) { focusedIndex = resolvedFocus }
+    val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
+
+    BackHandler(enabled = LocalIpodDestinationActive.current && !overlayOpen && fieldFocused) {
+        fieldFocused = false
+        focusManager.clearFocus()
+    }
+    IpodMenuTarget(
+        enabled = wheelEnabled,
+        itemCount = 3,
+        onStep = { delta ->
+            wheelStepIfUnlocked(wheelLocked, delta) {
+                val next = liveFocus.step(enabledButtons, it)
+                if (next >= 0) focusedIndex = next
+            }
+        },
+        onActivate = {
+            wheelActivateIfUnlocked(wheelLocked) {
+                when (liveFocus.current) {
+                    0 -> if (canClear) onClear()
+                    1 -> onBack()
+                    2 -> if (canSave) onSave(value)
+                }
+            }
+        },
+        onLocalBack = {
+            wheelLocalBackOverlay(overlayOpen, onDismissOverlay) {
+                if (fieldFocused) {
+                    fieldFocused = false
+                    focusManager.clearFocus()
+                    true
+                } else {
+                    onBack()
+                    true
+                }
+            }
+        },
+    )
+    Column(Modifier.fillMaxSize()) {
+        IpodStatusBar(title = "下载令牌", playing = playing)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            IpodText(
+                text = "服务端配置 DOWNLOAD_TOKEN 时，写操作需携带该令牌",
+                style = IpodTypography.caption,
+                color = lcd.textSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            PixelTextField(
+                value = value,
+                onValueChange = { value = it },
+                placeholder = "输入下载令牌",
+                singleLine = true,
+                dense = true,
+                visualTransformation = if (tokenVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { tokenVisible = !tokenVisible },
+                            )
+                            .semantics {
+                                contentDescription = if (tokenVisible) "隐藏令牌" else "显示令牌"
+                                role = Role.Button
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = chromeIcon(if (tokenVisible) PixelIcons.EyeOff else PixelIcons.Eye),
+                            contentDescription = null,
+                            tint = lcd.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (canSave) onSave(value) },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { fieldFocused = it.hasFocus },
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IpodOverlayActionButton(
+                    label = "清除",
+                    focused = resolvedFocus == 0,
+                    enabled = canClear,
+                    destructive = true,
+                    onClick = {
+                        focusedIndex = 0
+                        if (canClear) onClear()
+                    },
+                )
+                IpodOverlayActionButton(
+                    label = "取消",
+                    focused = resolvedFocus == 1,
+                    onClick = {
+                        focusedIndex = 1
+                        onBack()
+                    },
+                )
+                IpodOverlayActionButton(
+                    label = "保存",
+                    focused = resolvedFocus == 2,
+                    enabled = canSave,
+                    primary = true,
+                    onClick = {
+                        focusedIndex = 2
+                        if (canSave) onSave(value)
+                    },
+                )
             }
         }
     }

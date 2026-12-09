@@ -14,7 +14,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -26,7 +25,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import kotlin.math.abs
-import kotlin.time.Clock
 import kotlinx.coroutines.flow.StateFlow
 
 // ── §13.4 滚动跟随引擎（自 LyricsScreen.kt 拆分）：SyncedLyrics 隐式状态机 ──
@@ -62,25 +60,25 @@ internal fun SyncedLyrics(
     legibleRef: Color = PixelColors.pxBg,
 ) {
     val listState = remember(trackId) { LazyListState() }
-    val sample by positionFlow.collectAsStateWithLifecycle()
-    // R4-01 终配对在收集点原子完成：样本属主 != 所呈词表属主 → 0
-    //（rememberUpdatedState 让 derivedStateOf 读最新配对值而不重建）
-    val positionMs by rememberUpdatedState(
-        pairedLyricPosition(sample, linesOwnerQueueId),
-    )
-    // lines/offsetMs 变化须重建 derived（remember 无键会闭包住首帧参数）；
-    // positionMs 经 State 读取，120ms 内插发射只重算不重排
-    val currentLine by remember(lines, offsetMs) {
-        derivedStateOf { currentLyricIndex(lines, positionMs, offsetMs.toLong()) }
+    // 不做 `by` 解包——把 State.value 读取推迟到 derivedStateOf 内部，避免 8.3Hz
+    // 内插发射在 SyncedLyrics 组合体直接触发全列表重组（D-H4）
+    val sampleState = positionFlow.collectAsStateWithLifecycle()
+    // lines/offsetMs/linesOwnerQueueId 变化须重建 derived；
+    // sampleState.value 仅在 derivedStateOf 内部读取，仅高亮行号翻转才失效组合
+    val currentLine by remember(lines, offsetMs, linesOwnerQueueId) {
+        derivedStateOf {
+            val posMs = pairedLyricPosition(sampleState.value, linesOwnerQueueId)
+            currentLyricIndex(lines, posMs, offsetMs.toLong())
+        }
     }
 
-    var autoScrollSuppressedUntil by remember { mutableLongStateOf(0L) }
-    var programmaticScroll by remember { mutableStateOf(false) }
-    var userScrollSeen by remember { mutableStateOf(false) }
+    var autoScrollSuppressedUntil by remember(trackId) { mutableLongStateOf(0L) }
+    var programmaticScroll by remember(trackId) { mutableStateOf(false) }
+    var userScrollSeen by remember(trackId) { mutableStateOf(false) }
     var firstPositioned by remember(trackId) { mutableStateOf(false) }
     // 居中滚动的世代令牌：新一趟滚动取消旧协程后，旧 finally 凭 gen 失配
     // 不再清 programmaticScroll（避免把进行中的新滚动误判成用户手势）
-    var scrollGeneration by remember { mutableIntStateOf(0) }
+    var scrollGeneration by remember(trackId) { mutableIntStateOf(0) }
     // 上次已居中的 lines 引用：AI 译文 attach 等重建 lines（新实例）那一趟
     // 须直跳重居中——行高已变，从漂移位做动画会出现二次跳感
     var prevLines by remember(trackId) { mutableStateOf(lines) }
@@ -92,8 +90,7 @@ internal fun SyncedLyrics(
                 userScrollSeen = true
             } else if (!inProgress && userScrollSeen) {
                 userScrollSeen = false
-                autoScrollSuppressedUntil =
-                    Clock.System.now().toEpochMilliseconds() + USER_SCROLL_PAUSE_MS
+                autoScrollSuppressedUntil = platformUptimeMillis() + USER_SCROLL_PAUSE_MS
             }
         }
     }
@@ -114,7 +111,7 @@ internal fun SyncedLyrics(
         // 行高整体变化，当前行走 animate 分支平滑重居中
         LaunchedEffect(currentLine, vpH, lines, fontScale) {
             if (vpH <= 0 || currentLine < 0 ||
-                Clock.System.now().toEpochMilliseconds() < autoScrollSuppressedUntil ||
+                platformUptimeMillis() < autoScrollSuppressedUntil ||
                 listState.isScrollInProgress
             ) {
                 return@LaunchedEffect

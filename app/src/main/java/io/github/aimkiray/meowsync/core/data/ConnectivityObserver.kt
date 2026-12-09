@@ -50,7 +50,7 @@ class ConnectivityManagerObserver(
                 network: Network,
                 caps: NetworkCapabilities,
             ) {
-                trySend(computeOnline())
+                trySend(caps.hasInternetLink())
             }
 
             override fun onLost(network: Network) {
@@ -74,12 +74,14 @@ class ConnectivityManagerObserver(
                 trySend(false)
             }
         }
-        cm?.registerDefaultNetworkCallback(callback)
+        val registered = cm != null && runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }.isSuccess
         // 首帧在注册之后发——先注册不丢「创建→注册」窗口内的网络事件
         //（注册即回放当前默认网络的 onAvailable/onCaps，首帧再读实时态）
         trySend(computeOnline())
         awaitClose {
-            if (cm != null) {
+            if (registered) {
                 runCatching { cm.unregisterNetworkCallback(callback) }
             }
         }

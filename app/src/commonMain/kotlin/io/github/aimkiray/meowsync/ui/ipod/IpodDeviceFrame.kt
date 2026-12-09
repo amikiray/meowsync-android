@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,13 +22,16 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,19 +40,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.generated.resources.Res
 import io.github.aimkiray.meowsync.generated.resources.ipod_noise
+import io.github.aimkiray.meowsync.ui.theme.LocalSystemBarDarkOverride
 import org.jetbrains.compose.resources.painterResource
 
 internal val IpodFrameMaxWidth = 450.dp
 internal val IpodFrameMaxHeight = 960.dp
+internal val IpodScaleRefWidth = 375.dp
+internal val IpodScaleRefHeight = 600.dp
 internal val IpodLcdHeight = 260.dp
 internal val IpodLcdBezel = 4.dp
 
@@ -56,24 +72,82 @@ internal val IpodLcdBezel = 4.dp
 internal val IpodLcdMarginH = 16.dp
 internal val IpodLcdMarginT = 16.dp
 
-/** Upstream ClickWheel is fixed at 220 CSS px, shrinking to 176 only at viewport width ≤300. */
+/**
+ * ClickWheel sizing:
+ * - Scaled tablet/wide viewports (`usableWidth > IpodFrameMaxWidth`) keep the upstream
+ *   `220 dp` virtual wheel (already enlarged physically by [ipodShellScale], matching Y700/iPad).
+ * - Unscaled phone/narrow viewports (`usableWidth <= IpodFrameMaxWidth`, `scale == 1f`)
+ *   size the wheel to ~76% of the LCD column width (matching real iPod Classic's 76.8%
+ *   wheel-to-screen ratio), clamped to [IpodWheelMinDiameter]..[IpodWheelPhoneMaxDiameter]
+ *   with comfortable vertical clearance below the LCD.
+ */
 internal val IpodWheelDiameter = 220.dp
-internal val IpodWheelSmallDiameter = 176.dp
-internal val IpodWheelSmallViewportWidth = 300.dp
+internal val IpodWheelMinDiameter = 176.dp
+internal val IpodWheelPhoneMaxDiameter = 280.dp
+internal const val IpodWheelPhoneWidthRatio = 0.76f
+internal val IpodWheelPhoneVerticalClearance = 40.dp
 
-/** CenterButton is a fixed 90 CSS px circle in both wheel sizes. */
+/** Classic center-disc to outer-wheel diameter ratio (90/220 ≈ 0.409). */
+internal const val IpodCenterRatio = 90f / 220f
 internal val IpodCenterDiameter = 90.dp
 
-internal fun ipodWheelDiameter(viewportWidth: Dp): Dp =
-    if (viewportWidth <= IpodWheelSmallViewportWidth) {
-        IpodWheelSmallDiameter
-    } else {
-        IpodWheelDiameter
+internal fun ipodWheelDiameter(
+    usableWidth: Dp,
+    columnWidth: Dp,
+    verticalRoom: Dp,
+): Dp {
+    if (usableWidth > IpodFrameMaxWidth) {
+        return if (IpodWheelDiameter <= columnWidth && IpodWheelDiameter <= verticalRoom) {
+            IpodWheelDiameter
+        } else {
+            0.dp
+        }
     }
+    if (columnWidth < IpodWheelMinDiameter || verticalRoom < IpodWheelMinDiameter) {
+        return 0.dp
+    }
+    val widthTarget = columnWidth * IpodWheelPhoneWidthRatio
+    val heightTarget = (verticalRoom - IpodWheelPhoneVerticalClearance)
+        .coerceAtLeast(IpodWheelMinDiameter)
+    return minOf(widthTarget, heightTarget, IpodWheelPhoneMaxDiameter)
+        .coerceAtLeast(IpodWheelMinDiameter)
+}
 
-/** Exact upstream center ratio: 90/220 normally and 90/176 below the width breakpoint. */
+internal fun ipodCenterDiameter(wheelDiameter: Dp): Dp =
+    if (wheelDiameter > 0.dp) wheelDiameter * IpodCenterRatio else 0.dp
+
 internal fun ipodCenterRatio(wheelDiameter: Dp): Float =
-    if (wheelDiameter > 0.dp) IpodCenterDiameter / wheelDiameter else 0f
+    if (wheelDiameter > 0.dp) IpodCenterRatio else 0f
+
+internal fun ipodShellScale(usableWidth: Dp, usableHeight: Dp): Float {
+    if (!usableWidth.value.isFinite() || !usableHeight.value.isFinite() ||
+        usableWidth <= IpodFrameMaxWidth || usableHeight <= 0.dp
+    ) {
+        return 1f
+    }
+    val widthScale = usableWidth / IpodScaleRefWidth
+    val heightScale = usableHeight / IpodScaleRefHeight
+    val raw = minOf(widthScale, heightScale)
+    return if (raw.isFinite()) raw.coerceAtLeast(1f) else 1f
+}
+
+/**
+ * Whether system status/navigation bar icons should use light-on-dark appearance
+ * when the iPod chassis is enabled. A black chassis always wants light icons; a
+ * silver chassis also wants light icons whenever the viewport exceeds the capped
+ * chassis box and exposes `#000000` black letterbox behind the status bar icons
+ * (e.g. landscape tablets).
+ */
+internal fun ipodSystemBarDark(
+    deviceColor: String,
+    virtualWidth: Dp,
+    virtualHeight: Dp,
+): Boolean {
+    if (deviceColor == "black") return true
+    val maxChassisW = IpodFrameMaxWidth + IpodLcdMarginH * 2
+    val maxChassisH = IpodFrameMaxHeight + IpodLcdMarginT
+    return virtualWidth > maxChassisW || virtualHeight > maxChassisH
+}
 
 /**
  * Device-column geometry from the usable viewport (after system insets,
@@ -87,6 +161,7 @@ data class IpodShellLayout(
     val wheelDiameter: Dp,
     val selectDiameter: Dp,
     val showWheel: Boolean,
+    val scale: Float = 1f,
 ) {
     val compact: Boolean get() = !showWheel
 }
@@ -94,27 +169,67 @@ data class IpodShellLayout(
 fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
     val width = usableWidth.coerceAtLeast(0.dp)
     val height = usableHeight.coerceAtLeast(0.dp)
-    val columnW = minOf(width - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
-    val columnH = minOf(height - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
-    val wheel = ipodWheelDiameter(width)
+    val scale = ipodShellScale(width, height)
+    val virtualW = width / scale
+    val virtualH = height / scale
+    val columnW = minOf(virtualW - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
+    val columnH = minOf(virtualH - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
     val verticalRoom = (columnH - IpodLcdHeight).coerceAtLeast(0.dp)
-    // Compact is strictly a physical-fit fallback (not a continuous resizing model):
-    // tiny cover screens that cannot contain the fixed upstream wheel omit it.
-    val showWheel = wheel <= width && verticalRoom >= wheel
+    val wheel = ipodWheelDiameter(width, columnW, verticalRoom)
+    // Compact is a physical-fit fallback for tiny cover/short screens that cannot fit the wheel.
+    val showWheel = wheel > 0.dp
     val lcd = if (showWheel) IpodLcdHeight else minOf(IpodLcdHeight, columnH)
     return IpodShellLayout(
         columnWidth = columnW,
         columnHeight = columnH,
         lcdHeight = lcd.coerceAtLeast(0.dp),
-        wheelDiameter = if (showWheel) wheel else 0.dp,
-        selectDiameter = if (showWheel) IpodCenterDiameter else 0.dp,
+        wheelDiameter = wheel,
+        selectDiameter = ipodCenterDiameter(wheel),
         showWheel = showWheel,
+        scale = scale,
     )
 }
 
 /** Compact ≡ wheel omitted. [width]/[height] are the usable viewport before padding. */
 internal fun isIpodCompact(width: Dp, height: Dp): Boolean =
     !ipodShellLayout(width, height).showWheel
+
+@Immutable
+internal data class IpodFrameSafeInsets(
+    val left: Dp,
+    val top: Dp,
+    val right: Dp,
+    val bottom: Dp,
+)
+
+/**
+ * Effective safe-area padding inside the centered iPod chassis box.
+ * Any outer letterbox margin already clears the corresponding edge inset,
+ * preventing wide landscape cutouts from pushing a centered chassis off-center.
+ */
+internal fun ipodFrameSafeInsets(
+    viewportWidth: Dp,
+    viewportHeight: Dp,
+    frameMaxWidth: Dp = IpodFrameMaxWidth + IpodLcdMarginH * 2,
+    frameMaxHeight: Dp = IpodFrameMaxHeight + IpodLcdMarginT,
+    leftInset: Dp,
+    topInset: Dp,
+    rightInset: Dp,
+    bottomInset: Dp,
+): IpodFrameSafeInsets {
+    val safeW = viewportWidth.coerceAtLeast(0.dp)
+    val safeH = viewportHeight.coerceAtLeast(0.dp)
+    val outerH = ((safeW - minOf(safeW, frameMaxWidth.coerceAtLeast(0.dp))) / 2f)
+        .coerceAtLeast(0.dp)
+    val outerV = ((safeH - minOf(safeH, frameMaxHeight.coerceAtLeast(0.dp))) / 2f)
+        .coerceAtLeast(0.dp)
+    return IpodFrameSafeInsets(
+        left = (leftInset.coerceAtLeast(0.dp) - outerH).coerceAtLeast(0.dp),
+        top = (topInset.coerceAtLeast(0.dp) - outerV).coerceAtLeast(0.dp),
+        right = (rightInset.coerceAtLeast(0.dp) - outerH).coerceAtLeast(0.dp),
+        bottom = (bottomInset.coerceAtLeast(0.dp) - outerV).coerceAtLeast(0.dp),
+    )
+}
 
 /**
  * Frame-level LCD-vs-IME geometry adjustment.
@@ -182,7 +297,7 @@ internal fun ipodLcdImeAdjustment(
  * and unframed modes so Scaffold/NavHost identity survives Pixel↔iPod and
  * auth↔Home. Disabled = a full-size neutral container (no cap, body paint,
  * padding, bezel, or wheel). Enabled = centered column (inner cap 450×960
- * after L20/T30/R20/B20 padding) that owns body gradient, inset vignette,
+ * inside 16dp horizontal / 16dp top LCD margins) that owns body gradient, inset vignette,
  * and bezel. Noise alpha is 0. Compact/roomy only toggles [showWheel] and LCD height.
  * The LCD runs fadeFromBlack once per time the frame is enabled.
  */
@@ -192,6 +307,7 @@ fun IpodDeviceFrame(
     showWheel: Boolean,
     deviceColor: String,
     lcdHeight: Dp = IpodLcdHeight,
+    scale: Float = 1f,
     wheel: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -210,144 +326,264 @@ fun IpodDeviceFrame(
             reveal = value
         }
     }
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .then(if (enabled) Modifier.background(Color.Black) else Modifier),
-        contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
-    ) {
-        val imeAdjustment = if (enabled) {
-            val density = LocalDensity.current
-            val systemBars = WindowInsets.systemBars
-            val ime = WindowInsets.ime
-            val systemBarTop = with(density) { systemBars.getTop(this).toDp() }
-            val systemBarBottom = with(density) { systemBars.getBottom(this).toDp() }
-            val imeBottom = with(density) { ime.getBottom(this).toDp() }
-            ipodLcdImeAdjustment(
-                viewportHeight = maxHeight,
-                systemBarTop = systemBarTop,
-                systemBarBottom = systemBarBottom,
-                imeBottom = imeBottom,
-                lcdHeight = screenHeight,
-                showWheel = showWheel,
-            )
+    val baseDensity = LocalDensity.current
+    val effectiveDensity = remember(baseDensity, enabled, scale) {
+        if (enabled && scale > 1f) {
+            Density(density = baseDensity.density * scale, fontScale = baseDensity.fontScale)
         } else {
-            null
+            baseDensity
         }
-        Box(
+    }
+    CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+        BoxWithConstraints(
             Modifier
-                .then(
-                    if (enabled) {
-                        Modifier
-                            .widthIn(max = IpodFrameMaxWidth + IpodLcdMarginH * 2)
-                            .heightIn(max = IpodFrameMaxHeight + IpodLcdMarginT)
-                    } else {
-                        Modifier
-                    },
-                )
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .then(
-                    if (chrome != null) {
-                        Modifier
-                            .clip(RectangleShape)
-                            .background(chrome.bodyBrush)
-                            .ipodInsetVignette(
-                                if (deviceColor == "black") {
-                                    Color.Black
-                                } else {
-                                    Color(0xFF555555)
-                                },
-                            )
-                    } else {
-                        Modifier
-                    },
-                ),
+                .fillMaxSize()
+                .then(if (enabled) Modifier.background(Color.Black) else Modifier),
+            contentAlignment = if (enabled) Alignment.Center else Alignment.TopStart,
         ) {
-            if (chrome != null && chrome.noiseAlpha > 0f) {
-                IpodNoiseOverlay(
-                    alpha = chrome.noiseAlpha,
-                    modifier = Modifier.matchParentSize(),
-                )
+            val systemBarDarkOverride = LocalSystemBarDarkOverride.current
+            val barDarkOverrideTarget = if (enabled) {
+                ipodSystemBarDark(deviceColor, maxWidth, maxHeight)
+            } else {
+                null
             }
-            Column(
+            DisposableEffect(systemBarDarkOverride, barDarkOverrideTarget) {
+                systemBarDarkOverride?.value = barDarkOverrideTarget
+                onDispose { systemBarDarkOverride?.value = null }
+            }
+            val safeBarInsets = if (enabled) {
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            } else {
+                null
+            }
+            val layoutDir = LocalLayoutDirection.current
+            val frameInsets = if (enabled && safeBarInsets != null) {
+                val density = LocalDensity.current
+                ipodFrameSafeInsets(
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    leftInset = with(density) { safeBarInsets.getLeft(this, layoutDir).toDp() },
+                    topInset = with(density) { safeBarInsets.getTop(this).toDp() },
+                    rightInset = with(density) { safeBarInsets.getRight(this, layoutDir).toDp() },
+                    bottomInset = with(density) { safeBarInsets.getBottom(this).toDp() },
+                )
+            } else {
+                null
+            }
+            val imeAdjustment = if (enabled && frameInsets != null) {
+                val density = LocalDensity.current
+                val ime = WindowInsets.ime
+                val imeBottom = with(density) { ime.getBottom(this).toDp() }
+                ipodLcdImeAdjustment(
+                    viewportHeight = maxHeight,
+                    systemBarTop = frameInsets.top,
+                    systemBarBottom = frameInsets.bottom,
+                    imeBottom = imeBottom,
+                    lcdHeight = screenHeight,
+                    showWheel = showWheel,
+                )
+            } else {
+                null
+            }
+            Box(
                 Modifier
-                    .fillMaxSize()
                     .then(
                         if (enabled) {
-                            // Body paint above stays behind system bars; insets affect only
-                            // content placement, exactly once. The extra 16 dp is upstream's
-                            // mobile LCD margin (`calc(1rem + env(safe-area-inset-top))`).
                             Modifier
-                                .windowInsetsPadding(WindowInsets.systemBars)
-                                .consumeWindowInsets(WindowInsets.systemBars)
-                                .then(
-                                    if (imeAdjustment?.applyColumnImePadding == true) {
-                                        Modifier
-                                            .imePadding()
-                                            .consumeWindowInsets(WindowInsets.ime)
+                                .widthIn(max = IpodFrameMaxWidth + IpodLcdMarginH * 2)
+                                .heightIn(max = IpodFrameMaxHeight + IpodLcdMarginT)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .then(
+                        if (chrome != null) {
+                            Modifier
+                                .clip(RectangleShape)
+                                .background(chrome.bodyBrush)
+                                .ipodInsetVignette(
+                                    if (deviceColor == "black") {
+                                        Color.Black
                                     } else {
-                                        Modifier
+                                        Color(0xFF555555)
                                     },
-                                )
-                                .padding(
-                                    start = IpodLcdMarginH,
-                                    top = IpodLcdMarginT,
-                                    end = IpodLcdMarginH,
                                 )
                         } else {
                             Modifier
                         },
                     ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = if (enabled && !showWheel) {
-                    Arrangement.Center
-                } else {
-                    Arrangement.Top
-                },
             ) {
-                Box(
-                    Modifier.then(
-                        if (lcd != null) {
-                            Modifier
-                                .fillMaxWidth()
-                                .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (reveal < 1f) {
-                                        Modifier.drawWithContent {
-                                            drawContent()
-                                            drawRect(Color.Black.copy(alpha = 1f - reveal))
-                                        }
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .background(Color.Black)
-                                .padding(IpodLcdBezel)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(lcd.background)
-                                // LCD sits inside a fixed <= 252 dp top bezel; prevent child
-                                // `.imePadding()` calls from subtracting full-window keyboard
-                                // insets out of this slot and collapsing scrollable forms to 0 dp.
-                                .consumeWindowInsets(WindowInsets.ime)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
-                    ),
-                ) {
-                    content()
+                if (chrome != null && chrome.noiseAlpha > 0f) {
+                    IpodNoiseOverlay(
+                        alpha = chrome.noiseAlpha,
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
-                if (showWheel) {
-                    // ClickWheelContainer is `margin: auto`: equal free space above and below.
-                    Spacer(Modifier.weight(1f))
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (enabled && safeBarInsets != null && frameInsets != null) {
+                                // Body paint above stays behind system bars & cutout; insets affect
+                                // only content placement, minus any outer letterbox margin already
+                                // clearing those edges. The extra 16 dp is upstream's mobile LCD
+                                // margin (`calc(1rem + env(safe-area-inset-top))`).
+                                val startInset = if (layoutDir == LayoutDirection.Ltr) {
+                                    frameInsets.left
+                                } else {
+                                    frameInsets.right
+                                }
+                                val endInset = if (layoutDir == LayoutDirection.Ltr) {
+                                    frameInsets.right
+                                } else {
+                                    frameInsets.left
+                                }
+                                Modifier
+                                    .padding(
+                                        start = startInset,
+                                        top = frameInsets.top,
+                                        end = endInset,
+                                        bottom = frameInsets.bottom,
+                                    )
+                                    .consumeWindowInsets(safeBarInsets)
+                                    .then(
+                                        if (imeAdjustment?.applyColumnImePadding == true) {
+                                            Modifier
+                                                .imePadding()
+                                                .consumeWindowInsets(WindowInsets.ime)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(
+                                        start = IpodLcdMarginH,
+                                        top = IpodLcdMarginT,
+                                        end = IpodLcdMarginH,
+                                    )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = if (enabled && !showWheel) {
+                        Arrangement.Center
+                    } else {
+                        Arrangement.Top
+                    },
+                ) {
+                    val overlayHost = remember { IpodLcdOverlayHost() }
                     Box(
-                        Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
+                        Modifier.then(
+                            if (lcd != null) {
+                                val isDarkChassis = deviceColor == "black"
+                                val bezelShadow = Color.Black.copy(
+                                    alpha = if (isDarkChassis) 0.55f else 0.24f,
+                                )
+                                val bezelHighlight = Color.White.copy(
+                                    alpha = if (isDarkChassis) 0.14f else 0.62f,
+                                )
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(imeAdjustment?.effectiveLcdHeight ?: screenHeight)
+                                    .drawWithCache {
+                                        if (size.width <= 0f || size.height <= 0f) {
+                                            return@drawWithCache onDrawBehind {}
+                                        }
+                                        val bevelPx = 1.dp.toPx()
+                                        val half = bevelPx / 2f
+                                        val radius = 8.dp.toPx() + half
+                                        val bezelBrush = Brush.verticalGradient(
+                                            0.00f to bezelShadow,
+                                            0.55f to bezelShadow.copy(alpha = bezelShadow.alpha * 0.65f),
+                                            0.88f to bezelHighlight.copy(alpha = bezelHighlight.alpha * 0.45f),
+                                            1.00f to bezelHighlight,
+                                            startY = -half,
+                                            endY = size.height + half,
+                                        )
+                                        onDrawBehind {
+                                            drawRoundRect(
+                                                brush = bezelBrush,
+                                                topLeft = Offset(-half, -half),
+                                                size = Size(size.width + bevelPx, size.height + bevelPx),
+                                                cornerRadius = CornerRadius(radius, radius),
+                                                style = Stroke(width = bevelPx),
+                                            )
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (reveal < 1f) {
+                                            Modifier.drawWithContent {
+                                                drawContent()
+                                                drawRect(Color.Black.copy(alpha = 1f - reveal))
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .background(Color.Black)
+                                    .padding(IpodLcdBezel)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(lcd.background)
+                                    .drawWithCache {
+                                        val shadowH = 2.5.dp.toPx().coerceIn(0f, size.height)
+                                        if (shadowH <= 0f || size.width <= 0f) {
+                                            onDrawWithContent { drawContent() }
+                                        } else {
+                                            val recessBrush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = 0.14f),
+                                                    Color.Transparent,
+                                                ),
+                                                startY = 0f,
+                                                endY = shadowH,
+                                            )
+                                            onDrawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = recessBrush,
+                                                    size = Size(size.width, shadowH),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // LCD sits inside a fixed <= 252 dp top bezel; prevent child
+                                    // `.imePadding()` calls from subtracting full-window keyboard
+                                    // insets out of this slot and collapsing scrollable forms to 0 dp.
+                                    .consumeWindowInsets(WindowInsets.ime)
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                        ),
                     ) {
-                        wheel()
+                        CompositionLocalProvider(
+                            LocalIpodLcdOverlayHost provides (if (enabled) overlayHost else null),
+                        ) {
+                            content()
+                            if (enabled) {
+                                overlayHost.entries.forEach { entry ->
+                                    key(entry.id) {
+                                        Box(Modifier.matchParentSize()) {
+                                            entry.contentState.value()
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
+                    if (showWheel) {
+                        // ClickWheelContainer is `margin: auto`: equal free space above and below.
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            wheel()
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -391,20 +627,106 @@ internal fun ipodInsetGradientStops(
     return (rising + falling).toTypedArray()
 }
 
-/** `box-shadow: inset 0 0 2.4em`. Draw-only behind children; hits pass through. */
+/**
+ * `box-shadow: inset 0 0 2.4em`. Clips each of the 4 edge gradients to its
+ * exact 45°-mitered trapezoid so corners never double-stack alpha, plus a
+ * delicate top metallic rim highlight. Draw-only behind children; hits pass through.
+ */
 internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
     this.drawWithCache {
-        if (size.width <= 0f || size.height <= 0f) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) {
             onDrawBehind {}
         } else {
+            val isBlackChassis = color == Color.Black
+            val alphaScale = if (isBlackChassis) 1f else 0.72f
             val extent = IpodInsetVignetteBlur.toPx() * IpodInsetShadowExtent
-            val vf = (extent / size.height).coerceIn(0.02f, 0.5f)
-            val hf = (extent / size.width).coerceIn(0.02f, 0.5f)
-            val vertical = Brush.verticalGradient(*ipodInsetGradientStops(color, vf))
-            val horizontal = Brush.horizontalGradient(*ipodInsetGradientStops(color, hf))
+            val m = minOf(extent, minOf(w, h) / 2f)
+
+            val inwardStops = IpodInsetShadowStops.map { (t, alpha) ->
+                (t / IpodInsetShadowExtent).coerceIn(0f, 1f) to
+                    color.copy(alpha = alpha * alphaScale)
+            }.toTypedArray()
+            val outwardStops = IpodInsetShadowStops.asReversed().map { (t, alpha) ->
+                (1f - (t / IpodInsetShadowExtent)).coerceIn(0f, 1f) to
+                    color.copy(alpha = alpha * alphaScale)
+            }.toTypedArray()
+
+            val topPath = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(w, 0f)
+                lineTo(w - m, m)
+                lineTo(m, m)
+                close()
+            }
+            val bottomPath = Path().apply {
+                moveTo(0f, h)
+                lineTo(w, h)
+                lineTo(w - m, h - m)
+                lineTo(m, h - m)
+                close()
+            }
+            val leftPath = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(m, m)
+                lineTo(m, h - m)
+                lineTo(0f, h)
+                close()
+            }
+            val rightPath = Path().apply {
+                moveTo(w, 0f)
+                lineTo(w, h)
+                lineTo(w - m, h - m)
+                lineTo(w - m, m)
+                close()
+            }
+
+            val topBrush = Brush.verticalGradient(
+                colorStops = inwardStops,
+                startY = 0f,
+                endY = extent,
+            )
+            val bottomBrush = Brush.verticalGradient(
+                colorStops = outwardStops,
+                startY = h - extent,
+                endY = h,
+            )
+            val leftBrush = Brush.horizontalGradient(
+                colorStops = inwardStops,
+                startX = 0f,
+                endX = extent,
+            )
+            val rightBrush = Brush.horizontalGradient(
+                colorStops = outwardStops,
+                startX = w - extent,
+                endX = w,
+            )
+
+            val rimAlpha = if (isBlackChassis) 0.08f else 0.22f
+            val rimHeight = (h * 0.02f).coerceIn(0f, h)
+            val rimBrush = Brush.verticalGradient(
+                colors = listOf(Color.White.copy(alpha = rimAlpha), Color.Transparent),
+                startY = 0f,
+                endY = rimHeight.coerceAtLeast(1f),
+            )
+
             onDrawBehind {
-                drawRect(vertical)
-                drawRect(horizontal)
+                clipPath(topPath) {
+                    drawRect(topBrush, topLeft = Offset.Zero, size = Size(w, m))
+                }
+                clipPath(bottomPath) {
+                    drawRect(bottomBrush, topLeft = Offset(0f, h - m), size = Size(w, m))
+                }
+                clipPath(leftPath) {
+                    drawRect(leftBrush, topLeft = Offset.Zero, size = Size(m, h))
+                }
+                clipPath(rightPath) {
+                    drawRect(rightBrush, topLeft = Offset(w - m, 0f), size = Size(m, h))
+                }
+                if (rimHeight > 0f) {
+                    drawRect(rimBrush, topLeft = Offset.Zero, size = Size(w, rimHeight))
+                }
             }
         }
     }

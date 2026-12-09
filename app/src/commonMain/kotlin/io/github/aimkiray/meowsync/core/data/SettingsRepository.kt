@@ -102,12 +102,14 @@ class SettingsRepository internal constructor(
         // ── 界面 chrome（与 theme_mode / theme_id 正交；ipod 不是 theme_id） ──
         val KEY_UI_CHROME = stringPreferencesKey("ui_chrome")
         val KEY_DEVICE_COLOR = stringPreferencesKey("device_color")
+        val KEY_IPOD_FULLSCREEN = booleanPreferencesKey("ipod_fullscreen")
         const val UI_CHROME_PIXEL = "pixel"
         const val UI_CHROME_IPOD = "ipod"
         const val DEFAULT_UI_CHROME = UI_CHROME_PIXEL
         const val DEVICE_COLOR_SILVER = "silver"
         const val DEVICE_COLOR_BLACK = "black"
         const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
+        const val DEFAULT_IPOD_FULLSCREEN = true
         val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
 
         /**
@@ -269,6 +271,11 @@ class SettingsRepository internal constructor(
         KEY_DEVICE_COLOR, DEVICE_COLORS, DEFAULT_DEVICE_COLOR,
     )
 
+    /** iPod 模式沉浸式全屏显示（隐藏状态栏/导航栏，手势边缘上滑临时呼出），默认开。 */
+    val ipodFullscreen: Flow<Boolean> = appearancePrefs.map {
+        it[KEY_IPOD_FULLSCREEN] ?: DEFAULT_IPOD_FULLSCREEN
+    }.distinctUntilChanged()
+
     suspend fun setServerUrl(raw: String) {
         val normalized = raw.trim().takeIf { it.isNotBlank() && isHttpUrl(it) }
         // Invalidate the only legacy URL source before a user write/clear can supersede it.
@@ -365,6 +372,10 @@ class SettingsRepository internal constructor(
         dataStore.edit { it[KEY_DEVICE_COLOR] = value }
     }
 
+    suspend fun setIpodFullscreen(enabled: Boolean) {
+        dataStore.edit { it[KEY_IPOD_FULLSCREEN] = enabled }
+    }
+
     /**
      * 白名单字符串偏好：缺席 → 默认（不eager写）；在场但不在白名单 → 发射默认
      * 并在同一 DataStore 事务里回写默认，且只动本键。
@@ -381,8 +392,14 @@ class SettingsRepository internal constructor(
                 raw == null -> emit(default)
                 raw in allowed -> emit(raw)
                 else -> {
-                    dataStore.edit { prefs ->
-                        if (prefs[key] == raw) prefs[key] = default
+                    try {
+                        dataStore.edit { prefs ->
+                            if (prefs[key] == raw) prefs[key] = default
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Self-heal write is best-effort; still emit the safe default.
                     }
                     emit(default)
                 }

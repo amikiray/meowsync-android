@@ -58,6 +58,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTree
 import io.github.aimkiray.meowsync.ui.ipod.IpodSectionHeader
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
@@ -122,7 +123,7 @@ internal fun IpodSearchLcd(
         fieldFocused = false
         focusManager.clearFocus()
     }
-    BackHandler(enabled = fieldFocused || overlayOpen || optionsTrack != null) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (fieldFocused || overlayOpen || optionsTrack != null)) {
         when {
             overlayOpen -> onDismissOverlay()
             optionsTrack != null -> trackOptionsKey = null
@@ -300,9 +301,10 @@ private fun WheelLabelList(
     onDismissIme: () -> Unit,
     onActivate: (Int) -> Unit,
 ) {
+    val ids = labels.mapIndexed { i, label -> "$i:$label" }
     val enabled = List(labels.size) { true }
-    var selectedId by rememberSaveable { mutableStateOf(labels.getOrNull(firstEnabledIndex(enabled))) }
-    val selectedIndex = preserveSelection(labels, enabled, selectedId)
+    var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
+    val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
@@ -312,7 +314,7 @@ private fun WheelLabelList(
         itemCount = labels.size,
         onStep = { delta ->
             wheelStepIfUnlocked(imeWheelLocked(inputLocked), delta) {
-                selectedId = labels.getOrNull(liveIndex.step(enabled, it))
+                selectedId = ids.getOrNull(liveIndex.step(enabled, it))
             }
         },
         onActivate = {
@@ -330,7 +332,7 @@ private fun WheelLabelList(
                 selected = index == selectedIndex,
                 onClick = {
                     if (imeTapLocked(inputLocked)) return@IpodMenuRow
-                    selectedId = label
+                    selectedId = ids[index]
                     onActivate(index)
                 },
             )
@@ -364,7 +366,7 @@ private fun ResultsPage(
     val resultIds = if (tabIndex == 0) {
         songList.mapIndexed { i, t -> "tr:$i:${t.id}" }
     } else {
-        playlistList.map { "pl:${it.id}" }
+        playlistList.mapIndexed { i, pl -> "pl:$i:${pl.id}" }
     }
     val ids = searchResultWheelIds(resultIds)
     val enabled = List(ids.size) { true }
@@ -505,7 +507,7 @@ private fun ResultsPage(
                             )
                         }
                     } else {
-                        itemsIndexed(playlistList, key = { _, p -> "pl:${p.id}" }) { i, pl ->
+                        itemsIndexed(playlistList, key = { i, p -> "pl:$i:${p.id}" }) { i, pl ->
                             val rowIndex = i + 1
                             IpodMediaRow(
                                 title = pl.name.ifBlank { "(未命名歌单)" },

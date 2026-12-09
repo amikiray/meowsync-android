@@ -81,7 +81,7 @@ internal fun downloadErrorRetryable(error: String?): Boolean = when {
     error == "AUTH" -> false
     error.startsWith("UNPLAYABLE:") -> false
     error.startsWith("HTTP_") ->
-        error.removePrefix("HTTP_").toIntOrNull()?.let { it !in 400..499 } ?: true
+        error.removePrefix("HTTP_").toIntOrNull()?.let { it !in 400..499 || it == 408 || it == 429 } ?: true
     error.startsWith("IO:") -> ioBriefRetryable(error.removePrefix("IO:"))
     else -> true
 }

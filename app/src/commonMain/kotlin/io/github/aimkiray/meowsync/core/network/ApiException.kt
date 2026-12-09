@@ -49,11 +49,15 @@ suspend fun <T> apiCall(json: Json, block: suspend () -> T): T =
 /** ResponseException → ApiException：读 response body 的 {code,message} */
 suspend fun ResponseException.toApiException(json: Json): ApiException {
     val status = response.status.value
-    val parsed = runCatching {
+    val parsed = try {
         response.bodyAsText()
             .takeIf { it.isNotBlank() }
             ?.let { json.decodeFromString<ApiErrorBody>(it) }
-    }.getOrNull()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
     return ApiException(
         code = parsed?.code?.takeIf { it != 0 } ?: status,
         message = parsed?.message ?: "HTTP $status",

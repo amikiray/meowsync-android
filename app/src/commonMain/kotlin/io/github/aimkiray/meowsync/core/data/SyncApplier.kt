@@ -75,10 +75,11 @@ class SyncApplier {
             } else if (local != null && !local.localDirty) {
                 store.setPlaylistDirty(playlistId, true)
             }
-            // 远端戳不落后本端墓碑 → 服务端已持同等/更新删除知识，吞并本端记录；
+            // 远端戳不落后本端墓碑 → 服务端已持同等/更新删除知识，吞并本端记录并维持容量上限；
             // 本端墓碑更鲜 → 留表续推（服务端行戳还能再抬）
             if (tomb == null || ts >= tomb.deletedAt) {
                 store.putTombstone(PlaylistTombstoneEntity(playlistId, ts, pushed = true))
+                store.trimTombstones(SyncRepository.PL_TOMB_CAP)
             }
             return
         }

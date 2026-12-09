@@ -271,6 +271,12 @@ open class PlaybackControllerCore(
     open suspend fun seekTo(positionMs: Long, expectedQueueId: Long?) = onPlayerThread {
         ensureServiceUp()
         queueManager.seekTo(positionMs, expectedQueueId)
+        val curQid = queueManager.queueState.value.current?.queueId
+        if (curQid != null && (expectedQueueId == null || expectedQueueId == curQid)) {
+            val prevPoll = _poll.value
+            val buffered = if (prevPoll.ownerQueueId == curQid) prevPoll.bufferedMs else 0L
+            emitPoll(positionMs.coerceAtLeast(0L), buffered, curQid)
+        }
     }
 
     suspend fun seekToPosition(index: Int) = onPlayerThread {

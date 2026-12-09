@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.ipod
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,18 +22,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -263,7 +268,8 @@ internal data class WheelHitboxes(
     val centerRadius: Float,
 )
 
-private const val WHEEL_BUTTON_PADDING = 24f // 12 CSS px on every side
+private const val WHEEL_GLYPH_EDGE_PADDING = 12f
+private const val WHEEL_BUTTON_PADDING = WHEEL_GLYPH_EDGE_PADDING * 2f // 12 CSS px on every side at ref 220 dp
 private const val MENU_HIT_W = 45f + WHEEL_BUTTON_PADDING
 private const val MENU_HIT_H = 17f + WHEEL_BUTTON_PADDING
 private const val SKIP_HIT_W = 25f + WHEEL_BUTTON_PADDING
@@ -271,23 +277,30 @@ private const val SKIP_HIT_H = 16f + WHEEL_BUTTON_PADDING
 private const val PLAY_HIT_W = 27f + WHEEL_BUTTON_PADDING
 private const val PLAY_HIT_H = 15f + WHEEL_BUTTON_PADDING
 
-/** Rectangular padded glyph containers, in the same CSS-px-like unit as [diameter]. */
+/** Rectangular padded glyph containers, scaled linearly from [WHEEL_GLYPH_REF_DP] to [diameter]. */
 internal fun wheelHitboxes(diameter: Float, centerDiameter: Float): WheelHitboxes {
+    val scale = if (diameter > 0f) diameter / WHEEL_GLYPH_REF_DP else 0f
+    val menuW = MENU_HIT_W * scale
+    val menuH = MENU_HIT_H * scale
+    val skipW = SKIP_HIT_W * scale
+    val skipH = SKIP_HIT_H * scale
+    val playW = PLAY_HIT_W * scale
+    val playH = PLAY_HIT_H * scale
     val cx = diameter / 2f
     val cy = diameter / 2f
     return WheelHitboxes(
-        menu = WheelRect(cx - MENU_HIT_W / 2f, 0f, cx + MENU_HIT_W / 2f, MENU_HIT_H),
-        previous = WheelRect(0f, cy - SKIP_HIT_H / 2f, SKIP_HIT_W, cy + SKIP_HIT_H / 2f),
+        menu = WheelRect(cx - menuW / 2f, 0f, cx + menuW / 2f, menuH),
+        previous = WheelRect(0f, cy - skipH / 2f, skipW, cy + skipH / 2f),
         next = WheelRect(
-            diameter - SKIP_HIT_W,
-            cy - SKIP_HIT_H / 2f,
+            diameter - skipW,
+            cy - skipH / 2f,
             diameter,
-            cy + SKIP_HIT_H / 2f,
+            cy + skipH / 2f,
         ),
         playPause = WheelRect(
-            cx - PLAY_HIT_W / 2f,
-            diameter - PLAY_HIT_H,
-            cx + PLAY_HIT_W / 2f,
+            cx - playW / 2f,
+            diameter - playH,
+            cx + playW / 2f,
             diameter,
         ),
         centerX = cx,
@@ -318,6 +331,28 @@ internal fun wheelPointerRegion(
         else -> WheelRegion.None
     }
 }
+
+/**
+ * Single-pass 2D Gaussian radial stops matching CSS
+ * `box-shadow: <color> 0px 1em 3em inset` on the 90 px center disc
+ * (`R = 45 px`, `offsetY = 16/45 * R = 0.3556 * R`, `maxRadius = 61/45 * R = 1.3556 * R`).
+ * The 3em blur (`σ = 24 px > R/2`) bleeds 19% into the brightest lower-center point.
+ */
+internal fun ipodCenterButtonInsetStops(
+    shadowColor: Color,
+): Array<Pair<Float, Color>> = arrayOf(
+    0.00f to shadowColor.copy(alpha = 0.19f),
+    0.10f to shadowColor.copy(alpha = 0.21f),
+    0.20f to shadowColor.copy(alpha = 0.24f),
+    0.30f to shadowColor.copy(alpha = 0.29f),
+    0.40f to shadowColor.copy(alpha = 0.355f),
+    0.50f to shadowColor.copy(alpha = 0.43f),
+    0.60f to shadowColor.copy(alpha = 0.51f),
+    0.70f to shadowColor.copy(alpha = 0.60f),
+    0.80f to shadowColor.copy(alpha = 0.68f),
+    0.90f to shadowColor.copy(alpha = 0.75f),
+    1.00f to shadowColor.copy(alpha = 0.785f),
+)
 
 /**
  * Upstream click wheel: fixed circular surface, rectangular padded glyph hitboxes,
@@ -354,7 +389,33 @@ fun IpodClickWheel(
     val nextClick = rememberUpdatedState(onNextClick)
     val rotate = rememberUpdatedState(onRotate)
     val clock = remember { TimeSource.Monotonic.markNow() }
-    var centerPressed by remember { mutableStateOf(false) }
+    var pressedRegion by remember { mutableStateOf(WheelRegion.None) }
+
+    val centerPressState = animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Center) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelCenterPress",
+    )
+    val menuPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Menu) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelMenuPress",
+    )
+    val prevPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Previous) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelPrevPress",
+    )
+    val nextPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.Next) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelNextPress",
+    )
+    val playPress by animateFloatAsState(
+        targetValue = if (pressedRegion == WheelRegion.PlayPause) 1f else 0f,
+        animationSpec = tween(WHEEL_PRESS_ANIMATION_MS),
+        label = "wheelPlayPress",
+    )
 
     Box(
         modifier
@@ -362,7 +423,7 @@ fun IpodClickWheel(
             .clip(CircleShape)
             .background(chrome.wheel)
             .border(1.dp, chrome.controlBorder, CircleShape)
-            .pointerInput(selectSize) {
+            .pointerInput(selectSize, LocalDensity.current.density) {
                 val velocity = WheelVelocityTracker { clock.elapsedNow().inWholeMilliseconds }
                 var clickSuppressedUntilMs = Long.MIN_VALUE / 4
                 awaitEachGesture {
@@ -398,13 +459,19 @@ fun IpodClickWheel(
                     val accumulator = WheelAngleAccumulator(angleThreshold)
                     wheelTrackAngleSample(origin, center, centerRadiusPx, accumulator) {}
                     val downRegion = regionOf(origin)
-                    centerPressed = downRegion == WheelRegion.Center
+                    pressedRegion = downRegion
 
                     fun track(change: PointerInputChange) {
                         latest = change.position
                         if (!change.pressed) return
+                        if ((change.position - origin).getDistance() / densityScale >= panThreshold ||
+                            regionOf(change.position) != downRegion
+                        ) {
+                            pressedRegion = WheelRegion.None
+                        }
                         wheelTrackAngleSample(change.position, center, centerRadiusPx, accumulator) { direction ->
                             hasScrolled = true
+                            pressedRegion = WheelRegion.None
                             rotate.value(
                                 IpodWheelRotation(
                                     direction = direction,
@@ -415,35 +482,43 @@ fun IpodClickWheel(
                         }
                     }
 
-                    val releasedBeforeLongPress = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
-                        readUntilUp(pointerId, ::track)
-                        true
-                    } == true
-                    if (!releasedBeforeLongPress) {
-                        if (!hasScrolled) {
-                            when (downRegion) {
-                                WheelRegion.Menu -> {
-                                    longFired = true
-                                    menuLong.value()
-                                }
-                                WheelRegion.Center -> {
-                                    longFired = true
-                                    selectLong.value()
-                                }
-                                else -> Unit
-                            }
+                    var cleanUp = false
+                    try {
+                        val preLongResult = withTimeoutOrNull(WHEEL_LONG_PRESS_MS.toLong()) {
+                            readUntilUp(pointerId, ::track)
                         }
-                        readUntilUp(pointerId, ::track)
+                        if (preLongResult != null) {
+                            cleanUp = preLongResult
+                        } else {
+                            if (!hasScrolled && pressedRegion == downRegion) {
+                                when (downRegion) {
+                                    WheelRegion.Menu -> {
+                                        longFired = true
+                                        menuLong.value()
+                                    }
+                                    WheelRegion.Center -> {
+                                        longFired = true
+                                        selectLong.value()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                            cleanUp = readUntilUp(pointerId, ::track)
+                        }
+                    } finally {
+                        pressedRegion = WheelRegion.None
                     }
-                    centerPressed = false
 
                     val panDistance = (latest - origin).getDistance() / densityScale
-                    val isPress = !hasScrolled &&
+                    val isPress = cleanUp &&
+                        !hasScrolled &&
                         !longFired &&
+                        downRegion != WheelRegion.None &&
+                        regionOf(latest) == downRegion &&
                         clock.elapsedNow().inWholeMilliseconds >= clickSuppressedUntilMs &&
                         panDistance < panThreshold
                     if (isPress) {
-                        when (regionOf(latest)) {
+                        when (downRegion) {
                             WheelRegion.Menu -> menuClick.value()
                             WheelRegion.Previous -> previousClick.value()
                             WheelRegion.Next -> nextClick.value()
@@ -466,87 +541,101 @@ fun IpodClickWheel(
                 Modifier
                     .align(Alignment.Center)
                     .size(selectSize)
+                    .graphicsLayer {
+                        val press = centerPressState.value
+                        val s = 1f - 0.015f * press
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.2f * press
+                    }
                     .clip(CircleShape)
                     .background(chrome.control)
-                    .drawWithContent {
-                        drawContent()
-                        // Approximation of `<color> 0px 1em 3em inset`: diffuse inward
-                        // shadow biased downward, rather than a hard top cap.
+                    .drawWithCache {
                         val r = size.minDimension / 2f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    0.48f to Color.Transparent,
-                                    0.78f to insetShadow.copy(alpha = 0.28f),
-                                    1f to insetShadow.copy(alpha = 0.72f),
-                                ),
-                                center = Offset(center.x, center.y + r * 0.35f),
-                                radius = r * 1.25f,
-                            ),
-                            radius = r,
-                            center = center,
-                        )
-                        if (centerPressed) {
-                            drawCircle(
-                                color = Color.Black.copy(alpha = 0.08f),
-                                radius = r,
-                                center = center,
+                        if (r <= 0f) {
+                            onDrawBehind {}
+                        } else {
+                            val centerPoint = Offset(size.width / 2f, size.height / 2f)
+                            val concaveDish = Brush.radialGradient(
+                                colorStops = ipodCenterButtonInsetStops(insetShadow),
+                                center = Offset(centerPoint.x, centerPoint.y + r * 0.3556f),
+                                radius = r * 1.3556f,
                             )
+                            onDrawBehind {
+                                drawCircle(
+                                    brush = concaveDish,
+                                    radius = r,
+                                    center = centerPoint,
+                                )
+                            }
                         }
                     }
                     .border(1.dp, chrome.controlBorder, CircleShape),
             )
         }
+        val glyphScale = diameter.value / WHEEL_GLYPH_REF_DP
+        val edgePad = (WHEEL_GLYPH_EDGE_PADDING * glyphScale).dp
         WheelGlyph(
             icon = IpodClickWheelIcons.Menu,
-            width = WheelMenuBox.first,
-            height = WheelMenuBox.second,
+            width = WheelMenuBox.first * glyphScale,
+            height = WheelMenuBox.second * glyphScale,
             tint = chrome.icon,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            alpha = 1f - 0.25f * menuPress,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.Rewind,
-            width = WheelSkipBox.first,
-            height = WheelSkipBox.second,
+            width = WheelSkipBox.first * glyphScale,
+            height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
+            alpha = 1f - 0.25f * prevPress,
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.FastForward,
-            width = WheelSkipBox.first,
-            height = WheelSkipBox.second,
+            width = WheelSkipBox.first * glyphScale,
+            height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+            alpha = 1f - 0.25f * nextPress,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.PlayPause,
-            width = WheelPlayPauseBox.first,
-            height = WheelPlayPauseBox.second,
+            width = WheelPlayPauseBox.first * glyphScale,
+            height = WheelPlayPauseBox.second * glyphScale,
             tint = chrome.icon,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            alpha = 1f - 0.25f * playPress,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = edgePad),
         )
         WheelA11y(
             contentDescription = "菜单",
             onClick = onMenuClick,
             onLongClick = onMenuLongClick,
             longClickLabel = "返回首页",
-            modifier = Modifier.align(Alignment.TopCenter).width(69.dp).height(41.dp),
+            modifier = Modifier.align(Alignment.TopCenter)
+                .width((MENU_HIT_W * glyphScale).dp)
+                .height((MENU_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "上一曲",
             onClick = onPreviousClick,
-            modifier = Modifier.align(Alignment.CenterStart).width(49.dp).height(40.dp),
+            modifier = Modifier.align(Alignment.CenterStart)
+                .width((SKIP_HIT_W * glyphScale).dp)
+                .height((SKIP_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "下一曲",
             onClick = onNextClick,
-            modifier = Modifier.align(Alignment.CenterEnd).width(49.dp).height(40.dp),
+            modifier = Modifier.align(Alignment.CenterEnd)
+                .width((SKIP_HIT_W * glyphScale).dp)
+                .height((SKIP_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = playPauseLabel,
             onClick = onPlayPauseClick,
-            modifier = Modifier.align(Alignment.BottomCenter).width(51.dp).height(39.dp),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .width((PLAY_HIT_W * glyphScale).dp)
+                .height((PLAY_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "选择",
@@ -558,12 +647,16 @@ fun IpodClickWheel(
     }
 }
 
+/** Tactile press feedback transition duration (ms) for wheel & center buttons. */
+private const val WHEEL_PRESS_ANIMATION_MS = 90
+
 @Composable
 private fun WheelGlyph(
     icon: ImageVector,
     width: Dp,
     height: Dp,
     tint: Color,
+    alpha: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     Image(
@@ -572,6 +665,7 @@ private fun WheelGlyph(
         colorFilter = ColorFilter.tint(tint),
         contentScale = ContentScale.Fit,
         alignment = Alignment.Center,
+        alpha = alpha,
         modifier = modifier.size(width, height),
     )
 }
@@ -602,14 +696,19 @@ private fun WheelA11y(
     )
 }
 
+/**
+ * Reads pointer events until [pointerId] lifts or cancels.
+ * @return true on a clean release, false if the pointer vanished or the gesture was cancelled.
+ */
 private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.readUntilUp(
     pointerId: PointerId,
     onChange: (PointerInputChange) -> Unit,
-) {
+): Boolean {
     while (true) {
         val event = awaitPointerEvent(PointerEventPass.Main)
-        val change = event.changes.firstOrNull { it.id == pointerId } ?: continue
+        val change = event.changes.firstOrNull { it.id == pointerId } ?: return false
+        val cleanUp = change.changedToUp()
         onChange(change)
-        if (!change.pressed) return
+        if (!change.pressed) return cleanUp
     }
 }

@@ -29,18 +29,22 @@ class PendingServerSwitchResumer(
     }
 
     private suspend fun recoverOrSave(target: String?): Boolean = serverSwitchMigrationMutex.withLock {
-        cookieJar.beginServerSwitch()
+        val wasReady = cookieJar.isReady()
+        var beganSwitch = false
         var failedNewMark = false
+        var enteredDestructivePhase = false
         try {
             val pending = readPending()
             if (pending != null && serverSwitchKey(pending) == null) {
                 throw IOException("invalid pending server switch marker")
             }
             if (pending == null) settings.migrateLegacyServerSettings()
-            val previous = settings.serverUrl.first()
+            val previous = withContext(platformIoDispatcher) { settings.serverUrl.first() }
             val next = target ?: pending
             if (next != null && (pending != null ||
                     (previous.isNotBlank() && serverSwitchKey(previous) != serverSwitchKey(next)))) {
+                cookieJar.beginServerSwitch()
+                beganSwitch = true
                 withContext(platformMainDispatcher) {
                     janitor.migrate(
                         mark = {
@@ -52,14 +56,15 @@ class PendingServerSwitchResumer(
                                     throw e
                                 }
                             }
+                            enteredDestructivePhase = true
                         },
                         complete = {
                             settings.verifyServerCredentials()
                             settings.setPendingServerSwitch(null)
-                            cookieJar.finishServerSwitch()
+                            withContext(platformIoDispatcher) { cookieJar.finishServerSwitch() }
                         },
                     ) {
-                        cookieJar.clear()
+                        withContext(platformIoDispatcher) { cookieJar.clear() }
                         settings.setServerUrl(next)
                     }
                 }
@@ -67,27 +72,32 @@ class PendingServerSwitchResumer(
             } else {
                 if (target != null) {
                     if (previous.isBlank()) {
+                        cookieJar.beginServerSwitch()
+                        beganSwitch = true
+                        enteredDestructivePhase = true
                         settings.clearDownloadTokenForServerSwitch()
-                        cookieJar.clear()
+                        withContext(platformIoDispatcher) { cookieJar.clear() }
                     }
                     settings.setServerUrl(target)
                 }
-                settings.verifyServerCredentials()
-                cookieJar.finishServerSwitch()
+                if (!wasReady || beganSwitch || target != null) {
+                    settings.verifyServerCredentials()
+                    withContext(platformIoDispatcher) { cookieJar.finishServerSwitch() }
+                }
                 janitor.setSyncReady(target != null || previous.isNotBlank())
                 false
             }
         } catch (e: Exception) {
-            if (failedNewMark) {
+            if (failedNewMark || (e is CancellationException && beganSwitch && wasReady && !enteredDestructivePhase)) {
                 // No cleanup ran. Reopen the old server only if the marker really did not commit.
                 withContext(NonCancellable) {
                     if (runCatching { readPending() == null }.getOrDefault(false)) {
                         settings.verifyServerCredentials()
-                        cookieJar.finishServerSwitch()
+                        withContext(platformIoDispatcher) { cookieJar.finishServerSwitch() }
                         janitor.setSyncReady(true)
                     }
                 }
-            } else if (e !is CancellationException) {
+            } else if (e !is CancellationException && (!wasReady || beganSwitch)) {
                 janitor.setSyncReady(false)
             }
             throw e

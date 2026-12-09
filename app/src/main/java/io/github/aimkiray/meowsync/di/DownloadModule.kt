@@ -60,6 +60,7 @@ val downloadModule =
                 // 行联动重下（playbackModule 注册的同一 UnlockRepository 单例；
                 // Bound/Cleared 双写成功才发射）
                 bindingEvents = get<UnlockRepository>().bindingEvents,
+                ioDispatcher = Dispatchers.IO,
             )
         } bind LocalFileLocator::class
 

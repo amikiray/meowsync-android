@@ -13,7 +13,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,12 +64,9 @@ class IpodColors(
     /** Field errors and player failure hints; never reuse [selectedBottom]. */
     val error: Color,
 ) {
-    val headerBrush: Brush
-        get() = Brush.verticalGradient(listOf(headerTop, headerBottom))
-    val selectedBrush: Brush
-        get() = Brush.verticalGradient(listOf(selectedTop, selectedBottom))
-    val progressBrush: Brush
-        get() = Brush.horizontalGradient(progressStops)
+    val headerBrush: Brush = Brush.verticalGradient(listOf(headerTop, headerBottom))
+    val selectedBrush: Brush = Brush.verticalGradient(listOf(selectedTop, selectedBottom))
+    val progressBrush: Brush = Brush.horizontalGradient(progressStops)
 }
 
 /** Light LCD — Classic white screen. Selected white-on-blue is the hardware look. */
@@ -147,15 +144,13 @@ class IpodDeviceChrome(
      * tannerv `#e3e3e3 → #d6d6d6` / `#7d7c7d → #1e1e1e` with an ease so a
      * tall phone column reads as a lit metal face, not a two-stop wipe.
      */
-    val bodyBrush: Brush
-        get() = Brush.verticalGradient(
-            0.00f to bodyTop,
-            0.22f to lerp(bodyTop, bodyBottom, 0.12f),
-            0.70f to lerp(bodyTop, bodyBottom, 0.55f),
-            1.00f to bodyBottom,
-        )
-    val innerButtonBrush: Brush
-        get() = Brush.verticalGradient(listOf(wheelInnerTop, wheelInnerBottom))
+    val bodyBrush: Brush = Brush.verticalGradient(
+        0.00f to bodyTop,
+        0.22f to lerp(bodyTop, bodyBottom, 0.12f),
+        0.70f to lerp(bodyTop, bodyBottom, 0.55f),
+        1.00f to bodyBottom,
+    )
+    val innerButtonBrush: Brush = Brush.verticalGradient(listOf(wheelInnerTop, wheelInnerBottom))
 }
 
 val IpodSilverChrome = IpodDeviceChrome(
@@ -256,6 +251,17 @@ object IpodTypography {
 
     /** Settings split preview value — 14px / 500. */
     val previewValue = lcdStyle(FontWeight.Medium, 14.sp, 16.8.sp)
+
+    /** Tabular monospace track duration — guarantees aligned `:` and digit columns across OEM fonts. */
+    val duration = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 14.4.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+        lineHeightStyle = LcdLineHeightStyle,
+    )
 }
 
 /**
@@ -263,6 +269,16 @@ object IpodTypography {
  * Already-LCD styles keep their IpodTypography slot.
  */
 internal fun lcdTypography(style: TextStyle): TextStyle {
+    if (style.fontFamily == FontFamily.Monospace) {
+        return if (style.fontFeatureSettings == "tnum") {
+            style
+        } else {
+            style.copy(fontFeatureSettings = "tnum")
+        }
+    }
+    if (style.fontFeatureSettings == "tnum") {
+        return IpodTypography.duration
+    }
     if (style.fontFamily == IpodLcdFontFamily) {
         return when {
             style.fontWeight == FontWeight.Medium &&
@@ -293,6 +309,7 @@ internal fun IpodText(
     color: Color = LocalIpodColors.current.text,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
     textAlign: TextAlign? = null,
 ) {
     Text(
@@ -302,8 +319,9 @@ internal fun IpodText(
         style = style,
         maxLines = maxLines,
         overflow = overflow,
+        softWrap = softWrap,
         textAlign = textAlign,
-        fontFamily = IpodLcdFontFamily,
+        fontFamily = style.fontFamily ?: IpodLcdFontFamily,
     )
 }
 
@@ -353,10 +371,9 @@ internal fun IpodOverflowText(
                 if (showFade) {
                     Modifier
                         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
+                        .drawWithCache {
                             val w = size.width
-                            if (w > 0f) {
+                            val fadeBrush = if (w > 0f) {
                                 val leftFrac = (
                                     IpodMarqueeLeftFade.toPx().coerceAtMost(w * 0.25f) / w
                                     ).coerceIn(0f, 0.25f)
@@ -366,19 +383,27 @@ internal fun IpodOverflowText(
                                 val rightFrac = (1f - rightFadeFrac)
                                     .coerceAtLeast(leftFrac + 0.01f)
                                     .coerceAtMost(1f)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colorStops = arrayOf(
-                                            0f to Color.Black.copy(alpha = 0.45f),
-                                            leftFrac to Color.Black,
-                                            rightFrac to Color.Black,
-                                            1f to Color.Transparent,
-                                        ),
-                                        startX = 0f,
-                                        endX = w,
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0f to Color.Black.copy(alpha = 0.45f),
+                                        leftFrac to Color.Black,
+                                        rightFrac to Color.Black,
+                                        1f to Color.Transparent,
                                     ),
-                                    blendMode = BlendMode.DstIn,
+                                    startX = 0f,
+                                    endX = w,
                                 )
+                            } else {
+                                null
+                            }
+                            onDrawWithContent {
+                                drawContent()
+                                if (fadeBrush != null) {
+                                    drawRect(
+                                        brush = fadeBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             }
                         }
                 } else {

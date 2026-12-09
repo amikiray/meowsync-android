@@ -233,6 +233,36 @@ class IpodClickWheelTest {
     }
 
     @Test
+    fun hitboxes_scaleProportionallyWithWheelDiameterWithoutCenterOverlap() {
+        for (diameter in listOf(176f, 220f, 288f)) {
+            val centerDiameter = diameter * IpodCenterRatio
+            val scale = diameter / WHEEL_GLYPH_REF_DP
+            val boxes = wheelHitboxes(diameter, centerDiameter)
+            assertNear(69f * scale, boxes.menu.right - boxes.menu.left, tol = 0.01f)
+            assertNear(41f * scale, boxes.menu.bottom - boxes.menu.top, tol = 0.01f)
+            assertNear(49f * scale, boxes.previous.right - boxes.previous.left, tol = 0.01f)
+            assertNear(51f * scale, boxes.playPause.right - boxes.playPause.left, tol = 0.01f)
+
+            // No edge hitbox may intrude into the center button disc.
+            val centerTop = boxes.centerY - boxes.centerRadius
+            val centerBottom = boxes.centerY + boxes.centerRadius
+            val centerLeft = boxes.centerX - boxes.centerRadius
+            val centerRight = boxes.centerX + boxes.centerRadius
+            assertTrue(boxes.menu.bottom < centerTop, "menu overlaps center at diameter=$diameter")
+            assertTrue(boxes.playPause.top > centerBottom, "playPause overlaps center at diameter=$diameter")
+            assertTrue(boxes.previous.right < centerLeft, "previous overlaps center at diameter=$diameter")
+            assertTrue(boxes.next.left > centerRight, "next overlaps center at diameter=$diameter")
+
+            // Points near the inner half of each scaled button still resolve to that button.
+            assertEquals(WheelRegion.Menu, wheelPointerRegion(boxes.centerX, boxes.menu.bottom - 1f, diameter, centerDiameter))
+            assertEquals(WheelRegion.Previous, wheelPointerRegion(boxes.previous.right - 1f, boxes.centerY, diameter, centerDiameter))
+            assertEquals(WheelRegion.Next, wheelPointerRegion(boxes.next.left + 1f, boxes.centerY, diameter, centerDiameter))
+            assertEquals(WheelRegion.PlayPause, wheelPointerRegion(boxes.centerX, boxes.playPause.top + 1f, diameter, centerDiameter))
+            assertEquals(WheelRegion.Center, wheelPointerRegion(boxes.centerX, boxes.centerY, diameter, centerDiameter))
+        }
+    }
+
+    @Test
     fun menuGlyph_keepsSvgViewBoxAspect() {
         val menu = IpodClickWheelIcons.Menu
         assertEquals(61.dp, menu.defaultWidth)
@@ -244,6 +274,42 @@ class IpodClickWheelTest {
         val (inkW, inkH) = wheelSvgMeetSize(45f, 17f, 61f, 17f)
         assertEquals(45f, inkW)
         assertNear(45f * 17f / 61f, inkH, 0.001f)
+    }
+
+    @Test
+    fun centerButtonInsetStops_areSmoothMonotonicGaussianCurve() {
+        val silver = ipodCenterButtonInsetStops(IpodSilverChrome.wheelInnerTop)
+        val black = ipodCenterButtonInsetStops(IpodBlackChrome.wheelInnerTop)
+        for ((label, stops, expectedRgb) in listOf(
+            Triple("silver", silver, IpodSilverChrome.wheelInnerTop),
+            Triple("black", black, IpodBlackChrome.wheelInnerTop),
+        )) {
+            assertEquals(11, stops.size, "$label stop count")
+            assertNear(0f, stops.first().first)
+            assertNear(0.19f, stops.first().second.alpha, tol = 0.003f)
+            assertNear(1f, stops.last().first)
+            assertNear(0.785f, stops.last().second.alpha, tol = 0.003f)
+            for (i in stops.indices) {
+                val (pos, color) = stops[i]
+                assertTrue(pos in 0f..1f, "$label stop $i pos=$pos")
+                assertTrue(color.alpha in 0f..1f, "$label stop $i alpha=${color.alpha}")
+                assertNear(expectedRgb.red, color.red)
+                assertNear(expectedRgb.green, color.green)
+                assertNear(expectedRgb.blue, color.blue)
+                if (i > 0) {
+                    val (prevPos, prevColor) = stops[i - 1]
+                    assertTrue(pos > prevPos, "$label stop $i pos must strictly increase")
+                    val deltaAlpha = color.alpha - prevColor.alpha
+                    assertTrue(deltaAlpha > 0f, "$label stop $i alpha must strictly increase")
+                    assertTrue(deltaAlpha <= 0.10f, "$label stop $i deltaAlpha=$deltaAlpha too abrupt")
+                }
+            }
+        }
+        // Silver (#BFBFBF) and Black (#323232) share the exact CSS `0px 1em 3em inset` profile.
+        for (i in silver.indices) {
+            assertNear(silver[i].first, black[i].first)
+            assertNear(silver[i].second.alpha, black[i].second.alpha)
+        }
     }
 
     private fun assertNear(expected: Float, actual: Float, tol: Float = 0.0001f) {

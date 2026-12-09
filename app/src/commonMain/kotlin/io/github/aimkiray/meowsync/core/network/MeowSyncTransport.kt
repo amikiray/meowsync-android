@@ -38,6 +38,7 @@ import kotlinx.serialization.decodeFromString
  * 滞留 androidMain 供 okhttp 链使用，两处字面量须保持一致）。
  */
 internal const val PLACEHOLDER_HOST = "meowsync.invalid"
+private val REDIRECT_FOLLOW_CODES = setOf(301, 302, 303, 307, 308)
 
 /**
  * Ktor 传输层行为配置——对照 Interceptors.kt 各拦截器的入参逐字段复刻：
@@ -138,13 +139,17 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             val baseUrl = config.baseUrl()
             val base = baseUrl?.let(::parseBaseUrl)
             request.attributes.put(CREDENTIAL_SCOPE, CredentialScope(base?.httpOrigin(), baseUrl, generation, config.pinnedLocalhost))
-            if (request.url.host == PLACEHOLDER_HOST) {
+            val apiPath = if (request.url.host == PLACEHOLDER_HOST) {
                 val b = base ?: throw IOException("MeowSync server url not configured")
+                val originalPath = request.url.encodedPath
                 // 前缀拼接：base 尾斜杠与 API 路径头斜杠归一（同 BaseUrlInterceptor）
                 request.url.protocol = b.protocol
                 request.url.host = b.host
                 request.url.port = b.specifiedPort
-                request.url.encodedPath = b.encodedPath.removeSuffix("/") + request.url.encodedPath
+                request.url.encodedPath = b.encodedPath.removeSuffix("/") + originalPath
+                originalPath
+            } else {
+                request.url.encodedPath
             }
             // §4.1 UA：每请求覆写（同 UserAgentInterceptor）
             request.headers.set(HttpHeaders.UserAgent, config.userAgent)
@@ -171,12 +176,12 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             // 调用方豁免：EXEMPT_UI_REQUEST_TIMEOUT 置位（neteaseApi 的
             // exemptUiRequestTimeout 参数——下载侧侧车等非 UI 直等调用）→
             // 跳过本档判定；socket 档不受影响照常按路径覆写。
-            val socketTierMs = RequestPolicies.timeoutForPath(request.url.encodedPath)
+            val socketTierMs = RequestPolicies.timeoutForPath(apiPath)
             val requestTierMs =
                 if (request.attributes.getOrNull(EXEMPT_UI_REQUEST_TIMEOUT) == true) {
                     null
                 } else {
-                    RequestPolicies.requestTimeoutForPath(request.url.encodedPath)
+                    RequestPolicies.requestTimeoutForPath(apiPath)
                 }
             if (socketTierMs != null || requestTierMs != null) {
                 request.timeout {
@@ -199,7 +204,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 val cookies = config.cookieStorage.get(url)
                 if (cookies.isNotEmpty()) request.headers.set(HttpHeaders.Cookie, cookies.joinToString("; ", transform = ::renderCookieHeader))
                 if (request.headers[DOWNLOAD_TOKEN_HEADER] == null &&
-                    RequestPolicies.needsToken(request.method.value, url.pathSegments)
+                    RequestPolicies.needsToken(request.method.value, url.segments)
                 ) {
                     config.downloadToken()?.takeIf { it.isNotBlank() }
                         ?.let { request.headers.set(DOWNLOAD_TOKEN_HEADER, it) }
@@ -219,7 +224,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             if (trusted) {
                 response.headers.getAll(HttpHeaders.SetCookie).orEmpty().forEach { line ->
                     val cookie = runCatching { parseServerSetCookieHeader(line) }.getOrNull() ?: return@forEach
-                    val generation = scope?.generation
+                    val generation = scope.generation
                     if (sessions != null && generation != null) sessions.addCookie(reqUrl, cookie, generation)
                     else config.cookieStorage.addCookie(reqUrl, cookie)
                 }
@@ -229,16 +234,20 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
                 config.onServerContact(reqUrl.host, reqUrl.port)
             }
             val status = response.status
-            // 带 Location 的 3xx 交由 HttpRedirect 跟随——按最终响应统一判定；
-            // 其余非 2xx：peek {code,message} → onHttpError → 401+required 会话失效 → ApiException
-            if (!status.isSuccess() &&
-                !(status.value in 300..399 && response.headers[HttpHeaders.Location] != null)
-            ) {
-                val error = runCatching {
+            val willFollowRedirect = (response.request.method == HttpMethod.Get || response.request.method == HttpMethod.Head) &&
+                status.value in REDIRECT_FOLLOW_CODES &&
+                response.headers[HttpHeaders.Location] != null
+            // 仅 Ktor HttpRedirect 实际会跟随的 GET/HEAD 3xx 豁免；其余非 2xx 均归一为 ApiException
+            if (!status.isSuccess() && !willFollowRedirect) {
+                val error = try {
                     response.bodyAsText()
                         .takeIf { it.isNotBlank() }
                         ?.let { JsonUtil.json.decodeFromString<ApiErrorBody>(it) }
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
                 config.onHttpError?.invoke(status.value, error)
                 if (trusted && status.value == 401 &&
                     isSessionAuthMarked(response.headers[SESSION_AUTH_HEADER])

@@ -48,8 +48,11 @@ class DownloadNotifier(
     private val context: Context,
 ) {
     private val manager get() = context.getSystemService(NotificationManager::class.java)
+    @Volatile
+    private var channelEnsured = false
 
     fun ensureChannel() {
+        if (channelEnsured) return
         val nm = manager ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
@@ -60,6 +63,7 @@ class DownloadNotifier(
                 ),
             )
         }
+        channelEnsured = true
     }
 
     /**
@@ -108,7 +112,7 @@ class DownloadNotifier(
         val active = rows.filter {
             it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
-        val known = active.filter { it.totalBytes != null && it.totalBytes!! > 0 }
+        val known = active.filter { (it.totalBytes ?: 0L) > 0L }
         if (known.isEmpty()) return -1
         val sum = known.fold(0f) { acc, e -> acc + e.progress.coerceIn(0f, 1f) }
         return (sum / activeCount * 100).toInt().coerceIn(0, 100)

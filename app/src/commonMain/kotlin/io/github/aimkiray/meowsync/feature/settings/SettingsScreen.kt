@@ -24,7 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +46,9 @@ import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.themepack.themePackImportSupported
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.GhostTextAction
@@ -90,8 +92,8 @@ fun SettingsScreen(
     navController: NavController,
     viewModel: SettingsViewModel = koinViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val themePacks by viewModel.themePacks.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val themePacks by viewModel.themePacks.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalPlatformContext.current
 
@@ -125,13 +127,14 @@ fun SettingsScreen(
         }
     }
 
+    val entryId = LocalNavEntryId.current
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
         topBar = {
             PixelTopBar(
                 title = "设置",
-                onNavigation = { navController.navigateUp() },
+                onNavigation = { navController.popEntrySafely(entryId) },
             )
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
@@ -529,15 +532,14 @@ private fun AccountSection(
             )
         }
         session == SessionManager.SessionState.OPEN ||
-            account?.authEnabled == false -> {
+            (session == SessionManager.SessionState.UNKNOWN && account?.authEnabled == false) -> {
             PixelSettingTile(
                 headline = "未启用鉴权",
                 supporting = "该部署为开放模式，无需登录",
                 leading = { TileIcon(PixelIcons.User) },
             )
         }
-        session == SessionManager.SessionState.LOGGED_IN ||
-            account?.authenticated == true -> {
+        session == SessionManager.SessionState.LOGGED_IN -> {
             PixelSettingTile(
                 headline = account?.username ?: "已登录",
                 supporting = "角色：${account?.role ?: "user"}",
@@ -631,6 +633,7 @@ internal fun TokenDialog(
         PixelDialogPanel(
             title = "下载令牌",
             icon = PixelIcons.Lock,
+            scrollableBody = true,
             actions = {
                 PixelButton(
                     label = "清除",

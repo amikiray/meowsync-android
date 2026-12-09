@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,13 +11,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -38,9 +39,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +56,7 @@ import io.github.aimkiray.meowsync.core.model.ServerPlaylist
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.home.CoverFlowBacksideResult
 import io.github.aimkiray.meowsync.core.util.ServerProvenance
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
@@ -56,13 +64,13 @@ import io.github.aimkiray.meowsync.core.util.coverUrls
 import io.github.aimkiray.meowsync.core.util.provenance
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
-import io.github.aimkiray.meowsync.ui.components.CoverImage
 import io.github.aimkiray.meowsync.ui.components.EmptyState
 import io.github.aimkiray.meowsync.ui.components.ErrorState
 import io.github.aimkiray.meowsync.ui.components.LoadingBox
 import io.github.aimkiray.meowsync.ui.components.LocalDownloadedCovers
 import io.github.aimkiray.meowsync.ui.components.LocalServerUrlProvider
 import io.github.aimkiray.meowsync.ui.components.ScreenState
+import io.github.aimkiray.meowsync.ui.pixel.LocalPixelEffects
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -196,8 +204,13 @@ fun IpodHomeMenu(
     var archiveSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var archiveOptionsId by rememberSaveable { mutableStateOf<String?>(null) }
     val archiveListState = rememberLazyListState()
+    LaunchedEffect(page) {
+        if (page != IpodHomePage.Archives && archiveOptionsId != null) {
+            archiveOptionsId = null
+        }
+    }
 
-    BackHandler(enabled = overlayOpen || page != IpodHomePage.Main) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || page != IpodHomePage.Main)) {
         if (overlayOpen) onDismissOverlay() else if (page == IpodHomePage.CoverFlow) {
             val transition = reduceCoverFlowEvent(
                 coverState,
@@ -330,48 +343,73 @@ fun IpodHomeMenu(
                         }.distinct()
                     }
                 }
-                when {
-                    page == IpodHomePage.Main && item != null && item.id == IpodMenuId.NowPlaying -> {
-                        if (currentTrack != null && nowPlayingCoverUrls.isNotEmpty()) {
-                            IpodNowPlayingSplitPreview(
-                                track = currentTrack,
-                                coverUrls = nowPlayingCoverUrls,
-                            )
-                        } else {
+                val previewKey = ipodHomePreviewKey(
+                    page = page,
+                    selectedItem = item,
+                    hasMusicCovers = previewChains.isNotEmpty(),
+                    currentTrackId = currentTrack?.id,
+                    currentTrackName = currentTrack?.name,
+                    currentTrackArtist = currentTrack?.artistsText,
+                    hasNowPlayingCover = nowPlayingCoverUrls.isNotEmpty(),
+                )
+                AnimatedContent(
+                    targetState = previewKey,
+                    transitionSpec = {
+                        fadeIn(tween(260, easing = IpodCssEase)) togetherWith
+                            fadeOut(tween(220, easing = IpodCssEase))
+                    },
+                    label = "ipodHomePreview",
+                ) { targetKey ->
+                    when (targetKey) {
+                        is IpodHomePreviewKey.NowPlayingArtwork -> {
+                            val snapshot = remember(targetKey.trackId) {
+                                IpodLiveValue(currentTrack to nowPlayingCoverUrls)
+                            }
+                            if (currentTrack != null && currentTrack.id == targetKey.trackId) {
+                                val urls = nowPlayingCoverUrls.ifEmpty { snapshot.value.second }
+                                snapshot.value = currentTrack to urls
+                            }
+                            val (renderedTrack, renderedCoverUrls) = snapshot.value
+                            if (renderedTrack != null && renderedCoverUrls.isNotEmpty()) {
+                                IpodNowPlayingSplitPreview(
+                                    track = renderedTrack,
+                                    coverUrls = renderedCoverUrls,
+                                    playing = playing,
+                                )
+                            } else {
+                                IpodSettingsPreview(
+                                    icon = PixelIcons.Play,
+                                    label = renderedTrack?.name?.ifBlank { IpodMenuTree.NOW_PLAYING_TITLE }
+                                        ?: IpodMenuTree.NOW_PLAYING_TITLE,
+                                    value = renderedTrack?.artistsText?.takeIf { it.isNotBlank() },
+                                    debounced = false,
+                                )
+                            }
+                        }
+                        is IpodHomePreviewKey.IconCard -> {
                             IpodSettingsPreview(
-                                icon = PixelIcons.Play,
-                                label = currentTrack?.name?.ifBlank { item.label } ?: item.label,
-                                value = currentTrack?.artistsText?.takeIf { it.isNotBlank() },
+                                icon = ipodHomePreviewIcon(targetKey.id),
+                                label = targetKey.label,
+                                value = targetKey.value,
                                 debounced = false,
                             )
                         }
-                    }
-                    page == IpodHomePage.Main &&
-                        item != null &&
-                        (item.id == IpodMenuId.Settings || item.id == IpodMenuId.Shuffle) -> {
-                        val (icon, labelValue) = mainPreviewKind(mainItems)(item)
-                        IpodSettingsPreview(
-                            icon = icon,
-                            label = labelValue.first,
-                            value = labelValue.second,
-                            debounced = false,
-                        )
-                    }
-                    previewChains.isEmpty() -> {
-                        IpodSettingsPreview(
-                            icon = PixelIcons.Music,
-                            label = IpodMenuTree.MUSIC_TITLE,
-                            value = null,
-                            debounced = false,
-                        )
-                    }
-                    else -> {
-                        IpodKenBurnsPreview(
-                            coverUrl = previewChains.firstOrNull()?.firstOrNull(),
-                            visible = true,
-                            coverUrls = previewChains.mapNotNull { it.firstOrNull() },
-                            coverChains = previewChains,
-                        )
+                        IpodHomePreviewKey.MusicEmpty -> {
+                            IpodSettingsPreview(
+                                icon = PixelIcons.Music,
+                                label = IpodMenuTree.MUSIC_TITLE,
+                                value = null,
+                                debounced = false,
+                            )
+                        }
+                        IpodHomePreviewKey.MusicArtwork -> {
+                            IpodKenBurnsPreview(
+                                coverUrl = previewChains.firstOrNull()?.firstOrNull(),
+                                visible = ipodHomeLayerKind(page) == IpodHomeLayerKind.Split,
+                                coverUrls = previewChains.mapNotNull { it.firstOrNull() },
+                                coverChains = previewChains,
+                            )
+                        }
                     }
                 }
             },
@@ -533,7 +571,8 @@ private fun IpodCoverFlowPage(
     }
 
     BackHandler(
-        enabled = wheelEnabled &&
+        enabled = LocalIpodDestinationActive.current &&
+            wheelEnabled &&
             !overlayOpen &&
             coverState.mode == CoverFlowMode.Playing &&
             controls?.scrubbing == true,
@@ -673,6 +712,22 @@ private fun IpodCoverFlowPage(
                     onCoverState(updated)
                 }
             },
+            onDismissBackside = {
+                val currentState = liveCoverState.value
+                if (!overlayOpen && currentState.mode == CoverFlowMode.Backside) {
+                    applyTransition(
+                        reduceCoverFlowEvent(
+                            currentState,
+                            CoverFlowEvent.Menu,
+                            playlistIds,
+                            rowCount,
+                            playable,
+                        ),
+                    )
+                }
+            },
+            playingTrackId = queueState?.current?.track?.id,
+            isPlaying = playback?.playingIntent == true,
             onPlayingCoverClick = {
                 if (!overlayOpen && controls?.dragging != true) {
                     controls?.closeScrubAndFlush { positionMs, queueId ->
@@ -739,66 +794,146 @@ private fun IpodSplitMenu(
     }
 }
 
-private fun mainPreviewKind(items: List<IpodMenuItem>): (IpodMenuItem) -> Pair<ImageVector, Pair<String, String?>> =
-    { item ->
-        val icon = when (item.id) {
-            IpodMenuId.Settings -> PixelIcons.Sliders
-            IpodMenuId.Shuffle -> PixelIcons.Shuffle
-            IpodMenuId.NowPlaying -> PixelIcons.Play
-            else -> PixelIcons.Music
+internal sealed interface IpodHomePreviewKey {
+    data object MusicArtwork : IpodHomePreviewKey
+    data object MusicEmpty : IpodHomePreviewKey
+    data class NowPlayingArtwork(val trackId: String) : IpodHomePreviewKey
+    data class IconCard(
+        val id: IpodMenuId,
+        val label: String,
+        val value: String?,
+    ) : IpodHomePreviewKey
+}
+
+internal fun ipodHomePreviewKey(
+    page: IpodHomePage,
+    selectedItem: IpodMenuItem?,
+    hasMusicCovers: Boolean,
+    currentTrackId: String?,
+    currentTrackName: String?,
+    currentTrackArtist: String?,
+    hasNowPlayingCover: Boolean,
+): IpodHomePreviewKey {
+    if (page == IpodHomePage.Main && selectedItem != null) {
+        when (selectedItem.id) {
+            IpodMenuId.NowPlaying -> {
+                return if (currentTrackId != null && hasNowPlayingCover) {
+                    IpodHomePreviewKey.NowPlayingArtwork(currentTrackId)
+                } else {
+                    IpodHomePreviewKey.IconCard(
+                        id = IpodMenuId.NowPlaying,
+                        label = currentTrackName?.ifBlank { selectedItem.label } ?: selectedItem.label,
+                        value = currentTrackArtist?.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+            IpodMenuId.Settings, IpodMenuId.Shuffle -> {
+                return IpodHomePreviewKey.IconCard(
+                    id = selectedItem.id,
+                    label = selectedItem.label,
+                    value = null,
+                )
+            }
+            else -> Unit
         }
-        icon to (item.label to null)
     }
+    return if (hasMusicCovers) {
+        IpodHomePreviewKey.MusicArtwork
+    } else {
+        IpodHomePreviewKey.MusicEmpty
+    }
+}
+
+private fun ipodHomePreviewIcon(id: IpodMenuId): ImageVector = when (id) {
+    IpodMenuId.Settings -> PixelIcons.Sliders
+    IpodMenuId.Shuffle -> PixelIcons.Shuffle
+    IpodMenuId.NowPlaying -> PixelIcons.Play
+    else -> PixelIcons.Music
+}
 
 @Composable
 private fun IpodNowPlayingSplitPreview(
     track: Track,
     coverUrls: List<String>,
+    playing: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Box(
+    val lcd = LocalIpodColors.current
+    val dark = lcd.background.luminance() < 0.5f
+    val gradientTop = if (dark) Color(0xFF1F2228) else Color(0xFFF6F7FA)
+    val gradientBottom = if (dark) Color(0xFF101216) else Color(0xFFE3E7EE)
+    val reflectionFloor = lerp(gradientTop, gradientBottom, 0.72f)
+    val reducedMotion = LocalPixelEffects.current.reducedMotion
+    val coverScale by animateFloatAsState(
+        targetValue = if (playing || reducedMotion) 1f else 0.96f,
+        animationSpec = tween(220, easing = IpodCssEase),
+        label = "ipodNowPlayingPreviewScale",
+    )
+    val title = track.name.ifBlank { IpodMenuTree.NOW_PLAYING_TITLE }
+    val artist = track.artistsText.takeIf { it.isNotBlank() }
+    val statusLabel = if (playing) "正在播放" else "已暂停"
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFFB1B5C0), Color(0xFF686E7A)),
-                ),
-            )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(Brush.verticalGradient(listOf(gradientTop, gradientBottom)))
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (artist != null) "$statusLabel：$title，$artist" else "$statusLabel：$title"
+            },
     ) {
+        val coverMaxEdge = minOf(
+            (maxWidth - 8.dp).coerceAtLeast(0.dp),
+            ((maxHeight - 44.dp).coerceAtLeast(0.dp)) / (1f + IPOD_REFLECTION_HEIGHT_FRACTION),
+        ).coerceAtMost(124.dp)
+        val painter = rememberIpodCoverPainter(
+            urls = coverUrls,
+            coverSize = coverMaxEdge.coerceAtLeast(1.dp),
+            contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.Medium,
+        )
+        val (srcW, srcH) = rememberIpodCoverSourcePx(painter)
+        val (coverW, coverH) = ipodFitCoverInMax(coverMaxEdge, srcW, srcH)
         Column(
-            Modifier.align(Alignment.Center),
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CoverImage(
-                urls = coverUrls,
-                modifier = Modifier.size(116.dp),
-                steps = 0,
-                shape = RectangleShape,
-                contentDescription = null,
-                showBorder = false,
+            IpodReflectedCover(
+                painter = painter,
+                coverSize = coverW,
+                coverHeight = coverH,
+                reflectionVisible = true,
+                showPlaceholder = true,
+                reflectionBackground = reflectionFloor,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = coverScale
+                    scaleY = coverScale
+                    clip = false
+                },
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = track.name.ifBlank { IpodMenuTree.NOW_PLAYING_TITLE },
-                color = Color.White,
+                text = title,
+                color = lcd.text,
                 style = IpodTypography.mediaTitle,
                 fontFamily = IpodLcdFontFamily,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
-            val artist = track.artistsText.takeIf { it.isNotBlank() }
             if (artist != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = artist,
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = lcd.textSecondary,
                     style = IpodTypography.mediaSubtitle,
                     fontFamily = IpodLcdFontFamily,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -857,20 +992,21 @@ private fun IpodPlaylistCollection(
             val base = LocalServerUrlProvider.current
             LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(playlists, key = { _, p -> p.playlistId }) { index, p ->
-                    val count = if (p.fromIndexOnly && p.playlistId in tombstonedIds) {
-                        "已删除"
-                    } else {
-                        playlistCountLabel(p.trackCount)
-                    }
+                    val routeId = libraryPlaylistRouteId(p.playlistId)
+                    val downloaded = downloadedCounts[routeId] ?: 0
                     IpodMediaRow(
                         title = p.name.ifBlank { "(未命名)" },
-                        subtitle = count,
+                        subtitle = ipodPlaylistSubtitle(
+                            trackCount = p.trackCount,
+                            downloadedCount = downloaded,
+                            tombstoned = p.fromIndexOnly && p.playlistId in tombstonedIds,
+                        ),
                         selected = index == selectedIndex,
                         coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow
                             onSelectedId(p.playlistId)
-                            onOpenPlaylist(libraryPlaylistRouteId(p.playlistId))
+                            onOpenPlaylist(routeId)
                         },
                     )
                 }
@@ -913,7 +1049,7 @@ private fun IpodArchivesPage(
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     if (optionsPlaylist != null) {
-        BackHandler { onOptionsId(null) }
+        BackHandler(enabled = LocalIpodDestinationActive.current) { onOptionsId(null) }
         ArchiveOptionsPage(
             playlist = optionsPlaylist,
             archivesBusy = archivesBusy,
@@ -950,7 +1086,7 @@ private fun IpodArchivesPage(
         if (index == 0) {
             if (!archivesBusy) onImport()
         } else {
-            rows.getOrNull(index - 1)?.let { onOptionsId(it.id.toString()) }
+            rows.getOrNull(index - 1)?.let { onOpenPlaylist(PlaylistIdCodec.encodeSrv(it.id)) }
         }
     }
     IpodMenuTarget(
@@ -963,6 +1099,14 @@ private fun IpodArchivesPage(
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) { activate(liveIndex.current) }
+        },
+        onLongActivate = {
+            wheelActivateIfUnlocked(overlayOpen) {
+                val active = liveIndex.current
+                if (active > 0) {
+                    rows.getOrNull(active - 1)?.let { onOptionsId(it.id.toString()) }
+                }
+            }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
@@ -1002,8 +1146,8 @@ private fun IpodArchivesPage(
                         item(key = "empty") {
                             EmptyState(
                                 icon = PixelIcons.Archive,
-                                title = "还没有已下载歌单",
-                                subtitle = "导入网易云歌单，或下载时自动建立镜像",
+                                title = "还没有云端下载歌单",
+                                subtitle = "导入网易云歌单，或下载时自动建立云端镜像",
                                 modifier = Modifier.fillMaxWidth().fillParentMaxHeight(0.85f),
                             )
                         }
@@ -1016,6 +1160,11 @@ private fun IpodArchivesPage(
                                 selected = selectedIndex == rowIndex,
                                 coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                                 onClick = {
+                                    if (overlayOpen) return@IpodMediaRow
+                                    onSelectedId(p.id.toString())
+                                    onOpenPlaylist(PlaylistIdCodec.encodeSrv(p.id))
+                                },
+                                onLongClick = {
                                     if (overlayOpen) return@IpodMediaRow
                                     onSelectedId(p.id.toString())
                                     onOptionsId(p.id.toString())

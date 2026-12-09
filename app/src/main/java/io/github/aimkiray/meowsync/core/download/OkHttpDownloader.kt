@@ -10,6 +10,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -66,6 +67,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
             try {
                 return@withContext executeOnce(url, partFile, resumeFrom, validator, lineage, onStart, onProgress)
             } catch (e: IOException) {
+                coroutineContext.ensureActive()
                 if (e is DownloadLengthException) {
                     lineage?.clear()
                     partFile.removeDownloadPart()
@@ -148,9 +150,11 @@ open class OkHttpDownloader(client: OkHttpClient) {
                 partFile.parentFile?.mkdirs()
                 var written = 0L
                 FileOutputStream(partFile, prefix > 0).use { out ->
+                    val input = body.byteStream()
                     val buf = ByteArray(CHUNK)
                     while (true) {
-                        val n = body.byteStream().read(buf)
+                        coroutineContext.ensureActive()
+                        val n = input.read(buf)
                         if (n < 0) break
                         if (remaining != null && n > remaining - written) throw DownloadLengthException()
                         out.write(buf, 0, n)

@@ -443,7 +443,7 @@ class FakeMeowSyncApi : MeowSyncApi {
     var fileArtifactHandler: (String, String, String) -> String =
         { id, _, _ -> error("unexpected fileSongArtifact call: $id") }
     var songMetaHandler: (String) -> SongMetaResponse = { SongMetaResponse(200, it, 0) }
-    var putSongMetaHandler: (String, SongMetaBody) -> SongMetaResponse =
+    var putSongMetaHandler: suspend (String, SongMetaBody) -> SongMetaResponse =
         { id, body -> SongMetaResponse(200, id, body.offsetMs) }
     var qqStatusHandler: () -> QqStatusResponse = { QqStatusResponse(200, false) }
     var aiStatusHandler: () -> AiStatusResponse = { AiStatusResponse(200, enabled = false) }

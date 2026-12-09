@@ -62,8 +62,8 @@ fun QualitySheet(
     }
 }
 
-/** (br, 标题, 说明) */
-private val QUALITY_OPTIONS = listOf(
+/** (br, 标题, 说明) — Pixel QualitySheet 与 iPod IpodQualityOverlay 共用单源 */
+internal val QUALITY_OPTIONS = listOf(
     Triple(SettingsRepository.QUALITY_HIGH, "高音质", "320 kbps"),
     Triple(SettingsRepository.QUALITY_STANDARD, "标准", "192 kbps"),
 )

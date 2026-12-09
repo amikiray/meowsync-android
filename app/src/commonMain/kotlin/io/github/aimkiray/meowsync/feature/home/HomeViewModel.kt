@@ -21,6 +21,7 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
@@ -107,6 +108,7 @@ class HomeViewModel(
         playlistCache.observeDoc(HistoryDocCodec.DOC_PLAY_HISTORY.removePrefix("doc:"))
             .map { HistoryDocCodec.tracks(it?.valueJson, json).take(RECENT_CAP) }
             .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -125,6 +127,7 @@ class HomeViewModel(
             }
         }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptySet()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     /** 下载完成计数 join：key=下载时登记的 playlistId 上下文（PlaylistIdCodec 编码串） */
@@ -175,12 +178,15 @@ class HomeViewModel(
      */
     fun playCoverFlowBackside(index: Int, onResult: (Boolean) -> Unit) {
         val ready = coverFlowBackside.value as? CoverFlowBacksideResult.Ready
-        if (ready == null || index !in ready.tracks.indices) {
+        if (ready == null ||
+            coverFlowBacksideSelection.value != ready.playlistId ||
+            index !in ready.tracks.indices
+        ) {
             onResult(false)
             return
         }
         viewModelScope.launch {
-            val ok = runCatching {
+            val ok = runSuspendCatching {
                 controller.playQueue(
                     ready.tracks,
                     index,
@@ -202,7 +208,7 @@ class HomeViewModel(
 
     /** Embedded wheel volume; volume never starts the playback service by itself. */
     fun setCoverFlowVolume(volume: Float) = viewModelScope.launch {
-        runCatching { controller.setVolume(volume) }
+        runSuspendCatching { controller.setVolume(volume) }
             .onFailure { notify("音量设置失败") }
     }
 
@@ -233,13 +239,10 @@ class HomeViewModel(
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
 
-    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     init {
         refreshArchives()
         viewModelScope.launch {
-            runCatching { apiCall(json) { api.qqStatus() } }
+            runSuspendCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
         }
         // 详情屏 srv_ 乐观删回播（ServerPlaylistEvents）：摘行 + 清在途登记，防幽灵行
@@ -294,7 +297,7 @@ class HomeViewModel(
     fun playRecent(index: Int) = viewModelScope.launch {
         val recent = recentTracks.value
         if (recent.isEmpty()) return@launch
-        runCatching {
+        runSuspendCatching {
             controller.playQueue(
                 recent,
                 index.coerceIn(0, recent.size - 1),
@@ -330,7 +333,7 @@ class HomeViewModel(
                 controller.queueState.value.items.map { it.track },
             )
             if (tracks.isEmpty()) return false
-            return runCatching {
+            return runSuspendCatching {
                 controller.playQueue(
                     tracks,
                     0,
@@ -506,8 +509,13 @@ class HomeViewModel(
         }
         appScope.launch {
             try {
-                val resp = apiCall(json) { api.deletePlaylist(p.id) }
-                if (resp.code == 200 || resp.code == 404) {
+                val resp = withTimeoutOrNull(BUSY_OP_TIMEOUT_MS) {
+                    apiCall(json) { api.deletePlaylist(p.id) }
+                }
+                if (resp == null) {
+                    restoreArchiveRow(p, index)
+                    AppNotices.post("删除超时，请稍后重试")
+                } else if (resp.code == 200 || resp.code == 404) {
                     AppNotices.post("已删除")
                 } else {
                     restoreArchiveRow(p, index)

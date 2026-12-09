@@ -80,12 +80,12 @@ fun TrackRow(
                 if (index != null) {
                     Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
                         if (isCurrent && !ipod) {
-                            val on = rememberBlink()
+                            val on = if (isPlaying) rememberBlink() else false
                             Icon(
                                 imageVector = PixelIcons.Waveform,
                                 contentDescription = null,
                                 tint = PixelColors.pxPrimary.copy(
-                                    alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                                    alpha = if (on) 1f else 0.25f,
                                 ),
                                 modifier = Modifier.size(14.dp),
                             )
@@ -119,12 +119,12 @@ fun TrackRow(
                                 .clip(PixelCornerShape(steps = 2, step = 2.dp))
                                 .background(PixelColors.pxScrim),
                         )
-                        val on = rememberBlink()
+                        val on = if (isPlaying) rememberBlink() else false
                         Icon(
                             imageVector = PixelIcons.Waveform,
                             contentDescription = "正在播放",
                             tint = PixelColors.pxPrimary.copy(
-                                alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                                alpha = if (on) 1f else 0.25f,
                             ),
                             modifier = Modifier
                                 .align(Alignment.Center)

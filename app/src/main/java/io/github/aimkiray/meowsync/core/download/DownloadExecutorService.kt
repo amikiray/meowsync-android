@@ -67,13 +67,14 @@ class DownloadExecutorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            requestStopIfIdle()
-            return START_NOT_STICKY
-        }
         enterForeground()
         // START_STICKY：服务被杀后若系统拉起，manager 的 Room 状态机自然接管
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 (targetSdk 35) dataSync FGS 超时回调：无条件停服（避免新 startId 令 stopSelf(startId) 成 no-op）
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -118,7 +119,7 @@ class DownloadExecutorService : Service() {
             it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
         if (active == 0) {
-            stopSelf()
+            if (!downloads.hasActiveWorkers()) stopSelf()
         } else {
             notifier.notify(notifier.build(rows, batchStartMs))
         }
@@ -143,7 +144,6 @@ class DownloadExecutorService : Service() {
 
     companion object {
         const val ACTION_RUN = "io.github.aimkiray.meowsync.download.RUN"
-        const val ACTION_STOP = "io.github.aimkiray.meowsync.download.STOP"
 
         /**
          * 存活实例（N7：`requestStop` 直达口——`context.startService(ACTION_STOP)`

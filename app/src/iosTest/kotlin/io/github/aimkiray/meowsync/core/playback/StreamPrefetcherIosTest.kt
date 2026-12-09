@@ -16,6 +16,7 @@ import io.ktor.client.engine.HttpClientEngineBase
 import io.ktor.client.engine.HttpClientEngineConfig
 import io.ktor.client.engine.callContext
 import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
@@ -73,6 +74,7 @@ class StreamPrefetcherIosTest {
         val engine = object : HttpClientEngineBase("offline-redirect") {
             override val config = HttpClientEngineConfig()
             override val dispatcher = testDispatcher
+            override val supportedCapabilities = setOf(HttpTimeoutCapability)
 
             @OptIn(InternalAPI::class)
             override suspend fun execute(data: HttpRequestData): HttpResponseData {

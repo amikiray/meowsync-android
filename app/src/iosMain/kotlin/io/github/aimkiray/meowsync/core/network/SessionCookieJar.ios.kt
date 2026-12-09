@@ -8,4 +8,5 @@ actual class SessionCookieJar(private val sessionCookies: SessionCookies) {
     actual fun clear() = sessionCookies.clear()
     internal actual fun beginServerSwitch() = sessionCookies.beginServerSwitch()
     internal actual fun finishServerSwitch() = sessionCookies.finishServerSwitch()
+    internal actual fun isReady(): Boolean = sessionCookies.generation() != null
 }
