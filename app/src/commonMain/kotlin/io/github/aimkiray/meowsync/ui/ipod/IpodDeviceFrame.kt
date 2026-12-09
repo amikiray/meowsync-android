@@ -72,24 +72,52 @@ internal val IpodLcdBezel = 4.dp
 internal val IpodLcdMarginH = 16.dp
 internal val IpodLcdMarginT = 16.dp
 
-/** Upstream ClickWheel is fixed at 220 CSS px, shrinking to 176 only at viewport width ≤300. */
+/**
+ * ClickWheel sizing:
+ * - Scaled tablet/wide viewports (`usableWidth > IpodFrameMaxWidth`) keep the upstream
+ *   `220 dp` virtual wheel (already enlarged physically by [ipodShellScale], matching Y700/iPad).
+ * - Unscaled phone/narrow viewports (`usableWidth <= IpodFrameMaxWidth`, `scale == 1f`)
+ *   size the wheel to ~76% of the LCD column width (matching real iPod Classic's 76.8%
+ *   wheel-to-screen ratio), clamped to [IpodWheelMinDiameter]..[IpodWheelPhoneMaxDiameter]
+ *   with comfortable vertical clearance below the LCD.
+ */
 internal val IpodWheelDiameter = 220.dp
-internal val IpodWheelSmallDiameter = 176.dp
-internal val IpodWheelSmallViewportWidth = 300.dp
+internal val IpodWheelMinDiameter = 176.dp
+internal val IpodWheelPhoneMaxDiameter = 280.dp
+internal const val IpodWheelPhoneWidthRatio = 0.76f
+internal val IpodWheelPhoneVerticalClearance = 40.dp
 
-/** CenterButton is a fixed 90 CSS px circle in both wheel sizes. */
+/** Classic center-disc to outer-wheel diameter ratio (90/220 ≈ 0.409). */
+internal const val IpodCenterRatio = 90f / 220f
 internal val IpodCenterDiameter = 90.dp
 
-internal fun ipodWheelDiameter(viewportWidth: Dp): Dp =
-    if (viewportWidth <= IpodWheelSmallViewportWidth) {
-        IpodWheelSmallDiameter
-    } else {
-        IpodWheelDiameter
+internal fun ipodWheelDiameter(
+    usableWidth: Dp,
+    columnWidth: Dp,
+    verticalRoom: Dp,
+): Dp {
+    if (usableWidth > IpodFrameMaxWidth) {
+        return if (IpodWheelDiameter <= columnWidth && IpodWheelDiameter <= verticalRoom) {
+            IpodWheelDiameter
+        } else {
+            0.dp
+        }
     }
+    if (columnWidth < IpodWheelMinDiameter || verticalRoom < IpodWheelMinDiameter) {
+        return 0.dp
+    }
+    val widthTarget = columnWidth * IpodWheelPhoneWidthRatio
+    val heightTarget = (verticalRoom - IpodWheelPhoneVerticalClearance)
+        .coerceAtLeast(IpodWheelMinDiameter)
+    return minOf(widthTarget, heightTarget, IpodWheelPhoneMaxDiameter)
+        .coerceAtLeast(IpodWheelMinDiameter)
+}
 
-/** Exact upstream center ratio: 90/220 normally and 90/176 below the width breakpoint. */
+internal fun ipodCenterDiameter(wheelDiameter: Dp): Dp =
+    if (wheelDiameter > 0.dp) wheelDiameter * IpodCenterRatio else 0.dp
+
 internal fun ipodCenterRatio(wheelDiameter: Dp): Float =
-    if (wheelDiameter > 0.dp) IpodCenterDiameter / wheelDiameter else 0f
+    if (wheelDiameter > 0.dp) IpodCenterRatio else 0f
 
 internal fun ipodShellScale(usableWidth: Dp, usableHeight: Dp): Float {
     if (!usableWidth.value.isFinite() || !usableHeight.value.isFinite() ||
@@ -146,18 +174,17 @@ fun ipodShellLayout(usableWidth: Dp, usableHeight: Dp): IpodShellLayout {
     val virtualH = height / scale
     val columnW = minOf(virtualW - IpodLcdMarginH * 2, IpodFrameMaxWidth).coerceAtLeast(0.dp)
     val columnH = minOf(virtualH - IpodLcdMarginT, IpodFrameMaxHeight).coerceAtLeast(0.dp)
-    val wheel = ipodWheelDiameter(virtualW)
     val verticalRoom = (columnH - IpodLcdHeight).coerceAtLeast(0.dp)
-    // Compact is strictly a physical-fit fallback (not a continuous resizing model):
-    // tiny cover screens whose inner column cannot fit the fixed upstream wheel omit it.
-    val showWheel = wheel <= columnW && verticalRoom >= wheel
+    val wheel = ipodWheelDiameter(width, columnW, verticalRoom)
+    // Compact is a physical-fit fallback for tiny cover/short screens that cannot fit the wheel.
+    val showWheel = wheel > 0.dp
     val lcd = if (showWheel) IpodLcdHeight else minOf(IpodLcdHeight, columnH)
     return IpodShellLayout(
         columnWidth = columnW,
         columnHeight = columnH,
         lcdHeight = lcd.coerceAtLeast(0.dp),
-        wheelDiameter = if (showWheel) wheel else 0.dp,
-        selectDiameter = if (showWheel) IpodCenterDiameter else 0.dp,
+        wheelDiameter = wheel,
+        selectDiameter = ipodCenterDiameter(wheel),
         showWheel = showWheel,
         scale = scale,
     )

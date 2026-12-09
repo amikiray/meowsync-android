@@ -10,38 +10,48 @@ import kotlin.test.assertTrue
 
 class IpodCompactTest {
     @Test
-    fun standardViewport_usesFixed220x90Wheel() {
+    fun standardViewport_usesProportionalWheelAndClassicCenterRatio() {
+        // 332x720 -> columnW = 300 dp, verticalRoom = 444 dp -> wheel = 300 * 0.76 = 228 dp.
         val layout = ipodShellLayout(332.dp, 720.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
         assertDpNear(layout.lcdHeight, 260.dp, 0.01.dp)
-        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
-        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
+        assertDpNear(layout.wheelDiameter, 228.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 228.dp * IpodCenterRatio, 0.01.dp)
         assertFitsColumn(layout)
     }
 
     @Test
-    fun centerRatio_isExactForNormalAndSmallWheels() {
+    fun centerRatio_isConsistentAcrossWheelSizes() {
+        assertNear(90f / 220f, ipodCenterRatio(280.dp))
         assertNear(90f / 220f, ipodCenterRatio(220.dp))
-        assertNear(90f / 176f, ipodCenterRatio(176.dp))
-        assertEquals(220.dp, ipodWheelDiameter(301.dp))
-        assertEquals(176.dp, ipodWheelDiameter(300.dp))
+        assertNear(90f / 220f, ipodCenterRatio(176.dp))
+        assertNear(0f, ipodCenterRatio(0.dp))
+        assertDpNear(ipodWheelDiameter(402.dp, 370.dp, 502.dp), 280.dp, 0.01.dp)
+        assertDpNear(ipodWheelDiameter(300.dp, 268.dp, 444.dp), 203.68.dp, 0.01.dp)
+        assertDpNear(ipodWheelDiameter(240.dp, 208.dp, 444.dp), 176.dp, 0.01.dp)
+        assertDpNear(ipodWheelDiameter(190.dp, 158.dp, 444.dp), 0.dp, 0.dp)
+        // Tablet / wide viewports keep exact 220 dp virtual wheel (scaled by ipodShellScale).
+        assertDpNear(ipodWheelDiameter(650.dp, 356.dp, 324.dp), 220.dp, 0.01.dp)
     }
 
     @Test
-    fun smallWidthBreakpoint_usesFixed176WheelButFixed90Center() {
+    fun smallWidth300_scalesWheelProportionallyAboveFloor() {
+        // 300x720 -> columnW = 268 dp -> wheel = 268 * 0.76 = 203.68 dp.
         val layout = ipodShellLayout(300.dp, 720.dp)
         assertFalse(layout.compact)
-        assertDpNear(layout.wheelDiameter, 176.dp, 0.01.dp)
-        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
+        assertDpNear(layout.wheelDiameter, 203.68.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 203.68.dp * IpodCenterRatio, 0.01.dp)
     }
 
     @Test
-    fun narrow240_stillFitsSmallFixedWheel() {
+    fun narrow240_clampsToMinimumWheelFloor() {
+        // 240x720 -> columnW = 208 dp -> 208 * 0.78 = 162.24 dp, clamped up to 176 dp floor.
         val layout = ipodShellLayout(240.dp, 720.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
         assertDpNear(layout.wheelDiameter, 176.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 176.dp * IpodCenterRatio, 0.01.dp)
     }
 
     @Test
@@ -53,7 +63,7 @@ class IpodCompactTest {
     }
 
     @Test
-    fun foldCover_372x428_isCompactBecauseFixedWheelCannotFitVertically() {
+    fun foldCover_372x428_isCompactBecauseMinWheelCannotFitVertically() {
         val layout = ipodShellLayout(372.dp, 428.dp)
         assertTrue(layout.compact)
         assertFalse(layout.showWheel)
@@ -62,15 +72,15 @@ class IpodCompactTest {
     }
 
     @Test
-    fun verticalFitBoundary_exactlyLcdPlusWheelPlusTopMargin() {
-        // usableHeight 496 → column height 480 after the 16 dp top margin;
-        // 260 LCD + 220 wheel fits exactly.
-        val layout = ipodShellLayout(450.dp, 496.dp)
+    fun verticalFitBoundary_exactlyLcdPlusMinWheelPlusTopMargin() {
+        // usableHeight 452 -> column height 436 after the 16 dp top margin;
+        // 260 LCD + 176 min wheel fits exactly.
+        val layout = ipodShellLayout(450.dp, 452.dp)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
-        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
+        assertDpNear(layout.wheelDiameter, 176.dp, 0.01.dp)
 
-        val shorter = ipodShellLayout(450.dp, 495.dp)
+        val shorter = ipodShellLayout(450.dp, 451.dp)
         assertTrue(shorter.compact)
         assertFalse(shorter.showWheel)
     }
@@ -195,14 +205,25 @@ class IpodCompactTest {
     }
 
     @Test
-    fun phone412x855_unscaledFullWheel() {
+    fun phone412x855_unscaledGenerousWheel() {
         val layout = ipodShellLayout(412.dp, 855.dp)
         assertNear(1f, layout.scale)
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
         assertDpNear(layout.lcdHeight, 260.dp, 0.01.dp)
-        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
-        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
+        assertDpNear(layout.wheelDiameter, 280.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 280.dp * IpodCenterRatio, 0.01.dp)
+        assertFitsColumn(layout)
+    }
+
+    @Test
+    fun iphone17Pro402x778_wheelFillsClassicProportion() {
+        val layout = ipodShellLayout(402.dp, 778.dp)
+        assertNear(1f, layout.scale)
+        assertFalse(layout.compact)
+        assertTrue(layout.showWheel)
+        assertDpNear(layout.wheelDiameter, 280.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 280.dp * IpodCenterRatio, 0.01.dp)
         assertFitsColumn(layout)
     }
 
@@ -221,6 +242,9 @@ class IpodCompactTest {
         )
         assertFalse(layout.compact)
         assertTrue(layout.showWheel)
+        // Tablet virtual wheel stays unchanged at 220x90 dp (physically scaled by layout.scale).
+        assertDpNear(layout.wheelDiameter, 220.dp, 0.01.dp)
+        assertDpNear(layout.selectDiameter, 90.dp, 0.01.dp)
         assertTrue(layout.lcdHeight * layout.scale > 420.dp)
         assertTrue(layout.wheelDiameter * layout.scale > 350.dp)
         assertFitsColumn(layout)

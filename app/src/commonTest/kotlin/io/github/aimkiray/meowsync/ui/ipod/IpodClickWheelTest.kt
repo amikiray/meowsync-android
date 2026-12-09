@@ -233,6 +233,36 @@ class IpodClickWheelTest {
     }
 
     @Test
+    fun hitboxes_scaleProportionallyWithWheelDiameterWithoutCenterOverlap() {
+        for (diameter in listOf(176f, 220f, 288f)) {
+            val centerDiameter = diameter * IpodCenterRatio
+            val scale = diameter / WHEEL_GLYPH_REF_DP
+            val boxes = wheelHitboxes(diameter, centerDiameter)
+            assertNear(69f * scale, boxes.menu.right - boxes.menu.left, tol = 0.01f)
+            assertNear(41f * scale, boxes.menu.bottom - boxes.menu.top, tol = 0.01f)
+            assertNear(49f * scale, boxes.previous.right - boxes.previous.left, tol = 0.01f)
+            assertNear(51f * scale, boxes.playPause.right - boxes.playPause.left, tol = 0.01f)
+
+            // No edge hitbox may intrude into the center button disc.
+            val centerTop = boxes.centerY - boxes.centerRadius
+            val centerBottom = boxes.centerY + boxes.centerRadius
+            val centerLeft = boxes.centerX - boxes.centerRadius
+            val centerRight = boxes.centerX + boxes.centerRadius
+            assertTrue(boxes.menu.bottom < centerTop, "menu overlaps center at diameter=$diameter")
+            assertTrue(boxes.playPause.top > centerBottom, "playPause overlaps center at diameter=$diameter")
+            assertTrue(boxes.previous.right < centerLeft, "previous overlaps center at diameter=$diameter")
+            assertTrue(boxes.next.left > centerRight, "next overlaps center at diameter=$diameter")
+
+            // Points near the inner half of each scaled button still resolve to that button.
+            assertEquals(WheelRegion.Menu, wheelPointerRegion(boxes.centerX, boxes.menu.bottom - 1f, diameter, centerDiameter))
+            assertEquals(WheelRegion.Previous, wheelPointerRegion(boxes.previous.right - 1f, boxes.centerY, diameter, centerDiameter))
+            assertEquals(WheelRegion.Next, wheelPointerRegion(boxes.next.left + 1f, boxes.centerY, diameter, centerDiameter))
+            assertEquals(WheelRegion.PlayPause, wheelPointerRegion(boxes.centerX, boxes.playPause.top + 1f, diameter, centerDiameter))
+            assertEquals(WheelRegion.Center, wheelPointerRegion(boxes.centerX, boxes.centerY, diameter, centerDiameter))
+        }
+    }
+
+    @Test
     fun menuGlyph_keepsSvgViewBoxAspect() {
         val menu = IpodClickWheelIcons.Menu
         assertEquals(61.dp, menu.defaultWidth)
