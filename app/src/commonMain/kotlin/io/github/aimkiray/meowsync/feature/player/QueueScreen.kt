@@ -74,6 +74,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
@@ -173,10 +174,11 @@ fun QueueScreen(
 
     // 系统返回键与顶栏返回同语义——栈可弹时交还 NavHost（支持预测性返回）；
     // 仅栈顶且无法 pop 时拦截回 home，避免阻塞子页转场与返回链
+    val entryId = LocalNavEntryId.current
     val currentEntry by nav.currentBackStackEntryAsState()
     val isQueueTop = routeBase(currentEntry?.destination?.route) == "queue"
     val canPop = isQueueTop && nav.previousBackStackEntry != null
-    BackHandler(enabled = isQueueTop && !canPop) { nav.popOrHome() }
+    BackHandler(enabled = isQueueTop && !canPop) { nav.popOrHome(entryId) }
 
     // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 queue 时
     // 底槽不空裸，壁纸/透明容器铺满手势区（嵌套 sheet 经集合语义共存）
@@ -265,7 +267,7 @@ fun QueueScreen(
                         }
                     },
                 ) {
-                    nav.popOrHome()
+                    nav.popOrHome(entryId)
                     true
                 }
             },
@@ -321,7 +323,7 @@ fun QueueScreen(
                     title = "播放队列",
                     navigationIcon = PixelIcons.ArrowLeft,
                     // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
-                    onNavigation = { nav.popOrHome() },
+                    onNavigation = { nav.popOrHome(entryId) },
                     navigationContentDescription = "返回",
                     actions = {
                         // 循环模式入口——与播放页运输行循环钮同形（§6.8）

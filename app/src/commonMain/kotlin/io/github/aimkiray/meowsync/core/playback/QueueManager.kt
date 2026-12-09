@@ -314,12 +314,17 @@ class QueueManager(
         // 先行短路，保证 tracks[tappedIdx] 不越界
         val tappedIdx = startIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
         val currentItem = s.items.getOrNull(s.currentIndex)
+        val stuckIdle = shouldBePlaying &&
+            player?.playbackState == QueuePlayer.STATE_IDLE &&
+            player?.isPlaying == false
         if (tracks.isNotEmpty() && order == PlaybackOrder.LINEAR &&
             s.order == PlaybackOrder.LINEAR &&
             startPositionMs == 0L &&
             tracks[tappedIdx].id == currentItem?.track?.id &&
             source == s.source &&
-            player?.playbackState != QueuePlayer.STATE_ENDED
+            currentItem.failedReason == null &&
+            player?.playbackState != QueuePlayer.STATE_ENDED &&
+            !stuckIdle
         ) {
             if (playWhenReady && !shouldBePlaying) {
                 shouldBePlaying = true

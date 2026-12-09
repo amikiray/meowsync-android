@@ -57,6 +57,7 @@ class IosPlaybackHost(
     serverUrlProvider: ServerUrlProvider? = null,
     artworkLoader: (suspend (url: String) -> ByteArray?)? = null,
     localCovers: DownloadedCoverIndex? = null,
+    private val onDetach: () -> Unit = {},
 ) {
     private val audioSessionCenter = IosAudioSessionCenter(queueManager)
     private val lockScreenBridge = IosLockScreenBridge(
@@ -76,6 +77,9 @@ class IosPlaybackHost(
 
     /** 有效音量持续同步任务（attach 期存活，detach 取消——覆盖未写键 chrome 切换） */
     private var volumeSyncJob: Job? = null
+
+    /** 快照与倍速恢复任务（attach 期存活，detach 取消） */
+    private var restoreJob: Job? = null
 
     /**
      * `service.onCreate` 等价。幂等面：重复 attach 时 `QueueManager.attachPlayer`
@@ -111,13 +115,17 @@ class IosPlaybackHost(
                 platformLogWarn(TAG, "音量同步失败", error)
             }
         }
-        scope.launch(Dispatchers.Main) {
+        restoreJob?.cancel()
+        restoreJob = scope.launch(Dispatchers.Main) {
             // 快照恢复在 attachPlayer 之后；恢复后不自动播（§9.6，Finamp 语义）
             runCatching { queueManager.restoreSnapshot() }
                 .onFailure { platformLogWarn(TAG, "队列快照恢复失败", it) }
-            // §8.2 倍速持久化恢复（service 侧 exoPlayer.setPlaybackSpeed 同位）
-            runCatching { queueManager.setSpeed(settings.playbackSpeed.first()) }
-                .onFailure { platformLogWarn(TAG, "倍速恢复失败", it) }
+            // §8.2 倍速持久化恢复（仅倍速仍为默认 1.0f 时补齐，不覆写用户已调倍速）
+            runCatching {
+                if (queueManager.playback.value.speed == 1.0f) {
+                    queueManager.setSpeed(settings.playbackSpeed.first())
+                }
+            }.onFailure { platformLogWarn(TAG, "倍速恢复失败", it) }
         }
         // 登记收尾：全链挂接落定才可见——上方任一步抛错则保持 null 待重试
         this.player = player
@@ -125,6 +133,9 @@ class IosPlaybackHost(
 
     /** `service.onDestroy` 等价：桥/会话先撤，`detachPlayer` 内 QM 落末位置快照。 */
     fun detachPlayer() {
+        restoreJob?.cancel()
+        restoreJob = null
+        onDetach()
         lockScreenBridge.release()
         volumeSyncJob?.cancel()
         volumeSyncJob = null

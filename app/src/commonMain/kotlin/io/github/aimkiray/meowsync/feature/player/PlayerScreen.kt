@@ -117,6 +117,7 @@ import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.SourceKind
 import io.github.aimkiray.meowsync.core.util.sourceKind
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.feature.settings.shortQualityLabel
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
@@ -273,10 +274,11 @@ fun AnimatedContentScope.PlayerScreen(
     // 栈可弹时交还系统/NavHost 返回链（触发 player popExitTransition 下滑出层；
     // API34+ 且 enableOnBackInvokedCallback 开启时还有预测性返回手指跟踪），
     // 仅栈空兜底才拦截走 navigate-home。
+    val entryId = LocalNavEntryId.current
     val currentEntry by nav.currentBackStackEntryAsState()
     val isPlayerTop = routeBase(currentEntry?.destination?.route) == "player"
     val canPop = isPlayerTop && nav.previousBackStackEntry != null
-    BackHandler(enabled = isPlayerTop && !canPop) { nav.popOrHome() }
+    BackHandler(enabled = isPlayerTop && !canPop) { nav.popOrHome(entryId) }
 
     val ipodLcd = isIpodChrome()
 
@@ -290,7 +292,7 @@ fun AnimatedContentScope.PlayerScreen(
     fun dispatchDismissOnce() {
         if (!dismissDispatched) {
             dismissDispatched = true
-            nav.popOrHome()
+            nav.popOrHome(entryId)
         }
     }
 
@@ -476,7 +478,7 @@ fun AnimatedContentScope.PlayerScreen(
                 },
                 topBar = {
                     PlayerTopBar(
-                        onClose = { nav.popOrHome() },
+                        onClose = { nav.popOrHome(entryId) },
                         sourceName = queue.source?.name,
                         dimColor = chromeTextDim,
                         ipodActionsOpen = ipodActionsOpen,
@@ -495,7 +497,7 @@ fun AnimatedContentScope.PlayerScreen(
                         icon = PixelIcons.Music,
                         title = "暂无播放",
                         actionLabel = "返回",
-                        onAction = { nav.popOrHome() },
+                        onAction = { nav.popOrHome(entryId) },
                         modifier = Modifier
                             .padding(padding)
                             .fillMaxSize(),
@@ -1738,7 +1740,9 @@ private fun IpodNowPlaying(
         }
     }
 
-    BackHandler(enabled = (actionsOpen || controls.scrubbing) && !overlayOpen) {
+    BackHandler(
+        enabled = LocalIpodDestinationActive.current && (actionsOpen || controls.scrubbing) && !overlayOpen,
+    ) {
         when {
             actionsOpen -> onActionsOpenChange(false)
             controls.dragging -> Unit

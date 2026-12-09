@@ -175,21 +175,30 @@ class LyricsRepository(
             // CE 与 429 同列释槽（web abort/ERR_CANCELED 同口径）：切歌打断在途
             // 请求不烧本曲下次播放的水合机会——释槽后 CE 仍须外抛维持取消语义
             if (e is CancellationException) {
-                if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+                }
                 throw e
             }
-            if (e.isRateLimited() && sessionGen.load() == gen) hydrateTried.remove(track.id)
+            if (e.isRateLimited()) {
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+                }
+            }
             return
         }
-        if (sessionGen.load() != gen) return
         if (resp.code == 429) {
-            hydrateTried.remove(track.id)
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+            }
             return
         }
         // match=null（无正绑/负缓存行）与非 200 业务码同终态：不留痕、记账保留
         val boundId = resp.takeIf { it.code == 200 }?.match
             ?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
-        bindingCache[track.id] = boundId
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) bindingCache[track.id] = boundId
+        }
     }
 
     /**
@@ -231,15 +240,25 @@ class LyricsRepository(
             // 与水合读口同口径：CE（切歌打断在途请求）也释槽再外抛——RTT 窗内
             // 打断不烧本曲下次播放的首配机会（web rematchUnboundTried.delete 同列）
             if (e is CancellationException) {
-                if (sessionGen.load() == gen) rematchTried.remove(track.id)
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) rematchTried.remove(track.id)
+                }
                 throw e
             }
-            if (e.isRateLimited() && sessionGen.load() == gen) rematchTried.remove(track.id)
+            if (e.isRateLimited()) {
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) rematchTried.remove(track.id)
+                }
+            }
             return
         }
-        if (sessionGen.load() != gen) return
         val boundId = matched?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
-        bindingCache[track.id] = boundId
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            bindingCache[track.id] = boundId
+            true
+        }
+        if (!committed) return
         bundleInvalidate(track.id)
         _bindingEvents.tryEmit(track.id)
     }
@@ -274,23 +293,31 @@ class LyricsRepository(
         } catch (e: Throwable) {
             // 404 = 「没绑过」常态结局——确证无绑除提示账；其余异常（含传输层
             // 已归一的 ApiException）留账放行，归 null 不落 commit
-            if (sessionGen.load() == gen && e is ApiException && (e.httpStatus == 404 || e.code == 404)) {
-                manualOwners.remove(trackId)
+            if (e is ApiException && (e.httpStatus == 404 || e.code == 404)) {
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) manualOwners.remove(trackId)
+                }
             }
             return null
         }
         if (resp.code == 404) {          // 体 code 404（契约漂移防御，web 读口同查）
-            if (sessionGen.load() == gen) manualOwners.remove(trackId)
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen) manualOwners.remove(trackId)
+            }
             return null
         }
         val hit = resp.takeIf { it.code == 200 }?.resolvedHit ?: return null
         // 纯文本绑定 lrc 可缺席（正文在 plain）——两槽皆空才算「无绑」
         if (hit.lrc.isNullOrBlank() && hit.plain.isNullOrBlank()) {
-            if (sessionGen.load() == gen) manualOwners.remove(trackId)
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen) manualOwners.remove(trackId)
+            }
             return null
         }
-        if (sessionGen.load() == gen) {
-            manualOwners[trackId] = hit.extId?.takeIf { it.isNotBlank() } ?: trackId
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) {
+                manualOwners[trackId] = hit.extId?.takeIf { it.isNotBlank() } ?: trackId
+            }
         }
         return hit
     }
@@ -383,6 +410,7 @@ class LyricsRepository(
      */
     suspend fun pickManualLyric(track: Track, candidate: LyricCandidate): Boolean {
         val extId = candidate.extId.takeIf { it.isNotBlank() } ?: return false
+        val gen = sessionGen.load()
         val resp = runCatching {
             apiCall(json) {
                 api.bindManualLyric(
@@ -393,8 +421,13 @@ class LyricsRepository(
         // code==200 即绑定已落库——hit 缺席（契约漂移）不挡收口：属主提示
         // 回退 extId，缓存作废+事件照常（服务端态已变，界面不能停在旧词）
         if (resp?.code != 200) return false
-        manualOwners[track.id] =
-            resp.resolvedHit?.extId?.takeIf { it.isNotBlank() } ?: extId
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            manualOwners[track.id] =
+                resp.resolvedHit?.extId?.takeIf { it.isNotBlank() } ?: extId
+            true
+        }
+        if (!committed) return true
         bundleInvalidate(track.id)
         _bindingEvents.tryEmit(track.id)
         return true
@@ -406,11 +439,17 @@ class LyricsRepository(
      * 作废缓存 + 发事件）；失败归 false 不动本地态。
      */
     suspend fun unbindManualLyric(track: Track): Boolean {
+        val gen = sessionGen.load()
         val ok = runCatching {
             apiCall(json) { api.unbindManualLyric(track.id) }.code == 200
         }.getOrElse { e -> if (e is CancellationException) throw e else false }
         if (!ok) return false
-        manualOwners.remove(track.id)
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            manualOwners.remove(track.id)
+            true
+        }
+        if (!committed) return true
         bundleInvalidate(track.id)
         _bindingEvents.tryEmit(track.id)
         return true
@@ -434,7 +473,9 @@ class LyricsRepository(
         } catch (_: Throwable) {
             null
         } ?: return false
-        if (sessionGen.load() == gen) aiEnabledCache.store(enabled)
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) aiEnabledCache.store(enabled)
+        }
         return enabled
     }
 
@@ -459,12 +500,14 @@ class LyricsRepository(
             null
         }?.takeIf { it.code == 200 } ?: return null
         val t = resp.tlyric?.takeIf { it.isNotBlank() }
-        if (sessionGen.load() == gen) {
-            cacheUpdate(translationCache) { map ->
-                map.remove(lyricId)
-                map[lyricId] = t
-                if (map.size > TRANSLATION_CACHE_CAP) {
-                    map.keys.firstOrNull()?.let { map.remove(it) }
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) {
+                cacheUpdate(translationCache) { map ->
+                    map.remove(lyricId)
+                    map[lyricId] = t
+                    if (map.size > TRANSLATION_CACHE_CAP) {
+                        map.keys.firstOrNull()?.let { map.remove(it) }
+                    }
                 }
             }
         }

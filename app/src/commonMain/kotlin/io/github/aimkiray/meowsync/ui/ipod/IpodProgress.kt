@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -111,7 +112,11 @@ internal fun IpodAquaGlossTrack(
 ) {
     val lcd = LocalIpodColors.current
     val isDarkLcd = lcd.background.luminance() < 0.5f
-    val clampedFraction = fraction.coerceIn(0f, 1f)
+    // Keep animated/toggled draw inputs in State holders read only inside onDrawWithContent
+    // so drawWithCache does not rebuild all gradients/strokes on every playback tick or scrub frame.
+    val fractionState = rememberUpdatedState(fraction.coerceIn(0f, 1f))
+    val showFillState = rememberUpdatedState(showFill)
+    val showDiamondState = rememberUpdatedState(showDiamond)
     val baseColor = lcd.progressTrack.copy(alpha = if (isDarkLcd) 0.35f else 0.25f)
     val borderColor = lcd.textSecondary.copy(alpha = 0.22f)
 
@@ -185,13 +190,16 @@ internal fun IpodAquaGlossTrack(
 
             onDrawWithContent {
                 drawContent()
-                val fillW = if (showFill) (w * clampedFraction).coerceIn(0f, w) else 0f
+                val clampedFraction = fractionState.value
+                val drawFill = showFillState.value
+                val drawDiamond = showDiamondState.value
+                val fillW = if (drawFill) (w * clampedFraction).coerceIn(0f, w) else 0f
 
                 // 1. Track base.
                 drawRect(color = baseColor, topLeft = Offset.Zero, size = Size(w, h))
 
                 // 2. Exact `gloss-blue.svg` luminous aqua fill (bottom glow #2DD7FF).
-                if (showFill && fillW > 0f) {
+                if (drawFill && fillW > 0f) {
                     drawRect(
                         brush = fillBrush,
                         topLeft = Offset.Zero,
@@ -216,7 +224,7 @@ internal fun IpodAquaGlossTrack(
 
                 // 5. Exact `scrubber.svg` gleaming Aqua Diamond (Scrub mode).
                 var diamondCenterX = 0f
-                if (showDiamond) {
+                if (drawDiamond) {
                     diamondCenterX = ipodScrubberDiamondCenterX(clampedFraction, w, diamondHalfDiag)
                     val cy = h / 2f
                     val topLeft = Offset(diamondCenterX - diamondSide / 2f, cy - diamondSide / 2f)
@@ -270,14 +278,14 @@ internal fun IpodAquaGlossTrack(
                             topLeft = Offset(0f, h),
                             size = Size(w, reflH),
                         )
-                        if (showFill && fillW > 0f) {
+                        if (drawFill && fillW > 0f) {
                             drawRect(
                                 brush = reflFillBrush,
                                 topLeft = Offset(0f, h),
                                 size = Size(fillW, reflH),
                             )
                         }
-                        if (showDiamond && diamondHalfDiag > 0f) {
+                        if (drawDiamond && diamondHalfDiag > 0f) {
                             val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
                             drawCircle(
                                 brush = Brush.radialGradient(

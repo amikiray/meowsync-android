@@ -98,16 +98,20 @@ internal class DownloadTaskRunner(
             )
             val target = layout.audioFile(trackId, ext)
             val targetPath = layout.relative(target)
-            if (!part.renameTo(target)) {
-                throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
-            }
             var placedCover: String? = null
             var placedLyrics: String? = null
+            var renamedToTarget = false
             var finalized = false
             try {
+                // Fetch cancellable sidecars BEFORE renaming .part -> target so a pause/cancel
+                // during cover/lyrics I/O keeps the completed audio safely in .part for instant resume.
                 val notes = mutableListOf<String>()
                 placedCover = sidecars.fetchCover(trackId, track, ext, notes)
                 placedLyrics = sidecars.fetchLyrics(trackId, track, ext, notes)
+                if (!part.renameTo(target)) {
+                    throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
+                }
+                renamedToTarget = true
                 val completed = dao.completeIfRunning(
                     trackId = trackId,
                     filePath = targetPath,
@@ -122,6 +126,12 @@ internal class DownloadTaskRunner(
                     if (cur?.state == DownloadState.COMPLETED) {
                         if (cur.filePath != targetPath) {
                             runCatching { target.delete() }
+                        }
+                        if (placedCover != null && placedCover != cur.coverPath) {
+                            runCatching { layout.resolve(placedCover)?.delete() }
+                        }
+                        if (placedLyrics != null && placedLyrics != cur.lyricsPath) {
+                            runCatching { layout.resolve(placedLyrics)?.delete() }
                         }
                     } else if (cur == null) {
                         runCatching { target.delete() }
@@ -144,7 +154,9 @@ internal class DownloadTaskRunner(
                 trackRefs.remove(trackId)       // 终态清凭据，防只增不减
             } finally {
                 if (!finalized) {
-                    runCatching { target.delete() }
+                    if (renamedToTarget) {
+                        runCatching { if (!target.renameTo(part)) target.delete() }
+                    }
                     listOfNotNull(placedCover, placedLyrics)
                         .forEach { runCatching { layout.resolve(it)?.delete() } }
                 }

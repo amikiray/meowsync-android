@@ -384,8 +384,8 @@ fun PixelChip(
         val lcd = LocalIpodColors.current
         val interactive = onClick != null
         val fg = when {
+            selected -> if (interactive && !enabled) lcd.selectedForeground.copy(alpha = 0.6f) else lcd.selectedForeground
             interactive && !enabled -> lcd.textSecondary
-            selected -> lcd.selectedForeground
             else -> lcd.text
         }
         Box(

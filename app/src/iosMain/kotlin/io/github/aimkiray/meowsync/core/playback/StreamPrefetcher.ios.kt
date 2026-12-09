@@ -76,7 +76,10 @@ class StreamPrefetcher(
             var batch: Job? = null
             val inFlight = mutableSetOf<String>()
             queueManager.queueState.distinctUntilChanged { old, new ->
-                old.items == new.items && old.currentIndex == new.currentIndex && old.loopMode == new.loopMode
+                old.currentIndex == new.currentIndex &&
+                    old.loopMode == new.loopMode &&
+                    old.items.size == new.items.size &&
+                    old.items.indices.all { i -> old.items[i].queueId == new.items[i].queueId }
             }.collect { state ->
                 batch?.cancel()
                 val context = resolution.capture()

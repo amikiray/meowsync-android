@@ -196,7 +196,7 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
     override suspend fun removeLocalMirror(localId: String): OkResponse =
         client.delete(
             URLBuilder(placeholder("/downloads/local/mirror"))
-                .apply { appendPathSegments(listOf(localId)) }
+                .apply { appendPathSegments(listOf(localId), encodeSlash = true) }
                 .buildString(),
         ).body()
 
@@ -207,7 +207,7 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
         kind: String,
     ): String = client.get(
         URLBuilder(placeholder("/downloads/songs"))
-            .apply { appendPathSegments(listOf(id, "file")) }
+            .apply { appendPathSegments(listOf(id, "file"), encodeSlash = true) }
             .buildString(),
     ) {
         parameter("playlistId", playlistId)
@@ -218,7 +218,7 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
     override suspend fun songDownloadStatus(id: String): SongDownloadStatusResponse =
         client.get(
             URLBuilder(placeholder("/downloads/songs"))
-                .apply { appendPathSegments(listOf(id, "status")) }
+                .apply { appendPathSegments(listOf(id, "status"), encodeSlash = true) }
                 .buildString(),
         ).body()
 
@@ -231,7 +231,7 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
     ): String? = try {
         client.head(
             URLBuilder(placeholder("/downloads/songs"))
-                .apply { appendPathSegments(listOf(id, "file")) }
+                .apply { appendPathSegments(listOf(id, "file"), encodeSlash = true) }
                 .buildString(),
         ) {
             parameter("playlistId", playlistId)
@@ -254,14 +254,14 @@ class KtorMeowSyncApi(private val client: HttpClient) : MeowSyncApi {
     override suspend fun songMeta(songId: String): SongMetaResponse =
         client.get(
             URLBuilder(placeholder("/song-meta"))
-                .apply { appendPathSegments(listOf(songId)) }
+                .apply { appendPathSegments(listOf(songId), encodeSlash = true) }
                 .buildString(),
         ).body()
 
     override suspend fun putSongMeta(songId: String, body: SongMetaBody): SongMetaResponse =
         client.put(
             URLBuilder(placeholder("/song-meta"))
-                .apply { appendPathSegments(listOf(songId)) }
+                .apply { appendPathSegments(listOf(songId), encodeSlash = true) }
                 .buildString(),
         ) { jsonBody(body) }.body()
 

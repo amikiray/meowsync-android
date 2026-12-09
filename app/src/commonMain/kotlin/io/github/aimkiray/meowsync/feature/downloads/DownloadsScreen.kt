@@ -31,7 +31,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -41,8 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.core.data.DownloadState
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
+import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredSideInset
 import io.github.aimkiray.meowsync.ui.components.CoverImage
@@ -86,6 +91,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * SquareAlert 徽标（§6.14 图标组）、`PixelProgressBar` 行底 6dp、
  * `PixelDialog` 双确认框。ViewModel 调用与导航契约零改动。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DownloadsScreen(
     navController: NavController,
@@ -95,9 +101,16 @@ fun DownloadsScreen(
     // S15：与其余屏同口径的 lifecycle 收集（切后台不白跑 combine）
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playScope = rememberCoroutineScope()
+    val entryId = LocalNavEntryId.current
+    val currentEntry by navController.currentBackStackEntryAsState()
+    val isDownloadsTop = routeBase(currentEntry?.destination?.route) == "downloads"
+    val canPop = isDownloadsTop && navController.previousBackStackEntry != null
+    // 通知单栈落地（previousBackStackEntry==null）时系统返回键回 home 而非直接退出应用
+    BackHandler(enabled = isDownloadsTop && !canPop) { navController.popOrHome(entryId) }
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCandidate by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(deleteCandidate, uiState.rows) {
+    LaunchedEffect(deleteCandidate, uiState.loaded, uiState.rows) {
+        if (!uiState.loaded) return@LaunchedEffect
         val candidate = deleteCandidate ?: return@LaunchedEffect
         if (uiState.rows.none { it.trackId == candidate }) {
             deleteCandidate = null
@@ -133,7 +146,7 @@ fun DownloadsScreen(
             PixelTopBar(
                 title = "下载管理",
                 // downloads 可作通知落地 startDestination——栈空时回 home 而非退壳
-                onNavigation = { navController.popOrHome() },
+                onNavigation = { navController.popOrHome(entryId) },
             )
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),

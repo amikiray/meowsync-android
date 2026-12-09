@@ -39,7 +39,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
@@ -91,6 +93,7 @@ fun LoginScreen(
     // 非 startDestination 再入（settings「去登录」/session 过期跳入）给显式返回
     // 逃生口——复刻 OnboardingScreen canGoBack 范式（S3-1）；login 作
     // startDestination 时 previousBackStackEntry==null 不显示
+    val entryId = LocalNavEntryId.current
     val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
     Box(Modifier.fillMaxSize()) {
         LoginContent(
@@ -105,7 +108,7 @@ fun LoginScreen(
         if (canGoBack) {
             PixelIconButton(
                 icon = PixelIcons.ArrowLeft,
-                onClick = { navController.popBackStack() },
+                onClick = { navController.popEntrySafely(entryId) },
                 contentDescription = "返回",
                 boxed = false,
                 // C-2：壳层常驻 0-inset，本钮自持 statusBars 内边距

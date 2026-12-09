@@ -704,12 +704,20 @@ class TrackDownloadManager internal constructor(
             }
         }
         val row = dao.byTrackId(trackId)
+        // Sweep disk BEFORE deleting the DB row so an invalid/undeletable owned artifact
+        // surfaces IOException while keeping the DB row retryable.
         withContext(ioDispatcher) { sweeper.deleteFor(trackId, row) }
         dao.deleteById(trackId)
-        // 若删除窗口内 pumpOnce 对原 QUEUED 行新起了 worker，立即取消并清扫残件
-        slots.job(trackId)?.let { racedJob ->
+        // If pumpOnce raced a QUEUED row into a worker during the disk sweep above,
+        // stop it (throwing on timeout) and re-sweep so no newly written files are orphaned.
+        val racedJob = slots.job(trackId)
+        if (racedJob != null) {
             racedJob.cancel()
-            withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { racedJob.join() }
+            if (withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { racedJob.join() } == null) {
+                throw IOException("raced download worker did not stop")
+            }
+        }
+        if (racedJob != null || row?.state == DownloadState.QUEUED) {
             withContext(ioDispatcher) { sweeper.deleteFor(trackId, null) }
         }
         trackRefs.remove(trackId)
@@ -780,7 +788,7 @@ class TrackDownloadManager internal constructor(
                 if (row.state != DownloadState.COMPLETED ||
                     FILE_TRACK_ID_RE.matches(row.trackId)
                 ) {
-                    sweeper.deleteFor(row.trackId, row)
+                    withContext(ioDispatcher) { sweeper.deleteFor(row.trackId, row) }
                     dao.deleteById(row.trackId)
                     trackRefs.remove(row.trackId)
                 }

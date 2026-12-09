@@ -258,7 +258,7 @@ internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
     if (!schemeOk || url.host.isBlank()) return null
     if (url.encodedQuery.isNotEmpty() || '?' in raw ||
         url.fragment.isNotEmpty() || '#' in raw ||
-        !url.encodedUser.isNullOrEmpty() || !url.encodedPassword.isNullOrEmpty()
+        url.encodedUser != null || url.encodedPassword != null
     ) {
         return null
     }

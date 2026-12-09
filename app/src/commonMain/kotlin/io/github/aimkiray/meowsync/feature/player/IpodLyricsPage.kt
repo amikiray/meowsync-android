@@ -62,6 +62,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.ipod.IpodLiveValue
 import io.github.aimkiray.meowsync.ui.ipod.IpodMenuRowHeight
@@ -595,6 +596,7 @@ internal fun IpodLyricsPage(
     )
 
     // System back gestures mirror the frame MENU button: unwind adjust mode -> close settings -> pop to Now Playing.
+    val entryId = LocalNavEntryId.current
     val currentEntry by nav.currentBackStackEntryAsState()
     val isLyricsTop = routeBase(currentEntry?.destination?.route) == "lyrics"
     val canPop = isLyricsTop && nav.previousBackStackEntry != null
@@ -603,7 +605,7 @@ internal fun IpodLyricsPage(
         if (result.consumed) {
             updateSettings(result.state)
         } else {
-            nav.popOrHome()
+            nav.popOrHome(entryId)
         }
     }
 
@@ -1138,7 +1140,7 @@ private fun IpodSyncedLyrics(
         if (suppressedUntilMs <= 0L) return@LaunchedEffect
         val wait = suppressedUntilMs - nowMs()
         if (wait > 0L) delay(wait)
-        if (!ipodLyricFollowSuppressed(suppressedUntilMs, nowMs())) {
+        if (!ipodLyricFollowSuppressed(suppressedUntilMs, nowMs()) && !listState.isScrollInProgress) {
             onBumpFollowToken()
         }
     }

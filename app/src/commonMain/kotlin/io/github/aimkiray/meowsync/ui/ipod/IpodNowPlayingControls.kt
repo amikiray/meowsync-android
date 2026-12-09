@@ -265,11 +265,14 @@ fun rememberIpodNowPlayingControlState(
     }
     // Safety release: if the player is detached or a volume write fails without echoing
     // playback.volume, never keep wheelVolumePending latched forever.
+    val latestPlaybackVolume = rememberUpdatedState(playback.volume)
     LaunchedEffect(state.volumeState.interactionSerial, queueId) {
         if (!state.wheelVolumePending) return@LaunchedEffect
         delay(1_500L)
-        state.wheelVolumePending = false
-        state.wheelVolume = playback.volume
+        if (state.wheelVolumePending) {
+            state.wheelVolumePending = false
+            state.wheelVolume = latestPlaybackVolume.value
+        }
     }
     LaunchedEffect(state.volumeState.interactionSerial, queueId) {
         val serial = state.volumeState.interactionSerial

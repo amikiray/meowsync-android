@@ -95,9 +95,11 @@ class ConnectivityManagerChangeSignal(
             }
             override fun onLost(network: Network) { trySend(Unit) }
         }
-        cm?.registerDefaultNetworkCallback(callback)
+        val registered = cm != null && runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }.isSuccess
         awaitClose {
-            if (cm != null) runCatching { cm.unregisterNetworkCallback(callback) }
+            if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
         }
     }.conflate()
 }

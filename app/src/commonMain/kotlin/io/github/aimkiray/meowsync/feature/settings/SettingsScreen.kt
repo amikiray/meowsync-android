@@ -46,7 +46,9 @@ import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.themepack.themePackImportSupported
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.GhostTextAction
@@ -125,13 +127,14 @@ fun SettingsScreen(
         }
     }
 
+    val entryId = LocalNavEntryId.current
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
         containerColor = Color.Transparent,
         topBar = {
             PixelTopBar(
                 title = "设置",
-                onNavigation = { navController.navigateUp() },
+                onNavigation = { navController.popEntrySafely(entryId) },
             )
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },

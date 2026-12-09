@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.core.network.isSslError
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
 import kotlinx.coroutines.CancellationException
@@ -94,7 +95,7 @@ class LoginViewModel(
         // 防护性直达（§13.1 决策同序）：服务端 `setupRequired = !authEnabled` 互反——
         // setupRequired 判在前；另补 login/setup 双模互转（进错模式时纠偏）。
         viewModelScope.launch {
-            val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+            val status = runSuspendCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
                 ?: return@launch          // 拉不到状态就留在表单（错误由提交路径兜底）
             sessionManager.applyStatus(status)
             val target = when {
@@ -165,7 +166,7 @@ class LoginViewModel(
                     throw ApiException(resp.code, "unexpected code ${resp.code}", httpStatus = 200)
                 }
                 // 以 /auth/status 为会话事实源刷新状态（含 username）；失败按登录回包兜底
-                val status = runCatching { apiCall(json) { api.authStatus() } }
+                val status = runSuspendCatching { apiCall(json) { api.authStatus() } }
                     .getOrNull()?.data
                 sessionManager.applyStatus(
                     status ?: AuthStatus(

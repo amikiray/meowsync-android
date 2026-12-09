@@ -330,9 +330,11 @@ fun AppScaffold(
                                 if (route == "home") {
                                     return@IpodWheelPlayingSlot
                                 }
-                                nav.navigate(Routes.Home) {
-                                    popUpTo(0) { inclusive = true }
-                                    launchSingleTop = true
+                                if (!nav.popBackStack(Routes.Home, inclusive = false)) {
+                                    nav.navigate(Routes.Home) {
+                                        popUpTo(0) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onSelectClick = {
@@ -854,15 +856,18 @@ private const val DELTA_CHROME_EXIT_MS = 150
 /**
  * Transitions delta chrome (`tabBar to navRail`) without collapsing already-mounted chrome
  * when lifecycle momentarily drops to `STARTED` (e.g., dialog, split-screen, or pause).
- * Unmounts (`!want`) apply immediately; new mounts (`!applied && want`) wait for `RESUMED`.
+ * Unmounts (`!want`) apply immediately; new mounts from unmounted (`!mounted && want`)
+ * wait for `RESUMED`, while `TabBar <-> NavRail` swaps across split-screen resizes remain live.
  */
 internal fun nextDeltaChrome(
     applied: Pair<Boolean, Boolean>,
     want: Pair<Boolean, Boolean>,
     resumed: Boolean,
-): Pair<Boolean, Boolean> =
-    (want.first && (applied.first || resumed)) to
-        (want.second && (applied.second || resumed))
+): Pair<Boolean, Boolean> {
+    val mounted = applied.first || applied.second
+    return (want.first && (mounted || resumed)) to
+        (want.second && (mounted || resumed))
+}
 
 /** home 路由且非 Expanded → 底部 HomeTabBar。 */
 internal fun showsHomeTabBar(route: String?, widthClass: WindowWidthClass): Boolean =

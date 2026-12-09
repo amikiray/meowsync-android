@@ -43,11 +43,15 @@ import io.github.aimkiray.meowsync.ui.components.userMessage
 import io.github.aimkiray.meowsync.ui.nav.Routes
 import io.github.aimkiray.meowsync.ui.nav.toPlaylistRoute
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.decrementAndFetch
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -268,7 +272,7 @@ class PlaylistViewModel(
         return viewModelScope.launch {
             val keepContent = _state.value is ScreenState.Ready
             if (keepContent) {
-                _pullRefreshing.value = true
+                beginPullRefresh()
             } else {
                 _state.value = ScreenState.Loading
             }
@@ -313,7 +317,7 @@ class PlaylistViewModel(
             } catch (e: Exception) {
                 failLoad(keepContent, e.userMessage())
             } finally {
-                _pullRefreshing.value = false
+                if (keepContent) endPullRefresh()
             }
         }
     }
@@ -331,7 +335,7 @@ class PlaylistViewModel(
     private fun loadNc(r: Ref): Job = viewModelScope.launch {
         val keepContent = _state.value is ScreenState.Ready
         if (keepContent) {
-            _pullRefreshing.value = true
+            beginPullRefresh()
         } else {
             _state.value = ScreenState.Loading
         }
@@ -369,7 +373,7 @@ class PlaylistViewModel(
         } catch (e: Exception) {
             failLoad(keepContent, e.userMessage())
         } finally {
-            _pullRefreshing.value = false
+            if (keepContent) endPullRefresh()
         }
     }
 
@@ -547,15 +551,27 @@ class PlaylistViewModel(
      */
     fun addToPlaylist(track: Track, playlistId: String) {
         appScope.launch {
-            runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
-                .onSuccess { notify(playlistAppendNotice(it, track.name)) }
-                .onFailure { notify(it.userMessage()) }
+            val msg = runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
+                .fold(
+                    onSuccess = { playlistAppendNotice(it, track.name) },
+                    onFailure = { it.userMessage() },
+                )
+            if (viewModelScope.isActive) notify(msg) else AppNotices.post(msg)
         }
     }
 
     // ── srv_/lib_ 管理动作（顶部菜单）──
 
+    private val activePullRefreshes = AtomicInt(0)
     private val refreshServerInFlight = AtomicBoolean(false)
+
+    private fun beginPullRefresh() {
+        _pullRefreshing.value = activePullRefreshes.incrementAndFetch() > 0
+    }
+
+    private fun endPullRefresh() {
+        _pullRefreshing.value = activePullRefreshes.decrementAndFetch() > 0
+    }
 
     /**
      * srv_ 服务端歌单刷新（上游重拉）。守卫收紧为 [PlaylistDetail.refreshable]
@@ -567,7 +583,7 @@ class PlaylistViewModel(
         if ((_state.value as? ScreenState.Ready)?.data?.refreshable != true) return
         val dbId = r.raw.toLongOrNull() ?: return
         if (!refreshServerInFlight.compareAndSet(false, true)) return
-        _pullRefreshing.value = true
+        beginPullRefresh()
         viewModelScope.launch {
             try {
                 runSuspendCatching { apiCall(json) { api.refreshPlaylist(dbId) } }
@@ -584,7 +600,7 @@ class PlaylistViewModel(
                     }
                     .onFailure { notify(it.userMessage()) }
             } finally {
-                _pullRefreshing.value = false
+                endPullRefresh()
                 refreshServerInFlight.store(false)
             }
         }
