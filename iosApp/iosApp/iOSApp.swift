@@ -12,12 +12,42 @@ import MeowSync
  */
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    /// 兜底持有窗口：覆盖从旧版 SwiftUI App 原地升级时系统恢复的遗留 UISceneSession
+    /// （其持久化配置不含 SceneDelegate，UIKit 恢复旧 session 不会重调 configurationForConnecting）。
+    private var fallbackWindows: [ObjectIdentifier: UIWindow] = [:]
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         IosBackgroundSessionBridgeKt.warmUpIosRuntime()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSceneWillConnect(_:)),
+            name: UIScene.willConnectNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSceneDidDisconnect(_:)),
+            name: UIScene.didDisconnectNotification,
+            object: nil
+        )
         return true
+    }
+
+    @objc private func handleSceneWillConnect(_ notification: Notification) {
+        guard let windowScene = notification.object as? UIWindowScene else { return }
+        if windowScene.delegate is SceneDelegate || !windowScene.windows.isEmpty { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = HostingContainerViewController()
+        fallbackWindows[ObjectIdentifier(windowScene)] = window
+        window.makeKeyAndVisible()
+    }
+
+    @objc private func handleSceneDidDisconnect(_ notification: Notification) {
+        guard let windowScene = notification.object as? UIWindowScene else { return }
+        fallbackWindows.removeValue(forKey: ObjectIdentifier(windowScene))
     }
 
     func application(
