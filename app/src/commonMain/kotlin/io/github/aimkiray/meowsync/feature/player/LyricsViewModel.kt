@@ -205,6 +205,7 @@ class LyricsViewModel(
     private var lastConfirmedOffsetMs = 0
     private var lastConfirmedOffsetGen = 0L
     private val loadGeneration = AtomicLong(0L)
+    private var pickerSessionGen = 0L
     private var pickerJob: Job? = null
     private val bindingReloads = MutableSharedFlow<QueueItem>(extraBufferCapacity = 16)
 
@@ -307,6 +308,7 @@ class LyricsViewModel(
                 .map { it to false }
             merge(trackChanges, reloads).collectLatest { (item, trackChanged) ->
                 if (trackChanged) {
+                    pickerSessionGen++
                     pickerJob?.cancel()
                     pickerJob = null
                     _candidateState.value = LyricPickerState.Closed
@@ -615,6 +617,7 @@ class LyricsViewModel(
         // 重入闸：非 Closed 态（Loading 在装 / Ready 已开）的入口连点直接拒——
         // 再发一遍候选池+绑定读口是纯双发，Ready 重进也无刷新语义只会盖现态
         if (_candidateState.value != LyricPickerState.Closed) return
+        val sessionGen = ++pickerSessionGen
         _candidateState.value = LyricPickerState.Loading
         pickerJob?.cancel()
         pickerJob = viewModelScope.launch {
@@ -623,6 +626,7 @@ class LyricsViewModel(
                 val binding = async { lyrics.manualLyricBinding(track) }
                 candidates.await().distinctBy { it.extId } to binding.await()
             }
+            if (sessionGen != pickerSessionGen) return@launch
             _candidateState.update {
                 if (it is LyricPickerState.Loading &&
                     queueState.value.current?.track?.id == track.id
@@ -636,6 +640,7 @@ class LyricsViewModel(
     }
 
     fun dismissPicker() {
+        pickerSessionGen++
         pickerJob?.cancel()
         pickerJob = null
         _candidateState.value = LyricPickerState.Closed
@@ -654,28 +659,39 @@ class LyricsViewModel(
         // 错绑新曲。repo 写口仅消费 `track.id`（POST id / manualOwners /
         // bundleInvalidate / bindingEvents 同键），故以属主 id 重建 Track 喂签名
         val track = Track(id = ready.trackId)
+        val sessionGen = pickerSessionGen
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.pickManualLyric(track, candidate)
+            val sameSession = sessionGen == pickerSessionGen
+            val stillCurrentTrack = queueState.value.current?.track?.id == track.id
             if (ok) {
-                _notice.trySend("已切换为 ${lyricSourceLabel(candidate.source)} 词源")
-                _candidateState.update { st ->
-                    if (st is LyricPickerState.Ready && st.trackId == track.id) {
-                        LyricPickerState.Closed
-                    } else {
-                        st
+                if (sameSession || stillCurrentTrack) {
+                    _notice.trySend("已切换为 ${lyricSourceLabel(candidate.source)} 词源")
+                }
+                if (sameSession) {
+                    _candidateState.update { st ->
+                        if (st is LyricPickerState.Ready && st.trackId == track.id) {
+                            LyricPickerState.Closed
+                        } else {
+                            st
+                        }
                     }
                 }
             } else {
-                _notice.trySend("切换词源失败，请稍后再试")
-                _candidateState.update { st ->
-                    if (st is LyricPickerState.Ready &&
-                        st.trackId == track.id &&
-                        queueState.value.current?.track?.id == track.id
-                    ) {
-                        st.copy(busy = false)
-                    } else {
-                        st
+                if (sameSession || stillCurrentTrack) {
+                    _notice.trySend("切换词源失败，请稍后再试")
+                }
+                if (sameSession) {
+                    _candidateState.update { st ->
+                        if (st is LyricPickerState.Ready &&
+                            st.trackId == track.id &&
+                            stillCurrentTrack
+                        ) {
+                            st.copy(busy = false)
+                        } else {
+                            st
+                        }
                     }
                 }
             }
@@ -693,18 +709,25 @@ class LyricsViewModel(
         // SF-1：同 pick——解绑目标锚 `Ready.trackId` 属主快照，残留窗内不
         // 误摘新曲的绑定（repo 写口仅消费 `track.id`）
         val track = Track(id = ready.trackId)
+        val sessionGen = pickerSessionGen
         _candidateState.value = ready.copy(busy = true)
         viewModelScope.launch {
             val ok = lyrics.unbindManualLyric(track)
-            _notice.trySend(if (ok) "已恢复自动匹配" else "操作失败，请稍后再试")
-            _candidateState.update { st ->
-                if (st is LyricPickerState.Ready &&
-                    st.trackId == track.id &&
-                    queueState.value.current?.track?.id == track.id
-                ) {
-                    st.copy(bound = if (ok) null else st.bound, busy = false)
-                } else {
-                    st
+            val sameSession = sessionGen == pickerSessionGen
+            val stillCurrentTrack = queueState.value.current?.track?.id == track.id
+            if (sameSession || stillCurrentTrack) {
+                _notice.trySend(if (ok) "已恢复自动匹配" else "操作失败，请稍后再试")
+            }
+            if (sameSession) {
+                _candidateState.update { st ->
+                    if (st is LyricPickerState.Ready &&
+                        st.trackId == track.id &&
+                        stillCurrentTrack
+                    ) {
+                        st.copy(bound = if (ok) null else st.bound, busy = false)
+                    } else {
+                        st
+                    }
                 }
             }
         }

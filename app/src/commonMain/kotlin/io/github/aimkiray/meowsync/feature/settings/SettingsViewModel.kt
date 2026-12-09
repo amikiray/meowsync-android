@@ -23,6 +23,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -216,12 +217,17 @@ class SettingsViewModel(
     private val _themePacks = MutableStateFlow<List<ThemePackManifest>>(emptyList())
     val themePacks: StateFlow<List<ThemePackManifest>> = _themePacks.asStateFlow()
 
+    private var refreshAccountJob: Job? = null
+    private val logoutInFlight = AtomicBoolean(false)
+
     init {
         refreshAccount()
         refreshThemePacks()
-        // 换服或登出后旧 _account 快照立即作废，避免残留旧用户名/已认证态
+        // 换服或登出后旧 _account 快照立即作废并取消在途账号探测，避免旧服回写
         viewModelScope.launch {
             settings.serverUrl.distinctUntilChanged().drop(1).collect {
+                refreshAccountJob?.cancel()
+                refreshAccountJob = null
                 _account.value = null
             }
         }
@@ -246,12 +252,16 @@ class SettingsViewModel(
 
     /** §14 账号信息：authStatus 定部署态；已登录时补 /auth/me 的 role */
     fun refreshAccount() {
-        viewModelScope.launch {
+        if (logoutInFlight.load()) return
+        refreshAccountJob?.cancel()
+        refreshAccountJob = viewModelScope.launch {
             val status = runSuspendCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+            if (logoutInFlight.load()) return@launch
             if (status != null) {
                 sessionManager.applyStatus(status)
                 if (status.authEnabled && status.authenticated) {
                     val me = runSuspendCatching { apiCall(json) { api.authMe() } }.getOrNull()?.data
+                    if (logoutInFlight.load()) return@launch
                     _account.value = AccountInfo(
                         authEnabled = true,
                         authenticated = true,
@@ -488,10 +498,12 @@ class SettingsViewModel(
 
     // ── §14 退出登录：/auth/logout + CookieJar.clear → 回 login ──
 
-    private val logoutInFlight = AtomicBoolean(false)
-
     fun logout() {
         if (!logoutInFlight.compareAndSet(false, true)) return
+        // Cancel any in-flight refreshAccount() before logout starts so its /auth/status
+        // response cannot bump SessionManager.sessionGen and abort local cookie clearing.
+        refreshAccountJob?.cancel()
+        refreshAccountJob = null
         viewModelScope.launch {
             try {
                 // Run bounded server-side /auth/logout BEFORE clearing cookies & navigating to login

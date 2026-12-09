@@ -186,6 +186,8 @@ actual class ServerReachability(
         val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
             pingRepository().ping(base).toReachable()
         } ?: false
+        // Guard against server switches while /ping was in flight: stale probe must never clobber new server.
+        if (serverUrlStore.currentHttpUrl() != base) return
         val afterMark = lastContactMark
         if (afterMark != null && afterMark > probeStart &&
             lastContactHost == base.host && lastContactPort == base.port

@@ -1086,6 +1086,7 @@ private fun SettingsAboutPage(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun SettingsTokenPage(
     current: String?,
@@ -1117,6 +1118,10 @@ private fun SettingsTokenPage(
     LaunchedEffect(resolvedFocus) { focusedIndex = resolvedFocus }
     val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
 
+    BackHandler(enabled = LocalIpodDestinationActive.current && !overlayOpen && fieldFocused) {
+        fieldFocused = false
+        focusManager.clearFocus()
+    }
     IpodMenuTarget(
         enabled = wheelEnabled,
         itemCount = 3,

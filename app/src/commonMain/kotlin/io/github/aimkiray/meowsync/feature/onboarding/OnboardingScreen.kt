@@ -101,6 +101,7 @@ fun OnboardingScreen(
     // 加左上角返回按钮；首装态 onboarding 是 startDestination，
     // previousBackStackEntry==null → 不显示。remember(navController) 包住求值：
     // backStack 变化不经 StateFlow 触发重组，入口帧判定一次即可
+    val entryId = LocalNavEntryId.current
     val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
     Box(Modifier.fillMaxSize()) {
         OnboardingContent(
@@ -111,7 +112,7 @@ fun OnboardingScreen(
         if (canGoBack) {
             PixelIconButton(
                 icon = PixelIcons.ArrowLeft,
-                onClick = { navController.popBackStack() },
+                onClick = { navController.popEntrySafely(entryId) },
                 contentDescription = "返回",
                 boxed = false,
                 // C-2：壳层常驻 0-inset，本钮自持 statusBars 内边距

@@ -73,8 +73,8 @@ class DownloadExecutorService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Android 15 (targetSdk 35) dataSync FGS 超时回调：立刻停服避免 RemoteServiceException
-        stopSelf(startId)
+        // Android 15 (targetSdk 35) dataSync FGS 超时回调：无条件停服（避免新 startId 令 stopSelf(startId) 成 no-op）
+        stopSelf()
     }
 
     override fun onDestroy() {

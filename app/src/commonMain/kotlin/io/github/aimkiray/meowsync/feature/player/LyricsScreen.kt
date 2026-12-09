@@ -34,6 +34,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
@@ -110,10 +111,11 @@ fun LyricsScreen(
 
     // 系统返回键与顶栏返回同语义——栈可弹时交还 NavHost（支持预测性返回）；
     // 仅栈顶且无法 pop 时兜底回 home
+    val entryId = LocalNavEntryId.current
     val currentEntry by nav.currentBackStackEntryAsState()
     val isLyricsTop = routeBase(currentEntry?.destination?.route) == "lyrics"
     val canPop = isLyricsTop && nav.previousBackStackEntry != null
-    BackHandler(enabled = isLyricsTop && !canPop) { nav.popOrHome() }
+    BackHandler(enabled = isLyricsTop && !canPop) { nav.popOrHome(entryId) }
 
     // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 lyrics 时
     // 底槽不空裸（无歌单 TabBar/MiniPlayer 槽），队列/歌词页壁纸铺满手势区
@@ -205,7 +207,7 @@ fun LyricsScreen(
                     onCycleMode = vm::cycleDisplayMode,
                     onOpenPicker = vm::openPicker,
                     // 防御性兜底：栈空回 home（routeFor 不映射 lyrics——不会真作落地页）
-                    onBack = { nav.popOrHome() },
+                    onBack = { nav.popOrHome(entryId) },
                     dimColor = chromeTextDim,
                 )
             },

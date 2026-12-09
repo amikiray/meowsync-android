@@ -73,6 +73,15 @@ class Batch6PixelFixesTest {
             false to true,
             nextDeltaChrome(applied = false to true, want = false to true, resumed = false),
         )
+        // Split-screen resize while unfocused (STARTED) swaps TabBar <-> NavRail without hiding both
+        assertEquals(
+            false to true,
+            nextDeltaChrome(applied = true to false, want = false to true, resumed = false),
+        )
+        assertEquals(
+            true to false,
+            nextDeltaChrome(applied = false to true, want = true to false, resumed = false),
+        )
         // Route leaves home (!want) -> unmount immediately even while !resumed
         assertEquals(
             false to false,

@@ -59,6 +59,17 @@ class Batch2PlaybackFixesTest {
         val linearIdx = tracks.indexOfFirst { it.id == curId }
         qm.playQueue(tracks, startIndex = linearIdx, source = src, order = PlaybackOrder.LINEAR)
         assertEquals(PlaybackOrder.LINEAR, qm.queueState.value.order)
+
+        // STATE_IDLE with shouldBePlaying=true and !isPlaying (e.g. post-error): re-tapping must rebuild/re-prepare
+        val oldQueueId = qm.queueState.value.current!!.queueId
+        player.playbackState = QueuePlayer.STATE_IDLE
+        player.isPlaying = false
+        player.playWhenReady = false
+        qm.playQueue(tracks, startIndex = linearIdx, source = src, order = PlaybackOrder.LINEAR)
+        assertTrue(
+            "Re-tapping current track in STATE_IDLE must rebuild queue instead of no-op",
+            qm.queueState.value.current!!.queueId != oldQueueId,
+        )
     }
 
     @Test
@@ -115,18 +126,21 @@ class Batch2PlaybackFixesTest {
     fun `PlaybackErrorCore reset cancels pending transient retry on long-lived scope`() = runTest {
         val (qm, player) = newManager(backgroundScope)
         qm.playQueue(listOf(track("a")), startIndex = 0, source = src)
+        // Simulate playback error stopping the player while QueueManager's shouldBePlaying stays true
+        // (so without reset(), retryCurrent() would genuinely resume/re-prepare the player).
+        player.playWhenReady = false
+        player.playbackState = QueuePlayer.STATE_IDLE
         val sessionManager = SessionManager(OkHttpSessionCookieJar(InMemoryCookieStore()))
         val core = object : PlaybackErrorCore(qm, sessionManager, backgroundScope) {
             override fun launchOnPlayerThread(block: suspend () -> Unit) =
                 kotlinx.coroutines.CoroutineScope(coroutineContext).launch { block() }
             fun triggerTransient() = handleTransientError("IO", retryAfterMs = 1_000L, isRateLimited = false)
         }
-        qm.pause()
-        assertFalse(player.playWhenReady)
         core.triggerTransient()
         core.reset()
         advanceTimeBy(5_000L)
         advanceUntilIdle()
+        // If reset() did not cancel the retry job, retryCurrent() would have set playWhenReady = true.
         assertFalse(player.playWhenReady)
     }
 

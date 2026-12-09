@@ -9,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -232,7 +233,7 @@ fun MeowSyncTheme(
         dark
     }
     val systemBarDarkOverride = remember { mutableStateOf<Boolean?>(null) }
-    SystemBarAppearanceEffect(systemBarDarkOverride.value ?: systemBarDark, schemeOverride)
+    SystemBarAppearanceHost(systemBarDarkOverride, systemBarDark, schemeOverride)
     val ipodColors = if (lcdDark) IpodDarkColors else IpodLightColors
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
@@ -300,6 +301,17 @@ fun MeowSyncTheme(
             )
         }
     }
+}
+
+@Composable
+private fun SystemBarAppearanceHost(
+    overrideState: State<Boolean?>,
+    fallbackDark: Boolean,
+    schemeOverride: Boolean?,
+) {
+    // Isolate state read in a leaf composable so IpodDeviceFrame letterbox transitions
+    // do not recompose the root MeowSyncTheme / MaterialTheme subtree.
+    SystemBarAppearanceEffect(overrideState.value ?: fallbackDark, schemeOverride)
 }
 
 private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {

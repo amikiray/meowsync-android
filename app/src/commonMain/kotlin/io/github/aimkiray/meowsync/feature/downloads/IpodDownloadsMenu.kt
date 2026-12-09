@@ -29,6 +29,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.downloadsWheelIds
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
@@ -58,7 +59,8 @@ internal fun IpodDownloadsLcd(
     val rows = uiState.rows
     var optionsTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     val optionsRow = optionsTrackId?.let { id -> rows.firstOrNull { it.trackId == id } }
-    LaunchedEffect(optionsTrackId, rows) {
+    LaunchedEffect(optionsTrackId, uiState.loaded, rows) {
+        if (!uiState.loaded) return@LaunchedEffect
         if (optionsTrackId != null && optionsRow == null) optionsTrackId = null
     }
     val ids = downloadsWheelIds(
@@ -92,7 +94,7 @@ internal fun IpodDownloadsLcd(
             }
         }
     }
-    BackHandler(enabled = overlayOpen || optionsTrackId != null) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || optionsRow != null)) {
         if (overlayOpen) onDismissOverlay() else optionsTrackId = null
     }
     if (optionsRow != null) {
