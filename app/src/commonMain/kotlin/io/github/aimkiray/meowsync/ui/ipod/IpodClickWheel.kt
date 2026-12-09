@@ -268,7 +268,8 @@ internal data class WheelHitboxes(
     val centerRadius: Float,
 )
 
-private const val WHEEL_BUTTON_PADDING = 24f // 12 CSS px on every side
+private const val WHEEL_GLYPH_EDGE_PADDING = 12f
+private const val WHEEL_BUTTON_PADDING = WHEEL_GLYPH_EDGE_PADDING * 2f // 12 CSS px on every side at ref 220 dp
 private const val MENU_HIT_W = 45f + WHEEL_BUTTON_PADDING
 private const val MENU_HIT_H = 17f + WHEEL_BUTTON_PADDING
 private const val SKIP_HIT_W = 25f + WHEEL_BUTTON_PADDING
@@ -276,23 +277,30 @@ private const val SKIP_HIT_H = 16f + WHEEL_BUTTON_PADDING
 private const val PLAY_HIT_W = 27f + WHEEL_BUTTON_PADDING
 private const val PLAY_HIT_H = 15f + WHEEL_BUTTON_PADDING
 
-/** Rectangular padded glyph containers, in the same CSS-px-like unit as [diameter]. */
+/** Rectangular padded glyph containers, scaled linearly from [WHEEL_GLYPH_REF_DP] to [diameter]. */
 internal fun wheelHitboxes(diameter: Float, centerDiameter: Float): WheelHitboxes {
+    val scale = if (diameter > 0f) diameter / WHEEL_GLYPH_REF_DP else 0f
+    val menuW = MENU_HIT_W * scale
+    val menuH = MENU_HIT_H * scale
+    val skipW = SKIP_HIT_W * scale
+    val skipH = SKIP_HIT_H * scale
+    val playW = PLAY_HIT_W * scale
+    val playH = PLAY_HIT_H * scale
     val cx = diameter / 2f
     val cy = diameter / 2f
     return WheelHitboxes(
-        menu = WheelRect(cx - MENU_HIT_W / 2f, 0f, cx + MENU_HIT_W / 2f, MENU_HIT_H),
-        previous = WheelRect(0f, cy - SKIP_HIT_H / 2f, SKIP_HIT_W, cy + SKIP_HIT_H / 2f),
+        menu = WheelRect(cx - menuW / 2f, 0f, cx + menuW / 2f, menuH),
+        previous = WheelRect(0f, cy - skipH / 2f, skipW, cy + skipH / 2f),
         next = WheelRect(
-            diameter - SKIP_HIT_W,
-            cy - SKIP_HIT_H / 2f,
+            diameter - skipW,
+            cy - skipH / 2f,
             diameter,
-            cy + SKIP_HIT_H / 2f,
+            cy + skipH / 2f,
         ),
         playPause = WheelRect(
-            cx - PLAY_HIT_W / 2f,
-            diameter - PLAY_HIT_H,
-            cx + PLAY_HIT_W / 2f,
+            cx - playW / 2f,
+            diameter - playH,
+            cx + playW / 2f,
             diameter,
         ),
         centerX = cx,
@@ -565,59 +573,69 @@ fun IpodClickWheel(
                     .border(1.dp, chrome.controlBorder, CircleShape),
             )
         }
+        val glyphScale = diameter.value / WHEEL_GLYPH_REF_DP
+        val edgePad = (WHEEL_GLYPH_EDGE_PADDING * glyphScale).dp
         WheelGlyph(
             icon = IpodClickWheelIcons.Menu,
-            width = WheelMenuBox.first,
-            height = WheelMenuBox.second,
+            width = WheelMenuBox.first * glyphScale,
+            height = WheelMenuBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * menuPress,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.Rewind,
-            width = WheelSkipBox.first,
-            height = WheelSkipBox.second,
+            width = WheelSkipBox.first * glyphScale,
+            height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * prevPress,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.FastForward,
-            width = WheelSkipBox.first,
-            height = WheelSkipBox.second,
+            width = WheelSkipBox.first * glyphScale,
+            height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * nextPress,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.PlayPause,
-            width = WheelPlayPauseBox.first,
-            height = WheelPlayPauseBox.second,
+            width = WheelPlayPauseBox.first * glyphScale,
+            height = WheelPlayPauseBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * playPress,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = edgePad),
         )
         WheelA11y(
             contentDescription = "菜单",
             onClick = onMenuClick,
             onLongClick = onMenuLongClick,
             longClickLabel = "返回首页",
-            modifier = Modifier.align(Alignment.TopCenter).width(MENU_HIT_W.dp).height(MENU_HIT_H.dp),
+            modifier = Modifier.align(Alignment.TopCenter)
+                .width((MENU_HIT_W * glyphScale).dp)
+                .height((MENU_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "上一曲",
             onClick = onPreviousClick,
-            modifier = Modifier.align(Alignment.CenterStart).width(SKIP_HIT_W.dp).height(SKIP_HIT_H.dp),
+            modifier = Modifier.align(Alignment.CenterStart)
+                .width((SKIP_HIT_W * glyphScale).dp)
+                .height((SKIP_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "下一曲",
             onClick = onNextClick,
-            modifier = Modifier.align(Alignment.CenterEnd).width(SKIP_HIT_W.dp).height(SKIP_HIT_H.dp),
+            modifier = Modifier.align(Alignment.CenterEnd)
+                .width((SKIP_HIT_W * glyphScale).dp)
+                .height((SKIP_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = playPauseLabel,
             onClick = onPlayPauseClick,
-            modifier = Modifier.align(Alignment.BottomCenter).width(PLAY_HIT_W.dp).height(PLAY_HIT_H.dp),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .width((PLAY_HIT_W * glyphScale).dp)
+                .height((PLAY_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "选择",
