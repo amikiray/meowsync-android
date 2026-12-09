@@ -14,6 +14,9 @@ import okio.Path
 internal expect val appVersionName: String
 internal expect val appVersionCode: String
 
+/** iPod 沉浸式全屏显示支持：Android = true（隐藏系统栏）；iOS = false。 */
+internal expect val ipodFullscreenSupported: Boolean
+
 /**
  * 主题包文件选择缝（themepack-A §5.5）：
  * - Android：SAF `OpenDocument`（zip mime + 通配兜底）→ contentResolver 有界流拷到

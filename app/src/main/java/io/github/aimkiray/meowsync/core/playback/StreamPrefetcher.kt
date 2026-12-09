@@ -2,23 +2,23 @@ package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.network.ServerUrlStore
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver.ResolveSnapshot
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * §3.2 `StreamPrefetcher`——邻曲首字节预热器（android 平台壳）。
- *
- * 调度核（queueState collect → 三键 distinct → 世代作废 → 双目标并发预热 →
- * 在途去重 → `resolve` → http(s) 终链才发 GET）已在 commonMain `PrefetcherCore`
- * 单源；本壳只供传输段：覆写 [defaultWarmFirstByte] 为 OkHttp 实现，并保留
- * `drainBodyCapped`/`prefetchTargets`/常量转发面（既有 JVM 测试/调用点零改）。
- *
- * 预热语义与契约全貌见 `PrefetcherCore` 类头；302 终链捕获收益不依赖服务端
- * 缓存部署（见 `defaultWarmFirstByte`）。
  */
 class StreamPrefetcher(
     queueManager: QueueManager,
@@ -28,34 +28,47 @@ class StreamPrefetcher(
     scope: CoroutineScope,
 ) : PrefetcherCore(queueManager, resolver, scope) {
 
-    /**
-     * 默认首字节 GET：`Range: bytes=0-0` + `followRedirects(false)` + 15s callTimeout。
-     *
-     * 3xx Location is written back only against the original resolution snapshot.
-     *
-     * `newBuilder()` 派生禁跳转+超时实例，不改动共享 client（§6.1 超时矩阵不
-     * 覆盖预热路径）。
-     */
+    private val warmClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .callTimeout(WARM_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     override suspend fun defaultWarmFirstByte(trackId: String, url: String, snapshot: ResolveSnapshot): Unit =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url(url)
                 .header("Range", "bytes=0-0")
                 .build()
-            client.newBuilder()
-                .followRedirects(false)
-                .callTimeout(WARM_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .build()
-                .newCall(request)
-                .execute()
-                .use { response ->
-                    if (response.code in 300..399) {
-                        response.header("Location")
-                            ?.let { resolver.notePrefetchedStream(trackId, it, snapshot) }
-                    } else {
-                        response.body?.let(::drainBodyCapped)
+            val call = warmClient.newCall(request)
+            val redirectLocation = suspendCancellableCoroutine<String?> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
                     }
-                }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val loc = response.use { resp ->
+                                if (resp.code in 300..399) {
+                                    resp.header("Location")
+                                } else {
+                                    drainBodyCapped(resp.body)
+                                    null
+                                }
+                            }
+                            if (cont.isActive) cont.resume(loc)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                    }
+                })
+            }
+            redirectLocation?.let { resolver.notePrefetchedStream(trackId, it, snapshot) }
         }
 
     companion object {

@@ -145,14 +145,98 @@ class IpodCoverFlowGeometryTest {
 
     @Test
     fun backsideGeometry_scalesWithCarouselNotCover() {
-        // The panel is meowsync's own feature sized from the carousel: 85% of
-        // carousel width and height. Independent numeric pins: 0.85 * 300 =
-        // 255, 0.85 * 222 = 188.7.
-        assertEquals(0.85f, CoverFlowBacksideWidthFraction)
-        assertEquals(0.85f, CoverFlowBacksideHeightFraction)
-        assertNear(255f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
-        assertNear(188.7f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
-        assertNear(170f, coverFlowBacksideWidth(200.dp).value, tol = 0.001f)
+        // The panel is sized to 90% of carousel width and height for symmetric
+        // 5% margins on all four sides. Independent numeric pins:
+        // 0.90 * 300 = 270, 0.90 * 222 = 199.8, 0.90 * 200 = 180.
+        assertEquals(0.90f, CoverFlowBacksideWidthFraction)
+        assertEquals(0.90f, CoverFlowBacksideHeightFraction)
+        assertNear(270f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
+        assertNear(199.8f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
+        assertNear(180f, coverFlowBacksideWidth(200.dp).value, tol = 0.001f)
+    }
+
+    @Test
+    fun backfaceCulling_strictNinetyDegreeBoundary() {
+        for (frontDeg in listOf(0f, -45f, -89.9f, 35f, 89.9f)) {
+            assertTrue(coverFlowShowsFrontFace(frontDeg), "front should show at $frontDeg°")
+            assertFalse(coverFlowShowsBacksideFace(frontDeg), "backside must hide at $frontDeg°")
+        }
+        for (backDeg in listOf(-90f, -90.1f, -135f, -180f, 90f, 180f)) {
+            assertFalse(coverFlowShowsFrontFace(backDeg), "front must hide at $backDeg°")
+            assertTrue(coverFlowShowsBacksideFace(backDeg), "backside should show at $backDeg°")
+        }
+    }
+
+    @Test
+    fun backsideExpandProgress_andScales_unfoldMonotonicallyFromCoverSilhouette() {
+        assertNear(0f, coverFlowBacksideExpandProgress(0f))
+        assertNear(0f, coverFlowBacksideExpandProgress(-89.9f))
+        assertNear(0f, coverFlowBacksideExpandProgress(-90f))
+        assertNear(0.5f, coverFlowBacksideExpandProgress(-135f))
+        assertNear(1f, coverFlowBacksideExpandProgress(-180f))
+        assertNear(1f, coverFlowBacksideExpandProgress(-210f))
+
+        val cover = 120.dp
+        val backW = 300.dp // ratio 0.40 (within [0.35, 1])
+        val backH = 200.dp // ratio 0.60 (within [0.45, 1])
+        assertNear(0.40f, coverFlowBacksideScaleX(cover, backW, 0f), tol = 0.0005f)
+        assertNear(0.60f, coverFlowBacksideScaleY(cover, backH, 0f), tol = 0.0005f)
+        assertNear(1f, coverFlowBacksideScaleX(cover, backW, 1f), tol = 0.0005f)
+        assertNear(1f, coverFlowBacksideScaleY(cover, backH, 1f), tol = 0.0005f)
+
+        // Ease-out quad at t=0.5 is 0.75, so scale > linear midpoint.
+        assertNear(0.40f + 0.60f * 0.75f, coverFlowBacksideScaleX(cover, backW, 0.5f), tol = 0.0005f)
+        assertNear(0.60f + 0.40f * 0.75f, coverFlowBacksideScaleY(cover, backH, 0.5f), tol = 0.0005f)
+
+        // Strict monotonic increase across [0, 1].
+        val samples = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+        val xs = samples.map { coverFlowBacksideScaleX(cover, backW, it) }
+        val ys = samples.map { coverFlowBacksideScaleY(cover, backH, it) }
+        for (i in 0 until samples.lastIndex) {
+            assertTrue(xs[i] < xs[i + 1], "scaleX must increase: ${xs[i]} < ${xs[i + 1]}")
+            assertTrue(ys[i] < ys[i + 1], "scaleY must increase: ${ys[i]} < ${ys[i + 1]}")
+        }
+
+        // Clamping guards for extreme aspect ratios and degenerate 0.dp panels.
+        assertNear(0.35f, coverFlowBacksideScaleX(50.dp, 400.dp, 0f))
+        assertNear(0.45f, coverFlowBacksideScaleY(50.dp, 400.dp, 0f))
+        assertNear(1f, coverFlowBacksideScaleX(100.dp, 0.dp, 0f))
+        assertNear(1f, coverFlowBacksideScaleY(100.dp, 0.dp, 0f))
+    }
+
+    @Test
+    fun backsideOffsetY_centersPanelDeadCenterAcrossViewports() {
+        val viewports = listOf(
+            442.dp to 232.dp,
+            390.dp to 232.dp,
+            300.dp to 232.dp,
+            320.dp to 180.dp,
+        )
+        for ((w, h) in viewports) {
+            val cover = coverFlowFittedCoverSize(w, h)
+            val assembly = ipodReflectedAssemblyHeight(cover)
+            val assemblyTop = coverFlowAssemblyTop(h, assembly)
+            val offsetY = coverFlowBacksideOffsetY(assemblyTop, cover, h)
+            val panelCenterY = (assemblyTop + cover / 2f + offsetY).value
+            val panelHeight = coverFlowBacksideHeight(h).value
+            val top = panelCenterY - panelHeight / 2f
+            val bottom = panelCenterY + panelHeight / 2f
+            assertNear(h.value / 2f, panelCenterY, tol = 0.001f)
+            assertTrue(top >= 0f, "viewport ${w}x$h top=$top must be >= 0")
+            assertTrue(bottom <= h.value + 0.001f, "viewport ${w}x$h bottom=$bottom must be <= $h")
+            assertNear(h.value * 0.05f, top, tol = 0.001f)
+            assertNear(h.value * 0.05f, h.value - bottom, tol = 0.001f)
+        }
+    }
+
+    @Test
+    fun neighborHidden_hidesNonSelectedInBothBacksideAndPlaying() {
+        assertFalse(coverFlowNeighborHidden(CoverFlowMode.Browse, isSelectedCard = true))
+        assertFalse(coverFlowNeighborHidden(CoverFlowMode.Browse, isSelectedCard = false))
+        assertFalse(coverFlowNeighborHidden(CoverFlowMode.Backside, isSelectedCard = true))
+        assertTrue(coverFlowNeighborHidden(CoverFlowMode.Backside, isSelectedCard = false))
+        assertFalse(coverFlowNeighborHidden(CoverFlowMode.Playing, isSelectedCard = true))
+        assertTrue(coverFlowNeighborHidden(CoverFlowMode.Playing, isSelectedCard = false))
     }
 
     @Test

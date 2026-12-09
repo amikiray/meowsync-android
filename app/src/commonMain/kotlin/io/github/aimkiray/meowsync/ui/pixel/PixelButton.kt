@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -381,21 +382,23 @@ fun PixelChip(
 ) {
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
-        val clickable = onClick != null && enabled
+        val interactive = onClick != null
         val fg = when {
-            selected -> lcd.selectedForeground
+            selected -> if (interactive && !enabled) lcd.selectedForeground.copy(alpha = 0.6f) else lcd.selectedForeground
+            interactive && !enabled -> lcd.textSecondary
             else -> lcd.text
         }
         Box(
             modifier
-                .then(if (clickable) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
+                .then(if (interactive) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
                 .then(
-                    if (clickable) {
+                    if (onClick != null) {
                         Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
+                            enabled = enabled,
                             role = Role.Button,
-                            onClick = { onClick?.invoke() },
+                            onClick = onClick,
                         )
                     } else {
                         Modifier
@@ -427,20 +430,22 @@ fun PixelChip(
         }
         return
     }
-    val clickable = onClick != null && enabled
-    val clickMod = if (clickable) {
+    val interactive = onClick != null
+    val clickable = interactive && enabled
+    val clickMod = if (onClick != null) {
         Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
+            enabled = enabled,
             role = Role.Button,
-            onClick = { onClick?.invoke() },
+            onClick = onClick,
         )
     } else {
         Modifier
     }
     Box(
         modifier
-            .then(if (clickable) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
+            .then(if (interactive) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
             .then(clickMod),
         contentAlignment = Alignment.Center,
     ) {
@@ -585,16 +590,17 @@ fun PixelSegmented(
         contentAlignment = Alignment.Center,
     ) {
         // ① 视觉带 36dp：帧底 + 段间分隔 + 选中色块（clip 收切角——首/末段
-        // 选中色块外缘削成阶梯，不刺出框外）
+        // 选中色块外缘削成阶梯，不刺出框外；描边由层②单次绘制，语义由层③承载）
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(36.dp)
+                .clearAndSetSemantics {}
                 .pixelFrame(
                     shape = shape,
                     backgroundColor = PixelColors.pxSurface,
                     borderColor = borderColor,
-                    borderWidth = 2.dp,
+                    borderWidth = 0.dp,
                 )
                 .clip(shape),
         ) {

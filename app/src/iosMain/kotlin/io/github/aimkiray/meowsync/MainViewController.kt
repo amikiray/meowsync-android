@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -50,6 +52,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelPanel
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
+import io.github.aimkiray.meowsync.ui.theme.IosStatusBarAppearance
 import io.github.aimkiray.meowsync.ui.theme.LocalThemePackSource
 import io.github.aimkiray.meowsync.ui.theme.MeowSyncTheme
 import kotlinx.coroutines.CancellationException
@@ -174,6 +177,19 @@ private fun IosAppRoot(deps: IosShellDeps) {
     val deviceColor by produceState<String?>(null, deps, appearanceRevision) {
         deps.settings.deviceColor.collect { value = it }
     }
+    val ipodFullscreen by produceState<Boolean?>(null, deps, appearanceRevision) {
+        deps.settings.ipodFullscreen.collect { value = it }
+    }
+    SideEffect {
+        val resolvedChrome = uiChrome ?: return@SideEffect
+        val resolvedFullscreen = ipodFullscreen ?: return@SideEffect
+        IosStatusBarAppearance.updateFullscreen(
+            resolvedChrome == SettingsRepository.UI_CHROME_IPOD && resolvedFullscreen,
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { IosStatusBarAppearance.updateFullscreen(false) }
+    }
     var startupAttempt by remember { mutableStateOf(0) }
     val dest by produceState<Any?>(initialValue = null, deps, startupAttempt) {
         value = null
@@ -207,7 +223,10 @@ private fun IosAppRoot(deps: IosShellDeps) {
                 LocalDownloadedCovers provides deps.downloadedCovers,
             ) {
                 Box(Modifier.fillMaxSize().background(PixelColors.pxBg)) {
-                    when (startupSurface(dest, uiChrome != null, StartupSettingsFailure)) {
+                    val chromePrefsReady = uiChrome != null &&
+                        deviceColor != null &&
+                        ipodFullscreen != null
+                    when (startupSurface(dest, chromePrefsReady, StartupSettingsFailure)) {
                         StartupSurface.Loading -> {
                             // Q8 同款：探针长等 2.5s 未决补「连接中」文案
                             var showProbeHint by remember { mutableStateOf(false) }

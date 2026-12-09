@@ -1,6 +1,8 @@
 package io.github.aimkiray.meowsync.core.network
 
 import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -78,8 +80,8 @@ actual class ServerReachability(
     /** 看门狗唤醒口：noteFailure poke 即刻重探（Channel 缓冲不丢唤醒；积存 poke 一拍一探） */
     private val pokes = Channel<Unit>(Channel.BUFFERED)
 
-    /** 最近一次 server host:port HTTP 应答时刻（0 = 无/已作废）；拦截器线程写、看门狗读 */
-    @Volatile private var lastContactAt = 0L
+    /** 最近一次 server host:port HTTP 应答单调时间戳（null = 无/已作废）；拦截器线程写、看门狗读 */
+    @Volatile private var lastContactMark: TimeSource.Monotonic.ValueTimeMark? = null
 
     /** contact 归属 host:port：base 变更（含同 host 换端口）后旧 contact 不算数 */
     @Volatile private var lastContactHost: String? = null
@@ -125,10 +127,10 @@ actual class ServerReachability(
     private suspend fun waitNextBeat(probedBase: HttpUrl?) {
         val intervalMs =
             if (_reachable.value) REACHABLE_PROBE_MS else UNREACHABLE_PROBE_MS
-        val deadline = System.currentTimeMillis() + intervalMs
+        val deadline = TimeSource.Monotonic.markNow() + intervalMs.milliseconds
         while (true) {
-            val remainMs = deadline - System.currentTimeMillis()
-            if (remainMs <= 0) return
+            val remainMs = (deadline - TimeSource.Monotonic.markNow()).inWholeMilliseconds
+            if (remainMs <= 0L) return
             val poked = withTimeoutOrNull(minOf(remainMs, BASE_RECHECK_MS)) {
                 pokes.receive()
             } != null
@@ -138,15 +140,14 @@ actual class ServerReachability(
 
     /**
      * 对 server host:port 拿到任意 HTTP 响应（含 4xx/5xx——服务器活着）时记账。
-     * host/port 由拦截器传 request.url 实拍（本函数不重读 store——应答到手时
-     * base 或已切新 host，重读会把旧应答错记=TOCTOU）。
-     * host/port 先写、时刻后写：并发读到「新时刻+旧 host:port」至多只是
-     * 不跳过探测（保守向）。
+     * 先复核 (host, port) 仍匹配当前 serverUrlStore，避免切服后旧服在途应答污染新服状态。
      */
     fun noteContact(host: String, port: Int) {
+        val cur = serverUrlStore.currentHttpUrl() ?: return
+        if (cur.host != host || cur.port != port) return
         lastContactHost = host
         lastContactPort = port
-        lastContactAt = System.currentTimeMillis()
+        lastContactMark = TimeSource.Monotonic.markNow()
         _reachable.value = true
     }
 
@@ -164,26 +165,35 @@ actual class ServerReachability(
      * noteFailure 与连通性边沿共用。
      */
     private fun poke() {
-        lastContactAt = 0L
+        lastContactMark = null
         pokes.trySend(Unit)
     }
 
     /**
      * 单轮裁决：未配置跳过；同 host:port 新鲜 contact 跳过；否则 ping 映射直达。
      * 总时限 [PROBE_TIMEOUT_MS]——超时按失败写 false；探测在途期间到来的
-     * noteContact（lastContactAt > probeStart，更新证据）优先，跳过写回。
+     * noteContact（lastContactMark > probeStart，更新证据）优先，跳过写回。
      */
     private suspend fun probeOnce(base: HttpUrl?) {
         if (base == null) return
-        val probeStart = System.currentTimeMillis()
-        val contactFresh = probeStart - lastContactAt < FRESH_CONTACT_MS
+        val probeStart = TimeSource.Monotonic.markNow()
+        val contactMark = lastContactMark
+        val contactFresh = contactMark != null &&
+            (probeStart - contactMark).inWholeMilliseconds < FRESH_CONTACT_MS
         if (contactFresh && lastContactHost == base.host && lastContactPort == base.port) {
             return
         }
         val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
             pingRepository().ping(base).toReachable()
         } ?: false
-        if (lastContactAt > probeStart) return
+        // Guard against server switches while /ping was in flight: stale probe must never clobber new server.
+        if (serverUrlStore.currentHttpUrl() != base) return
+        val afterMark = lastContactMark
+        if (afterMark != null && afterMark > probeStart &&
+            lastContactHost == base.host && lastContactPort == base.port
+        ) {
+            return
+        }
         _reachable.value = result
     }
 }

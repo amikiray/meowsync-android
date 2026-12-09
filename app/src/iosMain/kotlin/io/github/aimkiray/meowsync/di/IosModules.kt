@@ -446,6 +446,7 @@ val iosPlaybackModule: Module =
                 artworkLoader = IosPlaybackHost.ktorArtworkLoader(get()),
                 // F3：锁屏封面链本地 .cover 工件居首（对齐 android MediaItemMapper）
                 localCovers = get(),
+                onDetach = { get<IosPlaybackErrorMapper>().reset() },
             )
         }
 
@@ -496,6 +497,7 @@ val iosDownloadModule: Module =
                 networkSignal = get(),
                 scope = get(applicationScopeQualifier),
                 workerDispatcher = platformIoDispatcher,
+                ioDispatcher = platformIoDispatcher,
                 clock = ::epochMillisNow,
                 readyCredentialGeneration = get<SessionCookies>().readyCredentialGeneration,
                 wakeLock = get(),

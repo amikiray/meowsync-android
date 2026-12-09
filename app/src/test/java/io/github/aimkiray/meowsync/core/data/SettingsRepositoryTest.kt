@@ -121,6 +121,7 @@ class SettingsRepositoryTest {
         assertEquals(true, repo.pixelScanlines.first())
         assertEquals(false, repo.pixelDither.first())
         assertEquals("ALL", repo.loopMode.first())
+        assertEquals(true, repo.ipodFullscreen.first())
     }
 
     @Test
@@ -237,6 +238,10 @@ class SettingsRepositoryTest {
         assertEquals(false, repo.pixelScanlines.first())
         repo.setPixelDither(true)
         assertEquals(true, repo.pixelDither.first())
+        repo.setIpodFullscreen(false)
+        assertEquals(false, repo.ipodFullscreen.first())
+        repo.setIpodFullscreen(true)
+        assertEquals(true, repo.ipodFullscreen.first())
     }
 
     @Test

@@ -46,6 +46,8 @@ internal actual val appVersionCode: String
     get() = NSBundle.mainBundle
         .objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "?"
 
+internal actual val ipodFullscreenSupported: Boolean = true
+
 /**
  * 拷贝层硬上限（§4.3 外层 32MiB 护栏之前的粗筛）：超限截断保留残件——
  * store/parser 按落盘尺寸判 `OVERSIZE` → UI 文案统一走 `ThemePackError` 映射，

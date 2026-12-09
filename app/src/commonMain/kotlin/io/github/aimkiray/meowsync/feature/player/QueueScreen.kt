@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,10 +68,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import io.github.aimkiray.meowsync.ui.nav.routeBase
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.QueueState
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.popOrHome
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredContentPadding
@@ -168,9 +172,13 @@ fun QueueScreen(
         sourceVm.notice.collect { msg -> snackbarHost.showSnackbar(msg) }
     }
 
-    // 系统返回键与顶栏返回同语义——pop 得动就 pop，栈空回 home
-    //（防御性兜底：routeFor 不映射 queue，不会真作通知落地 startDestination）
-    BackHandler { nav.popOrHome() }
+    // 系统返回键与顶栏返回同语义——栈可弹时交还 NavHost（支持预测性返回）；
+    // 仅栈顶且无法 pop 时拦截回 home，避免阻塞子页转场与返回链
+    val entryId = LocalNavEntryId.current
+    val currentEntry by nav.currentBackStackEntryAsState()
+    val isQueueTop = routeBase(currentEntry?.destination?.route) == "queue"
+    val canPop = isQueueTop && nav.previousBackStackEntry != null
+    BackHandler(enabled = isQueueTop && !canPop) { nav.popOrHome(entryId) }
 
     // v5 C-4/§0#3：在场即登记 sheet chrome 抑制令牌——player 上压 queue 时
     // 底槽不空裸，壁纸/透明容器铺满手势区（嵌套 sheet 经集合语义共存）
@@ -249,14 +257,17 @@ fun QueueScreen(
                     overlayOpen = overlayOpen,
                     dismissOverlay = {
                         when {
-                            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> sourceVm.dismiss()
+                            sourcePickerState !is SourcePickerViewModel.SourcePickerState.Closed -> {
+                                val busy = (sourcePickerState as? SourcePickerViewModel.SourcePickerState.Ready)?.busy == true
+                                if (!busy) sourceVm.dismiss()
+                            }
                             addToPlaylistTarget != null -> addToPlaylistTarget = null
                             deleteTrackCandidate != null -> deleteTrackCandidate = null
                             menuFor != null -> menuFor = null
                         }
                     },
                 ) {
-                    nav.popOrHome()
+                    nav.popOrHome(entryId)
                     true
                 }
             },
@@ -312,7 +323,7 @@ fun QueueScreen(
                     title = "播放队列",
                     navigationIcon = PixelIcons.ArrowLeft,
                     // 防御性兜底：栈空回 home（routeFor 不映射 queue——不会真作落地页）
-                    onNavigation = { nav.popOrHome() },
+                    onNavigation = { nav.popOrHome(entryId) },
                     navigationContentDescription = "返回",
                     actions = {
                         // 循环模式入口——与播放页运输行循环钮同形（§6.8）
@@ -604,8 +615,11 @@ private fun AutoScrollOnDrag(listState: LazyListState, dragState: QueueDragState
                     else -> 0f
                 }
                 if (delta != 0f) {
-                    listState.scroll { scrollBy(delta) }
-                    dragState.dragBy(delta)      // 行跟随列表滚动 → 补偿位移
+                    var consumed = 0f
+                    listState.scroll { consumed = scrollBy(delta) }
+                    if (consumed != 0f) {
+                        dragState.dragBy(consumed)      // 仅补偿实际滚动量，边界处不再空增 offsetY
+                    }
                 }
             }
             delay(16)
@@ -920,16 +934,11 @@ private fun QueueRow(
     // rememberUpdatedState 读最新值）；移除入口保留在 ⋯ 菜单
     val latestIsCurrent by rememberUpdatedState(isCurrent)
     val dismissState = rememberSwipeToDismissBoxState(
-        // Settled 恒放行——否决归位 settle 会让行卡残偏移（防御性收口）；
-        // 仅拦当前行的 EndToStart 确认
-        confirmValueChange = {
-            it != SwipeToDismissBoxValue.EndToStart || !latestIsCurrent
-        },
         positionalThreshold = { it * 0.35f },
     )
     LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            onRemove()
+            if (!latestIsCurrent) onRemove()
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
     }
@@ -937,6 +946,15 @@ private fun QueueRow(
     // 强制回位——当前行底衬已空壳化，残偏移本不会再透出红底/Trash，此处双保险
     LaunchedEffect(isCurrent) {
         if (isCurrent) dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+    }
+
+    // 被拖行因移除/外部重排离树时清理拖拽态，防 AutoScrollOnDrag 协程与邻行偏移卡死
+    DisposableEffect(item.queueId, dragState) {
+        onDispose {
+            if (dragState.draggingQueueId == item.queueId) {
+                dragState.reset()
+            }
+        }
     }
 
     // 长按触发拖动后松手：clickable 会把同一抬起当点击误跳播——

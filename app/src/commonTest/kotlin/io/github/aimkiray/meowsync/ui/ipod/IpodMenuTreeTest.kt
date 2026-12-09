@@ -47,7 +47,7 @@ class IpodMenuTreeTest {
     @Test
     fun musicMenu_labelsAndOrder() {
         assertEquals(
-            listOf("Cover Flow", "我的歌单", "已下载", "播放历史", "本机下载", "搜索"),
+            listOf("Cover Flow", "我的歌单", "云端下载", "播放历史", "本机下载", "搜索"),
             IpodMenuTree.musicItems().map { it.label },
         )
     }
@@ -257,7 +257,16 @@ class IpodMenuTreeTest {
             ),
         )
         assertEquals(
-            listOf("wifi", "retry", "cancel_all", "t1"),
+            emptyList(),
+            downloadsWheelIds(
+                loaded = true,
+                hasRetryableFailed = false,
+                inFlightCount = 0,
+                rowIds = emptyList(),
+            ),
+        )
+        assertEquals(
+            listOf("retry", "cancel_all", "t1"),
             downloadsWheelIds(
                 loaded = true,
                 hasRetryableFailed = true,
@@ -265,7 +274,24 @@ class IpodMenuTreeTest {
                 rowIds = listOf("t1"),
             ),
         )
-        assertEquals(-1, preserveSelection(emptyList(), emptyList(), "wifi"))
+        assertEquals(
+            listOf("t1", "t2"),
+            downloadsWheelIds(
+                loaded = true,
+                hasRetryableFailed = false,
+                inFlightCount = 0,
+                rowIds = listOf("t1", "t2"),
+            ),
+        )
+        assertEquals(-1, preserveSelection(emptyList(), emptyList(), "retry"))
+    }
+
+    @Test
+    fun playlistSubtitle_formatsCountDownloadedAndTombstone() {
+        assertEquals("42 首", ipodPlaylistSubtitle(trackCount = 42, downloadedCount = 0, tombstoned = false))
+        assertEquals("42 首 · 已下 10", ipodPlaylistSubtitle(trackCount = 42, downloadedCount = 10, tombstoned = false))
+        assertEquals("已删除", ipodPlaylistSubtitle(trackCount = 42, downloadedCount = 10, tombstoned = true))
+        assertEquals("已删除", ipodPlaylistSubtitle(trackCount = 0, downloadedCount = 0, tombstoned = true))
     }
 
     @Test
@@ -568,7 +594,7 @@ class IpodSelectionTest {
     }
 
     @Test
-    fun downloadsResolvedId_nullAndMissingRetryFallBackToWifi() {
+    fun downloadsResolvedId_nullAndMissingRetryFallBackToFirstAvailable() {
         val withRetry = downloadsWheelIds(
             loaded = true,
             hasRetryableFailed = true,
@@ -576,7 +602,7 @@ class IpodSelectionTest {
             rowIds = listOf("t1"),
         )
         val enabled = List(withRetry.size) { true }
-        assertEquals("wifi", withRetry.getOrNull(preserveSelection(withRetry, enabled, null)))
+        assertEquals("retry", withRetry.getOrNull(preserveSelection(withRetry, enabled, null)))
         val noRetry = downloadsWheelIds(
             loaded = true,
             hasRetryableFailed = false,
@@ -584,7 +610,7 @@ class IpodSelectionTest {
             rowIds = listOf("t1"),
         )
         val noRetryOn = List(noRetry.size) { true }
-        assertEquals("wifi", noRetry.getOrNull(preserveSelection(noRetry, noRetryOn, "retry")))
+        assertEquals("t1", noRetry.getOrNull(preserveSelection(noRetry, noRetryOn, "retry")))
     }
 
     @Test

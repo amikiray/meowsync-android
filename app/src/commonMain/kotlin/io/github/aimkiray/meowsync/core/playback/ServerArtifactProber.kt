@@ -210,25 +210,13 @@ class ServerArtifactProber(
         val key = "$trackId|$server"
 
         // 单发塌缩径（status-enrich §2）：`audioEtag` 在场 = 新服务端铁证
-        //（旧服务端不回带该域；audioReady 命中下 etag 缺场 = 旧服务端或 stat
-        // 读败边界，回落 manual+HEAD 旧径——版本倾斜容忍）。`boundUpdatedAt`
-        // 的 null 在塌缩径上是权威「未绑定」而非字段缺。
         val verdict = data.audioEtag?.takeIf { it.isNotBlank() }
             ?.let { collapsedVerdict(key, playlistId, it, data, mode, seqAtStart) }
             ?: legacyVerdict(trackId, key, playlistId, mode, seqAtStart)
 
-        // 质量闸（br-gate）：Ready 出口两径同罩——status 携回的工件实测
-        // 码率低于本发请求档快照 → 降 Absent（低质工件不走短路，调用方
-        // 回落原链）；audioBitrate==null（存量行/旧服务端域缺）放行——
-        // 无证据不降级，避免老档集体失效（spec-br-gate §app 侧）
         if (isArtifactBelowQuality(data.audioBitrate, requestedBr)) {
             return ArtifactVerdict.Absent
         }
-
-        // 格式闸（artifact-format-gate）：工件容器本平台不可解（iOS webm/
-        // ogg/opus/mkv）→ 降 Absent——短路供 /file 会让 AVPlayer cannot
-        // open，回落原链（/qq/stream→mp4 等可解链）；audioFormat==null
-        // （旧服务端/stat 读败）放行——无证据不降级，同 audioBitrate 口径
         if (verdict is ArtifactVerdict.Ready && data.audioFormat != null &&
             !audioDecodable(data.audioFormat)
         ) {
@@ -236,8 +224,7 @@ class ServerArtifactProber(
         }
 
         // 返回点世代复核：本发探测在途期世代已推进 → 携回证据属前语境，
-        // Ready 降 Absent 封死「单饮窗」（probeBindingAndCache 内另有同
-        // 快照点的写闸——判决弃写；本闸管的是「判决返回」本身）
+        // Ready 降 Absent 封死「单饮窗」
         if (verdict is ArtifactVerdict.Ready &&
             (currentServerKey() != server || cacheLock.withLock { verdictSeq } != seqAtStart)
         ) {

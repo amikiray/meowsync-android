@@ -13,6 +13,8 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okio.FileSystem
@@ -284,6 +286,7 @@ class IosUrlSessionDownloadTransport(
             try {
                 return executeOnce(url, partFile, resumeFrom, validator, lineage, onStart, onProgress)
             } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
                 if (e is DownloadLengthException) {
                     lineage?.clear()
                     partFile.removeDownloadPart()

@@ -27,6 +27,54 @@ class IpodScrubDragTest {
         assertEquals(0f, ipodBarFraction(50f, 0))
     }
 
+    // ── ipodScrubberDiamondCenterX ──
+
+    @Test
+    fun scrubberDiamondCenterX_clampsStrictlyInsideBarEdges() {
+        val width = 200f
+        val halfExtent = 8f
+        assertEquals(halfExtent, ipodScrubberDiamondCenterX(0f, width, halfExtent))
+        assertEquals(100f, ipodScrubberDiamondCenterX(0.5f, width, halfExtent))
+        assertEquals(width - halfExtent, ipodScrubberDiamondCenterX(1f, width, halfExtent))
+        // Out-of-bounds fractions still stay strictly inside [halfExtent, width - halfExtent].
+        assertEquals(halfExtent, ipodScrubberDiamondCenterX(-0.25f, width, halfExtent))
+        assertEquals(width - halfExtent, ipodScrubberDiamondCenterX(1.3f, width, halfExtent))
+        // Near-edge fractions clamp to the inset bounds instead of clipping.
+        assertEquals(halfExtent, ipodScrubberDiamondCenterX(0.01f, width, halfExtent))
+        assertEquals(width - halfExtent, ipodScrubberDiamondCenterX(0.99f, width, halfExtent))
+    }
+
+    @Test
+    fun scrubberDiamondCenterX_handlesNarrowAndZeroWidthBars() {
+        assertEquals(0f, ipodScrubberDiamondCenterX(0.5f, 0f, 8f))
+        assertEquals(0f, ipodScrubberDiamondCenterX(0.5f, -10f, 8f))
+        // Bar narrower than diamond diameter centers safely at width / 2.
+        assertEquals(6f, ipodScrubberDiamondCenterX(0f, 12f, 8f))
+        assertEquals(6f, ipodScrubberDiamondCenterX(1f, 12f, 8f))
+        assertEquals(8f, ipodScrubberDiamondCenterX(0.2f, 16f, 8f))
+    }
+
+    @Test
+    fun pinnedDragLane_keepsDraggedLaneAtZeroPercentWhileOtherLanesStayOffscreen() {
+        val normalPinned = ipodVisibleControlLane(
+            scrubbing = true,
+            volumeActive = false,
+            pinnedLane = IpodControlLane.Normal,
+        )
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, normalPinned))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, normalPinned))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, normalPinned))
+
+        val scrubActive = ipodVisibleControlLane(
+            scrubbing = true,
+            volumeActive = false,
+            pinnedLane = null,
+        )
+        assertEquals(-110f, ipodControlLaneTranslationPercent(IpodControlLane.Normal, scrubActive))
+        assertEquals(0f, ipodControlLaneTranslationPercent(IpodControlLane.Scrub, scrubActive))
+        assertEquals(110f, ipodControlLaneTranslationPercent(IpodControlLane.Volume, scrubActive))
+    }
+
     // ── ipodBarDragPositionMs ──
 
     @Test

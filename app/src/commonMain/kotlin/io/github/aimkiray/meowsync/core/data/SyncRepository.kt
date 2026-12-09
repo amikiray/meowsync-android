@@ -91,6 +91,8 @@ class SyncRepository(
     internal fun setServerReadyLocked(ready: Boolean) {
         if (!ready) {
             readyDeployment.value = null
+            pushJob.exchange(null)?.cancel()
+            pullRetryJob.exchange(null)?.cancel()
         } else if (readyDeployment.value == null) {
             _localPushBlocks.value = emptyMap()
             readyDeployment.value = Any()

@@ -7,11 +7,14 @@ import io.ktor.client.engine.darwin.DarwinHttpRequestException
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
+import io.ktor.utils.io.cancel
+import io.ktor.utils.io.readRemaining
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import platform.Foundation.NSURLErrorDomain
 import platform.Foundation.NSURLErrorTimedOut
@@ -42,22 +45,29 @@ actual class PingRepository(
             }.build()
         }.getOrNull() ?: return PingResult.Fail.InvalidUrl
 
-        val resp = try {
-            client.get(target)
+        return try {
+            client.prepareGet(target).execute { resp ->
+                if (resp.status.value !in 200..299) {
+                    return@execute PingResult.Fail.Http(resp.status.value)
+                }
+                val ch = resp.bodyAsChannel()
+                val text = ch.readRemaining(MAX_PING_BODY_BYTES).readByteArray().decodeToString()
+                ch.cancel()
+                if (bodyOk(text)) PingResult.Ok else PingResult.Fail.BadResponse
+            }
         } catch (e: CancellationException) {
             throw e    // 取消正常向上传播（与 android 同约定）
         } catch (e: ApiException) {
             // 传输插件对非 2xx 抛 ApiException——拿到 HTTP 响应即服务器活着
             //（toReachable 同 android 语义：Http → true），httpStatus 即响应码
-            return PingResult.Fail.Http(e.httpStatus)
+            PingResult.Fail.Http(e.httpStatus)
         } catch (e: Throwable) {
-            return classifyIosPingFailure(e)
+            classifyIosPingFailure(e)
         }
-        return when {
-            resp.status.value !in 200..299 -> PingResult.Fail.Http(resp.status.value)
-            bodyOk(resp.bodyAsText()) -> PingResult.Ok
-            else -> PingResult.Fail.BadResponse
-        }
+    }
+
+    private companion object {
+        private const val MAX_PING_BODY_BYTES = 4096L
     }
 
     private fun bodyOk(body: String): Boolean = runCatching {

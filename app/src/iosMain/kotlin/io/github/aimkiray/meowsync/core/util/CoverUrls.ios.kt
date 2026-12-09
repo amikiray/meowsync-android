@@ -12,7 +12,7 @@ import io.ktor.http.parameters
  */
 internal actual fun platformCoverFileUrl(base: String, trackId: String, coverV: Long?): String? {
     val builder = runCatching { URLBuilder(Url(base)) }.getOrNull() ?: return null
-    builder.appendPathSegments("downloads", "songs", trackId, "file")
+    builder.appendPathSegments(listOf("downloads", "songs", trackId, "file"), encodeSlash = true)
     builder.parameters.append("playlistId", "local_uploads")
     builder.parameters.append("kind", "cover")
     coverV?.let { builder.parameters.append("v", it.toString()) }

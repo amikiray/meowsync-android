@@ -98,48 +98,69 @@ internal class DownloadTaskRunner(
             )
             val target = layout.audioFile(trackId, ext)
             val targetPath = layout.relative(target)
-            if (!part.renameTo(target)) {
-                throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
-            }
-            val notes = mutableListOf<String>()
-            val coverPath = sidecars.fetchCover(trackId, track, ext, notes)
-            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes)
-            val completed = dao.completeIfRunning(
-                trackId = trackId,
-                filePath = targetPath,
-                coverPath = coverPath,
-                lyricsPath = lyricsPath,
-                bytes = result.bytes,
-                totalBytes = result.totalBytes,
-                now = clock(),
-            )
-            if (completed == 0) {
-                // 收尾窗行被外部转移：
-                // - PAUSED/QUEUED（pause→resume 连击）：音频回退 .part 保续传
-                //   语义、已落位副工件清除防 DB 无引用孤儿
-                // - COMPLETED（pause→resume 后另一路径已收口）：文件归属
-                //   有效保留；仅命名脱钩的残件删除
-                val cur = dao.byTrackId(trackId)
-                if (cur?.state == DownloadState.COMPLETED) {
-                    if (cur.filePath != targetPath) {
+            var placedCover: String? = null
+            var placedLyrics: String? = null
+            var renamedToTarget = false
+            var finalized = false
+            try {
+                // Fetch cancellable sidecars BEFORE renaming .part -> target so a pause/cancel
+                // during cover/lyrics I/O keeps the completed audio safely in .part for instant resume.
+                val notes = mutableListOf<String>()
+                placedCover = sidecars.fetchCover(trackId, track, ext, notes)
+                placedLyrics = sidecars.fetchLyrics(trackId, track, ext, notes)
+                if (!part.renameTo(target)) {
+                    throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
+                }
+                renamedToTarget = true
+                val completed = dao.completeIfRunning(
+                    trackId = trackId,
+                    filePath = targetPath,
+                    coverPath = placedCover,
+                    lyricsPath = placedLyrics,
+                    bytes = result.bytes,
+                    totalBytes = result.totalBytes,
+                    now = clock(),
+                )
+                if (completed == 0) {
+                    val cur = dao.byTrackId(trackId)
+                    if (cur?.state == DownloadState.COMPLETED) {
+                        if (cur.filePath != targetPath) {
+                            runCatching { target.delete() }
+                        }
+                        if (placedCover != null && placedCover != cur.coverPath) {
+                            runCatching { layout.resolve(placedCover)?.delete() }
+                        }
+                        if (placedLyrics != null && placedLyrics != cur.lyricsPath) {
+                            runCatching { layout.resolve(placedLyrics)?.delete() }
+                        }
+                    } else if (cur == null) {
                         runCatching { target.delete() }
+                        listOfNotNull(placedCover, placedLyrics)
+                            .forEach { runCatching { layout.resolve(it)?.delete() } }
+                    } else {
+                        runCatching { if (!target.renameTo(part)) target.delete() }
+                        listOfNotNull(placedCover, placedLyrics)
+                            .forEach { runCatching { layout.resolve(it)?.delete() } }
                     }
-                } else {
-                    runCatching { if (!target.renameTo(part)) target.delete() }
-                    listOfNotNull(coverPath, lyricsPath)
+                    finalized = true
+                    return
+                }
+                finalized = true
+                runCatching { resumeGate.lineage.clear() }
+                logger.info("下载完成 bytes=${result.bytes}")
+                if (notes.isNotEmpty()) {
+                    dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
+                }
+                trackRefs.remove(trackId)       // 终态清凭据，防只增不减
+            } finally {
+                if (!finalized) {
+                    if (renamedToTarget) {
+                        runCatching { if (!target.renameTo(part)) target.delete() }
+                    }
+                    listOfNotNull(placedCover, placedLyrics)
                         .forEach { runCatching { layout.resolve(it)?.delete() } }
                 }
-                return
             }
-            logger.info("下载完成 bytes=${result.bytes}")
-            // 副工件失败备注：completeIfRunning 不写 error 列——COMPLETED
-            // 稳定态上补登。D6：条件 UPDATE（WHERE state='COMPLETED'）替代
-            // 旧「读-改-写」upsert——读与写之间 delete 可插队复活整行，
-            // 条件写命中即写、行不在则 0，无复活窗
-            if (notes.isNotEmpty()) {
-                dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
-            }
-            trackRefs.remove(trackId)       // 终态清凭据，防只增不减
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

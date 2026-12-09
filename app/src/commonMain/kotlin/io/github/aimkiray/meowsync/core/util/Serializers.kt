@@ -88,8 +88,9 @@ object ArtistListSerializer : KSerializer<List<Artist>> {
  *（SQLite REAL 列可混 `1.5`）；其余形态仍抛——LWW 判优值，静默塞 0
  * 会伪造最旧时间戳。
  */
+private val SAFE_DOUBLE = -9.0e18..9.0e18   // roundToLong 溢出护栏（|Long|±9.22e18）
+
 object FlexibleEpochMillisSerializer : KSerializer<Long> {
-    private val SAFE_DOUBLE = -9.0e18..9.0e18   // roundToLong 溢出护栏（|Long|±9.22e18）
 
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("io.github.aimkiray.meowsync.FlexibleEpochMillis", PrimitiveKind.LONG)
@@ -136,7 +137,7 @@ object NullAsZeroLongSerializer : KSerializer<Long> {
         return when (element) {
             JsonNull -> 0L
             is JsonPrimitive -> element.longOrNull
-                ?: element.doubleOrNull?.takeIf { it.isFinite() }?.roundToLong()
+                ?: element.doubleOrNull?.takeIf { it.isFinite() && it in SAFE_DOUBLE }?.roundToLong()
                 ?: throw SerializationException("long must be integral, was $element")
             else -> throw SerializationException("long must be a JSON primitive, was $element")
         }

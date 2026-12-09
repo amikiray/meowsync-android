@@ -31,7 +31,7 @@ private class KtorHttpUrlBuilder(url: Url) : HttpUrlBuilder {
         }
 
     override fun addPathSegment(segment: String): HttpUrlBuilder =
-        apply { delegate.appendPathSegments(listOf(segment)) }
+        apply { delegate.appendPathSegments(listOf(segment), encodeSlash = true) }
 
     override fun addQueryParameter(name: String, value: String): HttpUrlBuilder =
         apply { delegate.parameters.append(name, value) }

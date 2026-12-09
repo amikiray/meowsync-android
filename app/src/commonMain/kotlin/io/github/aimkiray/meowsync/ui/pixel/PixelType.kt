@@ -43,14 +43,14 @@ import org.jetbrains.compose.resources.Font
 val PixelBody: FontFamily
     @Composable get() {
         val fusion = Font(Res.font.fusion_pixel_12, weight = FontWeight.Normal)
-        return remember { FontFamily(listOf(fusion)) }
+        return remember(fusion) { FontFamily(listOf(fusion)) }
     }
 
 val PixelDisplay: FontFamily
     @Composable get() {
         val regular = Font(Res.font.silkfusion_merged_regular, weight = FontWeight.Normal)
         val bold = Font(Res.font.silkfusion_merged_bold, weight = FontWeight.Bold)
-        return remember { FontFamily(listOf(regular, bold)) }
+        return remember(regular, bold) { FontFamily(listOf(regular, bold)) }
     }
 
 /**
@@ -84,7 +84,7 @@ object PixelTypography {
 
     /** 10sp 数字串——进度时间、比特率、计数。 */
     val mono: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 10, 14)
+        @Composable get() = pixelStyle(PixelDisplay, 10, 14).copy(fontFeatureSettings = "tnum")
 
     /** 8sp 特性 chip / VIP·HTTP 徽标（拉丁短词专用）。 */
     val chip: TextStyle

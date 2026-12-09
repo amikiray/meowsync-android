@@ -25,7 +25,9 @@ import io.github.aimkiray.meowsync.feature.history.HistoryScreen
 import io.github.aimkiray.meowsync.feature.home.HomeScreen
 import io.github.aimkiray.meowsync.feature.home.HomeTab
 import io.github.aimkiray.meowsync.feature.login.LoginScreen
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.OnboardingScreen
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.feature.player.LyricsScreen
 import io.github.aimkiray.meowsync.feature.player.PlayerScreen
 import io.github.aimkiray.meowsync.feature.player.QueueScreen
@@ -54,7 +56,7 @@ fun MeowSyncNavHost(
         navController.navigate(Routes.Player) { launchSingleTop = true }
     }
     val openLyrics: () -> Unit = {
-        navController.navigate("lyrics") { launchSingleTop = true }
+        navController.navigate(Routes.Lyrics) { launchSingleTop = true }
     }
     NavHost(
         navController = navController,
@@ -99,18 +101,18 @@ fun MeowSyncNavHost(
                 fadeOut(tween(200))
         },
     ) {
-        composable<Routes.Onboarding> {
-            IpodDestinationScope {
+        composable<Routes.Onboarding> { entry ->
+            IpodDestinationScope(entry.id) {
                 OnboardingScreen(navController = navController)
             }
         }
-        composable<Routes.Login> {
-            IpodDestinationScope {
+        composable<Routes.Login> { entry ->
+            IpodDestinationScope(entry.id) {
                 LoginScreen(navController = navController)
             }
         }
-        composable<Routes.Home> {
-            IpodDestinationScope {
+        composable<Routes.Home> { entry ->
+            IpodDestinationScope(entry.id) {
                 HomeScreen(
                     tab = homeTab,
                     onSelectHomeTab = onSelectHomeTab,
@@ -124,27 +126,27 @@ fun MeowSyncNavHost(
                 )
             }
         }
-        composable<Routes.Playlist> {
-            IpodDestinationScope {
+        composable<Routes.Playlist> { entry ->
+            IpodDestinationScope(entry.id) {
                 PlaylistScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlayer = openPlayer,
                 )
             }
         }
-        composable<Routes.Search> {
-            IpodDestinationScope {
+        composable<Routes.Search> { entry ->
+            IpodDestinationScope(entry.id) {
                 SearchScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
                     onOpenPlayer = openPlayer,
                 )
             }
         }
-        composable<Routes.History> {
-            IpodDestinationScope {
+        composable<Routes.History> { entry ->
+            IpodDestinationScope(entry.id) {
                 HistoryScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.popEntrySafely(entry.id) },
                     onOpenPlaylist = { navController.navigate(Routes.Playlist(it)) },
                     onOpenPlayer = openPlayer,
                 )
@@ -172,8 +174,8 @@ fun MeowSyncNavHost(
                 slideOutVertically(animationSpec = tween(280, easing = FastOutSlowInEasing)) { it } +
                     fadeOut(animationSpec = tween(280, easing = LinearEasing), targetAlpha = 0.7f)
             },
-        ) {
-            IpodDestinationScope {
+        ) { entry ->
+            IpodDestinationScope(entry.id) {
                 PlayerScreen(nav = navController)
             }
         }
@@ -189,8 +191,8 @@ fun MeowSyncNavHost(
                 slideOutVertically(tween(260)) { it / 6 } +
                     fadeOut(tween(220))
             },
-        ) {
-            IpodDestinationScope {
+        ) { entry ->
+            IpodDestinationScope(entry.id) {
                 QueueScreen(nav = navController)
             }
         }
@@ -203,21 +205,21 @@ fun MeowSyncNavHost(
                 slideOutVertically(tween(260)) { it / 6 } +
                     fadeOut(tween(220))
             },
-        ) {
-            IpodDestinationScope {
+        ) { entry ->
+            IpodDestinationScope(entry.id) {
                 LyricsScreen(nav = navController)
             }
         }
-        composable<Routes.Downloads> {
-            IpodDestinationScope {
+        composable<Routes.Downloads> { entry ->
+            IpodDestinationScope(entry.id) {
                 DownloadsScreen(
                     navController = navController,
                     onOpenPlayer = openPlayer,
                 )
             }
         }
-        composable<Routes.Settings> {
-            IpodDestinationScope {
+        composable<Routes.Settings> { entry ->
+            IpodDestinationScope(entry.id) {
                 SettingsScreen(navController = navController)
             }
         }
@@ -225,9 +227,13 @@ fun MeowSyncNavHost(
 }
 
 @Composable
-private fun AnimatedContentScope.IpodDestinationScope(content: @Composable () -> Unit) {
+private fun AnimatedContentScope.IpodDestinationScope(
+    entryId: String,
+    content: @Composable () -> Unit,
+) {
     CompositionLocalProvider(
         LocalIpodDestinationActive provides (transition.targetState == EnterExitState.Visible),
+        LocalNavEntryId provides entryId,
         content = content,
     )
 }

@@ -68,7 +68,7 @@ fun PixelPanel(
     // 尺寸仍由内容决定——描边/切角被贴边内容（DOS 标题栏等直角矩形）
     // 吞线的根因是 pixelFrame 单 drawBehind 全画在内容下层，分层补齐。
     val shape = PixelCornerShape(steps = steps, step = step)
-    Box(modifier) {
+    Box(modifier, propagateMinConstraints = true) {
         // ① 底层：投影 + 主体填充（描边移交顶层——防贴边内容吞线）
         Spacer(
             Modifier.matchParentSize().pixelFrame(
@@ -80,8 +80,9 @@ fun PixelPanel(
             ),
         )
         // ② 内容：裁进阶梯轮廓（标题栏等贴边矩形自动收角）；
-        // clip 仅作用本层——① 的界外硬投影不被裁（禁止上移到外层 Box）
-        Box(Modifier.clip(shape), content = content)
+        // clip 仅作用本层——① 的界外硬投影不被裁（禁止上移到外层 Box）；
+        // propagateMinConstraints=true 让外层 fillMaxWidth/minHeight 约束透传给子内容。
+        Box(Modifier.clip(shape), propagateMinConstraints = true, content = content)
         // ③ 顶层：描边重描（与 pixelFrame 同一条内缩半幅路径——压过贴边填充，闭合边框）
         if (borderWidth > 0.dp) {
             Spacer(Modifier.matchParentSize().pixelBorder(borderWidth, borderColor, shape))
@@ -407,10 +408,11 @@ fun PixelDivider(
             .height(thickness)
             .drawBehind {
                 if (dashed) {
+                    val y = size.height / 2f
                     drawLine(
                         color = dashColor,
-                        start = Offset.Zero,
-                        end = Offset(size.width, 0f),
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
                         strokeWidth = size.height,
                         pathEffect = PathEffect.dashPathEffect(
                             floatArrayOf(4.dp.toPx(), 4.dp.toPx()),

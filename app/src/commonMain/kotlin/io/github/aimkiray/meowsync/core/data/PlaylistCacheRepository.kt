@@ -82,10 +82,11 @@ object LibIndexCodec {
         now: Long,
     ): JsonObject {
         val order = parse(existing).order
+        val orderSet = order.toSet()
         val liveById = liveRows.associateBy { it.playlistId }
         val liveIds = liveById.keys
         val finalOrder = order.filter { it in liveIds } +
-            liveRows.filter { it.playlistId !in order.toSet() }.map { it.playlistId }
+            liveRows.filter { it.playlistId !in orderSet }.map { it.playlistId }
         val playlists = buildJsonArray {
             finalOrder.forEach { id ->
                 liveById[id]?.let { row ->
