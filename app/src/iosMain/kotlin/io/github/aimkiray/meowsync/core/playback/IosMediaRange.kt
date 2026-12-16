@@ -46,7 +46,8 @@ internal data class IosMediaResponse(
             val last = fields[2].toLongOrNull() ?: return null
             val total = fields[3].toLongOrNull() ?: return null
             if (start != range.start || last < start || last >= total) return null
-            if (last != minOf(range.endExclusive ?: total, total) - 1) return null
+            val maxLast = minOf(range.endExclusive ?: total, total) - 1
+            if (if (range.endExclusive != null) last != maxLast else last > maxLast) return null
             val length = last - start + 1
             if (expected >= 0 && expected != length) return null
             return IosMediaResponse(total, length, true)

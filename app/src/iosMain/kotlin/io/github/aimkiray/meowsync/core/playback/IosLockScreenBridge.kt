@@ -10,12 +10,14 @@ import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import platform.Foundation.*
 import platform.MediaPlayer.*
 import platform.UIKit.*
@@ -190,11 +192,18 @@ class IosLockScreenBridge(
         artworkJob?.cancel()
         artworkJob = null
         if (url == null) return
-        // suspend 拉取不阻塞线程；continuation 落主线程与 pushNowPlaying 契约一致
         artworkJob = scope.launch(Dispatchers.Main) {
-            val bytes = runCatching { artworkLoader(url) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() } ?: return@launch
-            val image = bytes.toUIImage() ?: return@launch
+            val image = try {
+                withContext(Dispatchers.Default) {
+                    val bytes = artworkLoader(url)?.takeIf { it.isNotEmpty() } ?: return@withContext null
+                    bytes.toUIImage()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@launch
+            if (player == null || lastArtworkKey != (track?.id to url)) return@launch
             if (queueManager.queueState.value.current?.track?.id != track?.id) return@launch
             // boundsSize 用图像自身尺寸——不构造 CGSize（K/N 无 CGSizeMake 便捷出口）
             currentArtwork = MPMediaItemArtwork(boundsSize = image.size) { image }
@@ -236,7 +245,7 @@ class IosLockScreenBridge(
         val p = player ?: return
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] =
             p.positionMs.coerceAtLeast(0) / 1000.0
-        info[MPNowPlayingInfoPropertyPlaybackRate] = p.speed
+        info[MPNowPlayingInfoPropertyPlaybackRate] = if (p.isPlaying) p.speed else 0f
         center.nowPlayingInfo = info
     }
 

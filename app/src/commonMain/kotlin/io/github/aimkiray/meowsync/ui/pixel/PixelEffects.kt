@@ -10,8 +10,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -31,11 +34,17 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -51,7 +60,7 @@ import okio.Path.Companion.toPath
  * 开关经 [LocalPixelEffects]，由 [PixelTheme] 提供。
  */
 @Immutable
-class PixelEffects(
+data class PixelEffects(
     /** CRT 扫描线总开关（默认开、低透明度、仅叠非文本区）。 */
     val scanlines: Boolean = true,
     /** 4×4 Bayer 有序抖动底纹（默认关，播放器底衬等按需开）。 */
@@ -82,38 +91,92 @@ fun PixelTheme(
     content: @Composable () -> Unit,
 ) {
     val reducedMotion = platformReducedMotionEnabled()
-    CompositionLocalProvider(
-        LocalPixelColors provides if (darkTheme) PixelDarkColors else PixelLightColors,
-        LocalPixelEffects provides PixelEffects(
+    val effects = remember(scanlinesEnabled, ditherEnabled, reducedMotion) {
+        PixelEffects(
             scanlines = scanlinesEnabled,
             dither = ditherEnabled,
             reducedMotion = reducedMotion,
-        ),
+        )
+    }
+    val typography = rememberPixelTypographyScheme()
+    CompositionLocalProvider(
+        LocalPixelColors provides if (darkTheme) PixelDarkColors else PixelLightColors,
+        LocalPixelEffects provides effects,
+        LocalPixelTypography provides typography,
         content = content,
     )
 }
 
 /**
- * CRT 扫描线叠层（§5.15）：`drawWithContent` 叠 `line` 高深色横线、
- * 间距 `period`。受 [LocalPixelEffects.scanlines] 总开关控制——关闭时返回
- * 原 Modifier（零绘制开销）。默认只叠封面/底衬/大色块区，勿叠小字文本区。
+ * CRT 扫描线叠层（§5.15）：使用 `ModifierNodeElement` + 单一平铺 `ImageShader`
+ * 一次 `drawRect` 绘制，取代每帧 200+ 次循环 `drawRect` 与 `Modifier.composed`。
+ * 受 [LocalPixelEffects.scanlines] 总开关控制。
  */
 fun Modifier.pixelScanline(
     alpha: Float = 0.06f,
     period: Dp = 4.dp,
     line: Dp = 1.dp,
-): Modifier = composed {
-    if (!LocalPixelEffects.current.scanlines) return@composed this
-    val color = LocalPixelColors.current.pxShadow.copy(alpha = alpha)
-    val periodPx = with(LocalDensity.current) { period.toPx() }
-    val linePx = with(LocalDensity.current) { line.toPx() }
-    drawWithContent {
-        drawContent()
-        var y = 0f
-        while (y < size.height) {
-            drawRect(color = color, topLeft = Offset(0f, y), size = Size(size.width, linePx))
-            y += periodPx
+): Modifier = this then PixelScanlineElement(alpha = alpha, period = period, line = line)
+
+private data class PixelScanlineElement(
+    val alpha: Float,
+    val period: Dp,
+    val line: Dp,
+) : ModifierNodeElement<PixelScanlineNode>() {
+    override fun create() = PixelScanlineNode(alpha, period, line)
+    override fun update(node: PixelScanlineNode) {
+        node.updateParams(alpha, period, line)
+    }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pixelScanline"
+        properties["alpha"] = alpha
+        properties["period"] = period
+        properties["line"] = line
+    }
+}
+
+private class PixelScanlineNode(
+    private var alpha: Float,
+    private var period: Dp,
+    private var line: Dp,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private var cachedKey: Long = Long.MIN_VALUE
+    private var cachedBrush: ShaderBrush? = null
+
+    fun updateParams(alpha: Float, period: Dp, line: Dp) {
+        if (this.alpha != alpha || this.period != period || this.line != line) {
+            this.alpha = alpha
+            this.period = period
+            this.line = line
+            cachedKey = Long.MIN_VALUE
+            cachedBrush = null
         }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (!currentValueOf(LocalPixelEffects).scanlines) return
+        val rawLinePx = line.toPx()
+        val periodPx = period.toPx().roundToInt()
+        if (periodPx <= 0 || rawLinePx <= 0f || alpha <= 0f) return
+        val linePx = rawLinePx.roundToInt().coerceAtLeast(1)
+        val color = currentValueOf(LocalPixelColors).pxShadow.copy(alpha = alpha)
+        val argb = color.toArgb()
+        val key = (argb.toLong() shl 32) or ((periodPx and 0xFFFF).toLong() shl 16) or (linePx and 0xFFFF).toLong()
+        val brush = if (cachedKey == key && cachedBrush != null) {
+            cachedBrush!!
+        } else {
+            val h = periodPx.coerceAtLeast(linePx)
+            val bmp = ImageBitmap(1, h)
+            val canvas = Canvas(bmp)
+            val paint = Paint().apply { this.color = color }
+            canvas.drawRect(0f, 0f, 1f, linePx.coerceAtMost(h).toFloat(), paint)
+            ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated)).also {
+                cachedKey = key
+                cachedBrush = it
+            }
+        }
+        drawRect(brush = brush, size = size)
     }
 }
 
@@ -125,7 +188,7 @@ fun Modifier.pixelScanline(
 fun rememberSpinDegrees(): Float {
     if (LocalPixelEffects.current.reducedMotion) return 0f
     val transition = rememberInfiniteTransition(label = "pixelSpinLoader")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = 8f,
         animationSpec = infiniteRepeatable(
@@ -134,25 +197,38 @@ fun rememberSpinDegrees(): Float {
         ),
         label = "phase",
     )
-    return kotlin.math.floor(phase.coerceIn(0f, 7.999f)) * 45f
+    // Quantize inside derivedStateOf so callers recompose at 8 Hz steps rather than every frame.
+    val degrees by remember(phase) {
+        derivedStateOf { kotlin.math.floor(phase.value.coerceIn(0f, 7.999f)) * 45f }
+    }
+    return degrees
 }
 
-/** 530ms 方波闪烁（§8/9）——reduced-motion 时恒 `true`（常显）。 */
+private val AlwaysBlinkOn: State<Boolean> = mutableStateOf(true)
+
+/**
+ * 530ms 方波闪烁状态（§8/9）——返回 `State<Boolean>` 以便在 `drawBehind` / `graphicsLayer`
+ * 阶段延迟读取，避免 530ms 翻转触发整行组合。reduced-motion 时恒 `true`。
+ */
 @Composable
-fun rememberBlink(periodMs: Int = 530): Boolean {
-    if (LocalPixelEffects.current.reducedMotion) return true
+fun rememberBlinkState(periodMs: Int = 530): State<Boolean> {
+    if (LocalPixelEffects.current.reducedMotion) return AlwaysBlinkOn
     val transition = rememberInfiniteTransition(label = "pixelBlink")
-    val phase by transition.animateFloat(
+    val phase = transition.animateFloat(
         initialValue = 0f,
         targetValue = 2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = periodMs * 2, easing = LinearEasing),
+            animation = tween(durationMillis = periodMs.coerceAtLeast(1) * 2, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "phase",
     )
-    return phase < 1f
+    return remember(phase) { derivedStateOf { phase.value < 1f } }
 }
+
+/** 530ms 方波闪烁（§8/9）——reduced-motion 时恒 `true`（常显）。 */
+@Composable
+fun rememberBlink(periodMs: Int = 530): Boolean = rememberBlinkState(periodMs).value
 
 /** 4×4 Bayer 阈值矩阵（0..15）。 */
 private val BAYER_4X4 = intArrayOf(
@@ -250,9 +326,8 @@ class PixelDecor(
     val playerCoverDefaultPath: String? = null,
     /**
      * 亮包软 chrome（v4 §0#11）：装配值 = `pack != null && !pack.isDark`。
-     * true 时 `pixelShadow`/`pixelFrame`/`pixelPressable` 有效影偏移/按压位移
-     * 收敛 `min(offset, 2.dp)`——柔美壁纸下 4dp 阶梯硬影拖脏灰带；
-     * 无包/暗包恒 false（行为零变化）。
+     * true 时 `pixelShadow`/`pixelFrame`/按钮按压位移收敛 `min(offset, 2.dp)`——
+     * 柔美壁纸下 4dp 阶梯硬影拖脏灰带；无包/暗包恒 false（行为零变化）。
      */
     val softChrome: Boolean = false,
 ) {
@@ -265,7 +340,7 @@ class PixelDecor(
 
 /** tab 双态装饰图对——成对语义见 themepack-decor-v2 §3.4（单态不得入槽） */
 @Immutable
-class PixelTabIcons(val normalPath: String, val selectedPath: String)
+data class PixelTabIcons(val normalPath: String, val selectedPath: String)
 
 val LocalPixelDecor = staticCompositionLocalOf { PixelDecor.None }
 
@@ -279,6 +354,16 @@ val LocalPixelDecor = staticCompositionLocalOf { PixelDecor.None }
 fun rememberDecorPainter(path: String): AsyncImagePainter =
     // Path 按值判等——重组不产生新模型请求（coil3 模型等值委托走 ==）
     rememberAsyncImagePainter(remember(path) { path.toPath() })
+
+/**
+ * 带 Success 门控的装饰资产 Painter：路径非空且已解码就绪返回 painter，否则返回 null（回落像素件，无空帧）。
+ */
+@Composable
+fun rememberReadyDecorPainter(path: String?): AsyncImagePainter? {
+    if (path == null) return null
+    val painter = rememberDecorPainter(path)
+    return if (painter.state.collectAsState().value is AsyncImagePainter.State.Success) painter else null
+}
 
 /**
  * 装饰底图绘制（themepack-visual-v3 §4）：**Cover 保纵横比裁剪**铺底——

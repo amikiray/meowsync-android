@@ -12,6 +12,7 @@ import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder
 import io.github.aimkiray.meowsync.core.network.platformParseHttpUrl
+import io.github.aimkiray.meowsync.core.network.resolveAbsoluteMediaUrl
 import io.github.aimkiray.meowsync.core.util.BV_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
@@ -99,6 +100,7 @@ class StreamUrlResolver(
         internal val bitRate: Int,
         internal val trackEpoch: Long,
         internal val configurationEpoch: Long,
+        internal val qqLoggedIn: Boolean = false,
     )
 
     private class CacheEntry(val atMs: Long, val stream: ResolvedStream)
@@ -241,13 +243,16 @@ class StreamUrlResolver(
     /** Normalize a redirect against the service that produced it, never the current settings. */
     internal suspend fun notePrefetchedStream(trackId: String, location: String, snapshot: ResolveSnapshot) {
         if (trackId != snapshot.trackId) return
-        val url = streamAbsoluteUrl(snapshot.baseUrl, location) ?: return
+        val url = resolveAbsoluteMediaUrl(snapshot.baseUrl, location) ?: return
         if (!isProbedArtifactUrl(trackId, url)) cacheResolved(snapshot, ResolvedStream(url))
     }
 
     private suspend fun cacheResolved(snapshot: ResolveSnapshot, stream: ResolvedStream) {
         currentCoroutineContext().ensureActive()
-        if (snapshot.serverKey == null || qualityBitRate(snapshot.trackId) != snapshot.bitRate) return
+        if (snapshot.serverKey == null ||
+            qualityBitRate(snapshot.trackId) != snapshot.bitRate ||
+            qqLoginKey(snapshot.trackId) != snapshot.qqLoggedIn
+        ) return
         cacheMutex.withLock {
             if (isCurrentLocked(snapshot)) putCacheLocked(cacheKey(snapshot), CacheEntry(nowMs(), stream))
         }
@@ -264,14 +269,17 @@ class StreamUrlResolver(
     internal suspend fun resolveEpochSnapshot(trackId: String): ResolveSnapshot {
         val generation = cacheMutex.withLock { configurationEpoch }
         val br = qualityBitRate(trackId)
+        val qq = qqLoginKey(trackId)
         return cacheMutex.withLock {
             val base = baseUrlStore.currentHttpUrlString()
-            ResolveSnapshot(trackId, base, playbackServerKey(base), br, resolveEpoch[trackId] ?: 0L, generation)
+            ResolveSnapshot(trackId, base, playbackServerKey(base), br, resolveEpoch[trackId] ?: 0L, generation, qq)
         }
     }
 
     internal suspend fun isCurrent(snapshot: ResolveSnapshot): Boolean =
-        qualityBitRate(snapshot.trackId) == snapshot.bitRate && cacheMutex.withLock { isCurrentLocked(snapshot) }
+        qualityBitRate(snapshot.trackId) == snapshot.bitRate &&
+            qqLoginKey(snapshot.trackId) == snapshot.qqLoggedIn &&
+            cacheMutex.withLock { isCurrentLocked(snapshot) }
 
     private fun isCurrentLocked(snapshot: ResolveSnapshot): Boolean =
         snapshot.trackEpoch == (resolveEpoch[snapshot.trackId] ?: 0L) &&
@@ -283,8 +291,17 @@ class StreamUrlResolver(
         launch(start = CoroutineStart.UNDISPATCHED) {
             settings.serverUrl.map(::playbackServerKey).distinctUntilChanged().drop(1).catch { }.collect {
                 cacheMutex.withLock {
+                    resolveCache.clear()
                     configurationEpoch++
                     prober.invalidateInFlight()
+                }
+            }
+        }
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.qqLoggedIn.distinctUntilChanged().drop(1).catch { }.collect {
+                cacheMutex.withLock {
+                    resolveCache.clear()
+                    configurationEpoch++
                 }
             }
         }
@@ -409,7 +426,7 @@ class StreamUrlResolver(
 
         item.takeIf { it.isPlayable() }?.url?.let { url ->
             return ResolvedStream(
-                streamAbsoluteUrl(baseUrl, url)
+                resolveAbsoluteMediaUrl(baseUrl, url)
                     ?: throw UnplayableException(UnplayableReason.MALFORMED_URL, id),
             )
         }
@@ -425,7 +442,7 @@ class StreamUrlResolver(
                 .firstOrNull { it.id == id }
             retry?.takeIf { it.isPlayable() }?.url?.let { url ->
                 return ResolvedStream(
-                    streamAbsoluteUrl(baseUrl, url)
+                    resolveAbsoluteMediaUrl(baseUrl, url)
                         ?: throw UnplayableException(UnplayableReason.MALFORMED_URL, id),
                 )
             }
@@ -504,8 +521,11 @@ class StreamUrlResolver(
             0
         }
 
+    private suspend fun qqLoginKey(trackId: String): Boolean =
+        if (QQ_TRACK_ID_RE.matches(trackId)) settings.qqLoggedIn.first() else false
+
     private fun cacheKey(snapshot: ResolveSnapshot): String =
-        "${snapshot.trackId}|${snapshot.bitRate}|${snapshot.serverKey}"
+        "${snapshot.trackId}|${snapshot.bitRate}|${snapshot.serverKey}|${if (snapshot.qqLoggedIn) 1 else 0}"
 
     companion object {
         const val CACHE_MAX = 32
@@ -535,9 +555,3 @@ internal fun playbackServerKey(base: String?): String? =
     base?.let(::platformParseHttpUrl)?.let {
         "${it.scheme}://${it.host.lowercase()}:${it.port}${it.encodedPath.removeSuffix("/")}"
     }
-
-private fun streamAbsoluteUrl(base: String?, url: String): String? = when {
-    url.startsWith("http://") || url.startsWith("https://") -> url
-    url.startsWith("/") -> base?.removeSuffix("/")?.plus(url)
-    else -> null
-}

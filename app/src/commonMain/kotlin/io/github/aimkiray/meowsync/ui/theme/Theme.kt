@@ -8,7 +8,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -23,6 +27,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
 import io.github.aimkiray.meowsync.ui.ipod.UiChrome
+import io.github.aimkiray.meowsync.ui.ipod.ipodDeviceChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelColors
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
@@ -134,6 +139,13 @@ private fun pixelM3Colors(p: PixelColorScheme, dark: Boolean) = if (dark) {
 val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
 
 /**
+ * Mutable override slot so [IpodDeviceFrame] can coordinate system-bar icon darkness
+ * (e.g., light icons over black landscape letterbox bars) through [MeowSyncTheme]'s single
+ * [SystemBarAppearanceEffect] without clobbering or leaking across unframed/disposed transitions.
+ */
+internal val LocalSystemBarDarkOverride = compositionLocalOf<MutableState<Boolean?>?> { null }
+
+/**
  * §13.3 `theme_mode` 三态：`system`（默认）/ `dark` / `light`。
  * 取值域由 SettingsRepository.THEME_MODES 约束，未知值回落 system。
  *
@@ -154,6 +166,13 @@ val LocalThemePackSource = staticCompositionLocalOf<ThemePackStore?> { null }
  * 中不重建 Activity，`isSystemInDarkTheme()` 驱动的重组会让本副作用持续
  * 跟随系统。
  */
+internal fun normalizeIpodDeviceColor(deviceColor: String): String =
+    if (deviceColor in SettingsRepository.DEVICE_COLORS) {
+        deviceColor
+    } else {
+        SettingsRepository.DEFAULT_DEVICE_COLOR
+    }
+
 @Composable
 fun MeowSyncTheme(
     themeMode: String = "system",
@@ -172,8 +191,11 @@ fun MeowSyncTheme(
         UiChrome.Pixel
     }
     val source = LocalThemePackSource.current
-    val packId = themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX)
-        .takeIf { themeId != SettingsRepository.THEME_ID_PIXEL }
+    val packId = if (themeId.startsWith(SettingsRepository.THEME_ID_PACK_PREFIX)) {
+        themeId.removePrefix(SettingsRepository.THEME_ID_PACK_PREFIX).takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
     // ipod：包休眠——不 load、不按缺失回写 theme_id。applyPack=false 同样跳过。
     val pack by produceState<ThemePack?>(null, packId, source, applyPack) {
         value = if (!applyPack) {
@@ -213,7 +235,14 @@ fun MeowSyncTheme(
             else -> null
         }
     }
-    SystemBarAppearanceEffect(dark, schemeOverride)
+    val normalizedDeviceColor = normalizeIpodDeviceColor(deviceColor)
+    val systemBarDark = if (chrome == UiChrome.Ipod) {
+        ipodDeviceChrome(normalizedDeviceColor).isDarkChassis
+    } else {
+        dark
+    }
+    val systemBarDarkOverride = remember { mutableStateOf<Boolean?>(null) }
+    SystemBarAppearanceHost(systemBarDarkOverride, systemBarDark, schemeOverride)
     val ipodColors = if (lcdDark) IpodDarkColors else IpodLightColors
     val pixelColors = pack?.colors ?: if (dark) PixelDarkColors else PixelLightColors
     // PixelDecor 非 data class（引用判等）——remember(pack) 给 LocalPixelDecor
@@ -269,16 +298,29 @@ fun MeowSyncTheme(
             LocalPixelDecor provides if (ipodOn) PixelDecor.None else decor,
             LocalUiChrome provides chrome,
             LocalIpodColors provides ipodColors,
-            LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
-            LocalContentColor provides if (ipodOn) ipodColors.text else LocalContentColor.current,
+            LocalDeviceColor provides normalizedDeviceColor,
+            LocalSystemBarDarkOverride provides systemBarDarkOverride,
+            LocalContentColor provides if (ipodOn) ipodColors.text else pixelColors.pxText,
         ) {
+            val ipodTypography = remember { ipodMaterialTypography() }
             MaterialTheme(
                 colorScheme = m3,
-                typography = if (ipodOn) ipodMaterialTypography() else MeowTypography,
+                typography = if (ipodOn) ipodTypography else MeowTypography,
                 content = content,
             )
         }
     }
+}
+
+@Composable
+private fun SystemBarAppearanceHost(
+    overrideState: State<Boolean?>,
+    fallbackDark: Boolean,
+    schemeOverride: Boolean?,
+) {
+    // Isolate state read in a leaf composable so IpodDeviceFrame letterbox transitions
+    // do not recompose the root MeowSyncTheme / MaterialTheme subtree.
+    SystemBarAppearanceEffect(overrideState.value ?: fallbackDark, schemeOverride)
 }
 
 private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
@@ -291,6 +333,8 @@ private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
         onSurface = c.text,
         onSurfaceVariant = c.textSecondary,
         outline = c.divider,
+        error = c.error,
+        onError = c.selectedForeground,
         surfaceContainer = c.surface,
         surfaceContainerHigh = c.surface,
         surfaceContainerHighest = c.surface,
@@ -305,13 +349,14 @@ private fun ipodM3Colors(c: IpodColors, dark: Boolean) = if (dark) {
         onSurface = c.text,
         onSurfaceVariant = c.textSecondary,
         outline = c.divider,
+        error = c.error,
+        onError = c.selectedForeground,
         surfaceContainer = c.surface,
         surfaceContainerHigh = c.surface,
         surfaceContainerHighest = c.surface,
     )
 }
 
-@Composable
 private fun ipodMaterialTypography(): Typography {
     val body = IpodTypography.body
     val title = IpodTypography.title

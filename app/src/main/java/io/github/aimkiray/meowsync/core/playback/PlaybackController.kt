@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -168,6 +169,10 @@ actual class PlaybackController(
         }
     }
 
+    /** ExoPlayer 强制应用主 Looper 亲和；Main.immediate 在已在主线程时零额外派发 */
+    override suspend fun <T> onPlayerThread(block: suspend () -> T): T =
+        withContext(Dispatchers.Main.immediate) { block() }
+
     /**
      * `playQueue` 尾步缝——连接结果仍显面：超时/失败抛显式异常——runCatching
      * 调用点（列表页 snackbar）可 notice；意图已落定（QueueManager 记账先行，
@@ -203,13 +208,18 @@ actual class PlaybackController(
             val cached = controllerFuture
             if (cached != null && !futureFailed(cached)) return cached
             val future = futureFactory()
+            // 先赋值再挂 DIRECT_EXECUTOR 监听：同步已完成 future 会在 addListener 内联执行回调，
+            // 若晚赋值则 `controllerFuture === future` 恒假，controllerLost 永不复位
+            controllerFuture = future
             future.addListener(
                 {
                     // DIRECT_EXECUTOR：完成回调内联执行——失败即作废缓存，
                     // 下条命令自然重建；成功则挂断连监听
                     runCatching { future.get() }
                         .onSuccess {
-                            controllerLost = false
+                            synchronized(futureLock) {
+                                if (controllerFuture === future) controllerLost = false
+                            }
                         }
                         .onFailure {
                             synchronized(futureLock) {
@@ -219,7 +229,6 @@ actual class PlaybackController(
                 },
                 DIRECT_EXECUTOR,
             )
-            controllerFuture = future
             return future
         }
     }
@@ -337,8 +346,18 @@ actual class PlaybackController(
             // 已落地但未 yield 成功（取消/竞态）——交外层处置，不再续切片
             if (future.isDone) return null
         }
-        // 挂起 future 末片耗尽：作废——重连环下轮重建不再死等同一 future
-        future.cancel(false)
+        // 挂起 future 末片耗尽：作废——若 cancel 与完成竞态落空：
+        // - 若仍是当前活跃 controllerFuture，直接返回刚就绪的 live MediaController（避免误释并发调用方在用连接）；
+        // - 若已被新 future 替换（真正孤立），释放防连接泄漏。
+        if (!future.cancel(false)) {
+            val late = runCatching { future.get() }.getOrNull()
+            val keepLive = synchronized(futureLock) {
+                controllerFuture === future && late != null
+            }
+            if (keepLive) return late
+            late?.let(::releaseController)
+            return null
+        }
         synchronized(futureLock) {
             if (controllerFuture === future) controllerFuture = null
         }

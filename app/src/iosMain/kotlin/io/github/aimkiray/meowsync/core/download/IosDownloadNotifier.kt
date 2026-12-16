@@ -17,6 +17,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import platform.Foundation.NSError
 import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationStatusAuthorized
+import platform.UserNotifications.UNAuthorizationStatusEphemeral
+import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNMutableNotificationContent
 import platform.UserNotifications.UNNotification
 import platform.UserNotifications.UNNotificationPresentationOptionBanner
@@ -91,9 +94,8 @@ class IosDownloadNotifier(
     /** 已见活跃批闩——批次收尾沿判定 + 冷启首帧豁免 */
     private var sawActive = false
 
-    /** 权限申请只发一次；结果异步落地（UN 回执线程）→ AtomicBoolean 跨线程读 */
+    /** 权限申请只发一次；投递时动态查询系统当前授权态，兼容延迟授权与系统设置补开 */
     private var authRequested = false
-    private val authorized = AtomicBoolean(false)
 
     /** 挂 delegate + 起行流观察（幂等）。由 `startIosKoin` 预热段调用。 */
     fun start() {
@@ -132,7 +134,6 @@ class IosDownloadNotifier(
         if (authRequested) return
         authRequested = true
         center.requestAuthorizationWithOptions(UNAuthorizationOptionAlert) { granted, error ->
-            authorized.store(granted)
             if (error != null) {
                 iosNsLog("DLNotifier: 通知权限申请失败 code=${error.code}")
             } else {
@@ -142,27 +143,32 @@ class IosDownloadNotifier(
     }
 
     private fun postCompleted(done: Int) {
-        // n8：未授权静默丢批须留痕——拒绝/未决态下完成沿的隐形丢失可查
-        if (!authorized.load()) {
-            iosNsLog("DLNotifier: 通知未授权——批次完成沿静默丢弃 done=$done")
-            return
-        }
-        val content = UNMutableNotificationContent().apply {
-            setTitle("下载完成")
-            setBody("已完成 $done 首")
-            setUserInfo(mapOf<Any?, Any>(EXTRA_NAVIGATE_TO to PendingNavigation.ROUTE_DOWNLOADS))
-        }
-        center.addNotificationRequest(
-            UNNotificationRequest.requestWithIdentifier(
-                identifier = NOTIFICATION_IDENTIFIER,
-                content = content,
-                trigger = null,     // 立即投递
-            ),
-        ) { error: NSError? ->
-            if (error != null) {
-                iosNsLog("DLNotifier: 通知投递失败 code=${error.code}")
-            } else {
-                iosNsLog("DLNotifier: 下载完成通知已发 done=$done")
+        center.getNotificationSettingsWithCompletionHandler { settings ->
+            val status = settings?.authorizationStatus
+            val allowed = status == UNAuthorizationStatusAuthorized ||
+                status == UNAuthorizationStatusProvisional ||
+                status == UNAuthorizationStatusEphemeral
+            if (!allowed) {
+                iosNsLog("DLNotifier: 通知未授权——批次完成沿静默丢弃 done=$done")
+                return@getNotificationSettingsWithCompletionHandler
+            }
+            val content = UNMutableNotificationContent().apply {
+                setTitle("下载完成")
+                setBody("已完成 $done 首")
+                setUserInfo(mapOf<Any?, Any>(EXTRA_NAVIGATE_TO to PendingNavigation.ROUTE_DOWNLOADS))
+            }
+            center.addNotificationRequest(
+                UNNotificationRequest.requestWithIdentifier(
+                    identifier = NOTIFICATION_IDENTIFIER,
+                    content = content,
+                    trigger = null,     // 立即投递
+                ),
+            ) { error: NSError? ->
+                if (error != null) {
+                    iosNsLog("DLNotifier: 通知投递失败 code=${error.code}")
+                } else {
+                    iosNsLog("DLNotifier: 下载完成通知已发 done=$done")
+                }
             }
         }
     }

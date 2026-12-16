@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.CleartextPolicyException
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.parseRetryAfterMs
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ class PlaybackErrorHandler(
         httpStatus: Int?,
         authMarked: Boolean,
         transientIo: Boolean = false,
+        cleartextBlocked: Boolean = false,
     ): ErrorAction = ErrorAction.valueOf(
         // 桥接约定前提：本枚举与 common `PlaybackErrorAction` 同名同序——
         // 单侧改枚举名/序即抛 IllegalArgumentException（防单侧漂移）
@@ -63,6 +65,7 @@ class PlaybackErrorHandler(
             ioNetworkTimeout =
                 errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
             ioUnspecified = errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            cleartextBlocked = cleartextBlocked,
         ).name,
     )
 
@@ -81,12 +84,16 @@ class PlaybackErrorHandler(
         val authMarked = httpErr?.headerFields?.keys
             ?.any { it.equals("x-ms-auth", ignoreCase = true) } == true
         val transientIo = error.causeChain().any { it.isTransientIoCause() }
+        val cleartextBlocked =
+            error.errorCode == PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED ||
+                error.causeChain().any { it is CleartextPolicyException }
         val action = classify(
             errorCode = error.errorCode,
             unplayableReason = unplayable?.reason,
             httpStatus = httpErr?.responseCode,
             authMarked = authMarked,
             transientIo = transientIo,
+            cleartextBlocked = cleartextBlocked,
         )
         // 新错误到达即最新裁决——作废在途退避（任何错误事件都重算序列）
         cancelInFlightRetry()
@@ -112,7 +119,11 @@ class PlaybackErrorHandler(
             )
             ErrorAction.SESSION_EXPIRED -> dispatchSessionExpired()
             ErrorAction.LOG_ONLY -> dispatchLogOnly(
-                error.message ?: "播放失败（${error.errorCode}）",
+                if (cleartextBlocked) {
+                    CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE
+                } else {
+                    error.message ?: "播放失败（${error.errorCode}）"
+                },
             )
         }
     }

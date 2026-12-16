@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -30,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.model.Track
+import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.QueueItem
 import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
@@ -71,11 +75,13 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodText
 import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
-import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
+import io.github.aimkiray.meowsync.ui.pixel.rememberReadyDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -132,7 +138,11 @@ private fun MiniPlayerBody(
     onExpand: () -> Unit,
     vm: PlayerViewModel,
 ) {
-    val playback by vm.playback.collectAsStateWithLifecycle()
+    // 拆分低频控制态与高频 positionMs/bufferedMs 流：500ms 心跳仅在进度条绘制期和 seek 结算协程读，不整栏重组 MiniPlayerBody
+    val playbackState = vm.playback.collectAsStateWithLifecycle()
+    val playbackControls by remember(vm) {
+        vm.playback.map { it.copy(positionMs = 0L, bufferedMs = 0L) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.playback.value.copy(positionMs = 0L, bufferedMs = 0L))
     val context = LocalPlatformContext.current
 
     // MiniPlayer 无 snackbar 宿主——notice 用 Toast 兜底（队列满等边缘提示）
@@ -151,6 +161,10 @@ private fun MiniPlayerBody(
             showShortToast(context, msg)
         }
     }
+    // 路由隐藏或队列置空卸载 MiniPlayerBody 时收起 Activity 作用域的换源面板，防回页幽灵重弹
+    DisposableEffect(sourceVm) {
+        onDispose { sourceVm.dismiss() }
+    }
 
     var menuTrack by remember { mutableStateOf<Track?>(null) }
     // download-refresh §5.4：sheet「删除已下载」双闸查表 + 确认候选
@@ -165,27 +179,14 @@ private fun MiniPlayerBody(
     //    含 pendingFrom 发起侧水位——方向感知归还与 SeekBar 共用 pendingSeekSettled）──
     // trackId 仅曲目语义处用（isCurrent 判定）；seek/手势键控一律 item.queueId
     val trackId = item.track.id
-    // R3-01 渲染期末道属主比对：item（queueState.current）与 playback 分属
-    // 两条独立发布流——queueState 已翻而本帧 playback 仍滞留旧投影时戳不符
-    //（(B, A旧位) 混配窗）→ 进度显 0，不落新曲名下（progressOwnerPosition 真决策）
-    val positionMs = progressOwnerPosition(playback, item.queueId)
-    val durationMs = playback.durationMs
+    val durationMs = playbackControls.durationMs
     var dragValue by remember(item.queueId) { mutableFloatStateOf(Float.NaN) }
     // 松手/点按的目标位暂存：进度线先钉在这里，等轮询追平或超时再交还实时值
     var pendingSeekMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
     // seek 发起侧水位（置 pending 当时的 positionMs）：方向感知归还的参照侧
     var pendingSeekFromMs by remember(item.queueId) { mutableStateOf<Long?>(null) }
-    val dragging = !dragValue.isNaN()
-    val effectivePosition = if (dragging) {
-        (dragValue * durationMs).toLong()
-    } else {
-        pendingSeekMs ?: positionMs
-    }
-    // pointerInput 内取用最新值，避免 durationMs/positionMs 抖动重启手势协程
+    // pointerInput 内取用最新值，避免 durationMs 抖动重启手势协程
     val currentDurationMs by rememberUpdatedState(durationMs)
-    val currentPositionMs by rememberUpdatedState(positionMs)
-    // R5-02 手势-命令属主链：seek 携键帧条目身份送抵 QM 锁内校验——
-    // 旧组合帧回调携旧 queueId，条目已换即被变异点丢弃
     val currentOnSeek by rememberUpdatedState<(Long, Long) -> Unit> { pos, qid ->
         vm.seekTo(pos, qid)
     }
@@ -196,31 +197,16 @@ private fun MiniPlayerBody(
     val currentOnSkipNext by rememberUpdatedState(vm::next)
     val currentOnSkipPrevious by rememberUpdatedState(vm::previous)
 
-    // themepack-visual-v3 §0#8/§4+§1 评审增补（S-1）：胶囊态判定改 painter
-    // Success 门控——自订阅与 MiniPlayerSlot 同源的 coil Path 链（同模型请求
-    // 共享缓存、零额外解码），Success 时槽侧同帧画胶囊 → 进度线内缩骑胶囊
-    // 平顶；path 在场但 Loading/Error 时槽侧无胶囊 → 进度线保通栏原状
-    val decor = LocalPixelDecor.current
-    val capsuleActive = decor.miniPlayerBgPath
-        ?.let { rememberDecorPainter(it) }
-        ?.state?.collectAsState()?.value is AsyncImagePainter.State.Success
-    // §0#8/§2 `mini_pendant` 挂件（260×40 条，6190 音符/星/兔）：Success
-    // 门控同胶囊——才进树；挂在下方内容 Box 最末子节点，随早退（隐藏路由/
-    // 空队列）自动消亡（旧法挂槽 Box 实体子节点，内容早退后仍渲染孤儿帧）
-    val pendant = decor.miniPendantPath
-        ?.let { rememberDecorPainter(it) }
-        ?.takeIf {
-            it.state.collectAsState().value is AsyncImagePainter.State.Success
-        }
-    // 轮询追平 pending 目标即提前归还实时进度
-    LaunchedEffect(positionMs, pendingSeekMs) {
+    // 轮询追平 pending 目标即提前归还实时进度（snapshotFlow 避免在组合期订阅 500ms positionMs）
+    LaunchedEffect(item.queueId, pendingSeekMs) {
         val pending = pendingSeekMs ?: return@LaunchedEffect
-        // 容差内命中；或方向感知判落地（前向越过目标 / 后向低于发起侧水位——
-        // 陈旧轮询不误触发提前归还，落地后前漂出容差窗也不冻结）
-        if (pendingSeekSettled(positionMs, pending, pendingSeekFromMs ?: positionMs)) {
-            pendingSeekMs = null
-            pendingSeekFromMs = null
-        }
+        snapshotFlow { progressOwnerPosition(playbackState.value, item.queueId) }
+            .collect { pos ->
+                if (pendingSeekSettled(pos, pending, pendingSeekFromMs ?: pos)) {
+                    pendingSeekMs = null
+                    pendingSeekFromMs = null
+                }
+            }
     }
     // 超时兜底：seek 未生效/轮询停滞时归还，防进度线钉死在目标位
     LaunchedEffect(pendingSeekMs) {
@@ -232,7 +218,7 @@ private fun MiniPlayerBody(
 
     if (isIpodChrome()) {
         val lcd = LocalIpodColors.current
-        val bufferingSpinner = playback.buffering && playback.playingIntent
+        val bufferingSpinner = playbackControls.buffering && playbackControls.playingIntent
         CompositionLocalProvider(LocalContentColor provides lcd.selectedForeground) {
         Row(
             Modifier
@@ -266,7 +252,7 @@ private fun MiniPlayerBody(
             PixelIconButton(
                 icon = when {
                     bufferingSpinner -> PixelIcons.Loader
-                    playback.playingIntent -> PixelIcons.Pause
+                    playbackControls.playingIntent -> PixelIcons.Pause
                     else -> PixelIcons.Play
                 },
                 iconModifier = if (bufferingSpinner) {
@@ -278,7 +264,7 @@ private fun MiniPlayerBody(
                 onClick = { vm.togglePlayPause() },
                 contentDescription = when {
                     bufferingSpinner -> "缓冲中"
-                    playback.playingIntent -> "暂停"
+                    playbackControls.playingIntent -> "暂停"
                     else -> "播放"
                 },
                 boxed = false,
@@ -286,6 +272,10 @@ private fun MiniPlayerBody(
         }
         }
     } else {
+    // 仅非 iPod 路径才订阅 Pixel 装饰包 painter，避免 iPod 模式白做无用订阅
+    val decor = LocalPixelDecor.current
+    val capsuleActive = rememberReadyDecorPainter(decor.miniPlayerBgPath) != null
+    val pendant = rememberReadyDecorPainter(decor.miniPendantPath)
     // §6.9：顶部 3dp 分段进度线 + 64dp 内容行；底/上光/投影归 MiniPlayerSlot。
     // v5 §0#1：进度线移出 Column 流改与内容 Box 兄弟叠加——槽总高 63→56→64
     //（行高加高 8dp，帽半径 24→28、封面 40→48 同步重锚——链见文件底常量），
@@ -335,7 +325,15 @@ private fun MiniPlayerBody(
         // v5 §0#1：叠加态原位顶锚不占流高——下层内容 Box 顶区 ~8dp 内无绘制
         // 内容，线段视觉与点按（combinedClickable 行区）语义照旧
         PixelProgressBar(
-            progress = { progressFraction(effectivePosition, durationMs) },
+            progress = {
+                val p = playbackState.value
+                val effPos = if (!dragValue.isNaN()) {
+                    (dragValue * p.durationMs).toLong()
+                } else {
+                    pendingSeekMs ?: progressOwnerPosition(p, item.queueId)
+                }
+                progressFraction(effPos, p.durationMs)
+            },
             height = 3.dp,
             modifier = if (capsuleActive) {
                 Modifier
@@ -424,11 +422,11 @@ private fun MiniPlayerBody(
                 // P1/P3：图标口径 = 播放意图（pWR——缓冲期 isPlaying 假阴性
                 // 消窗）；菊花仅在「缓冲中且有播放意图」才挂——
                 // pWR=false+BUFFERING 按意图显钮不挂菊花（仍可点=pause）
-                val bufferingSpinner = playback.buffering && playback.playingIntent
+                val bufferingSpinner = playbackControls.buffering && playbackControls.playingIntent
                 PixelIconButton(
                     icon = when {
                         bufferingSpinner -> PixelIcons.Loader
-                        playback.playingIntent -> PixelIcons.Pause
+                        playbackControls.playingIntent -> PixelIcons.Pause
                         else -> PixelIcons.Play
                     },
                     iconModifier = if (bufferingSpinner) {
@@ -440,7 +438,7 @@ private fun MiniPlayerBody(
                     onClick = { vm.togglePlayPause() },
                     contentDescription = when {
                         bufferingSpinner -> "缓冲中"
-                        playback.playingIntent -> "暂停"
+                        playbackControls.playingIntent -> "暂停"
                         else -> "播放"
                     },
                     boxed = false,
@@ -464,18 +462,31 @@ private fun MiniPlayerBody(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .then(
+                        if (capsuleActive) {
+                            Modifier.padding(horizontal = MINI_PROGRESS_INSET)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .height(SEEK_BAND_HEIGHT)
                     .semantics {
                         contentDescription = "拖动调整播放进度"
+                        val p = playbackState.value
+                        val posNow = progressOwnerPosition(p, item.queueId)
+                        val effPos = if (!dragValue.isNaN()) {
+                            (dragValue * durationMs).toLong()
+                        } else {
+                            pendingSeekMs ?: posNow
+                        }
                         progressBarRangeInfo = ProgressBarRangeInfo(
-                            progressFraction(effectivePosition, durationMs),
+                            progressFraction(effPos, durationMs),
                             0f..1f,
                         )
                         setProgress("seek") { v ->
                             miniSeekTargetMs(v, durationMs)?.let { target ->
                                 pendingSeekMs = target
-                                // 发起侧水位：semantics lambda 随重组见最新 positionMs
-                                pendingSeekFromMs = positionMs
+                                pendingSeekFromMs = progressOwnerPosition(playbackState.value, item.queueId)
                                 // R5-02：item 闭包即键帧条目——旧组合的语义动作
                                 // 携旧 queueId，QM 锁内校验拒动新条目
                                 vm.seekTo(target, item.queueId)
@@ -508,8 +519,8 @@ private fun MiniPlayerBody(
                                     up.consume()
                                     // 无拖动阶段：pending 即即时反馈
                                     pendingSeekMs = target
-                                    // 发起侧水位（手势协程内经 rememberUpdatedState 取最新值）
-                                    pendingSeekFromMs = currentPositionMs
+                                    // 发起侧水位
+                                    pendingSeekFromMs = progressOwnerPosition(playbackState.value, item.queueId)
                                     currentOnSeek(target, item.queueId)
                                 }
                             }
@@ -535,7 +546,7 @@ private fun MiniPlayerBody(
                                         ?.let { target ->
                                             // 钉住目标位，待轮询追平
                                             pendingSeekMs = target
-                                            pendingSeekFromMs = currentPositionMs   // 发起侧水位
+                                            pendingSeekFromMs = progressOwnerPosition(playbackState.value, item.queueId)
                                             currentOnSeek(target, item.queueId)
                                         }
                                 }
@@ -543,6 +554,7 @@ private fun MiniPlayerBody(
                             },
                             onDragCancel = { dragValue = Float.NaN },
                         ) { change, _ ->
+                            change.consume()
                             if (!dragValue.isNaN() && size.width > 0) {
                                 dragValue = (change.position.x / size.width)
                                     .coerceIn(0f, 1f)
@@ -612,6 +624,7 @@ private fun MiniPlayerBody(
             playlists = addablePlaylists,
             onPick = { vm.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+            onCreateAndAdd = { name -> vm.createPlaylistAndAdd(name, t) },
         )
     }
 

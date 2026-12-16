@@ -66,6 +66,7 @@ class SourcePickerViewModel(
     // 直绑远端解析只读口（/unlock/resolve-media——D7 二级流；PlaylistViewModel
     // 等持裸 api 同口径，不经 repo 转发——UnlockRepository 只载写口四件）
     private val api: MeowSyncApi,
+    private val appScope: kotlinx.coroutines.CoroutineScope? = null,
 ) : ViewModel() {
 
     sealed interface SourcePickerState {
@@ -112,6 +113,11 @@ class SourcePickerViewModel(
     /** 开屏曲快照（web song0——绑定/解绑属主不随换曲漂，§4.5） */
     private var track0: Track? = null
     private var loadJob: Job? = null
+    /** 已成功落屏的候选词口径——在途 reload 被写口取消时回滚，避免幂等闸误吞重搜 */
+    private var committedKeyword: String? = null
+    private var committedManualFeed: Boolean = false
+    /** 面板会话世代：dismiss/重开同曲递增，防旧会话迟到响应污染新会话 */
+    private var sessionGen: Long = 0L
 
     // ── §4.1 开屏装载 ──
 
@@ -120,12 +126,15 @@ class SourcePickerViewModel(
      * + qq_/bv_/yt_ 自有源形，D5 闸换口）直接 return（UI 菜单行同闸——本闸兜底
      * 直接调用）。重入整重置：`track0` 快照换绑、`loadJob` 取消、`Loading`
      * 重立——换曲重开/同曲重开候选池不跨曲挂载（loading 期在途结果被
-     * 「态仍 Loading 且 track0 未易」双闸丢弃）。
+     * 「态仍 Loading 且世代/属主未易」双闸丢弃）。
      */
     fun openPicker(track: Track) {
         if (!isUnlockManualTrackId(track.id)) return
+        val gen = ++sessionGen
         track0 = track
         loadJob?.cancel()
+        committedKeyword = null
+        committedManualFeed = false
         _pickerState.value = SourcePickerState.Loading
         loadJob = viewModelScope.launch {
             // [canonical KWFORM] 检索词公式：`artists` 在场 → `name - artists.join(' / ')`，`artists` 空 → 裸 `name`——与服务端 `baseUnlockInfo` 同一公式源（不另写拼接、不引 AI 规整）；`artists` 取 `Track.ar` 真实艺人表，`artistsText` 的「未知艺术家」显示哨兵不得入词。
@@ -137,13 +146,14 @@ class SourcePickerViewModel(
                 val bind = async { unlock.manualUnlockBinding(track.id) }
                 cand.await() to bind.await()
             }
-            // 落屏守卫：仅当态仍 Loading 且属主未易才写 Ready——竞关/换曲
-            // 重开丢弃在途结果（loadJob?.cancel 之外的第二道闸——repo CE 外抛
-            // 之外，空跳帧也要防）。读口两路失败各归一：pool==null →
-            // loadFailed；binding==null → bound=null（「读不到绑定」与
-            // 「检索挂了」两种结局不混）。
+            // 落屏守卫：仅当态仍 Loading 且属主/世代未易才写 Ready
+            val resolvedKw = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw
+            if (pool != null && isOwner(track.id, gen)) {
+                committedKeyword = resolvedKw
+                committedManualFeed = false
+            }
             _pickerState.update { st ->
-                if (st is SourcePickerState.Loading && track0?.id == track.id) {
+                if (st is SourcePickerState.Loading && isOwner(track.id, gen)) {
                     SourcePickerState.Ready(
                         trackId = track.id,
                         trackName = track.name,
@@ -152,8 +162,8 @@ class SourcePickerViewModel(
                         query = defaultKw,
                         // manualFeed=false 口径的回显才回灌默认锚——服务端回显
                         // 实际用掉的词是「恢复默认」判定基准
-                        defaultKeyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
-                        keyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
+                        defaultKeyword = resolvedKw,
+                        keyword = resolvedKw,
                         manualFeed = false,
                         // C1 落地过滤：空白 mediaId 行不可绑不渲染（契约内服务端
                         // 恒发 mediaId，空白=契约漂移——渲染出来必死点）
@@ -227,6 +237,7 @@ class SourcePickerViewModel(
      */
     private fun reload(keyword: String, manual: Boolean) {
         val track = track0 ?: return
+        val gen = sessionGen
         loadJob?.cancel()
         // keyword/manualFeed 在发弹沿记账（web lastFeed=feed 同点位——提交即
         // 「上次实际提交口径」）：`retry()` 复打依赖此口径——手动词失败重试
@@ -244,10 +255,13 @@ class SourcePickerViewModel(
             _pickerState.update { st ->
                 if (st is SourcePickerState.Ready &&
                     st.trackId == track.id &&
-                    track0?.id == track.id
+                    isOwner(track.id, gen)
                 ) {
                     if (pool != null) {
                         val echo = pool.keyword.takeIf { it.isNotBlank() }
+                        val resolved = echo ?: keyword
+                        committedKeyword = resolved
+                        committedManualFeed = manual
                         st.copy(
                             // C1 落地过滤同 openPicker——空白 mediaId 行不渲染
                             candidates = sortUnlockCandidates(
@@ -255,7 +269,7 @@ class SourcePickerViewModel(
                                 st.trackDurationMs,
                             ),
                             errors = pool.errors,
-                            keyword = echo ?: keyword,
+                            keyword = resolved,
                             // manual=false 口径的回显一并校正默认锚
                             defaultKeyword = if (!manual) echo ?: st.defaultKeyword else st.defaultKeyword,
                             manualFeed = manual,
@@ -355,11 +369,31 @@ class SourcePickerViewModel(
      * message 即按 kind 定死的分诊文案，原样透传），429 走 notice 同写口
      * 口径；窗已拆/属主已易时产物不喂 POST（web aborted 判同口径）。
      */
+    private fun enterWriteBusy() {
+        val wasLoading = loadJob?.isActive == true
+        loadJob?.cancel()
+        val prevKw = committedKeyword
+        val prevManual = committedManualFeed
+        _pickerState.update { st ->
+            if (st is SourcePickerState.Ready) {
+                val rollback = wasLoading && st.loadFailed == null && prevKw != null
+                st.copy(
+                    busy = true,
+                    refreshing = false,
+                    pickError = null,
+                    keyword = if (rollback) prevKw else st.keyword,
+                    manualFeed = if (rollback) prevManual else st.manualFeed,
+                )
+            } else {
+                st
+            }
+        }
+    }
+
     private fun resolveAndBind(input: String) {
         val track = track0 ?: return
-        _pickerState.update { st ->
-            (st as? SourcePickerState.Ready)?.copy(busy = true, pickError = null) ?: st
-        }
+        val gen = sessionGen
+        enterWriteBusy()
         viewModelScope.launch {
             val resp = try {
                 apiCall(JsonUtil.json) { api.unlockResolveMedia(input) }
@@ -372,12 +406,12 @@ class SourcePickerViewModel(
                 // 失败支无服务端落账——notice/内联同为属主效果随闸丢弃（与
                 // submitPick 失败分支同口径，竞关不再场外弹 toast）
                 if (e is ApiException && (e.httpStatus == 429 || e.code == 429)) {
-                    if (isOwner(track.id)) _notice.trySend("请求过于频繁，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    if (isOwner(track.id, gen)) _notice.trySend("请求过于频繁，请稍后再试")
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 } else {
                     val msg = (e as? ApiException)?.message?.takeIf { it.isNotBlank() }
                         ?: "解析失败，请重试"
-                    updateReadyIfOwner(track.id) { it.copy(busy = false, pickError = msg) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false, pickError = msg) }
                 }
                 return@launch
             }
@@ -386,7 +420,7 @@ class SourcePickerViewModel(
                 resp.code == 200 && mediaId != null -> {
                     // 解析落地时窗已拆/属主已易——产物不喂 POST（web signal
                     // aborted 判同口径；POST 未发即无曲级副作用可兑现）
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     submitPick(
                         UnlockPickFeed(
                             // 契约恒 bilibili——漂移源形仍走严枚举兜底（web 同 `|| 'bilibili'`）
@@ -400,15 +434,15 @@ class SourcePickerViewModel(
                 }
                 // 契约漂移 fail-fast：200 回包缺 mediaId 时照常 POST 只换回
                 // 400 通用提示——按解析失败内联留窗，不发空 mediaId（web 同判）
-                resp.code == 200 -> updateReadyIfOwner(track.id) {
+                resp.code == 200 -> updateReadyIfOwner(track.id, gen) {
                     it.copy(busy = false, pickError = "解析结果异常，请重试")
                 }
                 resp.code == 429 -> {
-                    if (isOwner(track.id)) _notice.trySend("请求过于频繁，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    if (isOwner(track.id, gen)) _notice.trySend("请求过于频繁，请稍后再试")
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
                 // 200 体裹业务错误（契约漂移防御）：kind 表优先、message 兜底
-                else -> updateReadyIfOwner(track.id) {
+                else -> updateReadyIfOwner(track.id, gen) {
                     it.copy(
                         busy = false,
                         pickError = resolveKindMessage(resp.kind)
@@ -444,16 +478,15 @@ class SourcePickerViewModel(
         val st = _pickerState.value as? SourcePickerState.Ready ?: return
         if (st.busy) return
         val track = track0 ?: return
-        _pickerState.update { s ->
-            (s as? SourcePickerState.Ready)?.copy(busy = true, pickError = null) ?: s
-        }
+        val gen = sessionGen
+        enterWriteBusy()
         viewModelScope.launch {
             when (unlock.unbindManualUnlock(track.id)) {
                 is UnlockWriteResult.Cleared -> {
                     // C4：UI 效果（notice/Closed）仍闸内——竞关丢弃合理；
                     // 曲级副作用 notifyManualChange 出闸——服务端已落账的
                     // 解绑必须兑现换源，不论面板归属（Bound 支同构）
-                    if (isOwner(track.id)) {
+                    if (isOwner(track.id, gen)) {
                         // CTO-2：数值网易 id 解绑回落自动匹配链；qq_/bv_/yt_
                         // 外源曲回落自有源腿——无「自动匹配」可恢复，文案不
                         // 谎报回落面（web clearManual 的 isExtTrack 分岔同义）
@@ -462,19 +495,19 @@ class SourcePickerViewModel(
                         )
                         _pickerState.value = SourcePickerState.Closed
                     }
-                    notifyManualChange(track.id)
+                    notifyManualChangeAsync(track.id)
                 }
                 is UnlockWriteResult.RateLimited -> {
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     _notice.trySend("请求过于频繁，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
                 // DELETE 无「源已失效」语义——MediaDead 对本口不可达；
                 // Bound 同不可达——防御归 Failed 同支
                 else -> {
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     _notice.trySend("操作失败，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
             }
         }
@@ -486,13 +519,12 @@ class SourcePickerViewModel(
      * Closed，闸外 notifyManualChange（C4——重物化链是曲级事实不是面板
      * 效果，写已上服务端必须兑现，dismiss 竞窗内不可弃）；MediaDead→唯
      * 404 走内联留窗重挑；RateLimited/Failed→notice + 解除 busy。各分支
-     * 落地时校验 `track0` 未易（竞关丢弃面板效果）。
+     * 落地时校验 `track0` 与会话世代未易（竞关/重开丢弃面板效果）。
      */
     private fun submitPick(feed: UnlockPickFeed) {
         val track = track0 ?: return
-        _pickerState.update { st ->
-            (st as? SourcePickerState.Ready)?.copy(busy = true, pickError = null) ?: st
-        }
+        val gen = sessionGen
+        enterWriteBusy()
         viewModelScope.launch {
             when (val res = unlock.pickManualUnlock(track.id, feed)) {
                 is UnlockWriteResult.Bound -> {
@@ -500,40 +532,41 @@ class SourcePickerViewModel(
                     // 丢弃合理）；曲级副作用 notifyManualChange 出闸——服务端
                     // 已落账的绑定必须兑现换源，不论面板归属。失败支（MediaDead/
                     // RateLimited/Failed/防御支）无绑定变更不需要 notify，闸内原样
-                    if (isOwner(track.id)) {
+                    if (isOwner(track.id, gen)) {
                         _notice.trySend("已绑定 ${unlockSourceBadge(feed.source.wire)} 媒体源")
                         _pickerState.value = SourcePickerState.Closed
                     }
-                    notifyManualChange(track.id)
+                    notifyManualChangeAsync(track.id)
                 }
                 is UnlockWriteResult.MediaDead -> {
-                    if (!isOwner(track.id)) return@launch
-                    updateReadyIfOwner(track.id) {
+                    if (!isOwner(track.id, gen)) return@launch
+                    updateReadyIfOwner(track.id, gen) {
                         it.copy(busy = false, pickError = "该媒体源已失效或不可播")
                     }
                 }
                 is UnlockWriteResult.RateLimited -> {
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     _notice.trySend("请求过于频繁，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
                 is UnlockWriteResult.Failed -> {
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     _notice.trySend(res.message ?: "绑定媒体源失败，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
                 // Cleared 对 POST 不可达——防御同 Failed 支
                 is UnlockWriteResult.Cleared -> {
-                    if (!isOwner(track.id)) return@launch
+                    if (!isOwner(track.id, gen)) return@launch
                     _notice.trySend("绑定媒体源失败，请稍后再试")
-                    updateReadyIfOwner(track.id) { it.copy(busy = false) }
+                    updateReadyIfOwner(track.id, gen) { it.copy(busy = false) }
                 }
             }
         }
     }
 
-    /** 写口落地属主闸：`track0` 未易（竞关/换曲重开丢弃在途结果） */
-    private fun isOwner(trackId: String): Boolean = track0?.id == trackId
+    /** 写口落地属主闸：`track0` 与会话世代均未易（竞关/同曲重开丢弃在途结果） */
+    private fun isOwner(trackId: String, gen: Long): Boolean =
+        sessionGen == gen && track0?.id == trackId
 
     /** qq_/bv_/yt_ 外源轨道形：在换源收单集内且非网易数值形（unbind 文案分岔用） */
     private fun isExtManualTrack(id: String): Boolean =
@@ -541,10 +574,11 @@ class SourcePickerViewModel(
 
     private fun updateReadyIfOwner(
         trackId: String,
+        gen: Long,
         transform: (SourcePickerState.Ready) -> SourcePickerState.Ready,
     ) {
         _pickerState.update { st ->
-            if (st is SourcePickerState.Ready && st.trackId == trackId && isOwner(trackId)) {
+            if (st is SourcePickerState.Ready && st.trackId == trackId && isOwner(trackId, gen)) {
                 transform(st)
             } else {
                 st
@@ -561,6 +595,15 @@ class SourcePickerViewModel(
      * 逐出 `trackId|br|host` 全键 60s 正缓存 + 正播同曲保位保态重物化
      *（非正播同曲/未挂接由 QM/player 双闸 no-op——留下次激活自然消费）。
      */
+    private fun notifyManualChangeAsync(trackId: String) {
+        val scope = appScope
+        if (scope != null) {
+            scope.launch { notifyManualChange(trackId) }
+        } else {
+            viewModelScope.launch { notifyManualChange(trackId) }
+        }
+    }
+
     private suspend fun notifyManualChange(trackId: String) {
         resolver.invalidate(trackId)
         controller.refreshStreamFor(trackId)
@@ -568,7 +611,10 @@ class SourcePickerViewModel(
 
     /** 语义层无条件硬复位（UI 层对 sheet 的 onDismiss 另挂 `!busy` 关窗闸） */
     fun dismiss() {
+        sessionGen++
         loadJob?.cancel()
+        committedKeyword = null
+        committedManualFeed = false
         _pickerState.value = SourcePickerState.Closed
         track0 = null
     }

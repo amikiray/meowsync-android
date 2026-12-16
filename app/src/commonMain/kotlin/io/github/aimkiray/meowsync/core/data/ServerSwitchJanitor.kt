@@ -27,15 +27,16 @@ class ServerSwitchJanitor(
         runCatching { platformLogWarn(TAG, msg, e) }
     }
 
-    internal suspend fun setSyncReady(ready: Boolean) = syncRepository.withSyncLock {
-        syncRepository.setServerReadyLocked(ready)
-    }
+    internal suspend fun setSyncReady(ready: Boolean) =
+        syncRepository.withSyncLock(cancelBackground = !ready) {
+            syncRepository.setServerReadyLocked(ready)
+        }
 
     suspend fun migrate(
         mark: suspend () -> Unit = {},
         complete: suspend () -> Unit = {},
         flip: suspend () -> Unit,
-    ) = syncRepository.withSyncLock {
+    ) = syncRepository.withSyncLock(cancelBackground = true) {
         downloadManager.withServerSwitchBarrier { purge ->
             syncRepository.setServerReadyLocked(false)
             mark()

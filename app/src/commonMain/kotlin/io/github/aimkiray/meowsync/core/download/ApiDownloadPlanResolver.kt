@@ -375,18 +375,22 @@ class ApiDownloadPlanResolver(
             ?: QQ_TRACK_ID_RE.find(trackId)?.groupValues?.get(1)
             ?: return null
         base()    // 缺 base 前置抛 NO_SERVER_URL（基线同位语义；builder 产物弃用）
-        val resp = runCatching {
+        val resp = try {
             api.neteaseApi(
                 "qq/lyric",
                 mapOf("mid" to mid),
                 exemptUiRequestTimeout = true,
             ).let { json.decodeFromJsonElement(QqLyricResponse.serializer(), it) }
-        }.getOrNull() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         // 占位词归缺词：服务端 file-downloader 对 qq 合成包过 neteaseLyricOf
         //（含 isInstrumentalPlaceholder 判定）——「纯音乐，请欣赏」占位稿
         // 不落工件，归 neteaseId 嫁接/external 级联。只限下载侧：播放链
         // qqBundle 不做占位判定，与 web getQQLyric 同口径（占位稿照常播）。
-        val lrc = resp.lyric?.takeIf { it.isNotBlank() && !isInstrumentalPlaceholder(it) }
+        val lrc = resp?.lyric?.takeIf { it.isNotBlank() && !isInstrumentalPlaceholder(it) }
         if (lrc != null) {
             // lyric 非空 → 主词+trans 合并落盘（与服务端 mergeLrcLayers
             // 同形态——播放侧 parseMergedLrc 折叠回双语行）
@@ -394,13 +398,14 @@ class ApiDownloadPlanResolver(
                 mergeLrcText(lrc, resp.trans?.ifBlank { null }),
             )
         }
-        // lyric 空 → 服务端 file-downloader 同口径：trans 不作主词（无词即无
-        // 工件——播放侧在线链本就以 mergeTranslations 合 trans，不存在「只有
-        // 译文没有原词」的落盘形态）；neteaseId 词源嫁接（neteaseLyrics 内含
-        // lyric/lyric_new/external 全链）→ external 兜底 → null
+        // lyric 空或 /qq/lyric 失败 → 服务端 file-downloader 同口径：
+        // neteaseId 词源嫁接（neteaseLyrics 内部已含 /lyric/external 兜底）→ 无嫁接时走 external
         val graftId = track?.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) }
-        return graftId?.let { neteaseLyrics(it, track) }
-            ?: externalLyrics(trackId, track)
+        return if (graftId != null) {
+            neteaseLyrics(graftId, track)
+        } else {
+            externalLyrics(trackId, track)
+        }
     }
 
     /**
@@ -410,7 +415,13 @@ class ApiDownloadPlanResolver(
      * 同序同形态）——此前只写 `lrc.lyric` 主词，已下载曲全程无译文。
      */
     private suspend fun neteaseLyrics(trackId: String, track: Track?): RemoteArtifact? {
-        val primary = runCatching { music.lyric(trackId) }.getOrNull()
+        val primary = try {
+            music.lyric(trackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         // F4：两级均过 neteaseLyricBody 归一（nolyric/uncollected/占位词归
         // 缺词——与服务端 file-downloader neteaseLyricOf 同口径）；占位主词
         // 不透 tlyric，lrc 空即跳本级
@@ -423,11 +434,15 @@ class ApiDownloadPlanResolver(
                 mergeLrcText(lrc, primary.romalrc?.lyric, body.second),
             )
         }
-        val alt = runCatching {
+        val alt = try {
             json.decodeFromJsonElement<LyricResponse>(
                 music.call("lyric_new", mapOf("id" to trackId)),
             )
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         val altBody = alt?.let {
             neteaseLyricBody(it.nolyric, it.uncollected, it.lrc?.lyric, it.tlyric?.lyric)
         }
@@ -453,14 +468,18 @@ class ApiDownloadPlanResolver(
     private suspend fun externalLyrics(trackId: String, track: Track?): RemoteArtifact? {
         track ?: return null
         val feed = lyricSearchFeedOf(track)
-        val resp = runCatching {
+        val resp = try {
             api.externalLyric(
                 id = trackId,
                 title = feed.title,
                 artist = feed.artist,
                 durationSec = feed.durationSec,
             )
-        }.getOrNull() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
         val text = resp.lrc?.takeIf { it.isNotBlank() }
             ?: resp.plain?.takeIf { it.isNotBlank() }
         return text?.let(RemoteArtifact::Text)

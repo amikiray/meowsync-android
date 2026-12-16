@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 class IpodSettingsMenuTest {
 
     @Test
-    fun rootCategories_haveSevenConciseRowsAndPreviews() {
+    fun rootCategories_haveSixConciseRowsAndPreviews() {
         val ui = SettingsViewModel.UiState(
             serverUrl = "https://music.example.com/",
             audioQuality = SettingsRepository.QUALITY_HIGH,
@@ -31,22 +31,18 @@ class IpodSettingsMenuTest {
             pingResult = "连接正常",
         )
         val rows = settingsCategoryRows(ui, versionName = "1.2.3")
-        assertEquals(7, rows.size)
+        assertEquals(6, rows.size)
         assertEquals(
-            listOf("服务器", "账号", "播放", "下载", "外观", "清除缓存", "关于"),
+            listOf("服务器", "账号", "播放", "下载与缓存", "外观", "关于"),
             rows.map { it.label },
         )
-        assertEquals(
-            listOf(true, true, true, true, true, false, true),
-            rows.map { it.navigable },
-        )
+        assertTrue(rows.all { it.navigable })
         assertEquals("music.example.com · 正常", rows[0].previewValue)
         assertEquals("alice · admin", rows[1].previewValue)
         assertEquals("高音质 · 列表循环", rows[2].previewValue)
         assertEquals("仅 Wi-Fi 开 · 令牌已配", rows[3].previewValue)
         assertEquals("iPod · 浅色 · 银色", rows[4].previewValue)
-        assertEquals("清空封面与网络缓存", rows[5].previewValue)
-        assertEquals("MeowSync 1.2.3", rows[6].previewValue)
+        assertEquals("MeowSync 1.2.3", rows[5].previewValue)
     }
 
     @Test
@@ -115,15 +111,38 @@ class IpodSettingsMenuTest {
         assertTrue(playback.all { it.navigable })
 
         val download = settingsSubRows(SettingsLeaf.Download, baseUi)
-        assertEquals(listOf("仅 Wi-Fi 下载", "下载令牌"), download.map { it.label })
-        assertEquals(listOf("关", "未配置"), download.map { it.value })
+        assertEquals(listOf("仅 Wi-Fi 下载", "下载令牌", "清除缓存"), download.map { it.label })
+        assertEquals(listOf("关", "未配置", null), download.map { it.value })
         assertFalse(download[0].navigable)
         assertTrue(download[1].navigable)
+        assertEquals("clear_cache", download[2].id)
+        assertTrue(download[2].enabled)
+        assertFalse(download[2].navigable)
+        assertEquals(SettingAction.ClearCache, download[2].action)
 
-        val appearance = settingsSubRows(SettingsLeaf.Appearance, baseUi)
-        assertEquals(listOf("界面风格", "屏幕主题", "机身颜色"), appearance.map { it.label })
-        assertEquals(listOf("iPod", "深色", "黑色"), appearance.map { it.value })
-        assertTrue(appearance.all { it.navigable })
+        val appearance = settingsSubRows(SettingsLeaf.Appearance, baseUi, fullscreenSupported = true)
+        assertEquals(listOf("界面风格", "屏幕主题", "机身颜色", "全屏显示"), appearance.map { it.label })
+        assertEquals(listOf("iPod", "深色", "黑色", "开"), appearance.map { it.value })
+        assertEquals(listOf(true, true, true, false), appearance.map { it.navigable })
+        assertEquals("ipod_fullscreen", appearance[3].id)
+        assertEquals(SettingAction.ToggleFullscreen, appearance[3].action)
+
+        val appearanceNotFullscreen = settingsSubRows(
+            SettingsLeaf.Appearance,
+            baseUi.copy(ipodFullscreen = false),
+            fullscreenSupported = true,
+        )
+        assertEquals("关", appearanceNotFullscreen[3].value)
+        assertEquals(SettingAction.ToggleFullscreen, appearanceNotFullscreen[3].action)
+
+        val appearanceUnsupported = settingsSubRows(
+            SettingsLeaf.Appearance,
+            baseUi,
+            fullscreenSupported = false,
+        )
+        assertEquals(listOf("界面风格", "屏幕主题", "机身颜色"), appearanceUnsupported.map { it.label })
+        assertTrue(appearanceUnsupported.all { it.navigable })
+        assertTrue(appearanceUnsupported.none { it.id == "ipod_fullscreen" })
     }
 
     @Test
@@ -137,11 +156,13 @@ class IpodSettingsMenuTest {
         assertEquals(SettingsLeaf.Root, settingsLeafParent(SettingsLeaf.About))
         assertEquals(SettingsLeaf.Playback, settingsLeafParent(SettingsLeaf.Quality))
         assertEquals(SettingsLeaf.Playback, settingsLeafParent(SettingsLeaf.Loop))
+        assertEquals(SettingsLeaf.Download, settingsLeafParent(SettingsLeaf.Token))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.Chrome))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.Theme))
         assertEquals(SettingsLeaf.Appearance, settingsLeafParent(SettingsLeaf.DeviceColor))
         assertEquals(0, settingsLeafDepth(SettingsLeaf.Root))
         assertEquals(1, settingsLeafDepth(SettingsLeaf.Appearance))
+        assertEquals(2, settingsLeafDepth(SettingsLeaf.Token))
         assertEquals(2, settingsLeafDepth(SettingsLeaf.Theme))
     }
 

@@ -143,8 +143,15 @@ class DownloadLayout(
     internal fun tempNames(trackId: String): List<String> =
         TEMP_SUFFIXES.map { safeName(trackId) + it }
 
-    internal fun tempArtifacts(trackId: String): List<PlatformFile> =
-        tempNames(trackId).map { generated("$TMP_DIR_NAME/$it") }
+    internal fun tempArtifacts(trackId: String): List<PlatformFile> {
+        val prefix = safeName(trackId) + "."
+        val known = tempNames(trackId).map { generated("$TMP_DIR_NAME/$it") }
+        val knownNames = known.mapTo(HashSet()) { it.getName() }
+        // 兼顾 iOS `<safeName>.<uuid>.staged.part` 等带随机段的暂存件，取消/删歌即刻清扫
+        val dynamic = checkedDirectory(tmpDir)?.listFiles().orEmpty()
+            .filter { it.getName().startsWith(prefix) && it.getName() !in knownNames }
+        return known + dynamic
+    }
 
     fun ensureDirs() {
         // rootDir 先建：iOS 侧 mkdirs 附带 iCloud 备份排除标记
@@ -236,7 +243,7 @@ class DownloadLayout(
     private fun extFromMime(contentType: String?): String? =
         contentType?.substringBefore(';')?.trim()?.lowercase()?.let(MIME_EXT::get)
 
-    private fun extFromUrl(url: String?): String? {
+    internal fun extFromUrl(url: String?): String? {
         val last = url?.let { lastUrlPathSegment(it) } ?: return null
         if ('.' !in last) return null
         return last.substringAfterLast('.').lowercase().takeIf { it.matches(EXT_RE) }

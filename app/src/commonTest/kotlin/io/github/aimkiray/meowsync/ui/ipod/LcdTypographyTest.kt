@@ -85,4 +85,52 @@ class LcdTypographyTest {
             ),
         )
     }
+
+    @Test
+    fun durationStyle_usesMonospaceAndTabularFigures() {
+        assertEquals(FontFamily.Monospace, IpodTypography.duration.fontFamily)
+        assertEquals("tnum", IpodTypography.duration.fontFeatureSettings)
+        assertEquals(12.sp, IpodTypography.duration.fontSize)
+        assertEquals(14.4.sp, IpodTypography.duration.lineHeight)
+    }
+
+    @Test
+    fun lcdTypography_preservesMonospaceAndMapsTabularStylesToDuration() {
+        assertEquals(IpodTypography.duration, lcdTypography(IpodTypography.duration))
+
+        val scaledMono = TextStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            lineHeight = 13.2.sp,
+        )
+        val mappedMono = lcdTypography(scaledMono)
+        assertEquals(FontFamily.Monospace, mappedMono.fontFamily)
+        assertEquals(11.sp, mappedMono.fontSize)
+        assertEquals(13.2.sp, mappedMono.lineHeight)
+        assertEquals("tnum", mappedMono.fontFeatureSettings)
+
+        val pixelMonoSignature = TextStyle(
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            fontFeatureSettings = "tnum",
+        )
+        assertEquals(IpodTypography.duration, lcdTypography(pixelMonoSignature))
+    }
+
+    @Test
+    fun progressLabelStyle_usesTabularMonospaceForNormalAndScrubbing() {
+        val normal = ipodProgressLabelStyle(scrubbing = false)
+        assertEquals(FontFamily.Monospace, normal.fontFamily)
+        assertEquals("tnum", normal.fontFeatureSettings)
+        assertEquals(11.sp, normal.fontSize)
+        assertEquals(13.2.sp, normal.lineHeight)
+        assertEquals(FontWeight.Normal, normal.fontWeight)
+
+        val scrubbing = ipodProgressLabelStyle(scrubbing = true)
+        assertEquals(FontFamily.Monospace, scrubbing.fontFamily)
+        assertEquals("tnum", scrubbing.fontFeatureSettings)
+        assertEquals(11.sp, scrubbing.fontSize)
+        assertEquals(13.2.sp, scrubbing.lineHeight)
+        assertEquals(FontWeight.SemiBold, scrubbing.fontWeight)
+    }
 }

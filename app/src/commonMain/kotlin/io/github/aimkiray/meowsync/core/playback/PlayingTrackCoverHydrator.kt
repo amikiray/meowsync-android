@@ -8,6 +8,7 @@ import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -70,29 +71,30 @@ class PlayingTrackCoverHydrator(
                 connectivity.isOnline,
             ) { q, online -> (q.current?.track to online) }
                 .distinctUntilChanged()
-                .collect { (track, online) ->
+                .collectLatest { (track, online) ->
                     // 离线不标 tried——回网重发射自然重试
-                    if (track == null || !online || !needsHydration(track)) return@collect
+                    if (track == null || !online || !needsHydration(track)) return@collectLatest
                     // S8：本地 .cover 工件在案（已下载曲）——渲染链走 file://，
                     // 不必烧远端 song_detail 水合；不计 tried，索引摘除/行离
                     // COMPLETED 后裸曲仍可补水
-                    if (localCovers.coverUri(track.id) != null) return@collect
-                    if (!tried.add(track.id)) return@collect
+                    if (localCovers.coverUri(track.id) != null) return@collectLatest
+                    if (!tried.add(track.id)) return@collectLatest
                     hydrate(track)
                 }
         }
     }
 
     private suspend fun hydrate(track: Track) {
-        val detail = runCatching {
+        val detail = try {
             music.songDetail(listOf(track.id)).firstOrNull { it.id == track.id }
-        }.onFailure {
-            log("hydrate ${track.id} failed: ${it.message}")
-            // 传输/限流失败摘除钉账——下一发射沿（current.track/online 键变：
-            // 换曲/当前曲实例更替/连网沿）重试，发射沿天然节流；服务端持久
-            // 拒答由调用方频控自担
+        } catch (e: kotlinx.coroutines.CancellationException) {
             tried.remove(track.id)
-        }.getOrNull()
+            throw e
+        } catch (e: Throwable) {
+            log("hydrate ${track.id} failed: ${e.message}")
+            tried.remove(track.id)
+            return
+        }
         if (detail == null) {
             // detail 空列/无本 id 匹配 = 服务端查无此曲（非传输失败）——与
             // 「确证无封面」同口径保留钉账，稳态答案不重试
@@ -108,8 +110,13 @@ class PlayingTrackCoverHydrator(
         // 愈合摘除——同 id 曲再裸入队（历史 slim 回播/快照复水）仍可重试
         tried.remove(track.id)
         // 旁路修订异常不弄停 collect（钉账已摘——失败留给下一发射沿重试）
-        runCatching { queueManager.updateTrack(healed) }
-            .onFailure { log("updateTrack ${track.id} failed: ${it.message}") }
+        try {
+            queueManager.updateTrack(healed)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log("updateTrack ${track.id} failed: ${e.message}")
+        }
     }
 
     internal companion object {

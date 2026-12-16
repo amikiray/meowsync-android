@@ -5,12 +5,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.CleartextPolicyException
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.SharedPrefsCookieStore
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -103,9 +105,10 @@ class PlaybackErrorHandlerTest {
     fun `vault 403 与 404 - SKIP_NEXT`() = runTest {
         assertEquals(PlaybackErrorHandler.ErrorAction.SKIP_NEXT, classify(httpStatus = 403))
         assertEquals(PlaybackErrorHandler.ErrorAction.SKIP_NEXT, classify(httpStatus = 404))
-        // 其他 4xx/5xx 不跳
-        assertEquals(PlaybackErrorHandler.ErrorAction.LOG_ONLY, classify(httpStatus = 500))
-        assertEquals(PlaybackErrorHandler.ErrorAction.LOG_ONLY, classify(httpStatus = 429))
+        // 429 限流与 5xx 服务端临时故障走退避重试（PAUSE_NETWORK）；其余 4xx 仅记录
+        assertEquals(PlaybackErrorHandler.ErrorAction.PAUSE_NETWORK, classify(httpStatus = 500))
+        assertEquals(PlaybackErrorHandler.ErrorAction.PAUSE_NETWORK, classify(httpStatus = 429))
+        assertEquals(PlaybackErrorHandler.ErrorAction.LOG_ONLY, classify(httpStatus = 400))
     }
 
     @Test
@@ -495,6 +498,37 @@ class PlaybackErrorHandlerTest {
         } finally {
             Dispatchers.resetMain()
             mainExecutor.shutdown()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `onPlayerError - CleartextPolicyException 不误判网络中断且不触发退避重试`() = runTest {
+        val rig = retryRig()
+        try {
+            rig.playN(3)
+            val baseOps = rig.player.ops.size
+            // 复刻 OkHttpDataSource.open 实机异常链：NETWORK_CONNECTION_FAILED → IOException → ExecutionException → CleartextPolicyException
+            val err = FakePlaybackException(
+                errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                cause = IOException("open failed", ExecutionException(CleartextPolicyException())),
+            )
+
+            rig.handler.onPlayerError(err)
+            assertEquals(CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE, rig.qm.playback.value.error)
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals("明文拦截属确定性失败，不得触发重试或跳曲", baseOps, rig.player.ops.size)
+            assertEquals(0, rig.qm.queueState.value.currentIndex)
+            assertNull(rig.qm.queueState.value.items[0].failedReason)
+
+            // Media3 原生 ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED 同口径
+            rig.handler.onPlayerError(
+                FakePlaybackException(errorCode = PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED),
+            )
+            assertEquals(CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE, rig.qm.playback.value.error)
+        } finally {
+            rig.handlerScope.cancel()
+            Dispatchers.resetMain()
         }
     }
 }

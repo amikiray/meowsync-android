@@ -21,9 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -77,7 +78,7 @@ fun OnboardingScreen(
     navController: NavController,
     viewModel: OnboardingViewModel = koinViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(navController) {
         viewModel.navEvents.collect { target ->
@@ -101,7 +102,11 @@ fun OnboardingScreen(
     // 加左上角返回按钮；首装态 onboarding 是 startDestination，
     // previousBackStackEntry==null → 不显示。remember(navController) 包住求值：
     // backStack 变化不经 StateFlow 触发重组，入口帧判定一次即可
-    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    val entryId = LocalNavEntryId.current
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val canGoBack = remember(navController, currentBackStackEntry) {
+        navController.previousBackStackEntry != null
+    }
     Box(Modifier.fillMaxSize()) {
         OnboardingContent(
             uiState = uiState,
@@ -111,7 +116,7 @@ fun OnboardingScreen(
         if (canGoBack) {
             PixelIconButton(
                 icon = PixelIcons.ArrowLeft,
-                onClick = { navController.popBackStack() },
+                onClick = { navController.popEntrySafely(entryId) },
                 contentDescription = "返回",
                 boxed = false,
                 // C-2：壳层常驻 0-inset，本钮自持 statusBars 内边距

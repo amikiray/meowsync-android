@@ -15,8 +15,9 @@ import io.ktor.http.takeFrom
 internal actual fun platformHttpUrlBuilder(base: String): HttpUrlBuilder? =
     runCatching { Url(base) }.getOrNull()
         ?.takeIf {
-            it.protocol.name.equals("http", ignoreCase = true) ||
-                it.protocol.name.equals("https", ignoreCase = true)
+            it.host.isNotBlank() &&
+                (it.protocolOrNull?.name.equals("http", ignoreCase = true) ||
+                    it.protocolOrNull?.name.equals("https", ignoreCase = true))
         }
         ?.let(::KtorHttpUrlBuilder)
 
@@ -31,7 +32,7 @@ private class KtorHttpUrlBuilder(url: Url) : HttpUrlBuilder {
         }
 
     override fun addPathSegment(segment: String): HttpUrlBuilder =
-        apply { delegate.appendPathSegments(listOf(segment)) }
+        apply { delegate.appendPathSegments(listOf(segment), encodeSlash = true) }
 
     override fun addQueryParameter(name: String, value: String): HttpUrlBuilder =
         apply { delegate.parameters.append(name, value) }

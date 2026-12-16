@@ -1,8 +1,10 @@
 package io.github.aimkiray.meowsync.core.playback
 
 import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.CleartextPolicyException
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionManager
+import io.github.aimkiray.meowsync.core.network.isAtsCleartextBlocked
 import io.ktor.http.Url
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,8 @@ internal data class IosPlaybackErrorClassification(
     val retryAfterMs: Long? = null,
     /** 429 限流（code/httpStatus 任一）——退避期用户提示选型 */
     val rateLimited: Boolean = false,
+    /** 明文 HTTP 策略或 ATS 拦截（确定性失败，非瞬时断网） */
+    val cleartextBlocked: Boolean = false,
 )
 
 /**
@@ -141,7 +145,11 @@ class IosPlaybackErrorMapper(
                 } else dispatchSessionExpired()
             }
             PlaybackErrorAction.LOG_ONLY -> dispatchLogOnly(
-                error?.localizedDescription ?: resolveError?.message ?: "播放失败",
+                if (c.cleartextBlocked) {
+                    CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE
+                } else {
+                    error?.localizedDescription ?: resolveError?.message ?: "播放失败"
+                },
             )
         }
     }
@@ -218,6 +226,8 @@ internal fun classifyIosPlaybackError(
     val ioNetworkFailed = nsChain.any {
         it.isTransientUrlError() && it.code != NSURLErrorTimedOut
     }
+    val cleartextBlocked = throwableChain.any { it is CleartextPolicyException } ||
+        nsChain.any { it.isAtsCleartextBlocked() }
     val ioUnspecified = error != null || resolveError != null
 
     val action = classifyPlaybackError(
@@ -228,6 +238,7 @@ internal fun classifyIosPlaybackError(
         ioNetworkFailed = ioNetworkFailed,
         ioNetworkTimeout = ioNetworkTimeout,
         ioUnspecified = ioUnspecified,
+        cleartextBlocked = cleartextBlocked,
     )
     // failedReason 兜底串与 android 同口径：瞬态无 HTTP 层 → NETWORK（"网络错误"徽标）
     val reason = unplayable?.name
@@ -238,6 +249,7 @@ internal fun classifyIosPlaybackError(
         retryAfterMs = apiErr?.retryAfterMs,
         rateLimited = httpStatus == 429 ||
             apiErr?.let { it.code == 429 || it.httpStatus == 429 } == true,
+        cleartextBlocked = cleartextBlocked,
     )
 }
 

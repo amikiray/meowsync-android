@@ -22,9 +22,12 @@ private const val MERGE_WINDOW_MS = 500L
  */
 private fun nearestText(lines: List<LrcParser.Line>, fromIndex: Int, timeMs: Long): Pair<Int, String?> {
     var j = fromIndex
-    while (j < lines.size - 1 &&
-        abs(lines[j + 1].timeMs - timeMs) <= abs(lines[j].timeMs - timeMs)
-    ) {
+    while (j < lines.size - 1) {
+        val dNext = abs(lines[j + 1].timeMs - timeMs)
+        val dCur = abs(lines[j].timeMs - timeMs)
+        // 重复时间戳保首行（与 MergedLrc 一致）；不同时间戳等距取后条（指针单调推进）
+        val advance = dNext < dCur || (dNext == dCur && lines[j + 1].timeMs != lines[j].timeMs)
+        if (!advance) break
         j++
     }
     val t = lines.getOrNull(j)?.takeIf { abs(it.timeMs - timeMs) < MERGE_WINDOW_MS }?.text

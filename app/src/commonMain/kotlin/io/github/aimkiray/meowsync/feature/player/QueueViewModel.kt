@@ -12,10 +12,12 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.coverUrl
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -59,48 +61,40 @@ class QueueViewModel(
      *（点击→执行间隙下标可能因连播/编辑漂移，§9.3 防漂移口径与 removeByQueueId 同）。
      */
     fun playAtQueueId(queueId: Long) = launch {
-        runCatching { queueManager.playAtQueueId(queueId) }
+        runSuspendCatching { queueManager.playAtQueueId(queueId) }
             .onFailure { notify(it.message ?: "无法播放该项") }
     }
 
     /**
      * §9.4 拖动排序落点：合法域 [currentIndex+1, size)——previous/current 禁拖，
-     * UI 侧已按区段限制拖动手柄，这里仍 runCatching 兜底（拖中状态可能已变）。
+     * UI 侧已按区段限制拖动手柄，这里仍 runSuspendCatching 兜底（拖中状态可能已变）。
      */
     fun move(fromIndex: Int, toIndex: Int) = launch {
         if (fromIndex == toIndex) return@launch
-        runCatching { queueManager.moveQueueItem(fromIndex, toIndex) }
-            .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
+        runSuspendCatching { queueManager.moveQueueItem(fromIndex, toIndex) }
+            .onFailure { notify("移动失败") }
     }
 
     /**
-     * 菜单「上移/下移」（拖拽的无障碍替代）：按 queueId 实时解析下标，
-     * 落点夹取 [currentIndex+1, size-1] 合法域后委托 moveQueueItem。
+     * 菜单「上移/下移」（拖拽的无障碍替代）：在 QueueManager 锁内按 queueId 实时解析下标并移动，
+     * 消除读快照→进锁间的 TOCTOU 错移竞态。
      */
     fun moveByQueueId(queueId: Long, delta: Int) = launch {
-        val s = queueState.value
-        val idx = s.items.indexOfFirst { it.queueId == queueId }
-        if (idx < 0) return@launch
-        val to = (idx + delta).coerceIn(s.currentIndex + 1, s.items.size - 1)
-        if (to == idx) return@launch
-        runCatching { queueManager.moveQueueItem(idx, to) }
-            .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
+        runSuspendCatching { queueManager.moveByQueueId(queueId, delta) }
+            .onFailure { notify("移动失败") }
     }
 
     /**
-     * 按 queueId 定位删除——菜单/滑动手势发起时刻捕获的下标可能在操作间隙
-     * 因自动连播/外部编辑前移而漂移，落点以实时下标为准。
+     * 按 queueId 定位删除——在 QueueManager 锁内按身份定位，消除并发切歌/连删时的 TOCTOU 误删。
      */
     fun removeByQueueId(queueId: Long) = launch {
-        val idx = queueState.value.items.indexOfFirst { it.queueId == queueId }
-        if (idx < 0) return@launch
-        runCatching { queueManager.removeQueueItem(idx) }
-            .onFailure { notify("移除失败：${it.message ?: ""}".trim()) }
+        runSuspendCatching { queueManager.removeByQueueId(queueId) }
+            .onFailure { notify("移除失败") }
     }
 
     /** §9.3 清空 NextUp 区段（保留 previous/current/main） */
     fun clearNextUp() = launch {
-        runCatching { queueManager.clearNextUp() }
+        runSuspendCatching { queueManager.clearNextUp() }
             .onFailure { notify("清空失败") }
     }
 
@@ -116,13 +110,13 @@ class QueueViewModel(
 
     /** TrackMenuSheet 行内动作 */
     fun addNext(track: Track) = launch {
-        runCatching { queueManager.addNext(track) }
+        runSuspendCatching { queueManager.addNext(track) }
             .onSuccess { notify("已添加到下一首播放") }
             .onFailure { notify(queueFailureMessage(it)) }
     }
 
     fun addToQueue(track: Track) = launch {
-        runCatching { queueManager.addToQueue(listOf(track)) }
+        runSuspendCatching { queueManager.addToQueue(listOf(track)) }
             .onSuccess { notify("已加入队列") }
             .onFailure { notify(queueFailureMessage(it)) }
     }
@@ -160,8 +154,14 @@ class QueueViewModel(
 
     /** 「添加到歌单」写口（picker 行选落点；写路径与文案口径与 PlayerViewModel 同——`playlistAppendNotice`） */
     fun addToPlaylist(track: Track, playlistId: String) = launch {
-        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+        runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { notify(playlistCreateAndAppendNotice(it)) }
             .onFailure { notify(it.userMessage()) }
     }
 

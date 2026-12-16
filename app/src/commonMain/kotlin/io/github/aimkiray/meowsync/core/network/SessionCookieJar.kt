@@ -17,4 +17,7 @@ expect class SessionCookieJar {
 
     /** Reopen only after cleanup, URL commit and successful removal of the pending marker. */
     internal fun finishServerSwitch()
+
+    /** True when the startup/server-switch credential gate is currently open. */
+    internal fun isReady(): Boolean
 }

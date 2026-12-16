@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -190,6 +191,7 @@ fun PixelTabRow(
             val isSel = index == selectedIndex
             Column(
                 Modifier
+                    .weight(1f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -198,7 +200,10 @@ fun PixelTabRow(
                     )
                     .padding(horizontal = 16.dp)
                     .heightIn(min = 48.dp)
-                    .semantics { this.contentDescription = tab },
+                    .semantics {
+                        this.contentDescription = tab
+                        this.selected = isSel
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -207,6 +212,7 @@ fun PixelTabRow(
                     style = PixelTypography.body,
                     color = if (isSel) PixelColors.pxPrimary else PixelColors.pxTextDim,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Spacer(
@@ -295,6 +301,7 @@ fun PixelNavBar(
                         )
                         .semantics {
                             this.contentDescription = item.contentDescription ?: item.label
+                            this.selected = isSel
                         }
                         // 装饰态收窄垂直垫：栏高刚够 40dp 立绘+标签；
                         // 像素回落态保持 6.dp（marker 组视觉不变）
@@ -340,11 +347,13 @@ internal fun decorTabIconWidthDp(intrinsicW: Float, intrinsicH: Float): Float {
     val ratio = intrinsicW / intrinsicH
     val w = DECOR_TAB_ICON_HEIGHT.value * ratio
     return if (intrinsicW > 0f && intrinsicH > 0f && w.isFinite() && w > 0f) {
-        w
+        w.coerceAtMost(MAX_DECOR_TAB_ICON_WIDTH_DP)
     } else {
         DECOR_TAB_ICON_HEIGHT.value
     }
 }
+
+private const val MAX_DECOR_TAB_ICON_WIDTH_DP = 120f
 
 /** 装饰槽查表：非 null = 槽位已配置（双态成对由装配层保证，decor-v2 §3.4） */
 private fun PixelNavItem.decorTabIcons(decor: PixelDecor): PixelTabIcons? =
@@ -477,7 +486,10 @@ fun PixelNavRail(
                         role = Role.Tab,
                         onClick = { onSelect(index) },
                     )
-                    .semantics { this.contentDescription = item.contentDescription ?: item.label }
+                    .semantics {
+                        this.contentDescription = item.contentDescription ?: item.label
+                        this.selected = isSel
+                    }
                     // 与 PixelNavBar 同口径：装饰态收窄垂直垫，
                     // 像素回落态保持 6.dp
                     .padding(vertical = if (decorated) 3.dp else 6.dp),
@@ -514,12 +526,15 @@ fun PixelNavRail(
 fun PixelSnackbarHost(
     hostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    bottomNavPadding: Boolean = true,
 ) {
     SnackbarHost(
         hostState = hostState,
-        // v5 C-3：自持 navigationBars 垫（iOS 截顶收口）——非 sheet 路由下游
-        // navBars 已被壳层消耗（=0 不双垫）；sheet 路由浮上手势区
-        modifier = modifier.platformNavBottomPadding().padding(12.dp),
+        // v5 C-3：默认自持 navigationBars 垫（独立屏/sheet 路由浮上手势区）；
+        // 外层 AppScaffold 有 bottomBar 占底时传 bottomNavPadding=false 避免双垫
+        modifier = modifier
+            .then(if (bottomNavPadding) Modifier.platformNavBottomPadding() else Modifier)
+            .padding(12.dp),
     ) { data ->
         PixelSnackbar(data)
     }

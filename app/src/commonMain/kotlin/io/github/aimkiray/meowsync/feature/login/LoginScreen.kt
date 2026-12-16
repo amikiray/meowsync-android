@@ -21,12 +21,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
@@ -39,7 +40,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
 import io.github.aimkiray.meowsync.feature.onboarding.navigateTo
+import io.github.aimkiray.meowsync.feature.onboarding.popEntrySafely
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.SuppressSheetChrome
@@ -79,7 +82,7 @@ fun LoginScreen(
     navController: NavController,
     viewModel: LoginViewModel = koinViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(navController) {
         viewModel.navEvents.collect { navController.navigateTo(it) }
@@ -91,7 +94,11 @@ fun LoginScreen(
     // 非 startDestination 再入（settings「去登录」/session 过期跳入）给显式返回
     // 逃生口——复刻 OnboardingScreen canGoBack 范式（S3-1）；login 作
     // startDestination 时 previousBackStackEntry==null 不显示
-    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    val entryId = LocalNavEntryId.current
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val canGoBack = remember(navController, currentBackStackEntry) {
+        navController.previousBackStackEntry != null
+    }
     Box(Modifier.fillMaxSize()) {
         LoginContent(
             isSetup = viewModel.isSetup,
@@ -105,7 +112,7 @@ fun LoginScreen(
         if (canGoBack) {
             PixelIconButton(
                 icon = PixelIcons.ArrowLeft,
-                onClick = { navController.popBackStack() },
+                onClick = { navController.popEntrySafely(entryId) },
                 contentDescription = "返回",
                 boxed = false,
                 // C-2：壳层常驻 0-inset，本钮自持 statusBars 内边距

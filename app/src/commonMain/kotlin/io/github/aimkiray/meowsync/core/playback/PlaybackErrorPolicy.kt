@@ -33,6 +33,9 @@ enum class PlaybackErrorAction { SKIP_NEXT, PAUSE_NETWORK, SESSION_EXPIRED, LOG_
  * @param transientIo cause/underlying 链含可恢复网络故障（[isTransientIoCause] 或
  *   NSURLError 可恢复族扫描结果）
  */
+internal const val CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE =
+    "音频地址为明文 HTTP，被安全策略拦截，请改用 HTTPS 或局域网地址"
+
 fun classifyPlaybackError(
     unplayableReason: UnplayableReason?,
     httpStatus: Int?,
@@ -41,13 +44,18 @@ fun classifyPlaybackError(
     ioNetworkFailed: Boolean = false,
     ioNetworkTimeout: Boolean = false,
     ioUnspecified: Boolean = false,
+    cleartextBlocked: Boolean = false,
 ): PlaybackErrorAction = when {
     // 401 + x-ms-auth → 会话失效（拦截器已报，双保险）
     authMarked && httpStatus == 401 -> PlaybackErrorAction.SESSION_EXPIRED
+    // 明文 HTTP 策略拦截属确定性拒绝，退避重试不会成功，不归 PAUSE_NETWORK
+    cleartextBlocked -> PlaybackErrorAction.LOG_ONLY
     // IOException 包裹 UnplayableException → 标 failedReason + 跳下一首
     unplayableReason != null -> PlaybackErrorAction.SKIP_NEXT
     // vault token/直链失效（重解析已自愈一次，仍失败即跳）
     httpStatus == 403 || httpStatus == 404 -> PlaybackErrorAction.SKIP_NEXT
+    // 媒体流限流(429)与服务端临时故障(5xx)：退避重试（使双端 Retry-After/退避链可达）
+    httpStatus == 429 || httpStatus in 500..599 -> PlaybackErrorAction.PAUSE_NETWORK
     // 网络类 IO 错：非终态——退避重试当前项，耗尽收口失败跳曲链
     ioNetworkFailed || ioNetworkTimeout -> PlaybackErrorAction.PAUSE_NETWORK
     // 解析链可恢复故障（song_url 5xx/429、resolve 超时）经 UNSPECIFIED 桶透传

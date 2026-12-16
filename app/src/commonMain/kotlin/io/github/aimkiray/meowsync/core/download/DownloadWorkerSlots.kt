@@ -47,16 +47,15 @@ internal class DownloadWorkerSlots(
      */
     fun register(trackId: String, job: Job) {
         jobsLock.withLock {
+            if (job.isCompleted) return
             activeJobs[trackId] = job
             if (activeJobs.size == 1) {
-                // 活跃下载期持 PARTIAL_WAKE_LOCK——灭屏不暂停；
-                // 末位 worker 退出时 release（下方 completion 分支）；
-                // put+判定+拉起同锁内，与 completion 收尾段互斥（F1）
                 runCatching { serviceController.ensureForeground() }
                     .onFailure { logger.warn("ensureForeground 失败") }
-                runCatching { wakeLock.acquire() }
-                    .onFailure { logger.warn("wakeLock.acquire 失败") }
             }
+            // 每次新 worker 登记都续期非引用计数 WakeLock，避免多小时长批次在 2h 超时后掉锁
+            runCatching { wakeLock.acquire() }
+                .onFailure { logger.warn("wakeLock.acquire 失败") }
         }
     }
 
@@ -71,8 +70,9 @@ internal class DownloadWorkerSlots(
             // 条件移除：同 id 新 job 已入位时不动（cancel 收敛窗超时后的
             // 复起场景）；另注：worker 全部 DB 写皆条件式，陈旧 worker 天然
             // 写不动新行——无需额外 epoch/attempt 标记
-            activeJobs.remove(trackId, job)
-            onEvicted()
+            if (activeJobs.remove(trackId, job)) {
+                onEvicted()
+            }
             if (activeJobs.isEmpty()) {
                 runCatching { serviceController.requestStop() }
                     .onFailure { logger.warn("requestStop 失败") }

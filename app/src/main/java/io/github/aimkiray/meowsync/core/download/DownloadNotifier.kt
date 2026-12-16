@@ -48,8 +48,11 @@ class DownloadNotifier(
     private val context: Context,
 ) {
     private val manager get() = context.getSystemService(NotificationManager::class.java)
+    @Volatile
+    private var channelEnsured = false
 
     fun ensureChannel() {
+        if (channelEnsured) return
         val nm = manager ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
@@ -60,6 +63,7 @@ class DownloadNotifier(
                 ),
             )
         }
+        channelEnsured = true
     }
 
     /**
@@ -94,7 +98,7 @@ class DownloadNotifier(
                 (batchStartMs == null || (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs)
         }
         val total = active + done
-        val progressPct = aggregatePercent(rows, active)
+        val progressPct = aggregatePercent(rows, active, done)
         return builder
             .setContentTitle("正在下载 $active/$total")
             .setContentText("已完成 $done · 共 $total 首")
@@ -102,16 +106,17 @@ class DownloadNotifier(
             .build()
     }
 
-    /** 进度均值（0..100）；全部无 totalBytes 时返回 -1 → 不定进度条 */
-    private fun aggregatePercent(rows: List<DownloadEntity>, activeCount: Int): Int {
-        if (activeCount == 0) return 100
+    /** 批次整体进度（0..100）：计入本批已完成曲目，避免每完一首进度条倒退；全未知时返回 -1 */
+    private fun aggregatePercent(rows: List<DownloadEntity>, activeCount: Int, doneCount: Int): Int {
+        val total = activeCount + doneCount
+        if (total == 0 || activeCount == 0) return 100
         val active = rows.filter {
             it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
-        val known = active.filter { it.totalBytes != null && it.totalBytes!! > 0 }
-        if (known.isEmpty()) return -1
-        val sum = known.fold(0f) { acc, e -> acc + e.progress.coerceIn(0f, 1f) }
-        return (sum / activeCount * 100).toInt().coerceIn(0, 100)
+        val known = active.filter { (it.totalBytes ?: 0L) > 0L }
+        if (known.isEmpty() && doneCount == 0) return -1
+        val activeSum = known.fold(0f) { acc, e -> acc + e.progress.coerceIn(0f, 1f) }
+        return ((doneCount + activeSum) / total * 100).toInt().coerceIn(0, 100)
     }
 
     fun notify(notification: Notification) {

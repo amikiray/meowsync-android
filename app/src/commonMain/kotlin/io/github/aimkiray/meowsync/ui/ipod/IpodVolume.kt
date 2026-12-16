@@ -2,12 +2,8 @@ package io.github.aimkiray.meowsync.ui.ipod
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,9 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -141,19 +135,20 @@ fun ipodVisibleControlLane(
 }
 
 /**
- * Progress side (Normal & Scrub) sits in place at 0% whenever Volume is not
- * visible and exits left (-110%) when Volume is visible; Volume enters from
- * and exits to the right (+110%).
+ * Upstream `Controls/index.tsx` 3-lane horizontal slide:
+ * Normal sits at 0% when active and exits left (-110%) when Scrub or Volume is
+ * visible; Scrub and Volume both enter from and exit to the right (+110%).
  */
 fun ipodControlLaneTranslationPercent(
     lane: IpodControlLane,
     visibleLane: IpodControlLane,
 ): Float = when (lane) {
+    IpodControlLane.Normal ->
+        if (visibleLane == IpodControlLane.Normal) 0f else -IPOD_CONTROL_LANE_HIDDEN_PERCENT
+    IpodControlLane.Scrub ->
+        if (visibleLane == IpodControlLane.Scrub) 0f else IPOD_CONTROL_LANE_HIDDEN_PERCENT
     IpodControlLane.Volume ->
         if (visibleLane == IpodControlLane.Volume) 0f else IPOD_CONTROL_LANE_HIDDEN_PERCENT
-    IpodControlLane.Normal,
-    IpodControlLane.Scrub ->
-        if (visibleLane == IpodControlLane.Volume) -IPOD_CONTROL_LANE_HIDDEN_PERCENT else 0f
 }
 
 /**
@@ -185,13 +180,12 @@ fun IpodControlLaneBox(
     }
 }
 
-/** Upstream volume control: mute icon / glossy flexible bar / full-volume icon; no thumb. */
+/** Upstream volume control: mute icon / glossy Aqua bar + reflection / full-volume icon. */
 @Composable
 fun IpodVolumeRow(
     volume: Float,
     modifier: Modifier = Modifier,
 ) {
-    val lcd = LocalIpodColors.current
     val fraction = volume.coerceIn(PLAYBACK_VOLUME_MIN, PLAYBACK_VOLUME_MAX)
     Row(
         modifier.fillMaxWidth().height(IpodProgressBarHeight),
@@ -203,48 +197,15 @@ fun IpodVolumeRow(
             tint = IpodVolumeIconColor,
             modifier = Modifier.size(30.dp, IpodProgressBarHeight),
         )
-        Box(
-            Modifier
+        IpodAquaGlossTrack(
+            fraction = fraction,
+            showFill = true,
+            showDiamond = false,
+            modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = IpodProgressBarSpacing)
                 .height(IpodProgressBarHeight),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(lcd.progressTrack.copy(alpha = 0.35f))
-                    .border(1.dp, lcd.textSecondary.copy(alpha = 0.18f), RectangleShape),
-            )
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(fraction)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color(0xFF3C94DE),
-                                0.45f to Color(0xFF17A1E9),
-                                0.55f to Color(0xFF2DD7FF),
-                                1f to Color(0xFF18A0EA),
-                            ),
-                        ),
-                    ),
-            )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color(0x38575757),
-                                0.48f to Color(0x12FFFFFF),
-                                0.55f to Color(0x3B242424),
-                                1f to Color(0x00FBFBFB),
-                            ),
-                        ),
-                    ),
-            )
-        }
+        )
         Icon(
             imageVector = IpodVolumeFullIcon,
             contentDescription = null,

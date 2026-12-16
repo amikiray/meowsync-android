@@ -3,6 +3,8 @@ package io.github.aimkiray.meowsync.ui.ipod
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
+import io.github.aimkiray.meowsync.ui.theme.normalizeIpodDeviceColor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,7 +52,44 @@ class IpodColorsContrastTest {
             assertTrue(stops[i].first > stops[i - 1].first, "stop $i")
         }
         val mid = stops.minBy { kotlin.math.abs(it.first - 0.5f) }
-        assertTrue(mid.second.alpha < 0.02f, "center stays clear, alpha=${mid.second.alpha}")
+        assertEquals(0f, mid.second.alpha, 0.0001f)
+        val scaled = ipodInsetGradientStops(Color(0xFF555555), 0.12f, alphaScale = 0.64f)
+        assertEquals(0.32f, scaled.first().second.alpha, 0.01f)
+        assertEquals(0.32f, scaled.last().second.alpha, 0.01f)
+
+        // Narrow viewport (edgeFrac = 0.5f): stops must remain strictly increasing and symmetric around 0.5f
+        val narrow = ipodInsetGradientStops(Color(0xFF555555), 0.5f, alphaScale = 0.64f)
+        for (i in 1 until narrow.size) {
+            assertTrue(narrow[i].first > narrow[i - 1].first, "narrow stop $i")
+        }
+        assertTrue(narrow.none { it.first > 0.5f && it.second.alpha == 0f }, "no off-center zero-alpha dip")
+    }
+
+    @Test
+    fun specialEditionChromes_mapDistinctPalettesAndDarkChassisFlags() {
+        for (color in SettingsRepository.DEVICE_COLORS) {
+            assertEquals(color, normalizeIpodDeviceColor(color))
+        }
+        assertEquals(SettingsRepository.DEFAULT_DEVICE_COLOR, normalizeIpodDeviceColor("gold"))
+
+        assertEquals(IpodU2Chrome, ipodDeviceChrome("u2"))
+        assertEquals(IpodSakuraChrome, ipodDeviceChrome("sakura"))
+        assertEquals(IpodBlackPinkChrome, ipodDeviceChrome("black_pink"))
+        assertEquals(IpodRedWheelChrome, ipodDeviceChrome("red_wheel"))
+        assertEquals(IpodSilverChrome, ipodDeviceChrome("unknown"))
+
+        assertTrue(IpodU2Chrome.isDarkChassis)
+        assertTrue(IpodBlackPinkChrome.isDarkChassis)
+        assertTrue(!IpodSakuraChrome.isDarkChassis)
+        assertTrue(!IpodRedWheelChrome.isDarkChassis)
+        assertTrue(ipodSystemBarDark("u2", 400.dp, 800.dp))
+        assertTrue(ipodSystemBarDark("black_pink", 400.dp, 800.dp))
+        assertTrue(!ipodSystemBarDark("sakura", 400.dp, 800.dp))
+        assertTrue(!ipodSystemBarDark("red_wheel", 400.dp, 800.dp))
+        // Two-tone special editions separate wheel outer border from center-button rim
+        assertTrue(IpodU2Chrome.wheelBorder != IpodU2Chrome.controlBorder)
+        assertTrue(IpodBlackPinkChrome.wheelBorder != IpodBlackPinkChrome.controlBorder)
+        assertTrue(IpodRedWheelChrome.wheelBorder != IpodRedWheelChrome.controlBorder)
     }
 
     @Test

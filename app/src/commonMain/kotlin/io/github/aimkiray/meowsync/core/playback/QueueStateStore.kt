@@ -25,24 +25,23 @@ internal class QueueStateStore {
     /** 只读流口（`QueueManager.queueState` 投影面） */
     val flow: StateFlow<QueueState> = _state.asStateFlow()
 
-    /** 锁内直写面——`mutex` 临界区内捕获式赋值（与 `_queueState.value` 同语义） */
-    var state: QueueState
+    /** 当前态快照读口（全部写入均经 CAS `update`/`mutate`，消除盲写竞态） */
+    val state: QueueState
         get() = _state.value
-        set(value) {
-            _state.value = value
-        }
 
     /** CAS 读-改-写——跨线程写者唯一合法通道（transform 在最新提交值上重算） */
     fun update(transform: (QueueState) -> QueueState) = _state.update(transform)
 
     /**
      * CAS 变更闸：transform 返回 `null` → 原样交回（零增量不发射）；非 null →
-     * 提交并置命中位。返回「末次 CAS pass 是否落了新值」——与原内联
-     * `var changed` + `update` 双段式逐位同构（被弃用 pass 的副作用位残留口径一致）。
+     * 提交并置命中位。每次 CAS pass 首行复位 `changed`，避免被弃用 pass 残留假阳性。
      */
     fun mutate(transform: (QueueState) -> QueueState?): Boolean {
         var changed = false
-        _state.update { s -> transform(s)?.also { changed = true } ?: s }
+        _state.update { s ->
+            changed = false
+            transform(s)?.also { changed = true } ?: s
+        }
         return changed
     }
 }

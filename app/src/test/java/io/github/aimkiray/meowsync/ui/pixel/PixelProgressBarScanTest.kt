@@ -17,10 +17,10 @@ import org.junit.Test
 class PixelProgressBarScanTest {
 
     @Test
-    fun `resolveSegments - 96dp 宽 8dp pitch 自适应解析 13 段`() {
-        // v5 C-8 floor→ceil：ceil((96 + 2) / 8) = 13——第 13 段起始于 x=96
-        // 恰贴右缘，drawSegments clamp 成 0 宽跳过；余量 <1 段时窄末段补出
-        assertEquals(13, resolveSegments(96f, 8f, 0))
+    fun `resolveSegments - 96dp 宽 8dp pitch 自适应解析 12 段 余量不足整段补末段`() {
+        // 精确整除不产生 0px 幽灵末段：ceil(96 / 8) = 12；余量 >0 时补窄末段
+        assertEquals(12, resolveSegments(96f, 8f, 0))
+        assertEquals(13, resolveSegments(97f, 8f, 0))
         // 显式 segmentCount > 0 直通；极窄宽度下限 1 段
         assertEquals(6, resolveSegments(96f, 8f, 6))
         assertEquals(1, resolveSegments(4f, 8f, 0))

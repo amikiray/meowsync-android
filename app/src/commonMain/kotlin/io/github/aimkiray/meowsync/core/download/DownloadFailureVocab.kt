@@ -28,12 +28,12 @@ private const val HTTP_UNAUTHORIZED = 401
  */
 internal fun errorReason(e: Throwable, offline: Boolean): String = when {
     e.isStorageFull() -> "INSUFFICIENT_STORAGE"
-    offline -> TrackDownloadManager.ERR_NETWORK
     e is DownloadHttpException ->
         // D8：SPEC §6.6——仅 401 + x-ms-auth: required 判会话失效；
         // 裸 401（登录密码错、provider 直链鉴权等）记 HTTP_401 不误归 AUTH
         if (e.code == HTTP_UNAUTHORIZED && e.authMarked) "AUTH" else "HTTP_${e.code}"
     e is DownloadUnplayableException -> "UNPLAYABLE:${e.reason}"
+    offline -> TrackDownloadManager.ERR_NETWORK
     else -> "IO:${e.brief()}"
 }
 
@@ -81,7 +81,7 @@ internal fun downloadErrorRetryable(error: String?): Boolean = when {
     error == "AUTH" -> false
     error.startsWith("UNPLAYABLE:") -> false
     error.startsWith("HTTP_") ->
-        error.removePrefix("HTTP_").toIntOrNull()?.let { it !in 400..499 } ?: true
+        error.removePrefix("HTTP_").toIntOrNull()?.let { it !in 400..499 || it == 408 || it == 429 } ?: true
     error.startsWith("IO:") -> ioBriefRetryable(error.removePrefix("IO:"))
     else -> true
 }

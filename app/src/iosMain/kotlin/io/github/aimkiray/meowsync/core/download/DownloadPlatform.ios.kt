@@ -8,8 +8,10 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSURL
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSURLIsExcludedFromBackupKey
+import platform.Foundation.NSURLVolumeAvailableCapacityForImportantUsageKey
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
+import platform.Foundation.NSRecursiveLock
 
 /**
  * iOS actual：okio `Path` + `FileSystem.SYSTEM` 包装。
@@ -107,6 +109,15 @@ internal actual fun lastUrlPathSegment(url: String): String? {
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun platformAvailableBytes(file: PlatformFile): Long {
+    // 优先查 APFS purgeable-aware 可用容量，避免低估可用空间误报 INSUFFICIENT_STORAGE
+    val url = NSURL.fileURLWithPath(file.getAbsolutePath())
+    val values = url.resourceValuesForKeys(
+        listOf(NSURLVolumeAvailableCapacityForImportantUsageKey),
+        error = null,
+    )
+    val important = (values?.get(NSURLVolumeAvailableCapacityForImportantUsageKey) as? NSNumber)
+        ?.longLongValue
+    if (important != null && important >= 0L) return important
     val attrs = NSFileManager.defaultManager
         .attributesOfFileSystemForPath(file.getAbsolutePath(), null) ?: return 0L
     return (attrs[NSFileSystemFreeSize] as? NSNumber)?.longLongValue ?: 0L
@@ -174,15 +185,29 @@ internal actual class PlatformConcurrentMap<K, V> actual constructor() : Mutable
     override val keys: MutableSet<K> get() = locked { map.keys.toMutableSet() }
     override val values: MutableCollection<V> get() = locked { map.values.toMutableList() }
     override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
-        get() = locked { map.entries.toMutableSet() }
+        get() = locked {
+            map.entries.mapTo(LinkedHashSet(map.size)) { (k, v) ->
+                DetachedMutableEntry(k, v)
+            }
+        }
+}
+
+private class DetachedMutableEntry<K, V>(
+    override val key: K,
+    override var value: V,
+) : MutableMap.MutableEntry<K, V> {
+    override fun setValue(newValue: V): V {
+        val old = value
+        value = newValue
+        return old
+    }
 }
 
 /**
- * iOS actual：NSLock 薄包——与 `PlatformConcurrentMap` 同件同形；
- * `withLock` 扩展在 common 侧内联（F1——engine worker 槽位两临界段互斥）。
+ * iOS actual：NSRecursiveLock 薄包（对齐 Android `ReentrantLock` 可重入语义）。
  */
 internal actual class PlatformLock actual constructor() {
-    private val nsLock = NSLock()
+    private val nsLock = NSRecursiveLock()
 
     actual fun lock() {
         nsLock.lock()

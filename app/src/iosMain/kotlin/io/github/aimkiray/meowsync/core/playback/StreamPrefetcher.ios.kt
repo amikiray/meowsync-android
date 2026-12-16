@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -74,17 +75,28 @@ class StreamPrefetcher(
         scope.launch(Dispatchers.Main) {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             var batch: Job? = null
-            val inFlight = mutableSetOf<String>()
-            queueManager.queueState.distinctUntilChanged { old, new ->
-                old.items == new.items && old.currentIndex == new.currentIndex && old.loopMode == new.loopMode
-            }.collect { state ->
+            queueManager.queueState
+                .map { state ->
+                    Triple(
+                        state.currentIndex,
+                        state.loopMode,
+                        prefetchTargets(state.items, state.currentIndex, state.loopMode),
+                    )
+                }
+                .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
+                    oldIdx == newIdx &&
+                        oldLoop == newLoop &&
+                        oldTargets.size == newTargets.size &&
+                        oldTargets.indices.all { i -> oldTargets[i].queueId == newTargets[i].queueId }
+                }
+                .collect { (_, _, rawTargets) ->
                 batch?.cancel()
                 val context = resolution.capture()
+                val targets = rawTargets.distinctBy { it.track.id }
                 batch = launch {
                     supervisorScope {
-                        for (item in prefetchTargets(state.items, state.currentIndex, state.loopMode)) launch prefetch@{
+                        for (item in targets) launch prefetch@{
                             val trackId = item.track.id
-                            if (!inFlight.add(trackId)) return@prefetch
                             try {
                                 val snapshot = resolution.snapshot(trackId, context)
                                 val stream = resolver.resolve(snapshot)
@@ -98,8 +110,6 @@ class StreamPrefetcher(
                                 throw e
                             } catch (_: Exception) {
                                 // Prewarm is best-effort; playback owns failure reporting.
-                            } finally {
-                                inFlight.remove(trackId)
                             }
                         }
                     }

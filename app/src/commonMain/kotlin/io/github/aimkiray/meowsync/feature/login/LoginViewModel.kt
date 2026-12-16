@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.apiCall
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.core.network.isSslError
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
 import kotlinx.coroutines.CancellationException
@@ -90,11 +91,14 @@ class LoginViewModel(
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
+    private var statusJob: kotlinx.coroutines.Job? = null
+    private var submitJob: kotlinx.coroutines.Job? = null
+
     init {
         // 防护性直达（§13.1 决策同序）：服务端 `setupRequired = !authEnabled` 互反——
         // setupRequired 判在前；另补 login/setup 双模互转（进错模式时纠偏）。
-        viewModelScope.launch {
-            val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+        statusJob = viewModelScope.launch {
+            val status = runSuspendCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
                 ?: return@launch          // 拉不到状态就留在表单（错误由提交路径兜底）
             sessionManager.applyStatus(status)
             val target = when {
@@ -139,6 +143,12 @@ class LoginViewModel(
      * SettingsViewModel.changeServer 同口径。
      */
     fun changeServer() {
+        // 离开登录去换服前取消在途探测与提交，防旧服延迟回包污染 SessionManager 或在 _navEvents 滞留旧 home 跳转
+        statusJob?.cancel()
+        statusJob = null
+        submitJob?.cancel()
+        submitJob = null
+        _uiState.update { it.copy(submitting = false) }
         viewModelScope.launch { _navEvents.send(NavTarget("onboarding")) }
     }
 
@@ -154,8 +164,10 @@ class LoginViewModel(
             _uiState.update { it.copy(error = "两次输入的密码不一致") }
             return
         }
+        statusJob?.cancel()
+        statusJob = null
         _uiState.update { it.copy(submitting = true, error = null) }
-        viewModelScope.launch {
+        submitJob = viewModelScope.launch {
             try {
                 val body = CredentialsBody(username = username, password = state.password)
                 val resp = apiCall(json) {
@@ -165,7 +177,7 @@ class LoginViewModel(
                     throw ApiException(resp.code, "unexpected code ${resp.code}", httpStatus = 200)
                 }
                 // 以 /auth/status 为会话事实源刷新状态（含 username）；失败按登录回包兜底
-                val status = runCatching { apiCall(json) { api.authStatus() } }
+                val status = runSuspendCatching { apiCall(json) { api.authStatus() } }
                     .getOrNull()?.data
                 sessionManager.applyStatus(
                     status ?: AuthStatus(

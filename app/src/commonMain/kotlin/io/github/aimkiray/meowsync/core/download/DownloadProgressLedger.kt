@@ -23,11 +23,13 @@ internal class DownloadProgressLedger(
     suspend fun persist(trackId: String, bytes: Long, total: Long?) {
         val now = clock()
         val done = total != null && bytes >= total
+        val prevAt = lastPersistAt[trackId]
+        val prevBytes = lastPersistBytes[trackId]
         if (!done &&
-            now - (lastPersistAt[trackId] ?: Long.MIN_VALUE) <
-                TrackDownloadManager.PROGRESS_PERSIST_MS &&
-            kotlin.math.abs(bytes - (lastPersistBytes[trackId] ?: Long.MIN_VALUE)) <
-                TrackDownloadManager.PROGRESS_STEP_BYTES
+            prevAt != null &&
+            prevBytes != null &&
+            now - prevAt < TrackDownloadManager.PROGRESS_PERSIST_MS &&
+            kotlin.math.abs(bytes - prevBytes) < TrackDownloadManager.PROGRESS_STEP_BYTES
         ) {
             return
         }

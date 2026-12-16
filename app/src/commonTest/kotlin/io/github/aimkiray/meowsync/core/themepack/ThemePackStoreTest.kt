@@ -829,6 +829,10 @@ class ThemePackStoreTest {
         assertEquals("pixel", repo.uiChrome.first())
         repo.setDeviceColor("black")
         assertEquals("black", repo.deviceColor.first())
+        for (special in listOf("u2", "sakura", "black_pink", "red_wheel")) {
+            repo.setDeviceColor(special)
+            assertEquals(special, repo.deviceColor.first())
+        }
         repo.setDeviceColor("silver")
         assertEquals("silver", repo.deviceColor.first())
     }

@@ -11,15 +11,24 @@ import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import kotlin.random.Random
 import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.value
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okio.ByteString
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import platform.Foundation.NSBundle
 import platform.Foundation.NSData
+import platform.Foundation.NSError
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSURL
 import platform.Foundation.closeFile
@@ -45,6 +54,8 @@ internal actual val appVersionName: String
 internal actual val appVersionCode: String
     get() = NSBundle.mainBundle
         .objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "?"
+
+internal actual val ipodFullscreenSupported: Boolean = true
 
 /**
  * 拷贝层硬上限（§4.3 外层 32MiB 护栏之前的粗筛）：超限截断保留残件——
@@ -142,8 +153,13 @@ private class ThemePackPickSession(
         // 即收，worker 里再 start 可能已拿不到）；start/stop 进程级配平——
         // stop 挪 worker 与拷贝同段收尾
         val accessing = url.startAccessingSecurityScopedResource()
-        scope.launch(platformIoDispatcher) {
+        if (!scope.isActive) {
+            if (accessing) url.stopAccessingSecurityScopedResource()
+            return
+        }
+        scope.launch(platformIoDispatcher, start = CoroutineStart.ATOMIC) {
             try {
+                if (!isActive) return@launch
                 val dest = themePacksScratch(null) /
                     "pick-${ByteString.of(*Random.nextBytes(8)).hex()}.zip"
                 stagePickedFile(url, dest)
@@ -231,7 +247,14 @@ internal fun stagePickedFile(
         try {
             fs.write(dest) {
                 while (true) {
-                    val chunk = input.readDataUpToLength(chunkBytes.toULong(), null) ?: break
+                    val chunk = memScoped {
+                        val err = alloc<ObjCObjectVar<NSError?>>()
+                        val data = input.readDataUpToLength(chunkBytes.toULong(), err.ptr)
+                        if (data == null) {
+                            throw IOException(err.value?.localizedDescription ?: "NSFileHandle read failed")
+                        }
+                        data
+                    }
                     val n = chunk.length.toInt()
                     if (n <= 0) break
                     write(chunk.toByteArrayCopy(), 0, n)
