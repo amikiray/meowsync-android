@@ -15,8 +15,9 @@ import io.ktor.http.takeFrom
 internal actual fun platformHttpUrlBuilder(base: String): HttpUrlBuilder? =
     runCatching { Url(base) }.getOrNull()
         ?.takeIf {
-            it.protocol.name.equals("http", ignoreCase = true) ||
-                it.protocol.name.equals("https", ignoreCase = true)
+            it.host.isNotBlank() &&
+                (it.protocolOrNull?.name.equals("http", ignoreCase = true) ||
+                    it.protocolOrNull?.name.equals("https", ignoreCase = true))
         }
         ?.let(::KtorHttpUrlBuilder)
 

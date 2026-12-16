@@ -43,14 +43,11 @@ private const val TAG = "MeowSyncApi"
 /** §6 网络栈装配 + network 域单体（T5 Koin 化，scope 逐条保持原口径） */
 val networkModule =
     module {
+        includes(commonNetworkModule)
         single<CookieStore> { SharedPrefsCookieStore(get()) }
         // T6c：bind ServerUrlProvider——commonMain VM 的 currentHttpUrlString 窄口
-        // 与 ServerUrlStore 同实例（DatabaseModule ConnectivityObserver 同式 bind）
         single<ServerUrlStore> { SharedPrefsServerUrlStore(get()) } bind ServerUrlProvider::class
         single<DownloadTokenStore> { DownloadTokenStore(get()) }
-
-        /** §6.2 会话 cookie 内胆（commonMain）——SessionCookieJar 与 Ktor HttpCookies 共享 */
-        single { SessionCookies(get<CookieStore>(), System::currentTimeMillis, initiallyReady = false) }
         single { SessionCookieJar(get<SessionCookies>()) }
 
         /** §6.1 单例 OkHttpClient——Coil / ExoPlayer OkHttpDataSource / OkHttpDownloader / PingRepository 复用 */
@@ -80,29 +77,7 @@ val networkModule =
             )
         }
 
-        single<MeowSyncApi> { KtorMeowSyncApi(get()) }
-
-        // ── network 域 @Inject 构造器类（scope 与原注解同口径） ──
-
-        single { SessionManager(get()) }
-
-        // 原 unscoped → factory
-        factory { MusicRepository(get(), get()) }
         factory { PingRepository(get(), get()) }
-
-        /**
-         * `pingRepository` 以 `() ->` 惰性槽破 DI 环（原 dagger.Lazy 等价）：
-         * PingRepository → OkHttpClient → ServerContactInterceptor → 本类
-         * （看门狗首探发生在图建完之后，无早取）。
-         */
-        single {
-            ServerReachability(
-                pingRepository = { get() },
-                serverUrlStore = get(),
-                connectivity = get(),
-                scope = get(applicationScopeQualifier),
-            )
-        }
     }
 
 /**

@@ -85,6 +85,7 @@ import io.github.aimkiray.meowsync.ui.ipod.wheelSelectionDelta
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -417,7 +418,8 @@ internal fun IpodLyricsPage(
     val lcd = LocalIpodColors.current
     val playing = LocalIpodPlaying.current
     val density = LocalDensity.current
-    val wheelScrollQueue = remember(ui.trackId) { Channel<Pair<Boolean, Float>>(Channel.UNLIMITED) }
+    val scrollKey: Any? = ui.queueId ?: ui.trackId
+    val wheelScrollQueue = remember(scrollKey) { Channel<Pair<Boolean, Float>>(Channel.UNLIMITED) }
 
     val kind = ipodLyricsContentKind(ui.loading, ui.lines.size, ui.synced)
     val displayLines = remember(ui.lines, ui.displayMode) {
@@ -427,10 +429,10 @@ internal fun IpodLyricsPage(
         ui.lines.any { it.translation != null || it.romaji != null }
     }
 
-    val plainListState = remember(ui.trackId) { LazyListState() }
-    val syncedListState = remember(ui.trackId) { LazyListState() }
-    var suppressedUntilMs by remember(ui.trackId) { mutableLongStateOf(0L) }
-    var followToken by remember(ui.trackId) { mutableIntStateOf(0) }
+    val plainListState = remember(scrollKey) { LazyListState() }
+    val syncedListState = remember(scrollKey) { LazyListState() }
+    var suppressedUntilMs by remember(scrollKey) { mutableLongStateOf(0L) }
+    var followToken by remember(scrollKey) { mutableIntStateOf(0) }
 
     var settingsState by remember { mutableStateOf(IpodLyricSettingsState()) }
     val liveSettings = remember { IpodLiveValue(settingsState) }
@@ -1112,16 +1114,23 @@ private fun IpodSyncedLyrics(
         }
     }
 
-    var userScrollSeen by remember(trackId) { mutableStateOf(false) }
-    var programmaticScroll by remember(trackId) { mutableStateOf(false) }
-    var firstPositioned by remember(trackId) { mutableStateOf(false) }
-    // Generation token (Pixel engine 同口径): a cancelled older centering pass
-    // must not clear programmaticScroll out from under its successor.
-    var scrollGeneration by remember(trackId) { mutableIntStateOf(0) }
-    var lastFollowToken by remember(trackId) { mutableIntStateOf(followToken) }
+    val scrollKey: Any? = linesOwnerQueueId ?: trackId
+    var userScrollSeen by remember(scrollKey) { mutableStateOf(false) }
+    var programmaticScroll by remember(scrollKey) { mutableStateOf(false) }
+    var firstPositioned by remember(scrollKey) { mutableStateOf(false) }
+    var scrollGeneration by remember(scrollKey) { mutableIntStateOf(0) }
+    var lastFollowToken by remember(scrollKey) { mutableIntStateOf(followToken) }
+    var prevLines by remember(scrollKey) { mutableStateOf(lines) }
 
-    // Touch drags arm the same suppression window, measured from scroll end.
-    LaunchedEffect(listState) {
+    // Touch drags arm the same suppression window, including when interrupting programmatic scroll.
+    LaunchedEffect(listState, scrollKey) {
+        launch {
+            listState.interactionSource.interactions.collect { interaction ->
+                if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                    userScrollSeen = true
+                }
+            }
+        }
         snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
             if (inProgress && !programmaticScroll) {
                 userScrollSeen = true
@@ -1149,9 +1158,9 @@ private fun IpodSyncedLyrics(
         val vpH = constraints.maxHeight
         val density = LocalDensity.current
         val vpHalf = with(density) { (vpH / 2).toDp() }
-        val fallbackRowPx = with(density) { IPOD_LYRIC_ROW_FALLBACK_DP.dp.roundToPx() }
+        val fallbackRowPx = with(density) { (IPOD_LYRIC_ROW_FALLBACK_DP * fontScale).dp.roundToPx() }
 
-        LaunchedEffect(currentLine, vpH, lines, fontScale, followToken) {
+        LaunchedEffect(scrollKey, currentLine, vpH, lines, fontScale, followToken) {
             val explicitFollow = followToken != lastFollowToken
             lastFollowToken = followToken
             if (vpH <= 0 || currentLine < 0 ||
@@ -1163,6 +1172,8 @@ private fun IpodSyncedLyrics(
             if (explicitFollow) {
                 userScrollSeen = false
             }
+            val linesRebuilt = prevLines !== lines
+            prevLines = lines
             val farJump = abs(currentLine - listState.firstVisibleItemIndex) > IPOD_LYRIC_FAR_JUMP_LINES
             programmaticScroll = true
             val gen = ++scrollGeneration
@@ -1171,7 +1182,7 @@ private fun IpodSyncedLyrics(
                     index = currentLine,
                     viewportH = vpH,
                     fallbackRowPx = fallbackRowPx,
-                    animate = firstPositioned && !farJump,
+                    animate = firstPositioned && !linesRebuilt && !farJump,
                 )
                 firstPositioned = true
             } finally {
@@ -1191,7 +1202,13 @@ private fun IpodSyncedLyrics(
                     line = line,
                     highlighted = i == currentLine,
                     fontScale = fontScale,
-                    onLineClick = onLineClick,
+                    onLineClick = { targetMs ->
+                        // 点行跳播立刻解除滚动抑制并回中
+                        onSuppressedUntilChange(0L)
+                        userScrollSeen = false
+                        onBumpFollowToken()
+                        onLineClick(targetMs)
+                    },
                 )
             }
         }

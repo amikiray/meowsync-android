@@ -273,22 +273,29 @@ object ThemePackParser {
             // 记账——§9）
             val emitCap = decorEmitCapOverride ?: MAX_DECOR_FILES
             val emitted = HashSet<RawEntry>()
+            // 同一 zip entry 被多槽复用（如 lyrics_bg 回落 player_theme_bg）时只解压一次，避免双倍驻留与双倍计额
+            val entryCache = HashMap<RawEntry, ByteString>()
             unitLoop@ for (unit in units) {
                 if (decor.size + unit.size > emitCap) continue  // 成对槽 2 键共进退
                 // §0#8（v5 C-9）：loaded 三元组化 (key, entry, asset)——指纹闸
                 // 剔除后仅幸存 entry 计 emitted，闸件自动落 skippedAssets
                 val loaded = mutableListOf<Triple<String, RawEntry, ThemePackDecorAsset>>()
                 for ((key, entry) in unit) {
-                    val path = "/".toPath() / entry.rawName
-                    val size = runCatching { layerFs.metadataOrNull(path)?.size }.getOrNull()
-                    if (size != null && size > MAX_DECOR_BYTES) {
-                        continue@unitLoop                       // 单件 >8MiB → 整单元弃（非致命）
-                    }
-                    val bytes = try {
-                        readEntry(layerFs, entry, MAX_DECOR_BYTES, extracted,
-                            capFatal = false, capDetail = "")
-                    } catch (e: PerCapExceeded) {
-                        continue@unitLoop                       // 流式超限同口径整单元弃
+                    val cached = entryCache[entry]
+                    val bytes = if (cached != null) {
+                        cached
+                    } else {
+                        val path = "/".toPath() / entry.rawName
+                        val size = runCatching { layerFs.metadataOrNull(path)?.size }.getOrNull()
+                        if (size != null && size > MAX_DECOR_BYTES) {
+                            continue@unitLoop                       // 单件 >8MiB → 整单元弃（非致命）
+                        }
+                        try {
+                            readEntry(layerFs, entry, MAX_DECOR_BYTES, extracted,
+                                capFatal = false, capDetail = "")
+                        } catch (e: PerCapExceeded) {
+                            continue@unitLoop                       // 流式超限同口径整单元弃
+                        }.also { entryCache[entry] = it }
                     }
                     loaded += Triple(
                         key, entry,
@@ -392,8 +399,8 @@ object ThemePackParser {
      */
     internal fun parseConfigLines(configText: String): Map<String, String> {
         val rawConfig = LinkedHashMap<String, String>()
-        for (line in configText.split('\n')) {
-            val t = line.trim().trimEnd('\r').trim()
+        for (line in configText.removePrefix("\uFEFF").split('\n')) {
+            val t = line.trim()
             if (t.isEmpty()) continue
             val eq = t.indexOf('=')
             if (eq < 0) continue
@@ -478,7 +485,7 @@ object ThemePackParser {
 
         val pxPrimaryDim = cand("skin_highlight_disabled_color")?.let { Slot(minA(it, 0x30), true) }
             ?: cand("skin_button_border_color")?.let { Slot(minA(it, 0x30), true) }
-            ?: Slot(minA(pxPrimary.value, 0.45f), pxPrimary.keyHit)
+            ?: Slot(withAlpha(pxPrimary.value, 0.45f), pxPrimary.keyHit)
 
         val pxOnPrimary = cand("skin_button_text_color")?.let { Slot(textMainRule(it), true) }
             ?: Slot(contrastOn(pxPrimary.value), pxPrimary.keyHit)
@@ -534,7 +541,7 @@ object ThemePackParser {
                 ?.let { Slot(opaque(it), true) }
                 ?.takeIf { contrastRatio(it.value, pxSurface.value) >= 1.8 }
                 ?: Slot(
-                    mix(pxPrimary.value, pxText.value, 0.5f),
+                    opaque(mix(pxPrimary.value, pxText.value, 0.5f)),
                     pxPrimary.keyHit || pxText.keyHit,
                 )
         }
@@ -589,10 +596,6 @@ object ThemePackParser {
         val a = maxOf(alphaOf(c), minAlpha)
         return (c and 0x00FFFFFFL) or (a.toLong() shl 24)
     }
-
-    /** `minA(c, a)`——float 档（`minA(pxPrimary, 0.45)` 用） */
-    private fun minA(c: Long, minAlpha: Float): Long =
-        minA(c, (minAlpha * 255f).roundToInt())
 
     /** `mix(a, b, t)`——ARGB 逐通道线性插值（t=0→a）；仅作无源槽派生兜底 */
     private fun mix(a: Long, b: Long, t: Float): Long {
@@ -718,10 +721,13 @@ object ThemePackParser {
                 eocd.skip(4)                                    // cdSize
                 cdOffset = eocd.readIntLe().toLong() and 0xFFFFFFFFL
                 if (cdOffset > size) throw IOException("not a zip: cdOffset out of range")
+                if (entryCount > MAX_ENTRIES) {
+                    fail(ThemePackError.ENTRY_OVERFLOW, "entries=$entryCount > $MAX_ENTRIES")
+                }
                 val entries = mutableListOf<RawEntry>()
                 val src = handle.source(cdOffset).buffer()
                 try {
-                    repeat(entryCount.toInt().coerceAtMost(MAX_ENTRIES + 1)) {
+                    repeat(entryCount.toInt()) {
                         if (src.readIntLe() != CENTRAL_SIG) {
                             throw IOException("bad zip: central sig")
                         }
@@ -730,6 +736,10 @@ object ThemePackParser {
                         val extraLen = src.readShortLe().toInt() and 0xFFFF
                         val commentLen = src.readShortLe().toInt() and 0xFFFF
                         src.skip(12)                            // diskStart(2)+intAttr(2)+extAttr(4)+localOff(4)
+                        // 读名称前即截断超长 entry（UTF-8 至多 4 字节/字符），防构造巨名瞬时 OOM
+                        if (nameLen > MAX_ENTRY_NAME * 4) {
+                            fail(ThemePackError.UNSAFE_ENTRY_PATH, "entry name too long ($nameLen bytes)")
+                        }
                         val name = src.readUtf8(nameLen.toLong())
                         src.skip(extraLen.toLong() + commentLen.toLong())
                         val normalized = normalizeEntryName(name)
@@ -879,13 +889,14 @@ object ThemePackParser {
         }
     }
 
-    /** §4.4 drawable 目录密度优先级：xxhdpi > xhdpi > hdpi > drawable（无密度限定） */
+    /** §4.4 drawable 目录密度优先级：xxxhdpi > xxhdpi > xhdpi > hdpi > mdpi/drawable */
     private fun densityRank(normalized: String): Int =
         when (normalized.split('/').getOrNull(1)) {
+            "drawable-xxxhdpi" -> 4
             "drawable-xxhdpi" -> 3
             "drawable-xhdpi" -> 2
             "drawable-hdpi" -> 1
-            "drawable" -> 0
+            "drawable-mdpi", "drawable" -> 0
             else -> -1
         }
 

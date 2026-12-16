@@ -386,6 +386,7 @@ fun IpodNowPlayingControlLanes(
     modifier: Modifier = Modifier,
 ) {
     val duration = playback.durationMs
+    val latestDuration by rememberUpdatedState(duration)
     val visibleLane = ipodVisibleControlLane(
         scrubbing = state.scrubbing,
         volumeActive = state.volumeState.active,
@@ -393,19 +394,19 @@ fun IpodNowPlayingControlLanes(
     )
     // Touch drag wiring: pinnedLane keeps whichever lane the finger landed on
     // stationary at 0% for the duration of the gesture so local x never drifts.
-    // Callback instances are remembered stable so pointerInput never restarts
-    // mid-gesture when state updates.
-    val normalDragCallbacks = remember(state, duration) {
+    // Callback instances are keyed only on state (reading latestDuration inside)
+    // so pointerInput never restarts mid-gesture when playback duration updates.
+    val normalDragCallbacks = remember(state) {
         IpodBarDragCallbacks(
-            onDown = { fraction -> state.startDrag(IpodControlLane.Normal, fraction, duration) },
-            onDrag = { fraction -> state.dragTo(fraction, duration) },
+            onDown = { fraction -> state.startDrag(IpodControlLane.Normal, fraction, latestDuration) },
+            onDrag = { fraction -> state.dragTo(fraction, latestDuration) },
             onEnd = { commit -> state.endDrag(commit) },
         )
     }
-    val scrubDragCallbacks = remember(state, duration) {
+    val scrubDragCallbacks = remember(state) {
         IpodBarDragCallbacks(
-            onDown = { fraction -> state.startDrag(IpodControlLane.Scrub, fraction, duration) },
-            onDrag = { fraction -> state.dragTo(fraction, duration) },
+            onDown = { fraction -> state.startDrag(IpodControlLane.Scrub, fraction, latestDuration) },
+            onDrag = { fraction -> state.dragTo(fraction, latestDuration) },
             onEnd = { commit -> state.endDrag(commit) },
         )
     }

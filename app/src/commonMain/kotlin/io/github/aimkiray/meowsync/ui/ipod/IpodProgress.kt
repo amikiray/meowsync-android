@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -187,6 +188,42 @@ internal fun IpodAquaGlossTrack(
             val cornerPx = minOf(IpodScrubberDiamondCornerRadius.toPx(), diamondSide * 0.25f)
             val diamondSize = Size(diamondSide, diamondSide)
             val diamondCorner = CornerRadius(cornerPx, cornerPx)
+            val diamondTopLeftLocal = Offset(-diamondSide / 2f, -diamondSide / 2f)
+            val diamondFillBrush = Brush.radialGradient(
+                colors = listOf(Color(0xFF2DD7FF), Color(0xFF18A0EA)),
+                center = Offset.Zero,
+                radius = (diamondSide * 0.72f).coerceAtLeast(1f),
+            )
+            val specInset = specStroke * 0.8f
+            val specSide = (diamondSide - specInset * 2f).coerceAtLeast(0f)
+            val specTopLeftLocal = Offset(diamondTopLeftLocal.x + specInset, diamondTopLeftLocal.y + specInset)
+            val specCorner = CornerRadius((cornerPx - specInset * 0.5f).coerceAtLeast(0f))
+            val diamondSpecBrush = if (specSide > 0f) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.45f),
+                        Color.Transparent,
+                    ),
+                    start = specTopLeftLocal,
+                    end = Offset.Zero,
+                )
+            } else {
+                null
+            }
+            val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
+            val reflGlowBrush = if (reflH > 0f && diamondHalfDiag > 0f) {
+                Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
+                        0.55f to Color(0xFF18A0EA).copy(alpha = 0.08f),
+                        1.00f to Color.Transparent,
+                    ),
+                    center = Offset.Zero,
+                    radius = glowRadius,
+                )
+            } else {
+                null
+            }
 
             onDrawWithContent {
                 drawContent()
@@ -227,46 +264,32 @@ internal fun IpodAquaGlossTrack(
                 if (drawDiamond) {
                     diamondCenterX = ipodScrubberDiamondCenterX(clampedFraction, w, diamondHalfDiag)
                     val cy = h / 2f
-                    val topLeft = Offset(diamondCenterX - diamondSide / 2f, cy - diamondSide / 2f)
 
-                    rotate(degrees = 45f, pivot = Offset(diamondCenterX, cy)) {
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF2DD7FF), Color(0xFF18A0EA)),
-                                center = Offset(diamondCenterX, cy),
-                                radius = (diamondSide * 0.72f).coerceAtLeast(1f),
-                            ),
-                            topLeft = topLeft,
-                            size = diamondSize,
-                            cornerRadius = diamondCorner,
-                        )
-                        val specInset = specStroke * 0.8f
-                        val specSide = (diamondSide - specInset * 2f).coerceAtLeast(0f)
-                        if (specSide > 0f) {
+                    translate(left = diamondCenterX, top = cy) {
+                        rotate(degrees = 45f, pivot = Offset.Zero) {
                             drawRoundRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.45f),
-                                        Color.Transparent,
-                                    ),
-                                    start = Offset(topLeft.x + specInset, topLeft.y + specInset),
-                                    end = Offset(diamondCenterX, cy),
-                                ),
-                                topLeft = Offset(topLeft.x + specInset, topLeft.y + specInset),
-                                size = Size(specSide, specSide),
-                                cornerRadius = CornerRadius(
-                                    (cornerPx - specInset * 0.5f).coerceAtLeast(0f),
-                                ),
+                                brush = diamondFillBrush,
+                                topLeft = diamondTopLeftLocal,
+                                size = diamondSize,
+                                cornerRadius = diamondCorner,
+                            )
+                            if (diamondSpecBrush != null) {
+                                drawRoundRect(
+                                    brush = diamondSpecBrush,
+                                    topLeft = specTopLeftLocal,
+                                    size = Size(specSide, specSide),
+                                    cornerRadius = specCorner,
+                                    style = diamondStroke,
+                                )
+                            }
+                            drawRoundRect(
+                                color = Color(0xFF0F6EB0),
+                                topLeft = diamondTopLeftLocal,
+                                size = diamondSize,
+                                cornerRadius = diamondCorner,
                                 style = diamondStroke,
                             )
                         }
-                        drawRoundRect(
-                            color = Color(0xFF0F6EB0),
-                            topLeft = topLeft,
-                            size = diamondSize,
-                            cornerRadius = diamondCorner,
-                            style = diamondStroke,
-                        )
                     }
                 }
 
@@ -285,21 +308,14 @@ internal fun IpodAquaGlossTrack(
                                 size = Size(fillW, reflH),
                             )
                         }
-                        if (drawDiamond && diamondHalfDiag > 0f) {
-                            val glowRadius = (diamondHalfDiag * 1.15f).coerceAtLeast(1f)
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to Color(0xFF2DD7FF).copy(alpha = 0.22f),
-                                        0.55f to Color(0xFF18A0EA).copy(alpha = 0.08f),
-                                        1.00f to Color.Transparent,
-                                    ),
-                                    center = Offset(diamondCenterX, h),
+                        if (drawDiamond && reflGlowBrush != null) {
+                            translate(left = diamondCenterX, top = h) {
+                                drawCircle(
+                                    brush = reflGlowBrush,
                                     radius = glowRadius,
-                                ),
-                                radius = glowRadius,
-                                center = Offset(diamondCenterX, h),
-                            )
+                                    center = Offset.Zero,
+                                )
+                            }
                         }
                     }
                 }

@@ -246,13 +246,15 @@ fun AppScaffold(
         PendingNavigation.events
             .onSubscription {
                 PendingNavigation.consumeHeld()?.let { held ->
-                    if (shouldDeliverPending(sessionManager.state.value, startDestination)) {
+                    val curRoute = routeBase(navController.currentDestination?.route)
+                    if (longMenuHomeAllowed(curRoute, sessionManager.state.value, startDestination)) {
                         emit(held)
                     }
                 }
             }
             .collect { route ->
-                if (shouldDeliverPending(sessionManager.state.value, startDestination)) {
+                val curRoute = routeBase(navController.currentDestination?.route)
+                if (longMenuHomeAllowed(curRoute, sessionManager.state.value, startDestination)) {
                     navController.navigate(route) { launchSingleTop = true }
                 }
             }
@@ -305,7 +307,6 @@ fun AppScaffold(
                             deviceColor = deviceColor,
                             diameter = shell.wheelDiameter,
                             selectDiameter = shell.selectDiameter,
-                            playback = playbackController.playback,
                             onMenuClick = {
                                 if (menuLatest.value.localBack()) return@IpodWheelPlayingSlot
                                 val nav = navLatest.value
@@ -423,6 +424,7 @@ fun AppScaffold(
                     resumed = resumed,
                 )
             }
+            val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
             Scaffold(
                 containerColor = Color.Transparent,
                 // v5 C-1 常驻 edge-to-edge（D-9 反转）：壳层 inset 永久置零、
@@ -430,7 +432,9 @@ fun AppScaffold(
                 // 底槽/各屏底条自持 navigationBars（见 C-2/C-3）；按路由门控
                 // inset 会在转场首帧翻转两端页面上下跳变，常驻 0 无翻转点
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+                // 非 sheet 路由下 bottomBar 已占导航栏手势区，snackbarHost 为兄弟节点不受
+                // consumeWindowInsets 影响，仅在 sheetActive（bottomBar 零高）时自持底垫避免双垫
+                snackbarHost = { PixelSnackbarHost(snackbarHostState, bottomNavPadding = sheetActive) },
                 bottomBar = {
                     // v6 #2（B-1）底槽分带重构：外层 Column 恒透明——nav_bg 收敛到
                     // 仅 TabBar 挂载时存在的带容器（铺满 TabBar+手势区），不再铺
@@ -445,7 +449,6 @@ fun AppScaffold(
                     // sheet 存活窗口（含退场动画）内维持隐藏路由口径：整槽零高度
                     // 无 chrome 占位（外层 AnimatedVisibility 不挂内容即无垫），
                     // NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
-                    val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
                     // themepack-decor-v2 §5.4 + v6 #2：nav_bg 订阅门控取
                     // wantDeltaChrome.first（路由意愿，非闸后挂载态）——home 转场
                     // 起步即暖缓存：want 在 RESUMED 前已 true，applied 挂载帧
@@ -784,7 +787,6 @@ private fun IpodWheelPlayingSlot(
     deviceColor: String,
     diameter: Dp,
     selectDiameter: Dp,
-    playback: StateFlow<PlaybackUiState>,
     onMenuClick: () -> Unit,
     onMenuLongClick: () -> Unit,
     onSelectClick: () -> Unit,
@@ -794,9 +796,8 @@ private fun IpodWheelPlayingSlot(
     onNextClick: () -> Unit,
     onRotate: (io.github.aimkiray.meowsync.ui.ipod.IpodWheelRotation) -> Unit = {},
 ) {
-    val playing by remember(playback) {
-        playback.map { it.playingIntent }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    // 复用外层 ProvideIpodPlaying 提供的单份 playingIntent，避免二次订阅 playback 流
+    val playing = LocalIpodPlaying.current
     IpodClickWheel(
         deviceColor = deviceColor,
         playing = playing,

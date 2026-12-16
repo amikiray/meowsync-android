@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
@@ -94,7 +95,10 @@ fun LoginScreen(
     // 逃生口——复刻 OnboardingScreen canGoBack 范式（S3-1）；login 作
     // startDestination 时 previousBackStackEntry==null 不显示
     val entryId = LocalNavEntryId.current
-    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val canGoBack = remember(navController, currentBackStackEntry) {
+        navController.previousBackStackEntry != null
+    }
     Box(Modifier.fillMaxSize()) {
         LoginContent(
             isSetup = viewModel.isSetup,

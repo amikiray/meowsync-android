@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.core.playback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * `playback` 镜像投影——`QueueManager` 的 `PlaybackUiState` 发射器持有壳。
@@ -26,40 +27,44 @@ internal class PlaybackProjection {
      * ——图标与意图不漂移。
      */
     fun refreshDetached(shouldBePlaying: Boolean, positionMs: Long, volume: Float) {
-        _playback.value = _playback.value.copy(
-            isPlaying = false,
-            playWhenReady = shouldBePlaying,
-            playbackState = QueuePlayer.STATE_IDLE,
-            positionMs = positionMs,
-            durationMs = 0,
-            bufferedMs = 0,
-            speed = 1f,
-            volume = volume,
-            endedIsFailure = false,
-        )
+        _playback.update {
+            it.copy(
+                isPlaying = false,
+                playWhenReady = shouldBePlaying,
+                playbackState = QueuePlayer.STATE_IDLE,
+                positionMs = positionMs,
+                durationMs = 0,
+                bufferedMs = 0,
+                speed = 1f,
+                volume = volume,
+                endedIsFailure = false,
+            )
+        }
     }
 
     /** 挂接期镜像——透传播放器实物字段（采样时机由调用方定） */
     fun refreshAttached(p: QueuePlayer) {
-        _playback.value = _playback.value.copy(
-            isPlaying = p.isPlaying,
-            playWhenReady = p.playWhenReady,
-            playbackState = p.playbackState,
-            positionMs = p.positionMs,
-            durationMs = p.durationMs,
-            bufferedMs = p.bufferedPositionMs,
-            speed = p.speed,
-            volume = p.volume,
-            endedIsFailure = p.endedIsFailure,
-        )
+        _playback.update {
+            it.copy(
+                isPlaying = p.isPlaying,
+                playWhenReady = p.playWhenReady,
+                playbackState = p.playbackState,
+                positionMs = p.positionMs,
+                durationMs = p.durationMs,
+                bufferedMs = p.bufferedPositionMs,
+                speed = p.speed,
+                volume = p.volume,
+                endedIsFailure = p.endedIsFailure,
+            )
+        }
     }
 
     /** 播放错误提示出口（snackbar 文案由 UI 消费后 `clearError`） */
     fun reportError(message: String) {
-        _playback.value = _playback.value.copy(error = message)
+        _playback.update { it.copy(error = message) }
     }
 
     fun clearError() {
-        if (_playback.value.error != null) _playback.value = _playback.value.copy(error = null)
+        _playback.update { if (it.error != null) it.copy(error = null) else it }
     }
 }

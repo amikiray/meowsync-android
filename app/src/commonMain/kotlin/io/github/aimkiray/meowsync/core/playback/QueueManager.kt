@@ -343,14 +343,16 @@ class QueueManager(
                 QueueOps.shuffledOrder(newItems, startIdx, nextUpIds = emptySet(), Random) to 0
             else -> newItems to startIdx
         }
-        store.state = store.state.copy(
-            items = ordered,
-            currentIndex = idx,
-            nextUpIds = emptySet(),
-            order = order,
-            source = source,
-            revision = store.state.revision + 1,
-        )
+        store.update { s ->
+            s.copy(
+                items = ordered,
+                currentIndex = idx,
+                nextUpIds = emptySet(),
+                order = order,
+                source = source,
+                revision = s.revision + 1,
+            )
+        }
         registry.resetWith(ordered)
         consecutiveFailures = 0                        // 新队列清零连失败计数（§8.8）
         lastPositionMs = startPositionMs
@@ -368,25 +370,33 @@ class QueueManager(
     /** §9.3 保留 previous+current，清掉 nextUp+main，追加新曲目（乱序亦尾随播放序尾） */
     suspend fun replaceUpcoming(tracks: List<Track>, source: QueueSource) = mutex.withLock {
         ensureQueueCapacity(store.state, tracks.size, replacingUpcoming = true)
-        val s = store.state
         val added = ids.mint(tracks, source)
-        val keep = s.items.take(s.currentIndex + 1)
-        val wasEmpty = s.currentIndex < 0 && added.isNotEmpty()
-        val dropCount = s.items.size - keep.size
-        store.state = s.copy(
-            items = keep + added,
-            // 空队列（currentIndex=-1）追加：首项提升为 current（不自动播），防 items 非空
-            // 而 current==null 的不可恢复态（与 insertAtLocked 空队列规则一致）
-            currentIndex = if (wasEmpty) 0 else s.currentIndex,
-            nextUpIds = emptySet(),
-            source = source,
-            revision = s.revision + 1,
-        )
+        var keepSize = 0
+        var dropCount = 0
+        var wasEmpty = false
+        var finalItems: List<QueueItem> = emptyList()
+        store.update { s ->
+            val keep = s.items.take(s.currentIndex + 1)
+            keepSize = keep.size
+            dropCount = s.items.size - keep.size
+            wasEmpty = s.currentIndex < 0 && added.isNotEmpty()
+            finalItems = keep + added
+            s.copy(
+                items = finalItems,
+                // 空队列（currentIndex=-1）追加：首项提升为 current（不自动播），防 items 非空
+                // 而 current==null 的不可恢复态（与 insertAtLocked 空队列规则一致）
+                currentIndex = if (wasEmpty) 0 else s.currentIndex,
+                nextUpIds = emptySet(),
+                source = source,
+                revision = s.revision + 1,
+            )
+        }
         player?.let { p ->
-            if (dropCount > 0) p.removeItems(keep.size, dropCount)
-            if (added.isNotEmpty()) p.insertItems(keep.size, added)
+            if (dropCount > 0) p.removeItems(keepSize, dropCount)
+            if (added.isNotEmpty()) p.insertItems(keepSize, added)
         }
         registry.putAll(tracks)
+        registry.retainOnly(finalItems.mapTo(HashSet()) { it.track.id })
         if (wasEmpty) refreshPlayback()
         schedulePersist()
     }
@@ -474,7 +484,7 @@ class QueueManager(
             // 同 index 不增 revision——`afterAdvanceTo` 返回原实例不发射，
             // 与 attached 路径 seekToIndex 同值无事件的口径对齐；
             // 意图记账（shouldBePlaying/requestPlayer）不受影响
-            store.state = s.afterAdvanceTo(index)
+            store.update { it.afterAdvanceTo(index) }
             lastPositionMs = positionMs
             shouldBePlaying = true
             requestPlayer()        // P2：点歌意图随拉起闭环
@@ -607,83 +617,127 @@ class QueueManager(
     // ── 结构编辑 ──
 
     /** §9.4 合法域 `from,to ∈ [currentIndex+1, size)`——previous/current 禁拖 */
-    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) = mutex.withLock {
+    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        mutex.withLock { moveQueueItemLocked(fromIndex, toIndex) }
+    }
+
+    /** 锁内按 queueId 移动——消 UI 侧先读下标再进锁的 TOCTOU 错移竞态 */
+    suspend fun moveByQueueId(queueId: Long, delta: Int): Boolean = mutex.withLock {
         val s = store.state
-        require(QueueOps.moveInBounds(fromIndex, toIndex, s.currentIndex, s.items.size)) {
-            "moveQueueItem out of bounds: $fromIndex -> $toIndex (current=${s.currentIndex}, size=${s.items.size})"
+        val idx = s.items.indexOfFirst { it.queueId == queueId }
+        val min = s.currentIndex + 1
+        val max = s.items.size - 1
+        if (idx < min || min > max) return@withLock false
+        val to = (idx + delta).coerceIn(min, max)
+        if (to == idx) return@withLock false
+        moveQueueItemLocked(idx, to)
+    }
+
+    private fun moveQueueItemLocked(fromIndex: Int, toIndex: Int): Boolean {
+        val snap = store.state
+        require(QueueOps.moveInBounds(fromIndex, toIndex, snap.currentIndex, snap.items.size)) {
+            "moveQueueItem out of bounds: $fromIndex -> $toIndex (current=${snap.currentIndex}, size=${snap.items.size})"
         }
-        val items = s.items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-        // 拖出窗口=成员出集、拖入=成员入集（`nextUpIdsAfterMove` 集合语义）——
-        // 边界判据仍取移动前窗口末位 `currentIndex+|ids|`
-        val nextUp = QueueOps.nextUpIdsAfterMove(
-            s.currentIndex, s.nextUpIds, fromIndex, toIndex,
-            movedQueueId = s.items[fromIndex].queueId,
-        )
-        store.state = s.copy(items = items, nextUpIds = nextUp, revision = s.revision + 1)
+        val changed = store.mutate { s ->
+            if (!QueueOps.moveInBounds(fromIndex, toIndex, s.currentIndex, s.items.size)) return@mutate null
+            val items = s.items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+            val nextUp = QueueOps.nextUpIdsAfterMove(
+                s.currentIndex, s.nextUpIds, fromIndex, toIndex,
+                movedQueueId = s.items[fromIndex].queueId,
+            )
+            s.copy(items = items, nextUpIds = nextUp, revision = s.revision + 1)
+        }
+        if (!changed) return false
         player?.moveItem(fromIndex, toIndex)
         schedulePersist()
+        return true
     }
 
     /** 允许移除非当前项；index==currentIndex 时 ExoPlayer 自动接下一项（§9.4） */
-    suspend fun removeQueueItem(index: Int) = mutex.withLock {
-        val s = store.state
-        require(index in s.items.indices) { "removeQueueItem out of bounds: $index" }
-        val items = s.items.toMutableList().apply { removeAt(index) }
-        if (items.isEmpty()) {
-            player?.removeItems(index, 1)
+    suspend fun removeQueueItem(index: Int) {
+        mutex.withLock { removeQueueItemLocked(index) }
+    }
+
+    /** 锁内按 queueId 删除——消 UI 侧先读下标再进锁的 TOCTOU 误删竞态 */
+    suspend fun removeByQueueId(queueId: Long): Boolean = mutex.withLock {
+        val idx = store.state.items.indexOfFirst { it.queueId == queueId }
+        if (idx < 0) return@withLock false
+        removeQueueItemLocked(idx)
+    }
+
+    private fun removeQueueItemLocked(index: Int): Boolean {
+        val snap = store.state
+        require(index in snap.items.indices) { "removeQueueItem out of bounds: $index" }
+        if (snap.items.size == 1) {
             clearAllLocked()
-            return@withLock
+            return true
         }
-        // 移除当前项时同下标后继被提升为 current——其 queueId 若是成员须出集
-        //（=旧「NextUp 头提升 count−1」的集合表达；非成员的差集幂等 no-op）
-        val promotedQueueId =
-            if (index == s.currentIndex) items.getOrNull(index)?.queueId else null
-        val (cur, nextUp) = QueueOps.afterRemove(
-            index, s.currentIndex, s.nextUpIds,
-            removedQueueId = s.items[index].queueId,
-            promotedQueueId = promotedQueueId,
-            newSize = items.size,
-        )
-        // state 先行（insertAtLocked/setQueue 同惯例）——removeItems 的同步
-        // transition（iOS 直发）落到已提交终态：afterRemove 与播放器侧重算
-        // 同口径 → 同值 no-op，消早一拍提交的中间帧与 revision 撞值
-        store.state = s.copy(
-            items = items,
-            currentIndex = cur,
-            nextUpIds = nextUp,
-            revision = s.revision + 1,
-        )
-        if (index == s.currentIndex) lastPositionMs = 0L
+        var removedCurrent = false
+        var remaining: List<QueueItem> = emptyList()
+        val changed = store.mutate { s ->
+            if (index !in s.items.indices) return@mutate null
+            val items = s.items.toMutableList().apply { removeAt(index) }
+            removedCurrent = index == s.currentIndex
+            remaining = items
+            val promotedQueueId =
+                if (removedCurrent) items.getOrNull(index)?.queueId else null
+            val (cur, nextUp) = QueueOps.afterRemove(
+                index, s.currentIndex, s.nextUpIds,
+                removedQueueId = s.items[index].queueId,
+                promotedQueueId = promotedQueueId,
+                newSize = items.size,
+            )
+            s.copy(
+                items = items,
+                currentIndex = cur,
+                nextUpIds = nextUp,
+                revision = s.revision + 1,
+            )
+        }
+        if (!changed) return false
+        if (removedCurrent) lastPositionMs = 0L
         player?.removeItems(index, 1)
-        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
-        if (player == null && index == s.currentIndex) refreshPlayback()
+        registry.retainOnly(remaining.mapTo(HashSet()) { it.track.id })
+        if (player == null && removedCurrent) refreshPlayback()
         schedulePersist()
+        return true
     }
 
     suspend fun clearNextUp() = mutex.withLock {
-        val s = store.state
-        if (s.nextUpIds.isEmpty()) return@withLock
-        val from = s.currentIndex + 1
-        // 按身份集合删除——窗口不变式下恰为 [from, from+|ids|) 连续段
-        //（与旧位窗 subList().clear() 逐位等价）
-        val items = s.items.toMutableList().apply { removeAll { it.queueId in s.nextUpIds } }
-        val removeCount = s.nextUpIds.size
-        store.state = s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
+        var from = 0
+        var removeCount = 0
+        var remaining: List<QueueItem> = emptyList()
+        val changed = store.mutate { s ->
+            if (s.nextUpIds.isEmpty()) return@mutate null
+            from = s.currentIndex + 1
+            removeCount = s.nextUpIds.size
+            val items = s.items.toMutableList().apply { removeAll { it.queueId in s.nextUpIds } }
+            remaining = items
+            s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
+        }
+        if (!changed) return@withLock
         player?.removeItems(from, removeCount)
-        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+        registry.retainOnly(remaining.mapTo(HashSet()) { it.track.id })
         schedulePersist()
     }
 
     /** nextUp + main 全清（保留 previous+current） */
     suspend fun clearUpcoming() = mutex.withLock {
-        val s = store.state
-        val from = s.currentIndex + 1
-        if (from >= s.items.size) return@withLock
-        val items = s.items.take(from)
-        val removeCount = s.items.size - from
-        store.state = s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
+        var from = 0
+        var removeCount = 0
+        var remaining: List<QueueItem> = emptyList()
+        val changed = store.mutate { s ->
+            val f = s.currentIndex + 1
+            if (f >= s.items.size) return@mutate null
+            from = f
+            removeCount = s.items.size - f
+            val items = s.items.take(f)
+            remaining = items
+            s.copy(items = items, nextUpIds = emptySet(), revision = s.revision + 1)
+        }
+        if (!changed) return@withLock
         player?.removeItems(from, removeCount)
-        registry.retainOnly(items.mapTo(HashSet()) { it.track.id })
+        registry.retainOnly(remaining.mapTo(HashSet()) { it.track.id })
         schedulePersist()
     }
 
@@ -695,51 +749,55 @@ class QueueManager(
     }
 
     private fun setPlaybackOrderLocked(order: PlaybackOrder) {
-        val s = store.state
-        if (order == s.order) return
-        if (s.items.isEmpty() || s.current == null) {
-            store.state = s.copy(order = order, revision = s.revision + 1)
+        val snap = store.state
+        if (order == snap.order) return
+        if (snap.items.isEmpty() || snap.current == null) {
+            store.update { s ->
+                if (s.order == order) s else s.copy(order = order, revision = s.revision + 1)
+            }
             schedulePersist()
             return
         }
         val positionMs = player?.positionMs ?: lastPositionMs
-        // NextUp 身份集合即状态字段本身（§9.4 一等公民）——重排后同一批曲必须
-        // 仍紧随当前曲：成员身份不因重排改变，窗口不变式由两分支重建，
-        // `nextUpIds` 原样沿用即成员保持。
-        val nextUpIds = s.nextUpIds
-        when (order) {
-            PlaybackOrder.SHUFFLED -> {
-                val newItems = QueueOps.shuffledOrder(
-                    s.items, s.currentIndex, nextUpIds, Random,
-                )
-                store.state = s.copy(
-                    items = newItems,
-                    currentIndex = 0,
-                    nextUpIds = nextUpIds,
-                    order = order,
-                    revision = s.revision + 1,
-                )
-                player?.setQueue(newItems, 0, positionMs)
-            }
-            PlaybackOrder.LINEAR -> {
-                val current = s.current ?: return
-                // previous/main 按 seq 还原插入序；NextUp 身份集合同步重新锚定到
-                // 当前曲之后（仅按 seq 排序会把后点播曲目推到队尾）。
-                val newItems = QueueOps.anchorNextUp(
-                    QueueOps.linearOrder(s.items), current.queueId, nextUpIds,
-                )
-                val newIndex = newItems.indexOfFirst { it.queueId == current.queueId }
-                    .takeIf { it >= 0 } ?: s.currentIndex
-                store.state = s.copy(
-                    items = newItems,
-                    currentIndex = newIndex,
-                    nextUpIds = nextUpIds,
-                    order = order,
-                    revision = s.revision + 1,
-                )
-                player?.setQueue(newItems, newIndex, positionMs)
+        var committedItems: List<QueueItem> = emptyList()
+        var committedIndex = 0
+        val changed = store.mutate { s ->
+            if (s.order == order || s.items.isEmpty() || s.current == null) return@mutate null
+            val nextUpIds = s.nextUpIds
+            when (order) {
+                PlaybackOrder.SHUFFLED -> {
+                    val newItems = QueueOps.shuffledOrder(s.items, s.currentIndex, nextUpIds, Random)
+                    committedItems = newItems
+                    committedIndex = 0
+                    s.copy(
+                        items = newItems,
+                        currentIndex = 0,
+                        nextUpIds = nextUpIds,
+                        order = order,
+                        revision = s.revision + 1,
+                    )
+                }
+                PlaybackOrder.LINEAR -> {
+                    val current = s.current ?: return@mutate null
+                    val newItems = QueueOps.anchorNextUp(
+                        QueueOps.linearOrder(s.items), current.queueId, nextUpIds,
+                    )
+                    val newIndex = newItems.indexOfFirst { it.queueId == current.queueId }
+                        .takeIf { it >= 0 } ?: s.currentIndex
+                    committedItems = newItems
+                    committedIndex = newIndex
+                    s.copy(
+                        items = newItems,
+                        currentIndex = newIndex,
+                        nextUpIds = nextUpIds,
+                        order = order,
+                        revision = s.revision + 1,
+                    )
+                }
             }
         }
+        if (!changed) return
+        player?.setQueue(committedItems, committedIndex, positionMs)
         refreshPlayback()
         schedulePersist()
     }
@@ -755,9 +813,10 @@ class QueueManager(
     }
 
     private fun setLoopModeLocked(mode: LoopMode) {
-        val s = store.state
-        if (s.loopMode == mode) return
-        store.state = s.copy(loopMode = mode, revision = s.revision + 1)
+        val changed = store.mutate { s ->
+            if (s.loopMode == mode) null else s.copy(loopMode = mode, revision = s.revision + 1)
+        }
+        if (!changed) return
         player?.repeatMode = repeatModeFor(mode)
         scope.launch {
             runCatching { settings.setLoopMode(mode.name) }
@@ -863,9 +922,14 @@ class QueueManager(
         if (p != null && p.currentQueueId == cur.queueId && p.playbackState == QueuePlayer.STATE_READY) {
             lastReadyQueueId = cur.queueId
         }
-        val items = s.items.toMutableList()
-        items[s.currentIndex] = cur.copy(failedReason = reason)
-        store.state = s.copy(items = items, revision = s.revision + 1)
+        store.update { latest ->
+            val targetIdx = latest.items.indexOfFirst { it.queueId == cur.queueId }
+            if (targetIdx < 0) latest else {
+                val items = latest.items.toMutableList()
+                items[targetIdx] = latest.items[targetIdx].copy(failedReason = reason)
+                latest.copy(items = items, revision = latest.revision + 1)
+            }
+        }
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
             shouldBePlaying = false
             player?.pause()
@@ -898,6 +962,7 @@ class QueueManager(
     suspend fun updateTrack(track: Track) = mutex.withLock {
         var matched = false
         store.update { s ->
+            matched = false
             if (s.items.none { it.track.id == track.id }) {
                 s
             } else {
@@ -962,11 +1027,12 @@ class QueueManager(
             .getOrNull().toLoopModeOrDefault()
         return mutex.withLock {
         // 锁内预读校准：仅当读偏好期间无并发用户写入时按偏好补齐镜像，避免旧读覆盖新 setLoopMode
-        if (store.state.revision == revBeforeRead && store.state.loopMode != preferred) {
-            store.state = store.state.copy(
-                loopMode = preferred,
-                revision = store.state.revision + 1,
-            )
+        store.update { s ->
+            if (s.revision == revBeforeRead && s.loopMode != preferred) {
+                s.copy(loopMode = preferred, revision = s.revision + 1)
+            } else {
+                s
+            }
         }
         player?.repeatMode = repeatModeFor(store.state.loopMode)
         if (store.state.items.isNotEmpty()) return@withLock true   // 活队列优先于冷快照
@@ -984,18 +1050,20 @@ class QueueManager(
         // `restoredNextUpIds` 照旧在重铸后实例上按位次映射
         val items = snap.toQueueItems().let { ids.remint(it) }
         val idx = snap.currentIndex.takeIf { it in items.indices } ?: 0
-        store.state = store.state.copy(
-            items = items,
-            currentIndex = idx,
-            // NextUp 上界 = current 之后的余量（currentIndex 本身占一格）——
-            // 快照载荷仍是计数（VERSION=1 格式不变）；恢复时按夹取后窗口
-            // 位次 [idx+1, idx+1+count) 把成员 queueId 映射回身份集合
-            nextUpIds = restoredNextUpIds(items, idx, snap.nextUpCount),
-            order = snap.order,
-            loopMode = store.state.loopMode,          // F1：取填充后镜像——偏好
-            source = snap.source,                     // 覆盖快照载荷（B2 collect/
-            revision = store.state.revision + 1,      // 锁内预读已校准）
-        )
+        store.update { s ->
+            s.copy(
+                items = items,
+                currentIndex = idx,
+                // NextUp 上界 = current 之后的余量（currentIndex 本身占一格）——
+                // 快照载荷仍是计数（VERSION=1 格式不变）；恢复时按夹取后窗口
+                // 位次 [idx+1, idx+1+count) 把成员 queueId 映射回身份集合
+                nextUpIds = restoredNextUpIds(items, idx, snap.nextUpCount),
+                order = snap.order,
+                loopMode = s.loopMode,                // F1：取填充后镜像——偏好
+                source = snap.source,                 // 覆盖快照载荷（B2 collect/
+                revision = s.revision + 1,            // 锁内预读已校准）
+            )
+        }
         registry.resetWith(items)
         lastPositionMs = snap.positionMs
         shouldBePlaying = false                        // 恢复后不自动播（§9.6）
@@ -1039,7 +1107,7 @@ class QueueManager(
                     // 同 index 不增 revision——`afterAdvanceTo` 返回原实例不发射，
                     // 与 attached 路径 seekToIndex 同值无事件的口径对齐
                     //（offset=0 / size=1 回卷原位的边界）
-                    store.state = s.afterAdvanceTo(target.index)
+                    store.update { it.afterAdvanceTo(target.index) }
                     lastPositionMs = 0
                     // B4：用户显式跳曲 → 恢复播放意图（attachPlayer 按此回放起播）；
                     // 内部收口路径不动记账
@@ -1084,18 +1152,21 @@ class QueueManager(
         countsAsNextUp: Boolean,
         source: QueueSource? = null,
     ) {
-        val s = store.state
-        val itemSource = source ?: s.source ?: QueueSource(QueueItemSourceType.QUEUE, null, "队列")
-        val newItems = ids.mint(tracks, itemSource)
-        val at = insertAt.coerceIn(0, s.items.size)
-        val items = s.items.toMutableList().apply { addAll(at, newItems) }
-        val emptyQueue = s.currentIndex < 0
-        store.state = s.copy(
-            items = items,
-            currentIndex = if (emptyQueue) 0 else s.currentIndex,
-            nextUpIds = nextUpIdsAfterInsert(s.currentIndex, s.nextUpIds, at, newItems, countsAsNextUp),
-            revision = s.revision + 1,
-        )
+        var at = 0
+        var newItems: List<QueueItem> = emptyList()
+        store.update { s ->
+            val itemSource = source ?: s.source ?: QueueSource(QueueItemSourceType.QUEUE, null, "队列")
+            if (newItems.isEmpty()) newItems = ids.mint(tracks, itemSource)
+            at = insertAt.coerceIn(0, s.items.size)
+            val items = s.items.toMutableList().apply { addAll(at, newItems) }
+            val emptyQueue = s.currentIndex < 0
+            s.copy(
+                items = items,
+                currentIndex = if (emptyQueue) 0 else s.currentIndex,
+                nextUpIds = nextUpIdsAfterInsert(s.currentIndex, s.nextUpIds, at, newItems, countsAsNextUp),
+                revision = s.revision + 1,
+            )
+        }
         registry.putAll(tracks)
         player?.insertItems(at, newItems)
         refreshPlayback()
@@ -1103,14 +1174,16 @@ class QueueManager(
     }
 
     private fun clearAllLocked() {
-        store.state = store.state.copy(
-            items = emptyList(),
-            currentIndex = -1,
-            nextUpIds = emptySet(),
-            order = PlaybackOrder.LINEAR,
-            source = null,
-            revision = store.state.revision + 1,
-        )
+        store.update { s ->
+            s.copy(
+                items = emptyList(),
+                currentIndex = -1,
+                nextUpIds = emptySet(),
+                order = PlaybackOrder.LINEAR,
+                source = null,
+                revision = s.revision + 1,
+            )
+        }
         shouldBePlaying = false
         lastPositionMs = 0
         consecutiveFailures = 0

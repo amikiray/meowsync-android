@@ -25,6 +25,7 @@ class PendingServerSwitchResumer(
 
     /** A manually confirmed target may replace a stranded marker, but must replay all cleanup. */
     suspend fun saveServer(target: String) {
+        require(isHttpUrl(target.trim()) && serverSwitchKey(target) != null) { "invalid target server url" }
         recoverOrSave(target)
     }
 
@@ -35,7 +36,7 @@ class PendingServerSwitchResumer(
         var enteredDestructivePhase = false
         try {
             val pending = readPending()
-            if (pending != null && serverSwitchKey(pending) == null) {
+            if (pending != null && (!isHttpUrl(pending.trim()) || serverSwitchKey(pending) == null)) {
                 throw IOException("invalid pending server switch marker")
             }
             if (pending == null) settings.migrateLegacyServerSettings()

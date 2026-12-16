@@ -66,6 +66,7 @@ class SourcePickerViewModel(
     // 直绑远端解析只读口（/unlock/resolve-media——D7 二级流；PlaylistViewModel
     // 等持裸 api 同口径，不经 repo 转发——UnlockRepository 只载写口四件）
     private val api: MeowSyncApi,
+    private val appScope: kotlinx.coroutines.CoroutineScope? = null,
 ) : ViewModel() {
 
     sealed interface SourcePickerState {
@@ -112,6 +113,9 @@ class SourcePickerViewModel(
     /** 开屏曲快照（web song0——绑定/解绑属主不随换曲漂，§4.5） */
     private var track0: Track? = null
     private var loadJob: Job? = null
+    /** 已成功落屏的候选词口径——在途 reload 被写口取消时回滚，避免幂等闸误吞重搜 */
+    private var committedKeyword: String? = null
+    private var committedManualFeed: Boolean = false
     /** 面板会话世代：dismiss/重开同曲递增，防旧会话迟到响应污染新会话 */
     private var sessionGen: Long = 0L
 
@@ -129,6 +133,8 @@ class SourcePickerViewModel(
         val gen = ++sessionGen
         track0 = track
         loadJob?.cancel()
+        committedKeyword = null
+        committedManualFeed = false
         _pickerState.value = SourcePickerState.Loading
         loadJob = viewModelScope.launch {
             // [canonical KWFORM] 检索词公式：`artists` 在场 → `name - artists.join(' / ')`，`artists` 空 → 裸 `name`——与服务端 `baseUnlockInfo` 同一公式源（不另写拼接、不引 AI 规整）；`artists` 取 `Track.ar` 真实艺人表，`artistsText` 的「未知艺术家」显示哨兵不得入词。
@@ -141,6 +147,11 @@ class SourcePickerViewModel(
                 cand.await() to bind.await()
             }
             // 落屏守卫：仅当态仍 Loading 且属主/世代未易才写 Ready
+            val resolvedKw = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw
+            if (pool != null && isOwner(track.id, gen)) {
+                committedKeyword = resolvedKw
+                committedManualFeed = false
+            }
             _pickerState.update { st ->
                 if (st is SourcePickerState.Loading && isOwner(track.id, gen)) {
                     SourcePickerState.Ready(
@@ -151,8 +162,8 @@ class SourcePickerViewModel(
                         query = defaultKw,
                         // manualFeed=false 口径的回显才回灌默认锚——服务端回显
                         // 实际用掉的词是「恢复默认」判定基准
-                        defaultKeyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
-                        keyword = pool?.keyword?.takeIf { it.isNotBlank() } ?: defaultKw,
+                        defaultKeyword = resolvedKw,
+                        keyword = resolvedKw,
                         manualFeed = false,
                         // C1 落地过滤：空白 mediaId 行不可绑不渲染（契约内服务端
                         // 恒发 mediaId，空白=契约漂移——渲染出来必死点）
@@ -248,6 +259,9 @@ class SourcePickerViewModel(
                 ) {
                     if (pool != null) {
                         val echo = pool.keyword.takeIf { it.isNotBlank() }
+                        val resolved = echo ?: keyword
+                        committedKeyword = resolved
+                        committedManualFeed = manual
                         st.copy(
                             // C1 落地过滤同 openPicker——空白 mediaId 行不渲染
                             candidates = sortUnlockCandidates(
@@ -255,7 +269,7 @@ class SourcePickerViewModel(
                                 st.trackDurationMs,
                             ),
                             errors = pool.errors,
-                            keyword = echo ?: keyword,
+                            keyword = resolved,
                             // manual=false 口径的回显一并校正默认锚
                             defaultKeyword = if (!manual) echo ?: st.defaultKeyword else st.defaultKeyword,
                             manualFeed = manual,
@@ -355,13 +369,31 @@ class SourcePickerViewModel(
      * message 即按 kind 定死的分诊文案，原样透传），429 走 notice 同写口
      * 口径；窗已拆/属主已易时产物不喂 POST（web aborted 判同口径）。
      */
+    private fun enterWriteBusy() {
+        val wasLoading = loadJob?.isActive == true
+        loadJob?.cancel()
+        val prevKw = committedKeyword
+        val prevManual = committedManualFeed
+        _pickerState.update { st ->
+            if (st is SourcePickerState.Ready) {
+                val rollback = wasLoading && st.loadFailed == null && prevKw != null
+                st.copy(
+                    busy = true,
+                    refreshing = false,
+                    pickError = null,
+                    keyword = if (rollback) prevKw else st.keyword,
+                    manualFeed = if (rollback) prevManual else st.manualFeed,
+                )
+            } else {
+                st
+            }
+        }
+    }
+
     private fun resolveAndBind(input: String) {
         val track = track0 ?: return
         val gen = sessionGen
-        loadJob?.cancel()
-        _pickerState.update { st ->
-            (st as? SourcePickerState.Ready)?.copy(busy = true, refreshing = false, pickError = null) ?: st
-        }
+        enterWriteBusy()
         viewModelScope.launch {
             val resp = try {
                 apiCall(JsonUtil.json) { api.unlockResolveMedia(input) }
@@ -447,10 +479,7 @@ class SourcePickerViewModel(
         if (st.busy) return
         val track = track0 ?: return
         val gen = sessionGen
-        loadJob?.cancel()
-        _pickerState.update { s ->
-            (s as? SourcePickerState.Ready)?.copy(busy = true, refreshing = false, pickError = null) ?: s
-        }
+        enterWriteBusy()
         viewModelScope.launch {
             when (unlock.unbindManualUnlock(track.id)) {
                 is UnlockWriteResult.Cleared -> {
@@ -466,7 +495,7 @@ class SourcePickerViewModel(
                         )
                         _pickerState.value = SourcePickerState.Closed
                     }
-                    notifyManualChange(track.id)
+                    notifyManualChangeAsync(track.id)
                 }
                 is UnlockWriteResult.RateLimited -> {
                     if (!isOwner(track.id, gen)) return@launch
@@ -495,10 +524,7 @@ class SourcePickerViewModel(
     private fun submitPick(feed: UnlockPickFeed) {
         val track = track0 ?: return
         val gen = sessionGen
-        loadJob?.cancel()
-        _pickerState.update { st ->
-            (st as? SourcePickerState.Ready)?.copy(busy = true, refreshing = false, pickError = null) ?: st
-        }
+        enterWriteBusy()
         viewModelScope.launch {
             when (val res = unlock.pickManualUnlock(track.id, feed)) {
                 is UnlockWriteResult.Bound -> {
@@ -510,7 +536,7 @@ class SourcePickerViewModel(
                         _notice.trySend("已绑定 ${unlockSourceBadge(feed.source.wire)} 媒体源")
                         _pickerState.value = SourcePickerState.Closed
                     }
-                    notifyManualChange(track.id)
+                    notifyManualChangeAsync(track.id)
                 }
                 is UnlockWriteResult.MediaDead -> {
                     if (!isOwner(track.id, gen)) return@launch
@@ -569,6 +595,15 @@ class SourcePickerViewModel(
      * 逐出 `trackId|br|host` 全键 60s 正缓存 + 正播同曲保位保态重物化
      *（非正播同曲/未挂接由 QM/player 双闸 no-op——留下次激活自然消费）。
      */
+    private fun notifyManualChangeAsync(trackId: String) {
+        val scope = appScope
+        if (scope != null) {
+            scope.launch { notifyManualChange(trackId) }
+        } else {
+            viewModelScope.launch { notifyManualChange(trackId) }
+        }
+    }
+
     private suspend fun notifyManualChange(trackId: String) {
         resolver.invalidate(trackId)
         controller.refreshStreamFor(trackId)
@@ -578,6 +613,8 @@ class SourcePickerViewModel(
     fun dismiss() {
         sessionGen++
         loadJob?.cancel()
+        committedKeyword = null
+        committedManualFeed = false
         _pickerState.value = SourcePickerState.Closed
         track0 = null
     }

@@ -19,9 +19,11 @@ object LrcParser {
      * MergedLrc.tagMs 同消费。
      */
     internal const val MAX_TAG_MINUTES = 150_000_000_000_000L
+    private const val MAX_OFFSET_MS = 3_600_000L
 
     fun offsetMs(text: String?): Long? =
         OFFSET_TAG.find(text ?: "")?.groupValues?.get(1)?.toLongOrNull()
+            ?.coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
 
     data class Line(val timeMs: Long, val text: String)
 

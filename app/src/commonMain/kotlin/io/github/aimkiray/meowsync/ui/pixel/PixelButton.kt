@@ -273,7 +273,10 @@ fun PixelIconButton(
                     role = Role.Button,
                     onClick = onClick,
                 )
-                .semantics { this.contentDescription = contentDescription },
+                .semantics {
+                    this.contentDescription = contentDescription
+                    if (active) this.selected = true
+                },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -328,7 +331,10 @@ fun PixelIconButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics { this.contentDescription = contentDescription },
+            .semantics {
+                this.contentDescription = contentDescription
+                if (active) this.selected = true
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -404,6 +410,13 @@ fun PixelChip(
                         Modifier
                     },
                 )
+                .then(
+                    if (interactive || selected) {
+                        Modifier.semantics { this.selected = selected }
+                    } else {
+                        Modifier
+                    },
+                )
                 .then(if (selected) Modifier.background(lcd.selectedBrush) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
@@ -446,7 +459,14 @@ fun PixelChip(
     Box(
         modifier
             .then(if (interactive) Modifier.sizeIn(minWidth = 48.dp, minHeight = minHeight) else Modifier)
-            .then(clickMod),
+            .then(clickMod)
+            .then(
+                if (interactive || selected) {
+                    Modifier.semantics { this.selected = selected }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -32,7 +33,7 @@ import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
-import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
+import io.github.aimkiray.meowsync.ui.pixel.rememberBlinkState
 
 // ── §13.4/§6.10 词表渲染件（自 LyricsScreen.kt 拆分）：边缘渐隐修饰 + ──
 // StaticLyrics（非同步词静态列）+ LyricRow（同步词行）。滚动跟随状态机在
@@ -149,6 +150,10 @@ internal fun StaticLyrics(
     /** 词文色地板参考底——adaptiveDecorWash 的 effBg；默认 pxBg 与旧行为等价 */
     legibleRef: Color = PixelColors.pxBg,
 ) {
+    val pxText = PixelColors.pxText
+    val unsyncedColor = remember(pxText, legibleRef) {
+        lyricLegibleColor(pxText, legibleRef, pxText.copy(alpha = 1f), 4.0f)
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize().lyricsEdgeFade(),
         // 顶部 36dp = lyricsEdgeFade 顶缘渐隐带高（LYRICS_EDGE_FADE_TOP
@@ -161,9 +166,7 @@ internal fun StaticLyrics(
                 text = line.text,
                 style = scaledLyricStyle(PixelTypography.lyric, fontScale),
                 // main 文本 4.0 地板（非同步词整屏皆主文，取正文级阈值）
-                color = lyricLegibleColor(
-                    PixelColors.pxText, legibleRef, PixelColors.pxText.copy(alpha = 1f), 4.0f,
-                ),
+                color = unsyncedColor,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .widthIn(max = AdaptiveWidths.Text)
@@ -186,9 +189,29 @@ internal fun LyricRow(
     legibleRef: Color = PixelColors.pxBg,
 ) {
     val accent = PixelColors.pxPrimary
-    val accentBlock = PixelColors.pxPrimary.copy(
-        alpha = if (highlighted && rememberBlink()) 1f else 0.25f,
-    )
+    val pxText = PixelColors.pxText
+    val pxTextDim = PixelColors.pxTextDim
+    // 闪烁态推迟到 drawBehind 读取，避免 530ms 翻转导致整条 LyricRow 重组
+    val blinkState = if (highlighted) rememberBlinkState() else null
+    val mainColor = remember(highlighted, accent, pxText, pxTextDim, legibleRef) {
+        val anchor = pxText.copy(alpha = 1f)
+        if (highlighted) {
+            lyricLegibleColor(accent, legibleRef, anchor, 3.0f)
+        } else {
+            lyricLegibleColor(pxTextDim, legibleRef, anchor, 3.0f)
+        }
+    }
+    val transColor = remember(highlighted, pxText, pxTextDim, legibleRef) {
+        val anchor = pxText.copy(alpha = 1f)
+        if (highlighted) {
+            lyricLegibleColor(pxText, legibleRef, anchor, 2.4f)
+        } else {
+            lyricLegibleColor(pxTextDim.copy(alpha = 0.7f), legibleRef, anchor, 2.4f)
+        }
+    }
+    val romaColor = remember(pxText, pxTextDim, legibleRef) {
+        lyricLegibleColor(pxTextDim.copy(alpha = 0.6f), legibleRef, pxText.copy(alpha = 1f), 2.0f)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -198,7 +221,7 @@ internal fun LyricRow(
                     // 行底 pxPrimary@10% + 左 4dp 实心指针块
                     drawRect(accent.copy(alpha = 0.10f), size = size)
                     drawRect(
-                        accentBlock,
+                        accent.copy(alpha = if (blinkState?.value == true) 1f else 0.25f),
                         size = Size(4.dp.toPx(), size.height),
                     )
                 }
@@ -219,15 +242,7 @@ internal fun LyricRow(
                     if (highlighted) PixelTypography.lyricCurrent else PixelTypography.lyric,
                     fontScale,
                 ),
-                color = if (highlighted) {
-                    lyricLegibleColor(
-                        PixelColors.pxPrimary, legibleRef, PixelColors.pxText.copy(alpha = 1f), 3.0f,
-                    )
-                } else {
-                    lyricLegibleColor(
-                        PixelColors.pxTextDim, legibleRef, PixelColors.pxText.copy(alpha = 1f), 3.0f,
-                    )
-                },
+                color = mainColor,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -235,16 +250,7 @@ internal fun LyricRow(
                 PixelText(
                     text = trans,
                     style = scaledLyricStyle(PixelTypography.bodySm, fontScale),
-                    color = if (highlighted) {
-                        lyricLegibleColor(
-                            PixelColors.pxText, legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
-                        )
-                    } else {
-                        lyricLegibleColor(
-                            PixelColors.pxTextDim.copy(alpha = 0.7f),
-                            legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.4f,
-                        )
-                    },
+                    color = transColor,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -255,10 +261,7 @@ internal fun LyricRow(
                 PixelText(
                     text = roma,
                     style = scaledLyricStyle(PixelTypography.caption, fontScale),
-                    color = lyricLegibleColor(
-                        PixelColors.pxTextDim.copy(alpha = 0.6f),
-                        legibleRef, PixelColors.pxText.copy(alpha = 1f), 2.0f,
-                    ),
+                    color = romaColor,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()

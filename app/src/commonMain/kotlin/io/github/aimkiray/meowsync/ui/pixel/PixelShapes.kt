@@ -2,7 +2,6 @@ package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -11,8 +10,14 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -159,32 +164,73 @@ fun Modifier.pixelBorder(
 
 /**
  * 右下偏移 [offset] 的纯色硬投影（零模糊）。
- * v4 §0#11 软 chrome：`LocalPixelDecor.softChrome`（亮包）时有效偏移收敛
- * `min(offset, 2.dp)`——柔美壁纸下 4dp 阶梯硬影拖脏灰带；像素壳/暗包原值
- * 零变化。`composed` 读 Local——签名与 Modifier 链用法不变，调用点零改。
+ * v4 §0#11 软 chrome：`LocalPixelDecor.softChrome`（亮包）时有效偏移收敛 `min(offset, 2.dp)`。
+ * 使用 `ModifierNodeElement` 取代 `Modifier.composed`，消除每个控件实例的组合开销。
  */
 fun Modifier.pixelShadow(
     offset: Dp = 4.dp,
     color: Color = Color.Black,
     shape: Shape = PixelCornerShape(),
-): Modifier = composed {
-    // §0#11：softChrome 时有效影偏移上限 2dp（Dp 实现 Comparable，minOf 即 min(offset, 2.dp)）
-    val effOffset = if (LocalPixelDecor.current.softChrome) minOf(offset, 2.dp) else offset
-    drawWithCache {
-        val off = effOffset.toPx()
-        val path = shape.toPixelPath(size, this)
-        onDrawBehind {
-            withTransform({ translate(off, off) }) { drawPath(path, color) }
+): Modifier = this then PixelShadowElement(offset = offset, color = color, shape = shape)
+
+private data class PixelShadowElement(
+    val offset: Dp,
+    val color: Color,
+    val shape: Shape,
+) : ModifierNodeElement<PixelShadowNode>() {
+    override fun create() = PixelShadowNode(offset, color, shape)
+    override fun update(node: PixelShadowNode) {
+        node.updateParams(offset, color, shape)
+    }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pixelShadow"
+        properties["offset"] = offset
+        properties["color"] = color
+        properties["shape"] = shape
+    }
+}
+
+private class PixelShadowNode(
+    private var offset: Dp,
+    private var color: Color,
+    private var shape: Shape,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedDensity: Float = Float.NaN
+    private var cachedPath: Path? = null
+
+    fun updateParams(offset: Dp, color: Color, shape: Shape) {
+        if (this.shape != shape) {
+            cachedSize = Size.Unspecified
+            cachedPath = null
         }
+        this.offset = offset
+        this.color = color
+        this.shape = shape
+    }
+
+    override fun ContentDrawScope.draw() {
+        val softChrome = currentValueOf(LocalPixelDecor).softChrome
+        val effOffset = if (softChrome) minOf(offset, 2.dp) else offset
+        val off = effOffset.toPx()
+        val path = if (cachedPath != null && cachedSize == size && cachedDensity == density) {
+            cachedPath!!
+        } else {
+            shape.toPixelPath(size, this).also {
+                cachedSize = size
+                cachedDensity = density
+                cachedPath = it
+            }
+        }
+        withTransform({ translate(off, off) }) { drawPath(path, color) }
+        drawContent()
     }
 }
 
 /**
- * 统一面板绘制：可选硬投影 → 主体填充 → 可选描边（一次 drawWithCache）。
+ * 统一面板绘制：可选硬投影 → 主体填充 → 可选描边（`ModifierNodeElement` 缓存路径，
+ * 零 `Modifier.composed` 开销）。
  * `borderWidth = 0.dp` 跳过描边；`shadowColor = null` 跳过投影。
- * v4 §0#11 软 chrome：`LocalPixelDecor.softChrome`（亮包）时 `shadowOffset`
- * 收敛 `min(offset, 2.dp)`；像素壳/暗包原值零变化。`composed` 读 Local——
- * internal 签名与全部 Modifier 链调用点兼容，无需动调用方。
  */
 internal fun Modifier.pixelFrame(
     shape: Shape,
@@ -193,33 +239,112 @@ internal fun Modifier.pixelFrame(
     borderWidth: Dp,
     shadowColor: Color? = null,
     shadowOffset: Dp = 4.dp,
-): Modifier = composed {
-    // §0#11：与 pixelShadow 同闸——softChrome 时影偏移 ≤2dp
-    val effShadowOffset = if (LocalPixelDecor.current.softChrome) {
-        minOf(shadowOffset, 2.dp)
-    } else {
-        shadowOffset
+): Modifier = this then PixelFrameElement(
+    shape = shape,
+    backgroundColor = backgroundColor,
+    borderColor = borderColor,
+    borderWidth = borderWidth,
+    shadowColor = shadowColor,
+    shadowOffset = shadowOffset,
+)
+
+private data class PixelFrameElement(
+    val shape: Shape,
+    val backgroundColor: Color,
+    val borderColor: Color,
+    val borderWidth: Dp,
+    val shadowColor: Color?,
+    val shadowOffset: Dp,
+) : ModifierNodeElement<PixelFrameNode>() {
+    override fun create() = PixelFrameNode(
+        shape = shape,
+        backgroundColor = backgroundColor,
+        borderColor = borderColor,
+        borderWidth = borderWidth,
+        shadowColor = shadowColor,
+        shadowOffset = shadowOffset,
+    )
+    override fun update(node: PixelFrameNode) {
+        node.updateParams(shape, backgroundColor, borderColor, borderWidth, shadowColor, shadowOffset)
     }
-    drawWithCache {
-        val path = shape.toPixelPath(size, this)
-        val off = if (shadowColor != null) effShadowOffset.toPx() else 0f
-        val stroke = borderWidth.toPx()
-        // S4.2：描边路径内缩半幅，让 stroke 外边贴齐布局界、不向 sibling 渗色。
-        val borderPath = if (stroke > 0f) shape.toInsetPixelPath(size, this, stroke / 2f) else null
-        val borderStyle = if (stroke > 0f) Stroke(width = stroke, join = StrokeJoin.Miter) else null
-        onDrawBehind {
-            if (shadowColor != null) {
-                withTransform({ translate(off, off) }) { drawPath(path, shadowColor) }
-            }
-            drawPath(path, backgroundColor)
-            if (borderPath != null && borderStyle != null) {
-                drawPath(
-                    path = borderPath,
-                    color = borderColor,
-                    style = borderStyle,
-                )
-            }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pixelFrame"
+        properties["shape"] = shape
+        properties["backgroundColor"] = backgroundColor
+        properties["borderColor"] = borderColor
+        properties["borderWidth"] = borderWidth
+        properties["shadowColor"] = shadowColor
+        properties["shadowOffset"] = shadowOffset
+    }
+}
+
+private class PixelFrameNode(
+    private var shape: Shape,
+    private var backgroundColor: Color,
+    private var borderColor: Color,
+    private var borderWidth: Dp,
+    private var shadowColor: Color?,
+    private var shadowOffset: Dp,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedDensity: Float = Float.NaN
+    private var cachedStrokePx: Float = Float.NaN
+    private var cachedPath: Path? = null
+    private var cachedBorderPath: Path? = null
+    private var cachedBorderStyle: Stroke? = null
+
+    fun updateParams(
+        shape: Shape,
+        backgroundColor: Color,
+        borderColor: Color,
+        borderWidth: Dp,
+        shadowColor: Color?,
+        shadowOffset: Dp,
+    ) {
+        if (this.shape != shape || this.borderWidth != borderWidth) {
+            cachedSize = Size.Unspecified
+            cachedPath = null
+            cachedBorderPath = null
+            cachedBorderStyle = null
         }
+        this.shape = shape
+        this.backgroundColor = backgroundColor
+        this.borderColor = borderColor
+        this.borderWidth = borderWidth
+        this.shadowColor = shadowColor
+        this.shadowOffset = shadowOffset
+    }
+
+    override fun ContentDrawScope.draw() {
+        val stroke = borderWidth.toPx()
+        if (cachedPath == null || cachedSize != size || cachedDensity != density || cachedStrokePx != stroke) {
+            cachedPath = shape.toPixelPath(size, this)
+            if (stroke > 0f) {
+                cachedBorderPath = shape.toInsetPixelPath(size, this, stroke / 2f)
+                cachedBorderStyle = Stroke(width = stroke, join = StrokeJoin.Miter)
+            } else {
+                cachedBorderPath = null
+                cachedBorderStyle = null
+            }
+            cachedSize = size
+            cachedDensity = density
+            cachedStrokePx = stroke
+        }
+        val path = cachedPath!!
+        val sc = shadowColor
+        if (sc != null) {
+            val softChrome = currentValueOf(LocalPixelDecor).softChrome
+            val effShadowOffset = if (softChrome) minOf(shadowOffset, 2.dp) else shadowOffset
+            val off = effShadowOffset.toPx()
+            withTransform({ translate(off, off) }) { drawPath(path, sc) }
+        }
+        drawPath(path, backgroundColor)
+        val bp = cachedBorderPath
+        val bs = cachedBorderStyle
+        if (bp != null && bs != null) {
+            drawPath(path = bp, color = borderColor, style = bs)
+        }
+        drawContent()
     }
 }
 

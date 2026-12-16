@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -62,7 +63,11 @@ class DownloadExecutorService : Service() {
         notifier.ensureChannel()
         enterForeground()
         collectJob = serviceScope.launch {
-            downloads.downloads.collect { rows -> onRows(rows) }
+            // 等待 Room 完成至少一次真实发射（含空表），避免 START_STICKY 冷启在空种子帧误停或空表 conflate 永挂
+            downloads.downloadsLoaded.first { it }
+            downloads.downloads.collect { rows ->
+                onRows(rows)
+            }
         }
     }
 
@@ -96,7 +101,7 @@ class DownloadExecutorService : Service() {
      */
     internal fun requestStopIfIdle() {
         serviceScope.launch {
-            onRows(downloads.downloads.first())
+            if (downloads.downloadsLoaded.value) onRows(downloads.downloads.value)
         }
     }
 
@@ -105,21 +110,19 @@ class DownloadExecutorService : Service() {
      * 闩回写 → 收尾沿有完成先发静态完成通知 → 再按活跃态收口/刷新进度。
      */
     private fun onRows(rows: List<DownloadEntity>) {
-        val d = decideBatchEdge(rows, sawActive, batchStartMs, System.currentTimeMillis())
-        sawActive = d.sawActive
-        batchStartMs = d.batchStartMs
-        // armAuth 仅 iOS 消费（UN 权限申请时机）；android POST_NOTIFICATIONS
-        // 由 MainActivity 会话路径申请（manifest 已声明）
-        if (d.notifyDone > 0) {
-            // 收口顺序：先发完成通知再 stopSelf——onDestroy 的
-            // stopForeground(REMOVE) 只摘前台进度 id，静态通知留存
-            notifier.notifyBatchCompleted(d.notifyDone)
-        }
         val active = rows.count {
             it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
         }
+        // Room 流略滞后于新起 worker 时：活跃 worker 仍在飞，推迟空批收尾沿（防误发完成通知）
+        if (active == 0 && downloads.hasActiveWorkers()) return
+        val d = decideBatchEdge(rows, sawActive, batchStartMs, System.currentTimeMillis())
+        sawActive = d.sawActive
+        batchStartMs = d.batchStartMs
+        if (d.notifyDone > 0) {
+            notifier.notifyBatchCompleted(d.notifyDone)
+        }
         if (active == 0) {
-            if (!downloads.hasActiveWorkers()) stopSelf()
+            stopSelf()
         } else {
             notifier.notify(notifier.build(rows, batchStartMs))
         }

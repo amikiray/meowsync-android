@@ -11,7 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +37,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -460,18 +462,36 @@ fun IpodCoverFlow(
                 if (modeLatest.value != CoverFlowMode.Browse) return@pointerInput
                 val stepPx = 48.dp.toPx()
                 var acc = 0f
-                detectDragGestures(
+                var liveIndex = indexLatest.value
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        acc = 0f
+                        liveIndex = indexLatest.value
+                    },
                     onDragEnd = { acc = 0f },
                     onDragCancel = { acc = 0f },
                 ) { change, dragAmount ->
                     change.consume()
-                    acc += dragAmount.x
-                    if (acc <= -stepPx) {
-                        acc = 0f
-                        selectLatest.value(stepCoverIndex(items.size, indexLatest.value, 1))
-                    } else if (acc >= stepPx) {
-                        acc = 0f
-                        selectLatest.value(stepCoverIndex(items.size, indexLatest.value, -1))
+                    acc += dragAmount
+                    while (acc <= -stepPx) {
+                        acc += stepPx
+                        val next = stepCoverIndex(items.size, liveIndex, 1)
+                        if (next == liveIndex) {
+                            acc = 0f
+                            break
+                        }
+                        liveIndex = next
+                        selectLatest.value(next)
+                    }
+                    while (acc >= stepPx) {
+                        acc -= stepPx
+                        val next = stepCoverIndex(items.size, liveIndex, -1)
+                        if (next == liveIndex) {
+                            acc = 0f
+                            break
+                        }
+                        liveIndex = next
+                        selectLatest.value(next)
                     }
                 }
             },
@@ -486,14 +506,20 @@ fun IpodCoverFlow(
         LaunchedEffect(coverPx) {
             if (coverPx > 0) onCoverSizePx(coverPx)
         }
-        // Continuous page position: every per-tick transition runs on the
-        // upstream 400ms easeOutSine clock, and cover geometry is a pure
-        // function of pos = index - page evaluated each frame.
-        val page by animateFloatAsState(
+        // Continuous page position: keep State<Float> un-delegated so page
+        // animation ticks only invalidate visible-window membership + card
+        // layout/draw scopes, never recomposing the full CoverFlow tree each frame.
+        val pageState = animateFloatAsState(
             targetValue = index.toFloat(),
             animationSpec = tween(CoverFlowPageAnimMs, easing = CoverFlowEaseOutSine),
             label = "cfPage",
         )
+        val visibleIndices by remember(items.size, index) {
+            derivedStateOf {
+                val p = pageState.value
+                items.indices.filter { i -> i == index || coverFlowInWindow(i - p) }
+            }
+        }
         val playing = mode == CoverFlowMode.Playing
         if (mode == CoverFlowMode.Backside) {
             // Transparent backdrop scrim behind the active flipped card so
@@ -510,25 +536,31 @@ fun IpodCoverFlow(
                     ),
             )
         }
-        for (i in items.indices) {
-            val pos = i - page
-            if (i != index && !coverFlowInWindow(pos)) continue
+        for (i in visibleIndices) {
             val delta = i - index
             val item = items[i]
             val selected = item.playlistId == items.getOrNull(index)?.playlistId &&
                 mode != CoverFlowMode.Browse && delta == 0
             val playingActive = playing && delta == 0 && selected
             val neighborHidden = coverFlowNeighborHidden(mode, isSelectedCard = delta == 0)
-            val cardZ = if (selected && !playingActive) {
-                CoverFlowActiveBacksideZ
-            } else {
-                CoverFlowAlbumsZ +
-                    (CoverFlowVisibleWindow - abs(pos)) / CoverFlowVisibleWindow
-            }
             key(item.playlistId) {
+                // Half-step quantized zIndex only changes at the 0.5 midpoint when
+                // cards swap front order, avoiding 60fps recomposition of every card.
+                val cardZ by remember(i, selected, playingActive, pageState) {
+                    derivedStateOf {
+                        if (selected && !playingActive) {
+                            CoverFlowActiveBacksideZ
+                        } else {
+                            val halfSteps = (abs(i - pageState.value) * 2f).toInt() / 2f
+                            CoverFlowAlbumsZ +
+                                (CoverFlowVisibleWindow - halfSteps) / CoverFlowVisibleWindow
+                        }
+                    }
+                }
                 CoverFlowCard(
                     item = item,
-                    pos = pos,
+                    cardIndex = i,
+                    pageState = pageState,
                     delta = delta,
                     coverSize = coverSize,
                     carouselWidth = maxWidth,
@@ -559,12 +591,15 @@ fun IpodCoverFlow(
                 )
             }
         }
-        val captionAlpha by animateFloatAsState(
+        val captionAlphaState = animateFloatAsState(
             targetValue = if (mode == CoverFlowMode.Browse) 1f else 0f,
             animationSpec = tween(CoverFlowCaptionFadeAnimMs),
             label = "cfCaptionAlpha",
         )
-        if (mode == CoverFlowMode.Browse || captionAlpha > 0.001f) {
+        val showCaption by remember(mode) {
+            derivedStateOf { mode == CoverFlowMode.Browse || captionAlphaState.value > 0.001f }
+        }
+        if (showCaption) {
             // Classipod caption: centered in the lower area directly beneath the
             // cover+reflection assembly, bold black album line over a smaller
             // artist line (here playlist name over track count). Fades smoothly
@@ -575,7 +610,7 @@ fun IpodCoverFlow(
                     .offset(y = assemblyTop + assemblyHeight + CoverFlowCaptionGap)
                     .fillMaxWidth()
                     .zIndex(CoverFlowCaptionZ)
-                    .graphicsLayer { alpha = captionAlpha },
+                    .graphicsLayer { alpha = captionAlphaState.value },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 IpodOverflowText(
@@ -645,7 +680,8 @@ fun IpodCoverFlow(
 @Composable
 private fun CoverFlowCard(
     item: CoverFlowItem,
-    pos: Float,
+    cardIndex: Int,
+    pageState: State<Float>,
     delta: Int,
     coverSize: Dp,
     carouselWidth: Dp,
@@ -702,7 +738,7 @@ private fun CoverFlowCard(
     // ever engage at pos == 0 where the browse terms are identity (offset 0,
     // scale 1, rotation 0), making the composition exact in every reachable
     // state. rotationY values about one axis add; scale multiplies.
-    val modeRot by animateFloatAsState(
+    val modeRotState = animateFloatAsState(
         targetValue = when {
             playingActive -> CoverFlowPlayingRotation
             selected -> CoverFlowSelectedRotation
@@ -711,7 +747,7 @@ private fun CoverFlowCard(
         animationSpec = tween(animMs, easing = flipEasing),
         label = "cfModeRot",
     )
-    val modeX by animateDpAsState(
+    val modeXState = animateDpAsState(
         targetValue = if (playingActive) {
             coverFlowPlayingCenterOffsetX(playingMaxEdge, carouselWidth)
         } else {
@@ -720,7 +756,7 @@ private fun CoverFlowCard(
         animationSpec = tween(animMs, easing = flipEasing),
         label = "cfModeX",
     )
-    val modeY by animateDpAsState(
+    val modeYState = animateDpAsState(
         targetValue = when {
             playingActive -> coverFlowPlayingOffsetY(
                 assemblyTop = assemblyTop,
@@ -737,27 +773,25 @@ private fun CoverFlowCard(
         animationSpec = tween(animMs, easing = flipEasing),
         label = "cfModeY",
     )
-    val cardAlpha by animateFloatAsState(
+    val cardAlphaState = animateFloatAsState(
         targetValue = if (neighborHidden) 0f else 1f,
         animationSpec = tween(CoverFlowNeighborFadeAnimMs),
         label = "cfAlpha",
     )
-    val partDirection = if (delta != 0) sign(delta.toFloat()) else sign(pos)
-    val neighborPartX by animateDpAsState(
+    val partDirection = if (delta != 0) sign(delta.toFloat()) else 0f
+    val neighborPartXState = animateDpAsState(
         targetValue = if (neighborHidden) CoverFlowNeighborPartOffset * partDirection else 0.dp,
         animationSpec = tween(CoverFlowNeighborPartAnimMs, easing = FastOutSlowInEasing),
         label = "cfNeighborPartX",
     )
-    val totalRot = coverFlowRotationY(pos) + modeRot
-    val showsBacksideFace = coverFlowShowsBacksideFace(totalRot)
-    // Strict 90° knife-edge swap: front face renders only for |totalRot| < 90°
-    // with zero ghost double-exposure against the backside panel.
-    val frontAlpha = if (coverFlowShowsFrontFace(totalRot)) 1f else 0f
-    val expandProgress = coverFlowBacksideExpandProgress(totalRot)
+    val showsBacksideFace by remember(cardIndex) {
+        derivedStateOf {
+            val totalRot = coverFlowRotationY(cardIndex - pageState.value) + modeRotState.value
+            coverFlowShowsBacksideFace(totalRot)
+        }
+    }
     val backsideWidth = coverFlowBacksideWidth(carouselWidth)
     val backsideHeight = coverFlowBacksideHeight(carouselHeight)
-    val backsideScaleX = coverFlowBacksideScaleX(coverSize, backsideWidth, expandProgress)
-    val backsideScaleY = coverFlowBacksideScaleY(coverSize, backsideHeight, expandProgress)
     // Backside fades the reflection strip smoothly away as the cover lifts;
     // Browse and embedded Playing keep it visible.
     val reflectionTargetVisible = ipodCoverFlowReflectionVisible(selected, playingActive)
@@ -780,27 +814,31 @@ private fun CoverFlowCard(
             lastBackside = null
         }
     }
-    val cardVisibilityAlpha = coverFlowOpacity(pos) * cardAlpha
     Box(
         modifier
             .offset {
+                val pos = cardIndex - pageState.value
                 val centerX = carouselWidth.toPx() / 2f
                 val xPx = centerX + coverFlowOffsetX(pos, carouselWidth).toPx() +
-                    modeX.toPx() + neighborPartX.toPx() - coverSize.toPx() / 2f
+                    modeXState.value.toPx() + neighborPartXState.value.toPx() - coverSize.toPx() / 2f
                 IntOffset(xPx.roundToInt(), assemblyTop.roundToPx())
             }
             .size(width = coverSize, height = ipodReflectedAssemblyHeight(coverSize))
             .graphicsLayer {
+                val pos = cardIndex - pageState.value
+                val totalRot = coverFlowRotationY(pos) + modeRotState.value
                 rotationY = totalRot
                 val totalScale = coverFlowScale(pos)
                 scaleX = totalScale
                 scaleY = totalScale
-                translationY = modeY.toPx()
+                translationY = modeYState.value.toPx()
                 // Browse/Playing use exact cover edge width; when showing the
                 // backside face past 90°, track the panel's actual scaled width
                 // so cameraDistance stays strictly continuous across ±90° and
                 // prevents extreme perspective distortion as it unfolds.
-                val cameraWidthPx = if (showsBacksideFace) {
+                val cameraWidthPx = if (coverFlowShowsBacksideFace(totalRot)) {
+                    val expandProgress = coverFlowBacksideExpandProgress(totalRot)
+                    val backsideScaleX = coverFlowBacksideScaleX(coverSize, backsideWidth, expandProgress)
                     maxOf(size.width, backsideWidth.toPx() * backsideScaleX)
                 } else {
                     size.width
@@ -826,12 +864,14 @@ private fun CoverFlowCard(
                 onClick = onClick,
             ),
     ) {
-        val assemblyAlpha = cardVisibilityAlpha * frontAlpha
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = assemblyAlpha
+                    val pos = cardIndex - pageState.value
+                    val totalRot = coverFlowRotationY(pos) + modeRotState.value
+                    val frontAlpha = if (coverFlowShowsFrontFace(totalRot)) 1f else 0f
+                    alpha = coverFlowOpacity(pos) * cardAlphaState.value * frontAlpha
                     clip = false
                 },
             contentAlignment = if (playingActive) Alignment.Center else Alignment.BottomCenter,
@@ -852,6 +892,12 @@ private fun CoverFlowCard(
         // carousel-proportional panel on that square, and modeY translates that
         // square's center to carouselHeight / 2 so the panel sits dead-center.
         if (isBacksideActive || showsBacksideFace) {
+            val pos = cardIndex - pageState.value
+            val totalRot = coverFlowRotationY(pos) + modeRotState.value
+            val expandProgress = coverFlowBacksideExpandProgress(totalRot)
+            val backsideScaleX = coverFlowBacksideScaleX(coverSize, backsideWidth, expandProgress)
+            val backsideScaleY = coverFlowBacksideScaleY(coverSize, backsideHeight, expandProgress)
+            val cardVisibilityAlpha = coverFlowOpacity(pos) * cardAlphaState.value
             Box(
                 Modifier
                     .size(coverSize)

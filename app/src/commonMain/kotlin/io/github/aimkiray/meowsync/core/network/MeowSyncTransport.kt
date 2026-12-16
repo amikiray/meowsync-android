@@ -22,6 +22,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
@@ -99,7 +100,8 @@ private fun Url.sameServerAs(base: Url): Boolean = host == base.host && port == 
  */
 private fun Throwable.isCancellation(): Boolean =
     generateSequence(this) { it.cause }.any {
-        it is CancellationException || (it is IOException && it.message == "Canceled") ||
+        it is CancellationException ||
+            (it is IOException && it.message == "Canceled") ||
             isPlatformCancellation(it)
     }
 
@@ -237,8 +239,9 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             val willFollowRedirect = (response.request.method == HttpMethod.Get || response.request.method == HttpMethod.Head) &&
                 status.value in REDIRECT_FOLLOW_CODES &&
                 response.headers[HttpHeaders.Location] != null
-            // 仅 Ktor HttpRedirect 实际会跟随的 GET/HEAD 3xx 豁免；其余非 2xx 均归一为 ApiException
-            if (!status.isSuccess() && !willFollowRedirect) {
+            // 仅 Ktor HttpRedirect 实际会跟随的 GET/HEAD 3xx 与 304 Not Modified（Coil 条件缓存重校验）豁免；
+            // 其余非 2xx 均归一为 ApiException
+            if (!status.isSuccess() && !willFollowRedirect && status != HttpStatusCode.NotModified) {
                 val error = try {
                     response.bodyAsText()
                         .takeIf { it.isNotBlank() }
@@ -280,7 +283,9 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
     HttpResponseValidator {
         handleResponseExceptionWithRequest { cause, request ->
             val base = config.baseUrl()?.let(::parseBaseUrl)
-            if (cause is IOException && cause !is ApiException && !cause.isCancellation() &&
+            val isServerFailure = cause is HttpRequestTimeoutException ||
+                (cause is IOException && cause !is ApiException && !cause.isCancellation())
+            if (isServerFailure &&
                 base != null && request.url.sameServerAs(base) &&
                 request.url.encodedPath != PING_PATH
             ) {

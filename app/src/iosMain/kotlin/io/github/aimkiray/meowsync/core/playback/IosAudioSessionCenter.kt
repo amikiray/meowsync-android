@@ -44,6 +44,7 @@ class IosAudioSessionCenter(
 
     /** 配置类别并激活会话 + 注册系统通知（幂等） */
     fun activate() {
+        resumeAfterInterruption = false
         if (active) return
         val session = AVAudioSession.sharedInstance()
         // 类别/激活任一失败：会话未就位，不置 active、不注册观察——保留下次重试入口
@@ -123,8 +124,9 @@ class IosAudioSessionCenter(
             ?.unsignedLongLongValue ?: return
         when (type) {
             AVAudioSessionInterruptionTypeBegan -> {
-                // 来电/Siri 抢占：记意图 + pause；意图位用 playingIntent（pWR
-                // 口径——缓冲中被来电打断 isPlaying=false 也应恢复续播）
+                // 来电/Siri/其他应用抢占：系统已停用本 App 会话且不保证必发 Ended；
+                // 立即复位 active=false，确保用户手动切回点播放时 activate() 会重新激活会话
+                active = false
                 resumeAfterInterruption = queueManager.playback.value.playingIntent
                 queueManager.pause()
             }

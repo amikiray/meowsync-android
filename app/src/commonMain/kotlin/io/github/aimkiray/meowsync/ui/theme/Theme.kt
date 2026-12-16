@@ -27,6 +27,7 @@ import io.github.aimkiray.meowsync.ui.ipod.LocalDeviceColor
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
 import io.github.aimkiray.meowsync.ui.ipod.LocalUiChrome
 import io.github.aimkiray.meowsync.ui.ipod.UiChrome
+import io.github.aimkiray.meowsync.ui.ipod.ipodDeviceChrome
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelColors
 import io.github.aimkiray.meowsync.ui.pixel.LocalPixelDecor
 import io.github.aimkiray.meowsync.ui.pixel.PixelColorScheme
@@ -165,6 +166,13 @@ internal val LocalSystemBarDarkOverride = compositionLocalOf<MutableState<Boolea
  * 中不重建 Activity，`isSystemInDarkTheme()` 驱动的重组会让本副作用持续
  * 跟随系统。
  */
+internal fun normalizeIpodDeviceColor(deviceColor: String): String =
+    if (deviceColor in SettingsRepository.DEVICE_COLORS) {
+        deviceColor
+    } else {
+        SettingsRepository.DEFAULT_DEVICE_COLOR
+    }
+
 @Composable
 fun MeowSyncTheme(
     themeMode: String = "system",
@@ -227,8 +235,9 @@ fun MeowSyncTheme(
             else -> null
         }
     }
+    val normalizedDeviceColor = normalizeIpodDeviceColor(deviceColor)
     val systemBarDark = if (chrome == UiChrome.Ipod) {
-        deviceColor == SettingsRepository.DEVICE_COLOR_BLACK
+        ipodDeviceChrome(normalizedDeviceColor).isDarkChassis
     } else {
         dark
     }
@@ -289,7 +298,7 @@ fun MeowSyncTheme(
             LocalPixelDecor provides if (ipodOn) PixelDecor.None else decor,
             LocalUiChrome provides chrome,
             LocalIpodColors provides ipodColors,
-            LocalDeviceColor provides if (deviceColor == "black") "black" else "silver",
+            LocalDeviceColor provides normalizedDeviceColor,
             LocalSystemBarDarkOverride provides systemBarDarkOverride,
             LocalContentColor provides if (ipodOn) ipodColors.text else pixelColors.pxText,
         ) {

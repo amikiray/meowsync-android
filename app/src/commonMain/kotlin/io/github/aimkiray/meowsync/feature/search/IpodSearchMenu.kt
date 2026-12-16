@@ -110,14 +110,15 @@ internal fun IpodSearchLcd(
     var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
     var resultsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val resultsListState = rememberLazyListState()
-    val songList = (songs as? ScreenState.Ready)?.data.orEmpty()
+    val ready = songs as? ScreenState.Ready
+    val songList = ready?.data.orEmpty()
     val optionsTrack = trackOptionsKey?.let { key ->
         val idx = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
         songList.getOrNull(idx ?: -1)?.takeIf { key == "tr:$idx:${it.id}" }
             ?: songList.firstOrNull { it.id == key }
     }
-    LaunchedEffect(trackOptionsKey, songList) {
-        if (trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
+    LaunchedEffect(trackOptionsKey, ready, songList) {
+        if (ready != null && trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
     }
     fun dismissIme() {
         fieldFocused = false

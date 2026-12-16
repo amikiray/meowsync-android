@@ -263,7 +263,7 @@ internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
     // 与上方 isHttpUrl 同判据集；拒绝携带 query/fragment/userinfo 的地址，
     // 序列化形对齐 okhttp `HttpUrl.toString()`
     val url = runCatching { Url(raw) }.getOrNull() ?: return null
-    val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
+    val schemeOk = url.protocolOrNull == URLProtocol.HTTP || url.protocolOrNull == URLProtocol.HTTPS
     if (!schemeOk || url.host.isBlank()) return null
     if (url.encodedQuery.isNotEmpty() || '?' in raw ||
         url.fragment.isNotEmpty() || '#' in raw ||

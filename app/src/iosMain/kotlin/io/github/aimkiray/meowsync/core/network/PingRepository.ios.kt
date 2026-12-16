@@ -55,6 +55,8 @@ actual class PingRepository(
                 ch.cancel()
                 if (bodyOk(text)) PingResult.Ok else PingResult.Fail.BadResponse
             }
+        } catch (e: HttpRequestTimeoutException) {
+            PingResult.Fail.Timeout
         } catch (e: CancellationException) {
             throw e    // 取消正常向上传播（与 android 同约定）
         } catch (e: ApiException) {

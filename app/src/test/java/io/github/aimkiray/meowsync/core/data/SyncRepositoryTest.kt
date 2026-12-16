@@ -9,6 +9,7 @@ import io.github.aimkiray.meowsync.core.util.JsonUtil
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -653,5 +654,59 @@ class SyncRepositoryTest {
         scope.testScheduler.advanceUntilIdle()           // 防抖+退避窗内重推成功
         assertTrue(calls >= 2)
         assertTrue(store.tombs["a"]!!.pushed)
+    }
+
+    @Test
+    fun `换服显式关闸后拒绝一切本地写库`() = runTest {
+        val gatedRepo = SyncRepository(
+            api = api,
+            store = store,
+            applier = SyncApplier(),
+            json = JsonUtil.json,
+            connectivity = connectivity,
+            appScope = scope,
+            initiallyReady = false,
+        )
+        gatedRepo.withSyncLock { gatedRepo.setServerReadyLocked(false) }
+        val deleteErr = runCatching { gatedRepo.deleteSyncedPlaylist("p1") }.exceptionOrNull()
+        assertTrue("deleteSyncedPlaylist 应拒绝关闸态写", deleteErr is IOException)
+        val docErr = runCatching {
+            gatedRepo.updatePushableDoc(PlaylistCacheRepository.PUSHABLE_DOC_KEYS.first()) { "[]" }
+        }.exceptionOrNull()
+        assertTrue("updatePushableDoc 应拒绝关闸态写", docErr is IOException)
+        assertTrue(store.tombs.isEmpty())
+        assertTrue(store.kvs.isEmpty())
+    }
+
+    @Test
+    fun `withSyncLock 主动取消挂起中的后台同步不阻塞换服`() = scope.runTest {
+        val started = CompletableDeferred<Unit>()
+        api.pullHook = {
+            started.complete(Unit)
+            delay(60_000)
+        }
+        repo.onForeground()
+        runCurrent()
+        started.await()
+        var entered = false
+        val startTime = testScheduler.currentTime
+        repo.withSyncLock(cancelBackground = true) { entered = true }
+        assertTrue(entered)
+        assertEquals(startTime, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `withSyncLock 默认不取消在途防抖 pushJob`() = scope.runTest {
+        repo.pushDebounceMs = 500L
+        store.upsertPlaylist(playlistItem("p1", 100L, 0L).let {
+            SyncedPlaylistEntity("p1", "P1", null, 0, 100L, false, """{"id":"p1","name":"P1"}""", localDirty = true)
+        })
+        repo.requestPush()
+        runCurrent()
+        // 模拟 setSyncReady(true) 默认不取消后台排程
+        repo.withSyncLock { }
+        testScheduler.advanceTimeBy(600L)
+        testScheduler.runCurrent()
+        assertEquals(1, api.pushedBodies.size)
     }
 }

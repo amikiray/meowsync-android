@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -102,7 +103,10 @@ fun OnboardingScreen(
     // previousBackStackEntry==null → 不显示。remember(navController) 包住求值：
     // backStack 变化不经 StateFlow 触发重组，入口帧判定一次即可
     val entryId = LocalNavEntryId.current
-    val canGoBack = remember(navController) { navController.previousBackStackEntry != null }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val canGoBack = remember(navController, currentBackStackEntry) {
+        navController.previousBackStackEntry != null
+    }
     Box(Modifier.fillMaxSize()) {
         OnboardingContent(
             uiState = uiState,

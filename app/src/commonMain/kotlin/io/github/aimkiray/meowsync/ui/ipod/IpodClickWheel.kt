@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -422,7 +424,7 @@ fun IpodClickWheel(
             .size(diameter)
             .clip(CircleShape)
             .background(chrome.wheel)
-            .border(1.dp, chrome.controlBorder, CircleShape)
+            .border(1.dp, chrome.wheelBorder, CircleShape)
             .pointerInput(selectSize, LocalDensity.current.density) {
                 val velocity = WheelVelocityTracker { clock.elapsedNow().inWholeMilliseconds }
                 var clickSuppressedUntilMs = Long.MIN_VALUE / 4
@@ -503,7 +505,12 @@ fun IpodClickWheel(
                                     else -> Unit
                                 }
                             }
-                            cleanUp = readUntilUp(pointerId, ::track)
+                            cleanUp = if (longFired) {
+                                // 长按已触发跳页/弹层：抬手前微移不再向新页面发送旋转 tick
+                                readUntilUp(pointerId) { latest = it.position }
+                            } else {
+                                readUntilUp(pointerId, ::track)
+                            }
                         }
                     } finally {
                         pressedRegion = WheelRegion.None
@@ -589,7 +596,7 @@ fun IpodClickWheel(
             height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * prevPress,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = edgePad),
+            modifier = Modifier.align(AbsoluteAlignment.CenterLeft).absolutePadding(left = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.FastForward,
@@ -597,7 +604,7 @@ fun IpodClickWheel(
             height = WheelSkipBox.second * glyphScale,
             tint = chrome.icon,
             alpha = 1f - 0.25f * nextPress,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = edgePad),
+            modifier = Modifier.align(AbsoluteAlignment.CenterRight).absolutePadding(right = edgePad),
         )
         WheelGlyph(
             icon = IpodClickWheelIcons.PlayPause,
@@ -619,14 +626,14 @@ fun IpodClickWheel(
         WheelA11y(
             contentDescription = "上一曲",
             onClick = onPreviousClick,
-            modifier = Modifier.align(Alignment.CenterStart)
+            modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
                 .width((SKIP_HIT_W * glyphScale).dp)
                 .height((SKIP_HIT_H * glyphScale).dp),
         )
         WheelA11y(
             contentDescription = "下一曲",
             onClick = onNextClick,
-            modifier = Modifier.align(Alignment.CenterEnd)
+            modifier = Modifier.align(AbsoluteAlignment.CenterRight)
                 .width((SKIP_HIT_W * glyphScale).dp)
                 .height((SKIP_HIT_H * glyphScale).dp),
         )

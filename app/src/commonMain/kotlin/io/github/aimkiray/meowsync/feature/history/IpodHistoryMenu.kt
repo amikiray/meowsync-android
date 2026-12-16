@@ -91,21 +91,21 @@ internal fun IpodHistoryLcd(
         playlists.forEach { add(HistoryRow.Playlist(it)) }
         tracks.forEachIndexed { i, t -> add(HistoryRow.Song(i, t)) }
     }
-    val ids = rows.mapIndexed { idx, row ->
+    val ids = rows.map { row ->
         when (row) {
-            is HistoryRow.Playlist -> "pl:$idx:${row.entry.id}"
-            is HistoryRow.Song -> "tr:${row.index}:${row.track.id}"
+            is HistoryRow.Playlist -> "pl:${row.entry.id}"
+            is HistoryRow.Song -> "tr:${row.track.id}"
         }
     }
     val enabled = List(ids.size) { true }
     var selectedId by rememberSaveable { mutableStateOf(ids.getOrNull(firstEnabledIndex(enabled))) }
     var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
     val optionsTrack = trackOptionsKey?.let { key ->
-        val i = key.removePrefix("tr:").substringBefore(':').toIntOrNull()
-        tracks.getOrNull(i ?: -1)?.takeIf { key == "tr:$i:${it.id}" }
+        val id = key.removePrefix("tr:")
+        tracks.firstOrNull { it.id == id }
     }
     LaunchedEffect(trackOptionsKey, tracks) {
-        if (trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
+        if (trackOptionsKey != null && tracks.isNotEmpty() && optionsTrack == null) trackOptionsKey = null
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val liveIndex = rememberLiveSelectionIndex(selectedIndex)
@@ -178,7 +178,7 @@ internal fun IpodHistoryLcd(
                         item(key = "hdr_playlists") {
                             IpodSectionHeader(title = "最近歌单")
                         }
-                        itemsIndexed(playlists, key = { index, p -> "pl:$index:${p.id}" }) { index, entry ->
+                        itemsIndexed(playlists, key = { _, p -> "pl:${p.id}" }) { index, entry ->
                             IpodMediaRow(
                                 title = entry.name.ifBlank { "(未命名歌单)" },
                                 subtitle = entry.trackCount?.let { playlistCountLabel(it) } ?: "歌单",
@@ -196,7 +196,7 @@ internal fun IpodHistoryLcd(
                         item(key = "hdr_tracks") {
                             IpodSectionHeader(title = "最近曲目")
                         }
-                        itemsIndexed(tracks, key = { i, t -> "tr:$i:${t.id}" }) { i, track ->
+                        itemsIndexed(tracks, key = { _, t -> "tr:${t.id}" }) { i, track ->
                             val logicalIdx = playlists.size + i
                             IpodMediaRow(
                                 title = track.name.ifBlank { "(未命名)" },
