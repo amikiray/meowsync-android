@@ -21,6 +21,7 @@ import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.CancellationException
@@ -55,7 +56,8 @@ class SearchViewModel(
     private val sync: SyncRepository,
 ) : ViewModel() {
 
-    val query = MutableStateFlow("")
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
 
     /** suggest 联想（300ms 防抖；空串清空——不触发接口） */
     private val _suggestions = MutableStateFlow<List<SuggestItem>>(emptyList())
@@ -103,9 +105,8 @@ class SearchViewModel(
                 .onSuccess { _hot.value = it }
         }
         viewModelScope.launch {
-            query.debounce(SUGGEST_DEBOUNCE_MS)
-                .distinctUntilChanged()
-                // collectLatest：新词作废在途联想请求（旧回包不得覆盖新词的 suggest）
+            _query.debounce(SUGGEST_DEBOUNCE_MS)
+                // 不在 debounce 后叠 distinctUntilChanged：防 300ms 内清空再重输同关键词时被吞掉联想
                 .collectLatest { kw ->
                     val trimmed = kw.trim()
                     if (trimmed.isEmpty() || trimmed == suppressedSuggestKeyword) {
@@ -134,7 +135,7 @@ class SearchViewModel(
         suppressedSuggestKeyword = null
         suggestGen++
         suggestJob?.cancel()
-        query.value = value
+        _query.value = value
         if (value.isBlank()) {
             _suggestions.value = emptyList()
             // 清空（X 钮 / 全删 / 空白输入）回引导态：searched 只进不出会让
@@ -156,7 +157,7 @@ class SearchViewModel(
         suppressedSuggestKeyword = kw
         suggestGen++
         suggestJob?.cancel()
-        query.value = kw
+        _query.value = kw
         _suggestions.value = emptyList()
         _keyword.value = kw
         _searched.value = true
@@ -255,6 +256,12 @@ class SearchViewModel(
     fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
         runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = viewModelScope.launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { notify(playlistCreateAndAppendNotice(it)) }
             .onFailure { notify(it.userMessage()) }
     }
 

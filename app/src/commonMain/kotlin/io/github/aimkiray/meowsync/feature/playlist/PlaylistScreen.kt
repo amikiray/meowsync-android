@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.playlist
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,17 +35,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,9 +81,22 @@ import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.TrackMenuButton
 import io.github.aimkiray.meowsync.ui.components.TrackRow
 import io.github.aimkiray.meowsync.ui.components.coverRequestPx
+import io.github.aimkiray.meowsync.ui.ipod.IpodLcdOverlay
+import io.github.aimkiray.meowsync.ui.ipod.IpodMenuTarget
+import io.github.aimkiray.meowsync.ui.ipod.IpodOverlayActionButton
+import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
+import io.github.aimkiray.meowsync.ui.ipod.IpodText
+import io.github.aimkiray.meowsync.ui.ipod.IpodTypography
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
+import io.github.aimkiray.meowsync.ui.ipod.imeWheelLocked
 import io.github.aimkiray.meowsync.ui.ipod.isIpodChrome
 import io.github.aimkiray.meowsync.ui.ipod.launchIpodListPlay
+import io.github.aimkiray.meowsync.ui.ipod.nearestEnabled
+import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
+import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
+import io.github.aimkiray.meowsync.ui.ipod.wheelStepIfUnlocked
 import io.github.aimkiray.meowsync.ui.pixel.PixelButton
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelButtonVariant
@@ -88,6 +112,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelLoaderStyle
 import io.github.aimkiray.meowsync.ui.pixel.PixelMenuItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelSnackbarHost
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
+import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.pixelShadow
@@ -199,6 +224,14 @@ fun PlaylistScreen(
     // openUri 平台侧回落或抛错 → runCatching 屏内 snackbar
     val uriHandler = LocalUriHandler.current
     var confirmDelete by remember { mutableStateOf(false) }
+    var showEditPlaylistDialog by remember { mutableStateOf(false) }
+    var editTrackTarget by remember { mutableStateOf<Track?>(null) }
+    var showSongPicker by remember { mutableStateOf(false) }
+    var reorderMode by remember { mutableStateOf(false) }
+    val songPickerState by viewModel.songPicker.collectAsStateWithLifecycle()
+    LaunchedEffect(detail?.tracks?.size) {
+        if ((detail?.tracks?.size ?: 0) < 2) reorderMode = false
+    }
     // 「删除已下载」双确认：批量（⋮ 菜单）+ 单曲（行 ⋮ → sheet 行 → 本框）
     var confirmDeleteDownloads by remember { mutableStateOf(false) }
     var deleteTrackCandidate by remember { mutableStateOf<Track?>(null) }
@@ -238,14 +271,44 @@ fun PlaylistScreen(
                 null
             },
             downloadStates = downloadStates,
-            overlayOpen = confirmDeleteDownloads || deleteTrackCandidate != null,
+            overlayOpen = confirmDelete || showEditPlaylistDialog || confirmDeleteDownloads || deleteTrackCandidate != null,
             onDismissOverlay = {
+                confirmDelete = false
+                showEditPlaylistDialog = false
                 confirmDeleteDownloads = false
                 deleteTrackCandidate = null
             },
             onDownloadTrack = viewModel::downloadTrack,
             onDeleteTrackDownload = { deleteTrackCandidate = it },
+            onEditPlaylist = if (scope == PlaylistIdCodec.Scope.LIB && detail.editable) {
+                { showEditPlaylistDialog = true }
+            } else {
+                null
+            },
+            onRemovePlaylist = if (scope == PlaylistIdCodec.Scope.LIB) {
+                { confirmDelete = true }
+            } else {
+                null
+            },
+            onRemoveTrackFromPlaylist = if (scope == PlaylistIdCodec.Scope.LIB) {
+                { track -> viewModel.removeTrackFromCurrentPlaylist(track) }
+            } else {
+                null
+            },
         )
+        if (showEditPlaylistDialog && detail != null) {
+            IpodRenamePlaylistOverlay(
+                initialName = detail.title,
+                onDismiss = { showEditPlaylistDialog = false },
+                onConfirm = { newName ->
+                    viewModel.updateCurrentPlaylist(
+                        PlaylistEditInput(name = newName, coverMode = PlaylistCoverMode.KEEP),
+                    ) { ok ->
+                        if (ok) showEditPlaylistDialog = false
+                    }
+                },
+            )
+        }
     } else {
     Scaffold(
         // v4 §0#5：透明容器——壁纸在场透 main_bg，无壁纸透 AppScaffold 垫底 pxBg
@@ -322,6 +385,39 @@ fun PlaylistScreen(
                                         }
                                     }
                                     PlaylistIdCodec.Scope.LIB -> {
+                                        PixelMenuItem(
+                                            text = "添加歌曲",
+                                            onClick = {
+                                                menuOpen = false
+                                                viewModel.resetSongPicker()
+                                                showSongPicker = true
+                                            },
+                                        )
+                                        if (detail.editable) {
+                                            PixelMenuItem(
+                                                text = "编辑歌单",
+                                                onClick = {
+                                                    menuOpen = false
+                                                    showEditPlaylistDialog = true
+                                                },
+                                            )
+                                        }
+                                        if (detail.tracks.size >= 2) {
+                                            PixelMenuItem(
+                                                text = if (reorderMode) "完成排序" else "调整曲序",
+                                                onClick = {
+                                                    menuOpen = false
+                                                    reorderMode = !reorderMode
+                                                },
+                                            )
+                                            PixelMenuItem(
+                                                text = "按歌手归拢",
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.groupCurrentPlaylistByArtist()
+                                                },
+                                            )
+                                        }
                                         PixelMenuItem(
                                             text = "从曲库移除",
                                             color = PixelColors.pxError,
@@ -435,6 +531,37 @@ fun PlaylistScreen(
                         )
                     }
                 }
+            if (reorderMode && scope == PlaylistIdCodec.Scope.LIB) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(PixelColors.pxSurfaceHi)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PixelText(
+                        text = "调整曲序中",
+                        style = PixelTypography.bodySm,
+                        color = PixelColors.pxPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PixelButton(
+                        label = "按歌手归拢",
+                        onClick = viewModel::groupCurrentPlaylistByArtist,
+                        size = PixelButtonSize.Small,
+                        variant = PixelButtonVariant.Outline,
+                    )
+                    PixelButton(
+                        label = "完成",
+                        onClick = { reorderMode = false },
+                        size = PixelButtonSize.Small,
+                        variant = PixelButtonVariant.Filled,
+                        flat = true,
+                    )
+                }
+                PixelDivider(thickness = 1.dp)
+            }
             state.Render(onRetry = viewModel::reload) { detail ->
                 // §6.6 PullToRefreshBox 仅包已加载曲目区——error/empty 由 Render 三态自持
                 // headerSpec 已上提屏顶（顶栏标题归属同消费，S-03）
@@ -491,10 +618,29 @@ fun PlaylistScreen(
                                         queue.current?.track?.id,
                                         isPlaying,
                                         downloadStates,
-                                        { track -> deleteTrackCandidate = track },
-                                        { track -> addToPlaylistTarget = track },
-                                        { track -> sourceVm.openPicker(track) },
-                                        viewModel,
+                                        reorderMode = reorderMode && detail.scope == PlaylistIdCodec.Scope.LIB,
+                                        onDeleteDownload = { track -> deleteTrackCandidate = track },
+                                        onAddToPlaylist = { track -> addToPlaylistTarget = track },
+                                        onSwitchSource = { track -> sourceVm.openPicker(track) },
+                                        onEditTrack = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                            { track -> editTrackTarget = track }
+                                        } else {
+                                            null
+                                        },
+                                        onRemoveTrackFromPlaylist = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                            { track -> viewModel.removeTrackFromCurrentPlaylist(track) }
+                                        } else {
+                                            null
+                                        },
+                                        onOpenSongPicker = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                            {
+                                                viewModel.resetSongPicker()
+                                                showSongPicker = true
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        viewModel = viewModel,
                                     )
                                 }
                             }
@@ -521,10 +667,29 @@ fun PlaylistScreen(
                                     queue.current?.track?.id,
                                     isPlaying,
                                     downloadStates,
-                                    { track -> deleteTrackCandidate = track },
-                                    { track -> addToPlaylistTarget = track },
-                                    { track -> sourceVm.openPicker(track) },
-                                    viewModel,
+                                    reorderMode = reorderMode && detail.scope == PlaylistIdCodec.Scope.LIB,
+                                    onDeleteDownload = { track -> deleteTrackCandidate = track },
+                                    onAddToPlaylist = { track -> addToPlaylistTarget = track },
+                                    onSwitchSource = { track -> sourceVm.openPicker(track) },
+                                    onEditTrack = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                        { track -> editTrackTarget = track }
+                                    } else {
+                                        null
+                                    },
+                                    onRemoveTrackFromPlaylist = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                        { track -> viewModel.removeTrackFromCurrentPlaylist(track) }
+                                    } else {
+                                        null
+                                    },
+                                    onOpenSongPicker = if (detail.scope == PlaylistIdCodec.Scope.LIB) {
+                                        {
+                                            viewModel.resetSongPicker()
+                                            showSongPicker = true
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    viewModel = viewModel,
                                 )
                             }
                         }
@@ -626,6 +791,49 @@ fun PlaylistScreen(
             playlists = addablePlaylists,
             onPick = { viewModel.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAdd(name, t) },
+        )
+    }
+
+    if (!isIpodChrome() && showEditPlaylistDialog && detail != null && detail.scope == PlaylistIdCodec.Scope.LIB) {
+        EditPlaylistDialog(
+            initialName = detail.title,
+            initialCoverUrl = detail.coverImgUrl,
+            isBlankLocal = detail.isBlankLocal,
+            hasCustomCover = detail.hasCustomCover,
+            originName = detail.originName,
+            coverCandidates = detail.coverCandidates,
+            onDismiss = { showEditPlaylistDialog = false },
+            onConfirm = { input ->
+                viewModel.updateCurrentPlaylist(input) { ok ->
+                    if (ok) showEditPlaylistDialog = false
+                }
+            },
+        )
+    }
+
+    editTrackTarget?.let { t ->
+        EditTrackDialog(
+            track = t,
+            onDismiss = { editTrackTarget = null },
+            onConfirm = { patch ->
+                viewModel.editTrackInCurrentPlaylist(t, patch) { ok ->
+                    if (ok) editTrackTarget = null
+                }
+            },
+        )
+    }
+
+    if (showSongPicker && detail != null && detail.scope == PlaylistIdCodec.Scope.LIB) {
+        val existingIds = remember(detail.tracks) { detail.tracks.mapTo(HashSet()) { it.id } }
+        SongPickerSheet(
+            playlistTitle = detail.title,
+            existingTrackIds = existingIds,
+            state = songPickerState,
+            onQueryChange = viewModel::updateSongPickerQuery,
+            onSearch = { viewModel.searchSongPicker() },
+            onAdd = viewModel::addPickedSong,
+            onDismiss = { showSongPicker = false },
         )
     }
 
@@ -855,10 +1063,14 @@ private fun LazyListScope.playlistTrackItems(
     currentTrackId: String?,
     isPlaying: Boolean,
     downloadStates: Map<String, DownloadState>,
+    reorderMode: Boolean,
     onDeleteDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     // 换源矩阵 D6：行 ⋮「换源」入口回调透传（宿主置 sourceVm 开屏态）
     onSwitchSource: (Track) -> Unit,
+    onEditTrack: ((Track) -> Unit)?,
+    onRemoveTrackFromPlaylist: ((Track) -> Unit)?,
+    onOpenSongPicker: (() -> Unit)?,
     viewModel: PlaylistViewModel,
 ) {
     if (detail.tracks.isEmpty()) {
@@ -866,10 +1078,14 @@ private fun LazyListScope.playlistTrackItems(
             EmptyState(
                 icon = PixelIcons.ListBox,
                 title = "歌单为空",
+                subtitle = if (onOpenSongPicker != null) "可搜索歌曲或粘贴网易云歌曲 ID 添加" else null,
+                actionLabel = if (onOpenSongPicker != null) "添加歌曲" else null,
+                onAction = onOpenSongPicker,
                 modifier = Modifier.fillMaxWidth().height(240.dp),
             )
         }
     } else {
+        val lastIdx = detail.tracks.lastIndex
         // §13.4 keyed by index+id——同曲多入列不撞 key
         itemsIndexed(items = detail.tracks, key = { i, t -> "$i:${t.id}" }) { i, track ->
             TrackRow(
@@ -878,25 +1094,181 @@ private fun LazyListScope.playlistTrackItems(
                 // 同 id 多入列 → 同 id 行都亮（Finamp 同语义）
                 isCurrent = track.id == currentTrackId,
                 isPlaying = isPlaying,
-                onClick = { viewModel.playAt(i) },
+                onClick = { if (!reorderMode) viewModel.playAt(i) },
                 trailing = {
-                    TrackMenuButton(
-                        track = track,
-                        onPlayNext = { viewModel.addNext(track) },
-                        onAddToQueue = { viewModel.addToQueue(track) },
-                        onDownload = { viewModel.downloadTrack(track) },
-                        // 「删除已下载」双闸：downloads 行在场即传 state——
-                        // 行点击 = 置确认态 + dismiss（PixelDialog 在屏顶渲染）
-                        downloadState = downloadStates[track.id],
-                        onDeleteDownload = { onDeleteDownload(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onSwitchSource = { onSwitchSource(track) },
-                    )
+                    if (reorderMode) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            PixelIconButton(
+                                icon = PixelIcons.ChevronDown,
+                                onClick = { viewModel.moveTrackInCurrentPlaylist(i, i - 1) },
+                                contentDescription = "上移",
+                                enabled = i > 0,
+                                boxed = false,
+                                modifier = Modifier.graphicsLayer { rotationZ = 180f },
+                            )
+                            PixelIconButton(
+                                icon = PixelIcons.ChevronDown,
+                                onClick = { viewModel.moveTrackInCurrentPlaylist(i, i + 1) },
+                                contentDescription = "下移",
+                                enabled = i < lastIdx,
+                                boxed = false,
+                            )
+                            if (i > 0) {
+                                PixelButton(
+                                    label = "置顶",
+                                    onClick = { viewModel.moveTrackInCurrentPlaylist(i, 0) },
+                                    size = PixelButtonSize.Small,
+                                    variant = PixelButtonVariant.Ghost,
+                                )
+                            }
+                        }
+                    } else {
+                        TrackMenuButton(
+                            track = track,
+                            onPlayNext = { viewModel.addNext(track) },
+                            onAddToQueue = { viewModel.addToQueue(track) },
+                            onDownload = { viewModel.downloadTrack(track) },
+                            // 「删除已下载」双闸：downloads 行在场即传 state——
+                            // 行点击 = 置确认态 + dismiss（PixelDialog 在屏顶渲染）
+                            downloadState = downloadStates[track.id],
+                            onDeleteDownload = { onDeleteDownload(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onSwitchSource = { onSwitchSource(track) },
+                            onEditTrack = onEditTrack?.let { cb -> { cb(track) } },
+                            onRemoveFromPlaylist = onRemoveTrackFromPlaylist?.let { cb -> { cb(track) } },
+                        )
+                    }
                 },
             )
         }
     }
     item(key = "bottom_space") { Spacer(Modifier.height(8.dp)) }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IpodRenamePlaylistOverlay(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var input by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val wheelLocked = imeWheelLocked(fieldFocused)
+    val canSave = input.trim().isNotEmpty()
+    val enabledButtons = listOf(true, canSave)
+    var focusedIndex by remember { mutableIntStateOf(0) }
+    val resolvedFocus = if (focusedIndex in enabledButtons.indices && enabledButtons[focusedIndex]) {
+        focusedIndex
+    } else {
+        nearestEnabled(enabledButtons, focusedIndex)
+    }
+    LaunchedEffect(resolvedFocus) { focusedIndex = resolvedFocus }
+    val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
+
+    IpodLcdOverlay {
+        val lcd = LocalIpodColors.current
+        BackHandler(enabled = LocalIpodDestinationActive.current) {
+            if (fieldFocused) {
+                fieldFocused = false
+                focusManager.clearFocus()
+            } else {
+                onDismiss()
+            }
+        }
+        IpodMenuTarget(
+            itemCount = 2,
+            onStep = { delta ->
+                wheelStepIfUnlocked(wheelLocked, delta) {
+                    val next = liveFocus.step(enabledButtons, it)
+                    if (next >= 0) focusedIndex = next
+                }
+            },
+            onActivate = {
+                wheelActivateIfUnlocked(wheelLocked) {
+                    when (liveFocus.current) {
+                        0 -> onDismiss()
+                        1 -> if (canSave) onConfirm(input.trim())
+                    }
+                }
+            },
+            onLocalBack = {
+                if (fieldFocused) {
+                    fieldFocused = false
+                    focusManager.clearFocus()
+                } else {
+                    onDismiss()
+                }
+                true
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(lcd.background),
+        ) {
+            IpodStatusBar(
+                title = "编辑歌单",
+                playing = LocalIpodPlaying.current,
+            )
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                IpodText(
+                    text = "修改歌单名称并同步到 Web 端",
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                PixelTextField(
+                    value = input,
+                    onValueChange = { input = sliceCodePoints(it, PLAYLIST_NAME_MAX_CODE_POINTS) },
+                    placeholder = "输入歌单名称",
+                    singleLine = true,
+                    dense = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canSave) onConfirm(input.trim()) },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { fieldFocused = it.hasFocus },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IpodOverlayActionButton(
+                        label = "取消",
+                        focused = resolvedFocus == 0,
+                        onClick = {
+                            focusedIndex = 0
+                            onDismiss()
+                        },
+                    )
+                    IpodOverlayActionButton(
+                        label = "保存",
+                        focused = resolvedFocus == 1,
+                        enabled = canSave,
+                        primary = true,
+                        onClick = {
+                            focusedIndex = 1
+                            if (canSave) onConfirm(input.trim())
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Expanded 左栏固定宽（裁决稿 §C4） */

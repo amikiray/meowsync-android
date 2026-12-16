@@ -19,6 +19,7 @@ import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -142,6 +143,12 @@ class HistoryViewModel(
     fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
         runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { _notice.tryEmit(playlistAppendNotice(it, track.name)) }
+            .onFailure { _notice.tryEmit(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = viewModelScope.launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { _notice.tryEmit(playlistCreateAndAppendNotice(it)) }
             .onFailure { _notice.tryEmit(it.userMessage()) }
     }
 

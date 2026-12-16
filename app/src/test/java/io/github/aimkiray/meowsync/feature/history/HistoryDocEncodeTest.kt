@@ -68,7 +68,7 @@ class HistoryDocEncodeTest {
         assertEquals("m1", back.qq?.mid)
         assertEquals(true, back.qq?.payPlay)
         assertEquals("flac", back.file?.ext)
-        assertEquals("v", (back.custom?.get("k") as? JsonPrimitive)?.contentOrNull)
+        assertEquals("v", ((back.custom as? kotlinx.serialization.json.JsonObject)?.get("k") as? JsonPrimitive)?.contentOrNull)
     }
 
     @Test

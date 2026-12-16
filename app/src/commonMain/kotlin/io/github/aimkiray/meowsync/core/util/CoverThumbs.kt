@@ -111,7 +111,7 @@ private val IMG_PROXY_HOSTS = listOf(
 
 // 判定口径 `h == d || h.endsWith('.'+d)`（小写化后比）：挡 xytimg.com 蹭名
 // 与 ytimg.com.evil.com 尾挂——与 web isImgProxyHost 同款
-private fun isImgProxyHost(host: String): Boolean {
+internal fun isImgProxyHost(host: String): Boolean {
     val h = host.lowercase()
     return IMG_PROXY_HOSTS.any { d -> h == d || h.endsWith(".$d") }
 }
@@ -239,12 +239,18 @@ private fun thumbUrl(url: String, sizePx: Int): String {
 
 /**
  * `file_` 曲封面 URL：`<base>/downloads/songs/<id>/file?playlistId=local_uploads&kind=cover[&v=]`。
- * - androidMain：`base.toHttpUrlOrNull()?.newBuilder()...build().toString()`——
- *   与原 `Track.coverUrl(HttpUrl?)` 同一构建链，序列化/编码输出逐字不变；
- * - iosMain：ktor `URLBuilder` 同构拼接（path 段追加 + 同序 query）。
+ * 统一复用 [io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder] 构造，消除双端 `expect/actual` 冗余。
  */
-internal expect fun platformCoverFileUrl(
+internal fun platformCoverFileUrl(
     base: String,
     trackId: String,
     coverV: Long?,
-): String?
+): String? = io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder(base)
+    ?.addPathSegment("downloads")
+    ?.addPathSegment("songs")
+    ?.addPathSegment(trackId)
+    ?.addPathSegment("file")
+    ?.addQueryParameter("playlistId", "local_uploads")
+    ?.addQueryParameter("kind", "cover")
+    ?.apply { coverV?.let { addQueryParameter("v", it.toString()) } }
+    ?.build()

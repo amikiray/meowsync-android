@@ -114,7 +114,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelText
 import io.github.aimkiray.meowsync.ui.pixel.PixelTopBar
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
-import io.github.aimkiray.meowsync.ui.pixel.rememberBlink
+import io.github.aimkiray.meowsync.ui.pixel.rememberBlinkState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -373,7 +373,10 @@ fun QueueScreen(
                     PixelIconButton(
                         icon = PixelIcons.Waveform,
                         onClick = {
-                            // 与进场直跳同口径——负节头高把行顶让到 pinned 节头下沿
+                            // 与进场直跳同口径——负节头高把行顶让到 pinned 节头下沿，并同步 iPod 滚轮选位
+                            if (ipod && queue.currentIndex in queue.items.indices) {
+                                wheelSelectedIndex = queue.currentIndex
+                            }
                             scope.launch {
                                 listState.scrollToItem(
                                     currentRowLazyIndex,
@@ -456,6 +459,7 @@ fun QueueScreen(
             playlists = addablePlaylists,
             onPick = { vm.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+            onCreateAndAdd = { name -> vm.createPlaylistAndAdd(name, t) },
         )
     }
 
@@ -513,120 +517,6 @@ internal fun queueItemToLazyIndex(queue: QueueState, itemIndex: Int): Int {
     return -1
 }
 
-private const val AUTO_SCROLL_ZONE_DP = 56
-private const val AUTO_SCROLL_MAX_PX = 18f
-
-/** 拖动松手后 click 抑制的兜底复位窗口（误触 click 在同一抬起毫秒级触发） */
-private const val CLICK_SUPPRESS_RESET_MS = 250L
-
-// ── 拖拽状态（自实现，不引第三方依赖）──
-
-/**
- * 长按拖动状态机：等行高简化位移模型——`offsetY / rowHeight` 即跨行数。
- * `startIndex` 记拖起时刻的 items 下标；落点下标在 `finish` 时按
- * [currentIndex+1, size-1] 夹取（§9.4 moveInBounds 合法域）。
- */
-internal class QueueDragState(val rowHeightPx: Float) {
-    var draggingQueueId by mutableStateOf<Long?>(null); private set
-    var startIndex by mutableIntStateOf(-1); private set
-    var offsetY by mutableFloatStateOf(0f); private set
-
-    val isDragging: Boolean get() = draggingQueueId != null
-
-    fun begin(queueId: Long, index: Int) {
-        draggingQueueId = queueId
-        startIndex = index
-        offsetY = 0f
-    }
-
-    fun dragBy(dy: Float) {
-        offsetY += dy
-    }
-
-    /** 预览落点（拖动中邻行位移的依据）；未在拖 → -1 */
-    fun previewTarget(minIndex: Int, maxIndex: Int): Int =
-        if (startIndex < 0 || maxIndex < minIndex) {
-            -1
-        } else {
-            dragTargetIndex(startIndex, offsetY, rowHeightPx, minIndex, maxIndex)
-        }
-
-    /**
-     * 松手结算：`from` 按 queueId 实时解析（拖动间隙自动连播/外部编辑可能
-     * 让捕获下标漂移），`to` = from + 整行位移后夹取合法域。
-     * 返回 (from, to) 或 null（原地/项消失/未在拖）。
-     */
-    fun finish(resolveIndex: (Long) -> Int, minIndex: Int, maxIndex: Int): Pair<Int, Int>? {
-        val id = draggingQueueId
-        val from = id?.let(resolveIndex) ?: -1
-        val shift = (offsetY / rowHeightPx).roundToInt()
-        reset()
-        if (from < 0 || maxIndex < minIndex) return null
-        val to = (from + shift).coerceIn(minIndex, maxIndex)
-        return if (from != to) from to to else null
-    }
-
-    fun reset() {
-        draggingQueueId = null
-        startIndex = -1
-        offsetY = 0f
-    }
-}
-
-/**
- * 落点下标纯函数：`shift = round(offsetY/rowHeight)`，`[minIndex, maxIndex]` 夹取
- *（minIndex = currentIndex+1——previous/current 禁拖，§9.4）。
- */
-internal fun dragTargetIndex(
-    startIndex: Int,
-    offsetYPx: Float,
-    rowHeightPx: Float,
-    minIndex: Int,
-    maxIndex: Int,
-): Int = (startIndex + (offsetYPx / rowHeightPx).roundToInt()).coerceIn(minIndex, maxIndex)
-
-/** 邻行位移预览：from→to 之间的行整体反向让位一行高 */
-internal fun neighborDisplacement(index: Int, from: Int, to: Int, rowHeightPx: Float): Float = when {
-    from < 0 || to < 0 || index == from -> 0f
-    to > from && index in (from + 1)..to -> -rowHeightPx
-    to < from && index in to until from -> rowHeightPx
-    else -> 0f
-}
-
-@Composable
-private fun AutoScrollOnDrag(listState: LazyListState, dragState: QueueDragState) {
-    val zonePx = with(LocalDensity.current) {
-        AUTO_SCROLL_ZONE_DP.dp.toPx()
-    }
-    LaunchedEffect(dragState.draggingQueueId) {
-        if (dragState.draggingQueueId == null) return@LaunchedEffect
-        while (dragState.draggingQueueId != null) {
-            val info = listState.layoutInfo
-            val dragged = info.visibleItemsInfo.firstOrNull { it.key == dragState.draggingQueueId }
-            if (dragged != null) {
-                val fingerY = dragged.offset + dragged.size / 2f + dragState.offsetY
-                val delta = when {
-                    fingerY < info.viewportStartOffset + zonePx ->
-                        (fingerY - (info.viewportStartOffset + zonePx))
-                            .coerceIn(-AUTO_SCROLL_MAX_PX, 0f)
-                    fingerY > info.viewportEndOffset - zonePx ->
-                        (fingerY - (info.viewportEndOffset - zonePx))
-                            .coerceIn(0f, AUTO_SCROLL_MAX_PX)
-                    else -> 0f
-                }
-                if (delta != 0f) {
-                    var consumed = 0f
-                    listState.scroll { consumed = scrollBy(delta) }
-                    if (consumed != 0f) {
-                        dragState.dragBy(consumed)      // 仅补偿实际滚动量，边界处不再空增 offsetY
-                    }
-                }
-            }
-            delay(16)
-        }
-    }
-}
-
 // ── 四区段列表 ──
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -646,7 +536,7 @@ private fun QueueList(
     val size = queue.items.size
     val nextUpStart = queue.currentIndex + 1
     val mainStart = nextUpStart + queue.nextUpIds.size
-    val dragMin = (queue.currentIndex + 1).coerceAtMost(size - 1)
+    val dragMin = queue.currentIndex + 1
 
     // 落点按 queueId 实时解析（拖动中自动连播可能让捕获下标漂移）；
     // lambda remember 化——经 rememberUpdatedState 读最新 queue，本体恒定
@@ -655,12 +545,55 @@ private fun QueueList(
         { qid -> latestQueue.items.indexOfFirst { it.queueId == qid } }
     }
 
+    // 被拖行真正被外部从队列移除时清理拖拽态（滚动出视口离树不重置——手势宿主已上提到 LazyColumn）
+    LaunchedEffect(queue.items) {
+        val draggingId = dragState.draggingQueueId
+        if (draggingId != null && queue.items.none { it.queueId == draggingId }) {
+            dragState.reset()
+        }
+    }
+
     // 列表本体保持 fillMaxSize（整屏可滚、拖拽/滑删手势区不缩）；
     // 居中只走水平 contentPadding——不加 item（会打乱 currentRowLazyIndex 绝对下标）
     BoxWithConstraints(modifier) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !dragState.isDragging,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(listState, dragState) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { pos ->
+                            val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                pos.y >= item.offset && pos.y < item.offset + item.size
+                            }
+                            val qid = hit?.key as? Long ?: return@detectDragGesturesAfterLongPress
+                            val q = latestQueue
+                            val idx = q.items.indexOfFirst { it.queueId == qid }
+                            if (idx >= q.currentIndex + 1) {
+                                dragState.begin(qid, idx, pos.y)
+                            }
+                        },
+                        onDrag = { change, amount ->
+                            if (dragState.isDragging) {
+                                change.consume()
+                                dragState.dragBy(amount.y)
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragState.isDragging) {
+                                val q = latestQueue
+                                dragState.finish(resolveIndex, q.currentIndex + 1, q.items.lastIndex)
+                                    ?.let { (f, t) -> vm.move(f, t) }
+                            }
+                        },
+                        onDragCancel = {
+                            if (dragState.isDragging) {
+                                dragState.reset()
+                            }
+                        },
+                    )
+                },
             contentPadding = centeredContentPadding(maxWidth, AdaptiveWidths.List),
         ) {
             // 区段 1：之前的播放（禁拖；可点回播/可删）
@@ -948,21 +881,6 @@ private fun QueueRow(
         if (isCurrent) dismissState.snapTo(SwipeToDismissBoxValue.Settled)
     }
 
-    // 被拖行因移除/外部重排离树时清理拖拽态，防 AutoScrollOnDrag 协程与邻行偏移卡死
-    DisposableEffect(item.queueId, dragState) {
-        onDispose {
-            if (dragState.draggingQueueId == item.queueId) {
-                dragState.reset()
-            }
-        }
-    }
-
-    // 长按触发拖动后松手：clickable 会把同一抬起当点击误跳播——
-    // onDragStart 置标志，内层 onClick 消费并复位；onDragEnd/Cancel 延时自清
-    //（未触发 click 时防标志残留吃掉下一次正常点击）
-    var suppressClick by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
     val isDraggingThis = dragState.draggingQueueId == item.queueId
     val previewTo = dragState.previewTarget(dragMin, dragMax)
     // 被拖行跟随手指；处于 from→to 区间内的邻行让位一行高
@@ -972,24 +890,19 @@ private fun QueueRow(
         neighborDisplacement(index, dragState.startIndex, previewTo, dragState.rowHeightPx)
     }
 
-    // 最新 index/bounds 供 pointerInput 闭包读取（reorder 后重组再下发）
-    val latestIndex by rememberUpdatedState(index)
-    val latestBounds by rememberUpdatedState(dragMin to dragMax)
-    val latestResolve by rememberUpdatedState(resolveIndex)
-
     val ipod = isIpodChrome()
     val lcd = if (ipod) LocalIpodColors.current else null
     val lcdSelected = ipod && queueLcdRowSelected(wheelSelected, isDraggingThis)
     val accent = if (ipod) lcd!!.selectedBottom else PixelColors.pxPrimary
     val currentFg = if (lcdSelected) lcd!!.selectedForeground else null
-    val waveOn = if (isCurrent && isPlaying) rememberBlink() else false
+    val waveOnState = if (isCurrent && isPlaying) rememberBlinkState() else null
 
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
-        // 当前行手势源头禁滑——confirmValueChange 只拦确认不拦滑移；
+        // 当前行或长按重排拖拽中源头禁滑——confirmValueChange 只拦确认不拦滑移；
         // 源头禁滑 + 下方底衬空壳化双保险（半透明行底透出红底才是真根因）
-        enableDismissFromEndToStart = !isCurrent,
+        enableDismissFromEndToStart = !isCurrent && !dragState.isDragging,
         modifier = itemModifier
             .zIndex(if (isDraggingThis) 1f else 0f),
         backgroundContent = {
@@ -1060,44 +973,8 @@ private fun QueueRow(
                         drawRect(accent, size = Size(3.dp.toPx(), size.height))
                     }
                 }
-                .then(
-                    if (draggable) {
-                        Modifier.pointerInput(item.queueId) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    suppressClick = true
-                                    dragState.begin(item.queueId, latestIndex)
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragState.dragBy(amount.y)
-                                },
-                                onDragEnd = {
-                                    val (min, max) = latestBounds
-                                    dragState.finish(latestResolve, min, max)
-                                        ?.let { (f, t) -> onMove(f, t) }
-                                    scope.launch {
-                                        delay(CLICK_SUPPRESS_RESET_MS)
-                                        suppressClick = false
-                                    }
-                                },
-                                onDragCancel = {
-                                    dragState.reset()
-                                    scope.launch {
-                                        delay(CLICK_SUPPRESS_RESET_MS)
-                                        suppressClick = false
-                                    }
-                                },
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
-                )
                 .clickable {
-                    if (suppressClick) {
-                        suppressClick = false      // 拖动松手的误触点击——吞掉并复位
-                    } else {
+                    if (!dragState.isDragging) {
                         onClick()
                     }
                 }
@@ -1115,8 +992,12 @@ private fun QueueRow(
                     Icon(
                         chromeIcon(PixelIcons.Waveform),
                         contentDescription = "正在播放",
-                        tint = (currentFg ?: accent).copy(alpha = if (waveOn) 1f else 0.25f),
-                        modifier = Modifier.size(14.dp),
+                        tint = currentFg ?: accent,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .graphicsLayer {
+                                alpha = if (waveOnState?.value == true) 1f else 0.25f
+                            },
                     )
                 } else if (draggable) {
                     Icon(

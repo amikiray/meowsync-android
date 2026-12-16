@@ -7,22 +7,28 @@ import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import io.github.aimkiray.meowsync.feature.playlist.LOCAL_PL_PREFIX
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistAppendResult
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistDoc
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistDocEdit
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistEditInput
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistUpdateError
+import io.github.aimkiray.meowsync.feature.playlist.TrackMetaPatch
 import io.github.aimkiray.meowsync.feature.playlist.isEphemeralPlaylistId
+import io.github.aimkiray.meowsync.feature.playlist.resolveUniquePlaylistName
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.min
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,7 +38,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -70,6 +76,38 @@ data class PlaylistAppendOutcome(
     val playlistName: String,
 )
 
+data class PlaylistCreateOutcome(
+    val ok: Boolean,
+    val playlistId: String? = null,
+    val name: String = "",
+    val autoNumbered: Boolean = false,
+)
+
+data class PlaylistCreateAndAppendOutcome(
+    val ok: Boolean,
+    val playlistId: String? = null,
+    val playlistName: String = "",
+    val autoNumbered: Boolean = false,
+    val appendResult: PlaylistAppendResult = PlaylistAppendResult.INVALID,
+)
+
+data class PlaylistUpdateOutcome(
+    val ok: Boolean,
+    val changed: Boolean = false,
+    val name: String = "",
+    val error: PlaylistUpdateError? = null,
+)
+
+data class PlaylistTrackRemoveOutcome(
+    val removed: Boolean,
+    val playlistName: String = "",
+)
+
+data class PlaylistTrackEditOutcome(
+    val hit: Boolean,
+    val changed: Boolean,
+)
+
 @OptIn(ExperimentalAtomicApi::class)
 class SyncRepository(
     private val api: MeowSyncApi,
@@ -82,19 +120,26 @@ class SyncRepository(
 ) {
     private val syncMutex = Mutex()
     private val readyDeployment = MutableStateFlow(if (initiallyReady) Any() else null)
+    // 区分「冷启未开闸」（允许本地先落脏、待开闸后推）与「换服显式关闸」（严禁任何本地落库）
+    private val writeGateClosed = AtomicBoolean(false)
     internal val localWriteDeployment: Any? get() = readyDeployment.value
 
     private fun requireSameDeployment(expected: Any?) {
-        if (expected !== localWriteDeployment) throw IOException("server changed before local sync write")
+        if (writeGateClosed.load() || expected !== localWriteDeployment) {
+            throw IOException("server changed before local sync write")
+        }
     }
 
     internal fun setServerReadyLocked(ready: Boolean) {
         if (!ready) {
+            writeGateClosed.store(true)
             readyDeployment.value = null
             pushJob.exchange(null)?.cancel()
             pullRetryJob.exchange(null)?.cancel()
+            activeSyncJob.exchange(null)?.cancel()
         } else if (readyDeployment.value == null) {
             _localPushBlocks.value = emptyMap()
+            writeGateClosed.store(false)
             readyDeployment.value = Any()
         }
     }
@@ -111,6 +156,8 @@ class SyncRepository(
     // LAZY 起 job → CAS 占位 → start：未占到的取消不跑，天然单飞。
     private val pushJob = AtomicReference<Job?>(null)
     private val pullRetryJob = AtomicReference<Job?>(null)
+    private val activeSyncJob = AtomicReference<Job?>(null)
+    private val switchingLockCount = AtomicInt(0)
     private val lastPullTry = AtomicLong(0L)
 
     internal enum class LocalPushBlock { TOO_LARGE, INVALID_VALUE_OR_KEY }
@@ -215,9 +262,10 @@ class SyncRepository(
                         )
                         when (r.result) {
                             PlaylistAppendResult.ADDED, PlaylistAppendResult.RESTORED -> {
-                                // entity 列只动写侧四件——name/coverImgUrl 不因 append 变
+                                // 空白本地单首曲入单时自动派生封面，同步写回 entity 与 lib:index
                                 store.upsertPlaylist(
                                     row.copy(
+                                        coverImgUrl = PlaylistDoc.displayCoverOf(r.doc, playlistId),
                                         rawJson = r.doc.toString(),
                                         trackCount = r.trackCount,
                                         updatedAt = now,
@@ -243,6 +291,293 @@ class SyncRepository(
         return outcome
     }
 
+    /** 新建空白本地歌单并置顶进 `lib:index.order`（对齐 Web `createLocalPlaylist`） */
+    suspend fun createLocalPlaylist(name: String): PlaylistCreateOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val live = store.alivePlaylists()
+                val resolved = resolveUniquePlaylistName(name, live.map { it.name })
+                    ?: return@inTransaction PlaylistCreateOutcome(ok = false)
+                val (id, now) = allocateLocalPlaylistIdLocked()
+                val doc = PlaylistDocEdit.newBlankLocalPlaylistDoc(id, resolved.name, now)
+                store.upsertPlaylist(
+                    SyncedPlaylistEntity(
+                        playlistId = id,
+                        name = resolved.name,
+                        coverImgUrl = null,
+                        trackCount = 0,
+                        rawJson = doc.toString(),
+                        updatedAt = now,
+                        deleted = false,
+                        localDirty = true,
+                    ),
+                )
+                store.dropTombstone(id)
+                val existingOrder = currentLibIndexOrderLocked()
+                rebuildLibIndexLocked(preferredOrder = listOf(id) + existingOrder)
+                PlaylistCreateOutcome(
+                    ok = true,
+                    playlistId = id,
+                    name = resolved.name,
+                    autoNumbered = resolved.autoNumbered,
+                )
+            }
+        }
+        if (outcome.ok) requestPush()
+        return outcome
+    }
+
+    /** 单事务新建本地歌单并立刻追加一首歌（「添加到歌单」内联建单） */
+    suspend fun createLocalPlaylistAndAppend(
+        name: String,
+        track: Track,
+    ): PlaylistCreateAndAppendOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val live = store.alivePlaylists()
+                val resolved = resolveUniquePlaylistName(name, live.map { it.name })
+                    ?: return@inTransaction PlaylistCreateAndAppendOutcome(ok = false)
+                val (id, now) = allocateLocalPlaylistIdLocked()
+                val blankDoc = PlaylistDocEdit.newBlankLocalPlaylistDoc(id, resolved.name, now)
+                val appended = PlaylistDocEdit.appendTrackToDoc(
+                    doc = blankDoc,
+                    playlistId = id,
+                    entry = PlaylistDocEdit.slimTrackJson(track, json),
+                    now = now,
+                    json = json,
+                )
+                val finalDoc = if (appended.result == PlaylistAppendResult.ADDED) appended.doc else blankDoc
+                val finalCount = if (appended.result == PlaylistAppendResult.ADDED) appended.trackCount else 0
+                store.upsertPlaylist(
+                    SyncedPlaylistEntity(
+                        playlistId = id,
+                        name = resolved.name,
+                        coverImgUrl = PlaylistDoc.displayCoverOf(finalDoc, id),
+                        trackCount = finalCount,
+                        rawJson = finalDoc.toString(),
+                        updatedAt = now,
+                        deleted = false,
+                        localDirty = true,
+                    ),
+                )
+                store.dropTombstone(id)
+                val existingOrder = currentLibIndexOrderLocked()
+                rebuildLibIndexLocked(preferredOrder = listOf(id) + existingOrder)
+                PlaylistCreateAndAppendOutcome(
+                    ok = true,
+                    playlistId = id,
+                    playlistName = resolved.name,
+                    autoNumbered = resolved.autoNumbered,
+                    appendResult = appended.result,
+                )
+            }
+        }
+        if (outcome.ok) requestPush()
+        return outcome
+    }
+
+    /** 编辑已同步歌单名称与封面（对齐 Web `updateLocalPlaylist`） */
+    suspend fun updateSyncedPlaylist(
+        playlistId: String,
+        input: PlaylistEditInput,
+    ): PlaylistUpdateOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val row = store.playlist(playlistId)
+                if (row == null || row.deleted) {
+                    return@inTransaction PlaylistUpdateOutcome(false, error = PlaylistUpdateError.NOT_FOUND)
+                }
+                val doc = PlaylistDoc.rawObject(row.rawJson, json)
+                    ?: return@inTransaction PlaylistUpdateOutcome(false, name = row.name, error = PlaylistUpdateError.INVALID)
+                val otherNames = store.alivePlaylists()
+                    .filter { it.playlistId != playlistId }
+                    .map { it.name }
+                val now = clock()
+                val r = PlaylistDocEdit.updatePlaylistDoc(doc, playlistId, input, otherNames, now)
+                if (!r.ok) {
+                    return@inTransaction PlaylistUpdateOutcome(false, name = r.name, error = r.error)
+                }
+                if (r.changed) {
+                    store.upsertPlaylist(
+                        row.copy(
+                            name = r.name,
+                            coverImgUrl = r.displayCoverImgUrl,
+                            rawJson = r.doc.toString(),
+                            updatedAt = now,
+                            localDirty = true,
+                        ),
+                    )
+                    store.dropTombstone(playlistId)
+                    rebuildLibIndexLocked()
+                }
+                PlaylistUpdateOutcome(ok = true, changed = r.changed, name = r.name)
+            }
+        }
+        if (outcome.ok && outcome.changed) requestPush()
+        return outcome
+    }
+
+    /** 调整曲库歌单顺序（只更新 `lib:index.order`，对齐 Web `reorderPlaylists`） */
+    suspend fun reorderLibraryPlaylists(orderedIds: List<String>): Boolean {
+        val deployment = localWriteDeployment
+        val changed = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val liveIds = store.alivePlaylists().map { it.playlistId }.toSet()
+                val current = currentLibIndexOrderLocked().filter { it in liveIds }
+                val next = buildList {
+                    val seen = HashSet<String>()
+                    for (id in orderedIds) {
+                        if (id in liveIds && seen.add(id)) add(id)
+                    }
+                    for (id in current) {
+                        if (seen.add(id)) add(id)
+                    }
+                    for (id in liveIds) {
+                        if (seen.add(id)) add(id)
+                    }
+                }
+                if (next == current && store.kv(PlaylistCacheRepository.KEY_LIB_INDEX) != null) {
+                    false
+                } else {
+                    rebuildLibIndexLocked(preferredOrder = next)
+                    true
+                }
+            }
+        }
+        if (changed) requestPush()
+        return changed
+    }
+
+    /** 从歌单移除单首曲目（本地单删 `tracks`；远端单删 `addedTracks` 或记 `removedTrackIds`） */
+    suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        songId: String,
+        currentVisibleCount: Int = 0,
+        knownRemoteTrack: Boolean = false,
+    ): PlaylistTrackRemoveOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val row = store.playlist(playlistId)
+                if (row == null || row.deleted) {
+                    return@inTransaction PlaylistTrackRemoveOutcome(false)
+                }
+                val doc = PlaylistDoc.rawObject(row.rawJson, json)
+                    ?: return@inTransaction PlaylistTrackRemoveOutcome(false, row.name)
+                val now = clock()
+                val r = PlaylistDocEdit.removeTrackFromDoc(
+                    doc = doc,
+                    playlistId = playlistId,
+                    songId = songId,
+                    currentVisibleCount = currentVisibleCount,
+                    now = now,
+                    knownRemoteTrack = knownRemoteTrack,
+                )
+                if (r.removed) {
+                    store.upsertPlaylist(
+                        row.copy(
+                            coverImgUrl = r.displayCoverImgUrl,
+                            rawJson = r.doc.toString(),
+                            trackCount = r.trackCount,
+                            updatedAt = now,
+                            localDirty = true,
+                        ),
+                    )
+                    store.dropTombstone(playlistId)
+                    rebuildLibIndexLocked()
+                }
+                PlaylistTrackRemoveOutcome(r.removed, row.name)
+            }
+        }
+        if (outcome.removed) requestPush()
+        return outcome
+    }
+
+    /** 编辑歌单内单首曲目元数据（歌名/歌手/专辑/时长） */
+    suspend fun editTrackInPlaylist(
+        playlistId: String,
+        songId: String,
+        patch: TrackMetaPatch,
+        remoteTrack: Track? = null,
+    ): PlaylistTrackEditOutcome {
+        val deployment = localWriteDeployment
+        val outcome = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val row = store.playlist(playlistId)
+                if (row == null || row.deleted) {
+                    return@inTransaction PlaylistTrackEditOutcome(false, false)
+                }
+                val doc = PlaylistDoc.rawObject(row.rawJson, json)
+                    ?: return@inTransaction PlaylistTrackEditOutcome(false, false)
+                val now = clock()
+                val r = PlaylistDocEdit.editTrackInDoc(
+                    doc = doc,
+                    playlistId = playlistId,
+                    songId = songId,
+                    patch = patch,
+                    remoteTrack = remoteTrack,
+                    now = now,
+                )
+                if (r.hit && r.changed) {
+                    store.upsertPlaylist(
+                        row.copy(
+                            rawJson = r.doc.toString(),
+                            updatedAt = now,
+                            localDirty = true,
+                        ),
+                    )
+                    store.dropTombstone(playlistId)
+                }
+                PlaylistTrackEditOutcome(r.hit, r.changed)
+            }
+        }
+        if (outcome.hit && outcome.changed) requestPush()
+        return outcome
+    }
+
+    /** 调整歌单内曲序（本地单重排 `tracks`；远端单写 `trackOrder`） */
+    suspend fun reorderTracksInPlaylist(
+        playlistId: String,
+        orderedIds: List<String>,
+    ): Boolean {
+        val deployment = localWriteDeployment
+        val changed = syncMutex.withLock {
+            requireSameDeployment(deployment)
+            store.inTransaction {
+                val row = store.playlist(playlistId)
+                if (row == null || row.deleted) return@inTransaction false
+                val doc = PlaylistDoc.rawObject(row.rawJson, json) ?: return@inTransaction false
+                val now = clock()
+                val r = PlaylistDocEdit.reorderTracksInDoc(doc, playlistId, orderedIds, now)
+                if (r.changed) {
+                    val coverChanged = r.displayCoverImgUrl != row.coverImgUrl
+                    store.upsertPlaylist(
+                        row.copy(
+                            coverImgUrl = r.displayCoverImgUrl,
+                            rawJson = r.doc.toString(),
+                            updatedAt = now,
+                            localDirty = true,
+                        ),
+                    )
+                    store.dropTombstone(playlistId)
+                    if (coverChanged) rebuildLibIndexLocked()
+                }
+                r.changed
+            }
+        }
+        if (changed) requestPush()
+        return changed
+    }
+
     /** 手动同步口（下拉刷新等）：先拉后推，异常抛给调用方 */
     suspend fun syncNow() {
         syncMutex.withLock {
@@ -256,8 +591,24 @@ class SyncRepository(
      * 换服迁移锁入口（`ServerSwitchJanitor.migrate`）：迁移全程与在途
      * pull/push 互斥——否则换址瞬间的 push 仍会把旧墓碑/lib:index 打上 B 服。
      */
-    internal suspend fun <T> withSyncLock(block: suspend () -> T): T =
-        syncMutex.withLock { block() }
+    internal suspend fun <T> withSyncLock(
+        cancelBackground: Boolean = false,
+        block: suspend () -> T,
+    ): T {
+        if (!cancelBackground) return syncMutex.withLock { block() }
+        // 换服迁移/关闸前先抬起 switchingLockCount 阻挡已排队的 syncSafely() 穿插，再取消后台 appScope
+        // 排程与在途自动拉推，避免坏服占锁达 PULL_ALL_TIMEOUT_MS(5min) 拖死切服；
+        // 调用方显式持有的 pullAll()/pushPending() 协程仍由 syncMutex 串行等待收尾，不中途插队翻址
+        switchingLockCount.addAndFetch(1)
+        return try {
+            pushJob.exchange(null)?.cancel()
+            pullRetryJob.exchange(null)?.cancel()
+            activeSyncJob.exchange(null)?.cancel()
+            syncMutex.withLock { block() }
+        } finally {
+            switchingLockCount.addAndFetch(-1)
+        }
+    }
 
     /**
      * §12.1 白名单 `doc:*` 整文档写口（`PlayHistoryWriter` 专用）：`syncMutex`
@@ -328,30 +679,30 @@ class SyncRepository(
         lastPullTry.store(clock())
         var since = store.since().coerceAtLeast(0L)   // 非法 since 防呆
         var guard = 0
-        try {
-            withTimeout(pullAllTimeoutMs) {
-                while (true) {
-                    val page = checkedPull { api.syncPull(since) }
-                    // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
-                    // 收口——清表与落项不分离，两半间不留残态
-                    store.inTransaction {
-                        if (page.reset == true) {
-                            store.clearSyncTables()
-                            since = 0
-                        }
-                        for (item in page.items) applier.applyItem(store, item)
-                        // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
-                        page.items.maxOfOrNull { it.seq }
-                            ?.takeIf { it > since }
-                            ?.let { store.putSince(it) }
+        val completed = withTimeoutOrNull(pullAllTimeoutMs) {
+            while (true) {
+                val page = checkedPull { api.syncPull(since) }
+                // reset=true（水位越顶自愈）：清表 + 应用本页（即全量首页）同一事务
+                // 收口——清表与落项不分离，两半间不留残态
+                store.inTransaction {
+                    if (page.reset == true) {
+                        store.clearSyncTables()
+                        since = 0
                     }
-                    val after = store.since()
-                    val progressed = after > since
-                    since = after
-                    if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
+                    for (item in page.items) applier.applyItem(store, item)
+                    // 只有「已应用」的 seq 许进水位线；缺 seq/零号项不推进
+                    page.items.maxOfOrNull { it.seq }
+                        ?.takeIf { it > since }
+                        ?.let { store.putSince(it) }
                 }
+                val after = store.since()
+                val progressed = after > since
+                since = after
+                if (page.hasMore != true || !progressed || ++guard >= PAGE_GUARD) break
             }
-        } catch (_: TimeoutCancellationException) {
+            true
+        }
+        if (completed == null) {
             throw IOException("sync pull timed out after ${pullAllTimeoutMs}ms (since=$since)")
         }
         store.putMeta(SyncMetaDao.KEY_LAST_PULL_AT, clock().toString())
@@ -417,6 +768,7 @@ class SyncRepository(
         // 中途失败时未走到的块留着下趟续推
         for (chunk in sendable.chunked(pushBatchSize)) {
             val resp = checkedPush { api.syncPush(SyncPushRequest(chunk)) }
+            val sentByKey = chunk.associateBy { it.key }
             store.inTransaction {
                 // conflicts 回包=服务端现值：采纳对齐（外层 key 权威铺平 item，
                 // 同 pull 应用路径）
@@ -426,9 +778,15 @@ class SyncRepository(
                 for (key in resp.applied) {
                     if (key.startsWith(PlaylistCacheRepository.PLAYLIST_PREFIX)) {
                         val id = key.removePrefix(PlaylistCacheRepository.PLAYLIST_PREFIX)
-                        // 同 key 墓碑/put 两态各自收口——缺位方的 UPDATE 空操作幂等
-                        store.markTombstonePushed(id)
-                        store.setPlaylistDirty(id, false)
+                        if (sentByKey[key]?.deleted == false) {
+                            // 活歌单 put 已落服务端：清除可能残余的旧远端墓碑并清脏
+                            store.dropTombstone(id)
+                            store.setPlaylistDirty(id, false)
+                        } else {
+                            // 同 key 墓碑/put 两态各自收口——缺位方的 UPDATE 空操作幂等
+                            store.markTombstonePushed(id)
+                            store.setPlaylistDirty(id, false)
+                        }
                     } else {
                         // kv applied（lib:index / 白名单 doc:*）统一清脏——
                         // 未知键的 setKvDirty 是无害空 UPDATE
@@ -489,14 +847,29 @@ class SyncRepository(
 
     private suspend fun hasPendingPush(): Boolean = sendableChanges().isNotEmpty()
 
+    private suspend fun allocateLocalPlaylistIdLocked(): Pair<String, Long> {
+        var ts = clock()
+        var id = "$LOCAL_PL_PREFIX$ts"
+        while (store.playlist(id) != null) {
+            ts++
+            id = "$LOCAL_PL_PREFIX$ts"
+        }
+        return id to ts
+    }
+
+    private suspend fun currentLibIndexOrderLocked(): List<String> {
+        val existing = store.kv(PlaylistCacheRepository.KEY_LIB_INDEX)
+        return LibIndexCodec.parse(existing?.takeIf { !it.deleted }?.valueJson, json).order
+    }
+
     /** lib:index 读改写（§12.3）：保留未知字段，覆写 order/playlists/updatedAt，标脏待推 */
-    private suspend fun rebuildLibIndexLocked() {
+    private suspend fun rebuildLibIndexLocked(preferredOrder: List<String>? = null) {
         val live = store.alivePlaylists()
         val existing = store.kv(PlaylistCacheRepository.KEY_LIB_INDEX)
         val existingObj = existing?.valueJson
             ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
             as? JsonObject
-        val value = LibIndexCodec.rebuildValue(existingObj, live, clock())
+        val value = LibIndexCodec.rebuildValue(existingObj, live, clock(), preferredOrder)
         store.upsertKv(
             SyncedKvEntity(
                 key = PlaylistCacheRepository.KEY_LIB_INDEX,
@@ -527,22 +900,29 @@ class SyncRepository(
     }
 
     private suspend fun syncSafely() {
+        if (switchingLockCount.load() > 0 || readyDeployment.value == null) return
         syncMutex.withLock {
-            if (readyDeployment.value == null) return
+            if (switchingLockCount.load() > 0 || readyDeployment.value == null) return
+            val currentJob = coroutineContext.job
+            activeSyncJob.store(currentJob)
             try {
-                pullAllLocked()
-            } catch (e: CancellationException) {
-                throw e        // 协作取消不吞——与 pushJob 同口径
-            } catch (e: Throwable) {
-                schedulePullRetry()
-            }
-            // push 失败走同一退避链（requestPush 的防抖+重试 job），与 pull 对称
-            try {
-                pushPendingLocked()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                requestPush()
+                try {
+                    pullAllLocked()
+                } catch (e: CancellationException) {
+                    throw e        // 协作取消不吞——与 pushJob 同口径
+                } catch (e: Throwable) {
+                    schedulePullRetry()
+                }
+                // push 失败走同一退避链（requestPush 的防抖+重试 job），与 pull 对称
+                try {
+                    pushPendingLocked()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    requestPush()
+                }
+            } finally {
+                activeSyncJob.compareAndSet(currentJob, null)
             }
         }
     }

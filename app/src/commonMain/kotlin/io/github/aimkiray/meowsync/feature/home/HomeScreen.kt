@@ -41,7 +41,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.data.SyncRepository.LocalPushBlock
+import io.github.aimkiray.meowsync.feature.playlist.CreatePlaylistDialog
+import io.github.aimkiray.meowsync.feature.playlist.EditPlaylistDialog
+import io.github.aimkiray.meowsync.feature.playlist.PLAYLIST_NAME_MAX_CODE_POINTS
+import io.github.aimkiray.meowsync.feature.playlist.sliceCodePoints
 import io.github.aimkiray.meowsync.ui.adaptive.AdaptiveWidths
 import io.github.aimkiray.meowsync.ui.adaptive.centeredMaxWidth
 import io.github.aimkiray.meowsync.ui.components.PixelTag
@@ -120,6 +125,9 @@ fun HomeScreen(
     val tombstonedIds by viewModel.tombstonedIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editLibraryTarget by remember { mutableStateOf<LibraryPlaylistEditTarget?>(null) }
+    var pendingLibraryDelete by remember { mutableStateOf<LibraryPlaylistBrief?>(null) }
     var pendingArchiveDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     val homeScope = rememberCoroutineScope()
     val homePageHolder = LocalIpodHomePageHolder.current
@@ -164,9 +172,10 @@ fun HomeScreen(
             },
             onCoverFlowSeek = viewModel::seekCoverFlow,
             onCoverFlowVolume = viewModel::setCoverFlowVolume,
-            overlayOpen = showImportDialog || pendingArchiveDeleteId != null,
+            overlayOpen = showImportDialog || showCreateDialog || pendingArchiveDeleteId != null,
             onDismissOverlay = {
                 showImportDialog = false
+                showCreateDialog = false
                 pendingArchiveDeleteId = null
             },
             onOpenPlaylist = onOpenPlaylist,
@@ -184,12 +193,22 @@ fun HomeScreen(
                     }
                 }
             },
+            onCreatePlaylist = { showCreateDialog = true },
             onImport = { showImportDialog = true },
             onRetryArchives = viewModel::refreshArchives,
             onRefreshArchive = viewModel::refreshServerPlaylist,
             onDownloadArchive = viewModel::downloadServerPlaylist,
             onRequestDeleteArchive = { pendingArchiveDeleteId = it.id },
         )
+        }
+        if (showCreateDialog) {
+            IpodCreatePlaylistOverlay(
+                onDismiss = { showCreateDialog = false },
+                onConfirm = { name ->
+                    showCreateDialog = false
+                    viewModel.createLocalPlaylist(name)
+                },
+            )
         }
         if (showImportDialog) {
             IpodImportPlaylistOverlay(
@@ -202,9 +221,12 @@ fun HomeScreen(
             )
         }
         pendingArchiveDeleteId?.let { id ->
-            val p = (archives as? ScreenState.Ready)?.data?.firstOrNull { it.id == id }
+            val ready = archives as? ScreenState.Ready
+            val p = ready?.data?.firstOrNull { it.id == id }
             if (p == null) {
-                LaunchedEffect(id) { pendingArchiveDeleteId = null }
+                if (ready != null) {
+                    LaunchedEffect(id) { pendingArchiveDeleteId = null }
+                }
             } else {
                 PixelDialog(
                     title = "删除歌单",
@@ -274,8 +296,22 @@ fun HomeScreen(
                     refreshing = syncing,
                     onRefresh = viewModel::syncNow,
                     onOpenPlaylist = onOpenPlaylist,
-                    onPlayRecent = { i -> viewModel.playRecent(i); onOpenPlayer() },
+                    onPlayRecent = { i ->
+                        homeScope.launch {
+                            if (viewModel.playRecentAccepted(i)) onOpenPlayer()
+                        }
+                    },
                     onShowAllRecent = onOpenHistory,
+                    onCreatePlaylist = { showCreateDialog = true },
+                    onEditPlaylist = { brief ->
+                        viewModel.loadPlaylistEditTarget(brief.playlistId) { target ->
+                            editLibraryTarget = target
+                        }
+                    },
+                    onDeletePlaylist = { brief -> pendingLibraryDelete = brief },
+                    onMovePlaylist = { brief, dir ->
+                        viewModel.moveLibraryPlaylist(brief.playlistId, dir)
+                    },
                 )
                 HomeTab.ARCHIVES -> ArchivesTab(
                     state = archives,
@@ -292,6 +328,49 @@ fun HomeScreen(
                 )
             }
         }
+    }
+
+    if (showCreateDialog) {
+        CreatePlaylistDialog(
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { name ->
+                showCreateDialog = false
+                viewModel.createLocalPlaylist(name)
+            },
+        )
+    }
+
+    editLibraryTarget?.let { target ->
+        EditPlaylistDialog(
+            initialName = target.name,
+            initialCoverUrl = target.coverImgUrl,
+            isBlankLocal = target.isBlankLocal,
+            hasCustomCover = target.hasCustomCover,
+            originName = target.originName,
+            coverCandidates = target.coverCandidates,
+            onDismiss = { editLibraryTarget = null },
+            onConfirm = { input ->
+                viewModel.updateLibraryPlaylist(target.playlistId, input) { ok ->
+                    if (ok) editLibraryTarget = null
+                }
+            },
+        )
+    }
+
+    pendingLibraryDelete?.let { brief ->
+        PixelDialog(
+            title = "从曲库移除",
+            text = "将把《${brief.name.ifBlank { "(未命名歌单)" }}》从我的歌单库移除，并同步到 Web 端。",
+            icon = PixelIcons.WarningDiamond,
+            confirmLabel = "移除",
+            onConfirm = {
+                viewModel.deleteLibraryPlaylist(brief.playlistId)
+                pendingLibraryDelete = null
+            },
+            dismissLabel = "取消",
+            onDismiss = { pendingLibraryDelete = null },
+            confirmDestructive = true,
+        )
     }
 
     if (showImportDialog) {
@@ -505,6 +584,128 @@ private fun ImportPlaylistDialog(
             ),
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
         )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IpodCreatePlaylistOverlay(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var input by rememberSaveable { mutableStateOf("") }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val wheelLocked = imeWheelLocked(fieldFocused)
+    val canCreate = input.trim().isNotEmpty()
+    val enabledButtons = listOf(true, canCreate)
+    var focusedIndex by remember { mutableIntStateOf(0) }
+    val resolvedFocus = if (focusedIndex in enabledButtons.indices && enabledButtons[focusedIndex]) {
+        focusedIndex
+    } else {
+        nearestEnabled(enabledButtons, focusedIndex)
+    }
+    LaunchedEffect(resolvedFocus) { focusedIndex = resolvedFocus }
+    val liveFocus = rememberLiveSelectionIndex(resolvedFocus)
+
+    IpodLcdOverlay {
+        val lcd = LocalIpodColors.current
+        BackHandler(enabled = LocalIpodDestinationActive.current) {
+            if (fieldFocused) {
+                fieldFocused = false
+                focusManager.clearFocus()
+            } else {
+                onDismiss()
+            }
+        }
+        IpodMenuTarget(
+            itemCount = 2,
+            onStep = { delta ->
+                wheelStepIfUnlocked(wheelLocked, delta) {
+                    val next = liveFocus.step(enabledButtons, it)
+                    if (next >= 0) focusedIndex = next
+                }
+            },
+            onActivate = {
+                wheelActivateIfUnlocked(wheelLocked) {
+                    when (liveFocus.current) {
+                        0 -> onDismiss()
+                        1 -> if (canCreate) onConfirm(input.trim())
+                    }
+                }
+            },
+            onLocalBack = {
+                if (fieldFocused) {
+                    fieldFocused = false
+                    focusManager.clearFocus()
+                } else {
+                    onDismiss()
+                }
+                true
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(lcd.background),
+        ) {
+            IpodStatusBar(
+                title = "新建歌单",
+                playing = LocalIpodPlaying.current,
+            )
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                IpodText(
+                    text = "创建空白本地歌单并同步到 Web 端",
+                    style = IpodTypography.caption,
+                    color = lcd.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                PixelTextField(
+                    value = input,
+                    onValueChange = { input = sliceCodePoints(it, PLAYLIST_NAME_MAX_CODE_POINTS) },
+                    placeholder = "输入歌单名称",
+                    singleLine = true,
+                    dense = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canCreate) onConfirm(input.trim()) },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { fieldFocused = it.hasFocus },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IpodOverlayActionButton(
+                        label = "取消",
+                        focused = resolvedFocus == 0,
+                        onClick = {
+                            focusedIndex = 0
+                            onDismiss()
+                        },
+                    )
+                    IpodOverlayActionButton(
+                        label = "创建",
+                        focused = resolvedFocus == 1,
+                        enabled = canCreate,
+                        primary = true,
+                        onClick = {
+                            focusedIndex = 1
+                            if (canCreate) onConfirm(input.trim())
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

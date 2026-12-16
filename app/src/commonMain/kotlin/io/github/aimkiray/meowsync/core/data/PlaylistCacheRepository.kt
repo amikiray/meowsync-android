@@ -73,19 +73,27 @@ object LibIndexCodec {
 
     /**
      * §12.3 lib:index 读改写：保留远端文档中我们不认识的字段，
-     * 覆写 `order`（存活集内保序 + 未登记 id 坠尾）与 `playlists`（存活集摘要）、
-     * 盖 `updatedAt`；`removedDefaultPlaylists` 等字段原样透传。
+     * 覆写 `order`（存活集内保序 + 未登记 id 坠尾；[preferredOrder] 非空时以之优先定序）
+     * 与 `playlists`（存活集摘要）、盖 `updatedAt`；`removedDefaultPlaylists` 等字段原样透传。
      */
     fun rebuildValue(
         existing: JsonObject?,
         liveRows: List<SyncedPlaylistEntity>,
         now: Long,
+        preferredOrder: List<String>? = null,
     ): JsonObject {
-        val order = parse(existing).order
-        val orderSet = order.toSet()
+        val baseOrder = if (preferredOrder != null) {
+            val seen = LinkedHashSet<String>(preferredOrder.size)
+            preferredOrder.forEach { seen += it }
+            parse(existing).order.forEach { seen += it }
+            seen.toList()
+        } else {
+            parse(existing).order
+        }
+        val orderSet = baseOrder.toSet()
         val liveById = liveRows.associateBy { it.playlistId }
         val liveIds = liveById.keys
-        val finalOrder = order.filter { it in liveIds } +
+        val finalOrder = baseOrder.filter { it in liveIds } +
             liveRows.filter { it.playlistId !in orderSet }.map { it.playlistId }
         val playlists = buildJsonArray {
             finalOrder.forEach { id ->

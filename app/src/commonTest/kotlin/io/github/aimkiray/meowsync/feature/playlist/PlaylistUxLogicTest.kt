@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.feature.playlist
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.data.PlaylistAppendOutcome
+import io.github.aimkiray.meowsync.core.data.PlaylistCreateAndAppendOutcome
 import io.github.aimkiray.meowsync.core.download.DownloadRefreshScanner
 import io.github.aimkiray.meowsync.feature.downloads.downloadStateNotice
 import kotlin.test.Test
@@ -318,5 +319,33 @@ class PlaylistUxLogicTest {
             "加入歌单失败",
             playlistAppendNotice(outcome(PlaylistAppendResult.INVALID), "曲"),
         )
+    }
+
+    @Test
+    fun `parseNeteaseSongIdInput 解析纯数字与网易云分享链接`() {
+        assertEquals("186016", parseNeteaseSongIdInput("186016"))
+        assertEquals("186016", parseNeteaseSongIdInput("https://music.163.com/#/song?id=186016"))
+        assertEquals("186016", parseNeteaseSongIdInput("https://music.163.com/song?foo=1&id=186016&bar=2"))
+        assertEquals("186016", parseNeteaseSongIdInput("https://music.163.com/song/186016"))
+        assertNull(parseNeteaseSongIdInput("周杰伦 晴天"))
+    }
+
+    @Test
+    fun `playlistCreateAndAppendNotice 与 playlistUpdateErrorMessage 文案映射`() {
+        assertEquals(
+            "已创建《深夜》并加入歌曲",
+            playlistCreateAndAppendNotice(
+                PlaylistCreateAndAppendOutcome(true, "local_pl_1", "深夜", false, PlaylistAppendResult.ADDED),
+            ),
+        )
+        assertEquals(
+            "已创建《深夜(2)》（重名已自动编号）并加入歌曲",
+            playlistCreateAndAppendNotice(
+                PlaylistCreateAndAppendOutcome(true, "local_pl_2", "深夜(2)", true, PlaylistAppendResult.ADDED),
+            ),
+        )
+        assertEquals("请输入歌单名称", playlistCreateAndAppendNotice(PlaylistCreateAndAppendOutcome(false)))
+        assertEquals("已存在同名歌单", playlistUpdateErrorMessage(PlaylistUpdateError.DUPLICATE_NAME))
+        assertEquals("封面链接不受支持", playlistUpdateErrorMessage(PlaylistUpdateError.BAD_COVER))
     }
 }

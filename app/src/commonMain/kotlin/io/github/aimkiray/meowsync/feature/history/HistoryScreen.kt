@@ -150,7 +150,7 @@ fun HistoryScreen(
                         }
                         itemsIndexed(
                             playlists,
-                            key = { i, p -> "pl_$i:${p.id}" },
+                            key = { _, p -> "pl:${p.id}" },
                         ) { _, entry ->
                             PlaylistHistoryRow(
                                 entry = entry,
@@ -164,7 +164,7 @@ fun HistoryScreen(
                         }
                         itemsIndexed(
                             tracks,
-                            key = { i, t -> "tr_$i:${t.id}" },
+                            key = { _, t -> "tr:${t.id}" },
                         ) { i, track ->
                             TrackRow(
                                 track = track,
@@ -224,6 +224,7 @@ fun HistoryScreen(
             playlists = addablePlaylists,
             onPick = { viewModel.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAdd(name, t) },
         )
     }
 
@@ -251,12 +252,7 @@ fun HistoryScreen(
  */
 @Composable
 private fun SectionHeader(text: String) {
-    val headerBg = if (isIpodChrome()) {
-        LocalIpodColors.current.background.copy(alpha = 0.92f)
-    } else {
-        PixelColors.pxBg.copy(alpha = 0.85f)
-    }
-    Column(Modifier.fillMaxWidth().background(headerBg)) {
+    Column(Modifier.fillMaxWidth().background(PixelColors.pxBg.copy(alpha = 0.85f))) {
         PixelText(
             text = text,
             style = PixelTypography.caption,

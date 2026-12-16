@@ -6,6 +6,7 @@ import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.network.ApiException
+import io.github.aimkiray.meowsync.core.network.CleartextPolicyException
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MusicRepository
 import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
@@ -125,6 +126,21 @@ class IosPlaybackErrorMapperTest {
             serverBase = "http://srv.local:8080/",
         )
         assertEquals(PlaybackErrorAction.LOG_ONLY, c.action)
+    }
+
+    @Test
+    fun `classify - CleartextPolicyException 归 LOG_ONLY 不误判网络中断`() {
+        val c = classifyIosPlaybackError(
+            error = null,
+            errorLog = null,
+            resolveError = CleartextPolicyException(),
+            responseHeaders = null,
+            unplayableReason = null,
+            failedUri = "http://public.example/a.mp3",
+            serverBase = "https://srv.example/",
+        )
+        assertEquals(PlaybackErrorAction.LOG_ONLY, c.action)
+        assertTrue(c.cleartextBlocked)
     }
 
     // ── §8.8 瞬时错误退避链（onItemFailedToPlay 端到端；实时钟泵驱）──
