@@ -274,6 +274,7 @@ fun SearchScreen(
             playlists = addablePlaylists,
             onPick = { viewModel.addToPlaylist(t, it.playlistId) },
             onDismiss = { addToPlaylistTarget = null },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAdd(name, t) },
         )
     }
 

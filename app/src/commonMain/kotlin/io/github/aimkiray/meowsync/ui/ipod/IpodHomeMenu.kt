@@ -101,6 +101,7 @@ fun IpodHomeMenu(
     onOpenPlayer: () -> Unit,
     onOpenLyrics: () -> Unit = {},
     onShuffle: () -> Unit,
+    onCreatePlaylist: () -> Unit = {},
     onImport: () -> Unit,
     onRetryArchives: () -> Unit,
     onRefreshArchive: (ServerPlaylist) -> Unit = {},
@@ -424,6 +425,7 @@ fun IpodHomeMenu(
                     playing = playing,
                     overlayOpen = overlayOpen,
                     onDismissOverlay = onDismissOverlay,
+                    onCreatePlaylist = onCreatePlaylist,
                     onOpenPlaylist = onOpenPlaylist,
                     onLocalBack = {
                         setPage(IpodHomePage.Music)
@@ -948,6 +950,7 @@ private fun IpodPlaylistCollection(
     playing: Boolean,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
+    onCreatePlaylist: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onLocalBack: () -> Boolean,
     wheelEnabled: Boolean,
@@ -956,8 +959,9 @@ private fun IpodPlaylistCollection(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    val ids = playlists.map { it.playlistId }
-    val enabled = playlists.map { true }
+    val createKey = "__create_playlist__"
+    val ids = listOf(createKey) + playlists.map { it.playlistId }
+    val enabled = ids.map { true }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     val liveIndex = rememberLiveSelectionIndex(selectedIndex)
     LaunchedEffect(selectedIndex, ids) {
@@ -966,7 +970,7 @@ private fun IpodPlaylistCollection(
     }
     IpodMenuTarget(
         enabled = wheelEnabled,
-        itemCount = playlists.size,
+        itemCount = ids.size,
         onStep = { delta ->
             wheelStepIfUnlocked(overlayOpen, delta) {
                 val next = liveIndex.step(enabled, it)
@@ -975,22 +979,40 @@ private fun IpodPlaylistCollection(
         },
         onActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
-                ids.getOrNull(liveIndex.current)?.let { onOpenPlaylist(libraryPlaylistRouteId(it)) }
+                val id = ids.getOrNull(liveIndex.current) ?: return@wheelActivateIfUnlocked
+                if (id == createKey) {
+                    onCreatePlaylist()
+                } else {
+                    onOpenPlaylist(libraryPlaylistRouteId(id))
+                }
             }
         },
         onLocalBack = { wheelLocalBackOverlay(overlayOpen, onDismissOverlay, onLocalBack) },
     )
     Column(modifier.fillMaxSize()) {
         IpodStatusBar(title = IpodMenuTree.PLAYLISTS_TITLE, playing = playing)
-        if (playlists.isEmpty()) {
-            EmptyState(
-                icon = PixelIcons.Heart,
-                title = "还没有歌单",
-                subtitle = "同步后出现在这里",
-            )
-        } else {
-            val base = LocalServerUrlProvider.current
-            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        val base = LocalServerUrlProvider.current
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            item(key = createKey) {
+                IpodMenuRow(
+                    label = "新建歌单",
+                    selected = selectedIndex == 0,
+                    onClick = {
+                        if (overlayOpen) return@IpodMenuRow
+                        onSelectedId(createKey)
+                        onCreatePlaylist()
+                    },
+                )
+            }
+            if (playlists.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState(
+                        icon = PixelIcons.Heart,
+                        title = "还没有歌单",
+                        subtitle = "可新建歌单或等待同步",
+                    )
+                }
+            } else {
                 itemsIndexed(playlists, key = { _, p -> p.playlistId }) { index, p ->
                     val routeId = libraryPlaylistRouteId(p.playlistId)
                     val downloaded = downloadedCounts[routeId] ?: 0
@@ -1001,7 +1023,7 @@ private fun IpodPlaylistCollection(
                             downloadedCount = downloaded,
                             tombstoned = p.fromIndexOnly && p.playlistId in tombstonedIds,
                         ),
-                        selected = index == selectedIndex,
+                        selected = index + 1 == selectedIndex,
                         coverUrl = coverThumbUrl(p.coverImgUrl, IPOD_COVER_THUMB_PX, base),
                         onClick = {
                             if (overlayOpen) return@IpodMediaRow
@@ -1038,10 +1060,11 @@ private fun IpodArchivesPage(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    val rows = (archives as? ScreenState.Ready)?.data.orEmpty()
+    val ready = archives as? ScreenState.Ready
+    val rows = ready?.data.orEmpty()
     val optionsPlaylist = optionsId?.let { id -> rows.firstOrNull { it.id.toString() == id } }
-    LaunchedEffect(optionsId, rows) {
-        if (optionsId != null && optionsPlaylist == null) onOptionsId(null)
+    LaunchedEffect(optionsId, ready, rows) {
+        if (ready != null && optionsId != null && optionsPlaylist == null) onOptionsId(null)
     }
     val ids = listOf("import") + rows.map { it.id.toString() }
     val enabled = List(ids.size) { index ->
@@ -1049,7 +1072,7 @@ private fun IpodArchivesPage(
     }
     val selectedIndex = preserveSelection(ids, enabled, selectedId)
     if (optionsPlaylist != null) {
-        BackHandler(enabled = LocalIpodDestinationActive.current) { onOptionsId(null) }
+        BackHandler(enabled = LocalIpodDestinationActive.current && wheelEnabled && !overlayOpen) { onOptionsId(null) }
         ArchiveOptionsPage(
             playlist = optionsPlaylist,
             archivesBusy = archivesBusy,

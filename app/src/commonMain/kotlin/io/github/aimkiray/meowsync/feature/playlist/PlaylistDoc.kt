@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.longOrNull
@@ -31,7 +32,37 @@ object PlaylistDoc {
         val coverImgUrl: String?,
         val description: String?,
         val tracks: List<Track>,
+        val nameCustom: Boolean = false,
+        val originName: String? = null,
+        val coverCustom: Boolean = false,
+        val originCoverImgUrl: String? = null,
     )
+
+    /**
+     * 对齐 Web `playlistDisplayCover`（playlist-edit.js:147）：
+     * 自建空白单（`^local_pl_\d+$`）且无手动封面（`coverCustom != true`）时跟随首曲封面；
+     * 其余歌单优先 `coverImgUrl`，空时回落 `picUrl`。
+     */
+    fun displayCoverOf(doc: JsonObject, playlistId: String? = null): String? {
+        val id = playlistId ?: (doc["id"] as? JsonPrimitive)?.contentOrNull
+        val coverCustom = (doc["coverCustom"] as? JsonPrimitive)?.booleanOrNull == true
+        if (isBlankLocalPlaylistId(id) && !coverCustom) {
+            val firstTrack = (doc["tracks"] as? JsonArray)?.firstOrNull() as? JsonObject
+            return firstTrack?.let(::rawTrackCoverUrl)
+        }
+        return (doc["coverImgUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (doc["picUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
+    private fun rawTrackCoverUrl(trackObj: JsonObject): String? {
+        val direct = (trackObj["picUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct
+        val al = trackObj["al"] as? JsonObject
+        val alPic = (al?.get("picUrl") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        if (alPic != null) return alPic
+        val album = trackObj["album"] as? JsonObject
+        return (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
 
     /** rawJson → JsonObject（非对象/坏 JSON → null）；供调用方先判形态再走合并 */
     fun rawObject(rawJson: String?, json: Json): JsonObject? {
@@ -58,7 +89,12 @@ object PlaylistDoc {
      * （远端单 sync 文档无 tracks 的形态），其余覆盖层一律照常应用——
      * 与 Web `selectPlaylist`「fetched − removed + added → overrides → order」同口径。
      */
-    fun parse(doc: JsonObject, json: Json, fetchedTracks: List<Track>? = null): Parsed {
+    fun parse(
+        doc: JsonObject,
+        json: Json,
+        fetchedTracks: List<Track>? = null,
+        playlistId: String? = null,
+    ): Parsed {
         val removed = stringIdSet(doc["removedTrackIds"])
         val fetched = fetchedTracks ?: trackArray(doc["tracks"], json)
         val fetchedIds = fetched.mapTo(HashSet(fetched.size)) { it.id }
@@ -70,11 +106,23 @@ object PlaylistDoc {
         val overrides = doc["trackOverrides"] as? JsonObject
         val merged = (base + added).map { applyTrackOverrides(it, overrides?.get(it.id)) }
         val ordered = applyTrackOrder(merged, stringIdList(doc["trackOrder"]))
+        val coverCustom = (doc["coverCustom"] as? JsonPrimitive)?.booleanOrNull == true
+        val id = playlistId ?: (doc["id"] as? JsonPrimitive)?.contentOrNull
+        val resolvedCover = if (isBlankLocalPlaylistId(id) && !coverCustom) {
+            ordered.firstOrNull()?.let { it.picUrl ?: it.albumOrNull?.picUrl }?.takeIf { it.isNotBlank() }
+        } else {
+            (doc["coverImgUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (doc["picUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }
         return Parsed(
             name = (doc["name"] as? JsonPrimitive)?.contentOrNull ?: "",
-            coverImgUrl = (doc["coverImgUrl"] as? JsonPrimitive)?.contentOrNull,
+            coverImgUrl = resolvedCover,
             description = (doc["description"] as? JsonPrimitive)?.contentOrNull,
             tracks = ordered,
+            nameCustom = (doc["nameCustom"] as? JsonPrimitive)?.booleanOrNull == true,
+            originName = (doc["originName"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+            coverCustom = coverCustom,
+            originCoverImgUrl = (doc["originCoverImgUrl"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -111,7 +159,8 @@ object PlaylistDoc {
             out = out.copy(ar = listOf(Artist(name = it.ifEmpty { "未知艺术家" })))
         }
         (o["album"] as? JsonPrimitive)?.contentOrNull?.let { albumName ->
-            val base = (out.al as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            val base = ((out.al as? JsonObject) ?: (out.album as? JsonObject))?.toMutableMap()
+                ?: mutableMapOf()
             base["name"] = JsonPrimitive(albumName)
             out = out.copy(al = JsonObject(base))
         }

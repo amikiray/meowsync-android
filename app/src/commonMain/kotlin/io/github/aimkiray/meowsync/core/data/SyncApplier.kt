@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.core.data
 
 import io.github.aimkiray.meowsync.core.model.SyncItem
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistDoc
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlinx.serialization.json.JsonArray
@@ -104,7 +105,7 @@ class SyncApplier {
                 SyncedPlaylistEntity(
                     playlistId = playlistId,
                     name = (value["name"] as? JsonPrimitive)?.contentOrNull ?: "",
-                    coverImgUrl = (value["coverImgUrl"] as? JsonPrimitive)?.contentOrNull,
+                    coverImgUrl = PlaylistDoc.displayCoverOf(value, playlistId),
                     trackCount = (value["trackCount"] as? JsonPrimitive)?.intOrNull
                         ?: (value["tracks"] as? JsonArray)?.size ?: 0,
                     updatedAt = ts,

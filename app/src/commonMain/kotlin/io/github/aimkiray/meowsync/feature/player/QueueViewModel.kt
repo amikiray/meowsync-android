@@ -17,6 +17,7 @@ import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -71,34 +72,24 @@ class QueueViewModel(
     fun move(fromIndex: Int, toIndex: Int) = launch {
         if (fromIndex == toIndex) return@launch
         runSuspendCatching { queueManager.moveQueueItem(fromIndex, toIndex) }
-            .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
+            .onFailure { notify("移动失败") }
     }
 
     /**
-     * 菜单「上移/下移」（拖拽的无障碍替代）：按 queueId 实时解析下标，
-     * 落点夹取 [currentIndex+1, size-1] 合法域后委托 moveQueueItem。
+     * 菜单「上移/下移」（拖拽的无障碍替代）：在 QueueManager 锁内按 queueId 实时解析下标并移动，
+     * 消除读快照→进锁间的 TOCTOU 错移竞态。
      */
     fun moveByQueueId(queueId: Long, delta: Int) = launch {
-        val s = queueState.value
-        val idx = s.items.indexOfFirst { it.queueId == queueId }
-        val min = s.currentIndex + 1
-        val max = s.items.size - 1
-        if (idx < min || min > max) return@launch
-        val to = (idx + delta).coerceIn(min, max)
-        if (to == idx) return@launch
-        runSuspendCatching { queueManager.moveQueueItem(idx, to) }
-            .onFailure { notify("移动失败：${it.message ?: ""}".trim()) }
+        runSuspendCatching { queueManager.moveByQueueId(queueId, delta) }
+            .onFailure { notify("移动失败") }
     }
 
     /**
-     * 按 queueId 定位删除——菜单/滑动手势发起时刻捕获的下标可能在操作间隙
-     * 因自动连播/外部编辑前移而漂移，落点以实时下标为准。
+     * 按 queueId 定位删除——在 QueueManager 锁内按身份定位，消除并发切歌/连删时的 TOCTOU 误删。
      */
     fun removeByQueueId(queueId: Long) = launch {
-        val idx = queueState.value.items.indexOfFirst { it.queueId == queueId }
-        if (idx < 0) return@launch
-        runSuspendCatching { queueManager.removeQueueItem(idx) }
-            .onFailure { notify("移除失败：${it.message ?: ""}".trim()) }
+        runSuspendCatching { queueManager.removeByQueueId(queueId) }
+            .onFailure { notify("移除失败") }
     }
 
     /** §9.3 清空 NextUp 区段（保留 previous/current/main） */
@@ -165,6 +156,12 @@ class QueueViewModel(
     fun addToPlaylist(track: Track, playlistId: String) = launch {
         runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { notify(playlistCreateAndAppendNotice(it)) }
             .onFailure { notify(it.userMessage()) }
     }
 

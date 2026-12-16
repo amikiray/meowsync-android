@@ -22,6 +22,7 @@ import io.github.aimkiray.meowsync.feature.downloads.downloadSourcePlaylistId
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -183,6 +184,12 @@ class PlayerViewModel(
     fun addToPlaylist(track: Track, playlistId: String) = launch {
         runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { notify(playlistAppendNotice(it, track.name)) }
+            .onFailure { notify(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { notify(playlistCreateAndAppendNotice(it)) }
             .onFailure { notify(it.userMessage()) }
     }
 

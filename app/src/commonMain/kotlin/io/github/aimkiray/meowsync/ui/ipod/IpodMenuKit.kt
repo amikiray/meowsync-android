@@ -471,6 +471,8 @@ internal fun nearestEdgeScrollDeltaPx(
     viewportEnd: Float,
 ): Float = when {
     itemStart >= viewportStart && itemEnd <= viewportEnd -> 0f
+    // 高条目已占满整视口（顶高于上缘且底低于下缘）时原地不动，防上下震荡
+    itemStart <= viewportStart && itemEnd >= viewportEnd -> 0f
     itemStart < viewportStart -> itemStart - viewportStart
     itemEnd > viewportEnd -> itemEnd - viewportEnd
     else -> 0f
@@ -515,7 +517,7 @@ suspend fun LazyListState.jumpToSelectedIfHidden(index: Int, topInsetPx: Int = 0
             viewportStart = effectiveViewportStartPx(layoutInfo.viewportStartOffset, inset),
             viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
         )
-        if (delta != 0f) dispatchRawDelta(delta)
+        if (delta != 0f) scroll { scrollBy(delta) }
         return
     }
     val lastVisible = visible.lastOrNull()?.index
@@ -529,7 +531,7 @@ suspend fun LazyListState.jumpToSelectedIfHidden(index: Int, topInsetPx: Int = 0
         viewportEnd = layoutInfo.viewportEndOffset.toFloat(),
         goingDown = goingDown,
     )
-    if (delta != 0f) dispatchRawDelta(delta)
+    if (delta != 0f) scroll { scrollBy(delta) }
 }
 
 @Composable
@@ -577,7 +579,7 @@ fun IpodOptionsList(
     Column(modifier.fillMaxSize()) {
         IpodStatusBar(title = title, playing = playing)
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
-            itemsIndexed(labels, key = { _, label -> label }) { index, label ->
+            itemsIndexed(labels, key = { index, label -> "$index:$label" }) { index, label ->
                 IpodMenuRow(
                     label = label,
                     selected = index == selectedIndex,
@@ -605,8 +607,13 @@ fun IpodTrackDownloadOptions(
     onDelete: () -> Unit,
     onBack: () -> Boolean,
     wheelEnabled: Boolean = true,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
-    val labels = ipodTrackOptionLabels(downloaded)
+    val removeLabel = "从歌单移除"
+    val labels = buildList {
+        addAll(ipodTrackOptionLabels(downloaded))
+        if (onRemoveFromPlaylist != null) add(removeLabel)
+    }
     var selectedId by rememberSaveable { mutableStateOf<String?>(labels.firstOrNull()) }
     IpodOptionsList(
         title = IpodMenuTree.OPTIONS_TITLE,
@@ -621,6 +628,7 @@ fun IpodTrackDownloadOptions(
             when (labels.getOrNull(index)) {
                 IpodMenuTree.DOWNLOAD_TITLE -> onDownload()
                 IpodMenuTree.DELETE_DOWNLOAD_TITLE -> onDelete()
+                removeLabel -> onRemoveFromPlaylist?.invoke()
             }
         },
         onLocalBack = onBack,

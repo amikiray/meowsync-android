@@ -1,5 +1,7 @@
 package io.github.aimkiray.meowsync.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -8,19 +10,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.aimkiray.meowsync.core.data.LibraryPlaylistBrief
 import io.github.aimkiray.meowsync.core.util.coverThumbUrl
+import io.github.aimkiray.meowsync.feature.playlist.PLAYLIST_NAME_MAX_CODE_POINTS
+import io.github.aimkiray.meowsync.feature.playlist.sliceCodePoints
 import io.github.aimkiray.meowsync.ui.pixel.PixelBottomSheet
+import io.github.aimkiray.meowsync.ui.pixel.PixelButton
+import io.github.aimkiray.meowsync.ui.pixel.PixelButtonSize
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import io.github.aimkiray.meowsync.ui.pixel.PixelDivider
 import io.github.aimkiray.meowsync.ui.pixel.PixelEmptyState
 import io.github.aimkiray.meowsync.ui.pixel.PixelIcons
 import io.github.aimkiray.meowsync.ui.pixel.PixelListItem
 import io.github.aimkiray.meowsync.ui.pixel.PixelText
+import io.github.aimkiray.meowsync.ui.pixel.PixelTextField
 import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 
 /**
@@ -46,7 +61,17 @@ fun AddToPlaylistSheet(
     playlists: List<LibraryPlaylistBrief>,
     onPick: (LibraryPlaylistBrief) -> Unit,
     onDismiss: () -> Unit,
+    onCreateAndAdd: ((String) -> Unit)? = null,
 ) {
+    var newName by remember { mutableStateOf("") }
+
+    fun submitNew() {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || onCreateAndAdd == null) return
+        onCreateAndAdd(trimmed)
+        onDismiss()
+    }
+
     PixelBottomSheet(onDismiss = onDismiss) {
         PixelText(
             text = "添加到歌单",
@@ -62,7 +87,7 @@ fun AddToPlaylistSheet(
                 title = "暂无歌单",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 160.dp),
+                    .heightIn(min = 120.dp),
             )
         } else {
             LazyColumn(
@@ -89,9 +114,39 @@ fun AddToPlaylistSheet(
                         onClick = { onPick(brief); onDismiss() },
                     )
                 }
-                // 壳底尾距：TrackMenuSheet `Spacer(height=12)` 同惯例
-                item { Spacer(Modifier.height(12.dp)) }
+                if (onCreateAndAdd == null) {
+                    // 壳底尾距：TrackMenuSheet `Spacer(height=12)` 同惯例
+                    item { Spacer(Modifier.height(12.dp)) }
+                }
             }
+        }
+        if (onCreateAndAdd != null) {
+            PixelDivider(thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PixelTextField(
+                    value = newName,
+                    onValueChange = { newName = sliceCodePoints(it, PLAYLIST_NAME_MAX_CODE_POINTS) },
+                    placeholder = "输入新歌单名并加入",
+                    singleLine = true,
+                    dense = true,
+                    modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitNew() }),
+                )
+                PixelButton(
+                    label = "新建并加入",
+                    onClick = ::submitNew,
+                    size = PixelButtonSize.Small,
+                    enabled = newName.isNotBlank(),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

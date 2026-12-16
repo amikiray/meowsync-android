@@ -31,7 +31,7 @@ data class Track(
     val youtube: YoutubeMeta? = null,
     val qq: QqMeta? = null,
     val file: FileMeta? = null,
-    val custom: JsonObject? = null,
+    val custom: JsonElement? = null,         // Web 编辑曲目落 Boolean(true)，旧/扩展数据可为 JsonObject
 ) {
     val durationMs: Long get() = dt ?: duration?.let { if (it < 100000) it * 1000 else it } ?: 0L
 

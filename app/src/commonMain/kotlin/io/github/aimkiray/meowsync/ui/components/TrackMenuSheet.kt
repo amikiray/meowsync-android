@@ -88,6 +88,8 @@ fun TrackMenuSheet(
     downloadState: DownloadState? = null,
     onDeleteDownload: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onEditTrack: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -153,6 +155,13 @@ fun TrackMenuSheet(
                     onClick = { onSwitchSource?.invoke(); onDismiss() },
                 )
             }
+            if (onEditTrack != null) {
+                MenuActionRow(
+                    icon = PixelIcons.Pencil,
+                    label = "编辑歌曲信息",
+                    onClick = { onEditTrack(); onDismiss() },
+                )
+            }
             if (onMoveUp != null) {
                 MenuActionRow(
                     icon = PixelIcons.ChevronDown,
@@ -166,6 +175,14 @@ fun TrackMenuSheet(
                     icon = PixelIcons.ChevronDown,
                     label = "下移",
                     onClick = { onMoveDown(); onDismiss() },
+                )
+            }
+            if (onRemoveFromPlaylist != null) {
+                MenuActionRow(
+                    icon = PixelIcons.Trash,
+                    label = "从歌单移除",
+                    tint = PixelColors.pxError,
+                    onClick = { onRemoveFromPlaylist(); onDismiss() },
                 )
             }
             if (onRemove != null) {
