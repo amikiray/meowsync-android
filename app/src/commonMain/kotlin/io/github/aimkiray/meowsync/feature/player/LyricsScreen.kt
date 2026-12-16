@@ -16,9 +16,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -32,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import io.github.aimkiray.meowsync.ui.nav.routeBase
+import io.github.aimkiray.meowsync.core.playback.PlaybackUiState
 import io.github.aimkiray.meowsync.core.playback.buffering
 import io.github.aimkiray.meowsync.core.playback.playingIntent
 import io.github.aimkiray.meowsync.feature.onboarding.LocalNavEntryId
@@ -55,7 +59,7 @@ import io.github.aimkiray.meowsync.ui.pixel.PixelTypography
 import io.github.aimkiray.meowsync.ui.pixel.adaptiveDecorWash
 import io.github.aimkiray.meowsync.ui.pixel.platformNavBottomPadding
 import io.github.aimkiray.meowsync.ui.pixel.rememberDecorImgAvg
-import io.github.aimkiray.meowsync.ui.pixel.rememberDecorPainter
+import io.github.aimkiray.meowsync.ui.pixel.rememberReadyDecorPainter
 import io.github.aimkiray.meowsync.ui.pixel.rememberSpinDegrees
 import coil3.compose.AsyncImagePainter
 import org.koin.compose.viewmodel.koinViewModel
@@ -99,7 +103,11 @@ fun LyricsScreen(
         return
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val playback by vm.playback.collectAsStateWithLifecycle()
+    // 拆分低频控制态与高频 positionMs/bufferedMs 进度流：500ms 心跳只刷新底栏进度条与时间叶节点，不整屏重组 LyricsScreen
+    val playbackState = vm.playback.collectAsStateWithLifecycle()
+    val playbackControls by remember(vm) {
+        vm.playback.map { it.copy(positionMs = 0L, bufferedMs = 0L) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.playback.value.copy(positionMs = 0L, bufferedMs = 0L))
     val queue by vm.queueState.collectAsStateWithLifecycle()
     val pickerState by vm.candidateState.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
@@ -130,11 +138,7 @@ fun LyricsScreen(
     // themepack-visual-v3 §0#11/§2：`lyrics_bg` 底图（链 player_theme_lyric_bg
     // → player_theme_bg）——painter Success 才进树（无半成品空帧）
     val lyricsBgPath = LocalPixelDecor.current.lyricsBgPath
-    val lyricsBg = lyricsBgPath
-        ?.let { rememberDecorPainter(it) }
-        ?.takeIf {
-            it.state.collectAsState().value is AsyncImagePainter.State.Success
-        }
+    val lyricsBg = rememberReadyDecorPainter(lyricsBgPath)
 
     // themepack-lyrics 自适应染层：按 decor 图实测均值亮度解 α——亮包+暗图
     // 时 floor 0.50 亮纱把深图洗成中调、暗字亮字双杀（QQ 紫包 10006048：
@@ -220,12 +224,6 @@ fun LyricsScreen(
                     // → 透明底 + 藏两条 PixelDivider——pxSurface 实块 + 硬线会切碎
                     // 壁纸；控件浮于壁纸（染层保对比底线）。非壁纸态原样。
                     val chromeless = lyricsBg != null
-                    // R4-01 配对锚修正：底栏计时与顶栏标题/词表同锚——比对对象为
-                    //「所呈条目」（ui.queueId，load()/queueId 收集器同源置位）而非
-                    // queue.current：瞬窗内 A 标题下显 0（安全向），ui 翻 B 后
-                    // B 计时自然接续（playback 基准戳滞后旧投影时同显 0；
-                    // progressOwnerPosition 真决策）
-                    val ownedPositionMs = progressOwnerPosition(playback, ui.queueId)
                     Column(
                         Modifier.fillMaxWidth().background(
                             if (chromeless) Color.Transparent else PixelColors.pxSurface,
@@ -254,10 +252,12 @@ fun LyricsScreen(
                             PixelDivider(thickness = 1.dp)
                         }
                         // 迷你播放条：3dp 分段进度 + prev/play/next 运输行（看词时仍可控制）。
-                        // 进度条 pxPrimary 填充不过词文色地板——非文字槽，收敛会改
-                        // 填充色观感（评审取舍，见 legibleRef 处记录）
+                        // 进度条在绘制期读取 playbackState.value，零组合开销
                         PixelProgressBar(
-                            progress = { progressFraction(ownedPositionMs, playback.durationMs) },
+                            progress = {
+                                val p = playbackState.value
+                                progressFraction(progressOwnerPosition(p, ui.queueId), p.durationMs)
+                            },
                             height = 3.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -286,11 +286,11 @@ fun LyricsScreen(
                                 // P1/P3：意图位图标（缓冲期消死窗）+ 缓冲菊花——
                                 // 菊花仅在「缓冲中且有播放意图」才挂，pWR=false+
                                 // BUFFERING 按意图显钮不挂菊花
-                                val bufferingSpinner = playback.buffering && playback.playingIntent
+                                val bufferingSpinner = playbackControls.buffering && playbackControls.playingIntent
                                 PixelIconButton(
                                     icon = when {
                                         bufferingSpinner -> PixelIcons.Loader
-                                        playback.playingIntent -> PixelIcons.Pause
+                                        playbackControls.playingIntent -> PixelIcons.Pause
                                         else -> PixelIcons.Play
                                     },
                                     iconModifier = if (bufferingSpinner) {
@@ -302,7 +302,7 @@ fun LyricsScreen(
                                     onClick = { vm.togglePlayPause() },
                                     contentDescription = when {
                                         bufferingSpinner -> "缓冲中"
-                                        playback.playingIntent -> "暂停"
+                                        playbackControls.playingIntent -> "暂停"
                                         else -> "播放"
                                     },
                                     boxed = false,
@@ -315,12 +315,10 @@ fun LyricsScreen(
                                 )
                             }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                                PixelText(
-                                    text = lyricsTimeLabel(ownedPositionMs, playback.durationMs),
-                                    style = PixelTypography.mono,
+                                LyricsTimeLabel(
+                                    playbackState = playbackState,
+                                    ownerQueueId = ui.queueId,
                                     color = chromeTextDim,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(end = 8.dp),
                                 )
                             }
@@ -401,4 +399,22 @@ fun LyricsScreen(
             onDismiss = vm::dismissPicker,
         )
     }
+}
+
+@Composable
+private fun LyricsTimeLabel(
+    playbackState: State<PlaybackUiState>,
+    ownerQueueId: Long?,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val p = playbackState.value
+    PixelText(
+        text = lyricsTimeLabel(progressOwnerPosition(p, ownerQueueId), p.durationMs),
+        style = PixelTypography.mono,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }

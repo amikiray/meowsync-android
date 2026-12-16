@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -139,6 +140,9 @@ class IpodDeviceChrome(
     val control: Color,
     val controlBorder: Color,
     val noiseAlpha: Float,
+    val isDarkChassis: Boolean = false,
+    val vignetteColor: Color = if (isDarkChassis) Color.Black else Color(0xFF555555),
+    val wheelBorder: Color = controlBorder,
 ) {
     /**
      * tannerv `#e3e3e3 → #d6d6d6` / `#7d7c7d → #1e1e1e` with an ease so a
@@ -164,6 +168,7 @@ val IpodSilverChrome = IpodDeviceChrome(
     control = Color(0xFFFFFFFF),
     controlBorder = Color(0xFFB9B9B9),
     noiseAlpha = 0f,
+    isDarkChassis = false,
 )
 
 val IpodBlackChrome = IpodDeviceChrome(
@@ -177,10 +182,82 @@ val IpodBlackChrome = IpodDeviceChrome(
     control = Color(0xFF7D7C7D),
     controlBorder = Color(0xFF1A1A1A),
     noiseAlpha = 0f,
+    isDarkChassis = true,
 )
 
-fun ipodDeviceChrome(deviceColor: String): IpodDeviceChrome =
-    if (deviceColor == "black") IpodBlackChrome else IpodSilverChrome
+/** 经典 U2 特别版：曜石黑机身 + 绯红转盘 + 炭黑中央键 */
+val IpodU2Chrome = IpodDeviceChrome(
+    bodyTop = Color(0xFF6B6A6C),
+    bodyBottom = Color(0xFF1A1A1C),
+    wheel = Color(0xFFD61F2C),
+    wheelInnerTop = Color(0xFF1A1A1C),
+    wheelInnerBottom = Color(0xFF1A1A1C),
+    accent = Color(0xFFFFFFFF),
+    icon = Color(0xFFFFFFFF),
+    control = Color(0xFF3E3E42),
+    controlBorder = Color(0xFF1A1A1C),
+    noiseAlpha = 0f,
+    isDarkChassis = true,
+    wheelBorder = Color(0xFF7D111A),
+)
+
+/** 樱花粉特别版：珍珠粉白机身 + 樱花粉转盘 + 纯白柔粉凹面中央键 */
+val IpodSakuraChrome = IpodDeviceChrome(
+    bodyTop = Color(0xFFF3ECEF),
+    bodyBottom = Color(0xFFE3D8DD),
+    wheel = Color(0xFFE67899),
+    wheelInnerTop = Color(0xFFD89EB0),
+    wheelInnerBottom = Color(0xFFD89EB0),
+    accent = Color(0xFFFFFFFF),
+    icon = Color(0xFFFFFFFF),
+    control = Color(0xFFFFFFFF),
+    controlBorder = Color(0xFFD9A6B5),
+    noiseAlpha = 0f,
+    isDarkChassis = false,
+    vignetteColor = Color(0xFF6A5960),
+    wheelBorder = Color(0xFFC96081),
+)
+
+/** 暗夜粉特别版：曜石黑机身 + 玫瑰粉转盘 + 炭黑中央键 */
+val IpodBlackPinkChrome = IpodDeviceChrome(
+    bodyTop = Color(0xFF6E6B6E),
+    bodyBottom = Color(0xFF1C1B1D),
+    wheel = Color(0xFFE1608B),
+    wheelInnerTop = Color(0xFF1C1B1D),
+    wheelInnerBottom = Color(0xFF1C1B1D),
+    accent = Color(0xFFFFFFFF),
+    icon = Color(0xFFFFFFFF),
+    control = Color(0xFF3F3D42),
+    controlBorder = Color(0xFF1C1B1D),
+    noiseAlpha = 0f,
+    isDarkChassis = true,
+    wheelBorder = Color(0xFF963455),
+)
+
+/** 红圈银特别版：经典银白机身 + 绯红转盘 + 纯白中央键 */
+val IpodRedWheelChrome = IpodDeviceChrome(
+    bodyTop = Color(0xFFE5E5E5),
+    bodyBottom = Color(0xFFD7D7D7),
+    wheel = Color(0xFFD61F2C),
+    wheelInnerTop = Color(0xFFC4B6B8),
+    wheelInnerBottom = Color(0xFFC4B6B8),
+    accent = Color(0xFFFFFFFF),
+    icon = Color(0xFFFFFFFF),
+    control = Color(0xFFFFFFFF),
+    controlBorder = Color(0xFFB5A9AB),
+    noiseAlpha = 0f,
+    isDarkChassis = false,
+    wheelBorder = Color(0xFFA31621),
+)
+
+fun ipodDeviceChrome(deviceColor: String): IpodDeviceChrome = when (deviceColor) {
+    SettingsRepository.DEVICE_COLOR_BLACK -> IpodBlackChrome
+    SettingsRepository.DEVICE_COLOR_U2 -> IpodU2Chrome
+    SettingsRepository.DEVICE_COLOR_SAKURA -> IpodSakuraChrome
+    SettingsRepository.DEVICE_COLOR_BLACK_PINK -> IpodBlackPinkChrome
+    SettingsRepository.DEVICE_COLOR_RED_WHEEL -> IpodRedWheelChrome
+    else -> IpodSilverChrome
+}
 
 /**
  * tannerv.com/ipod stack: `-apple-system, BlinkMacSystemFont, Segoe UI, Roboto,

@@ -53,7 +53,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     private var volumeSyncJob: Job? = null
 
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /**
      * B3 通知循环钮：`CommandButton(sessionCommand)` 进
@@ -140,7 +140,8 @@ class MeowSyncPlaybackService : MediaSessionService() {
             playerCommand: Int,
         ): Int {
             if (shouldRouteEndedPlay(exoPlayer.playbackState, playerCommand)) {
-                serviceScope.launch { queueManager.togglePlayPause() }
+                // 使用幂等的 play() 而非 togglePlayPause()，避免快速双击播放键二次触发立刻暂停
+                serviceScope.launch { queueManager.play() }
                 return SessionResult.RESULT_INFO_SKIPPED
             }
             if (shouldRouteSkip(playerCommand)) {

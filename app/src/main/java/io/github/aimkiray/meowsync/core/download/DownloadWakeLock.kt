@@ -18,11 +18,10 @@ class PowerManagerDownloadWakeLock(
 
     @Synchronized
     override fun acquire() {
-        if (lock?.isHeld == true) return
-        lock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG)?.apply {
+        val current = lock ?: pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG)?.apply {
             setReferenceCounted(false)
-            acquire(TIMEOUT_MS)
-        }
+        }.also { lock = it }
+        current?.acquire(TIMEOUT_MS)
     }
 
     @Synchronized

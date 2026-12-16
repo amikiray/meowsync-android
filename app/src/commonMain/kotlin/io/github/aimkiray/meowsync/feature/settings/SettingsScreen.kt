@@ -102,29 +102,17 @@ fun SettingsScreen(
         viewModel.importThemePack(path, hint)
     }
 
-    var showQualityDialog by rememberSaveable { mutableStateOf(false) }
-    var showLoopDialog by rememberSaveable { mutableStateOf(false) }
-    var showChromeDialog by rememberSaveable { mutableStateOf(false) }
-    var showThemeDialog by rememberSaveable { mutableStateOf(false) }
-    var showDeviceColorDialog by rememberSaveable { mutableStateOf(false) }
-    var showThemePackSheet by rememberSaveable { mutableStateOf(false) }
-    var showTokenDialog by rememberSaveable { mutableStateOf(false) }
-    var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
-    var showClearCacheDialog by rememberSaveable { mutableStateOf(false) }
-    var showAbout by rememberSaveable { mutableStateOf(false) }
+    var activeDialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
 
     LaunchedEffect(navController) {
         viewModel.navEvents.collect { navController.navigateTo(it) }
     }
-    if (isIpodChrome()) {
-        IpodSettingsMenu(navController, viewModel, uiState)
-        return
+    LaunchedEffect(viewModel) {
+        viewModel.notices.collect { snackbarHostState.showSnackbar(it) }
     }
-    LaunchedEffect(uiState.notice) {
-        uiState.notice?.let {
-            snackbarHostState.showSnackbar(it)
-            viewModel.consumeNotice()
-        }
+    if (isIpodChrome()) {
+        IpodSettingsMenu(navController, viewModel, uiState, snackbarHostState)
+        return
     }
 
     val entryId = LocalNavEntryId.current
@@ -179,7 +167,7 @@ fun SettingsScreen(
             SectionHeader("账号")
             AccountSection(
                 uiState = uiState,
-                onLogout = { showLogoutDialog = true },
+                onLogout = { activeDialog = SettingsDialog.Logout },
                 onGoLogin = { navController.navigateTo(NavTarget("login")) },
             )
             PixelDivider()
@@ -190,7 +178,7 @@ fun SettingsScreen(
                 headline = "默认音质",
                 value = qualityLabel(uiState.audioQuality),
                 leading = { TileIcon(PixelIcons.BadgeHd) },
-                onClick = { showQualityDialog = true },
+                onClick = { activeDialog = SettingsDialog.Quality },
             )
             // §9.1 循环模式三选项——写 SettingsRepository 真源，
             // QueueManager 收流镜像跟进（F1 单向数据流，屏侧不直触队列）
@@ -198,7 +186,7 @@ fun SettingsScreen(
                 headline = "循环模式",
                 value = loopModeLabel(uiState.loopMode),
                 leading = { TileIcon(PixelIcons.Repeat) },
-                onClick = { showLoopDialog = true },
+                onClick = { activeDialog = SettingsDialog.Loop },
             )
             PixelDivider()
 
@@ -224,7 +212,7 @@ fun SettingsScreen(
                     "已配置（••••••）"
                 },
                 leading = { TileIcon(PixelIcons.Lock) },
-                onClick = { showTokenDialog = true },
+                onClick = { activeDialog = SettingsDialog.Token },
             )
             PixelDivider()
 
@@ -234,7 +222,7 @@ fun SettingsScreen(
                 headline = "界面风格",
                 value = chromeLabel(uiState.uiChrome),
                 leading = { TileIcon(PixelIcons.Sliders) },
-                onClick = { showChromeDialog = true },
+                onClick = { activeDialog = SettingsDialog.Chrome },
             )
             PixelSettingTile(
                 headline = "主题",
@@ -245,14 +233,14 @@ fun SettingsScreen(
                     null
                 },
                 leading = { TileIcon(PixelIcons.Sliders) },
-                onClick = { showThemeDialog = true },
+                onClick = { activeDialog = SettingsDialog.Theme },
             )
             if (uiState.uiChrome == SettingsRepository.UI_CHROME_IPOD) {
                 PixelSettingTile(
                     headline = "机身颜色",
                     value = deviceColorLabel(uiState.deviceColor),
                     leading = { TileIcon(PixelIcons.Image) },
-                    onClick = { showDeviceColorDialog = true },
+                    onClick = { activeDialog = SettingsDialog.DeviceColor },
                 )
             }
             // themepack-A §5.5：主题包导入入口由 themePackImportSupported 门控（双端均已开）
@@ -262,7 +250,7 @@ fun SettingsScreen(
                     headline = "主题包",
                     value = themePackLabel(uiState.themeId, themePacks),
                     leading = { TileIcon(PixelIcons.Archive) },
-                    onClick = { showThemePackSheet = true },
+                    onClick = { activeDialog = SettingsDialog.ThemePack },
                 )
             }
             if (uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD) {
@@ -299,7 +287,7 @@ fun SettingsScreen(
                 headline = "清除缓存",
                 supporting = "清空封面与网络缓存（不影响已下载曲目与登录态）",
                 icon = PixelIcons.Trash,
-                onClick = { showClearCacheDialog = true },
+                onClick = { activeDialog = SettingsDialog.ClearCache },
             )
             PixelDivider()
 
@@ -309,34 +297,30 @@ fun SettingsScreen(
                 headline = "关于 MeowSync",
                 supporting = "版本 / 源码 / 连通性",
                 leading = { TileIcon(PixelIcons.InfoBox) },
-                onClick = { showAbout = true },
+                onClick = { activeDialog = SettingsDialog.About },
             )
             Spacer(Modifier.height(8.dp))
         }
     }
 
-    if (showAbout) {
-        AboutSheet(
+    when (activeDialog) {
+        SettingsDialog.About -> AboutSheet(
             serverUrl = uiState.serverUrl,
             pingResult = uiState.pingResult,
             onRefreshPing = viewModel::refreshPing,
-            onDismiss = { showAbout = false },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showQualityDialog) {
-        OptionDialog(
+        SettingsDialog.Quality -> OptionDialog(
             title = "默认音质",
             options = listOf(
                 SettingsRepository.QUALITY_HIGH to qualityLabel(SettingsRepository.QUALITY_HIGH),
                 SettingsRepository.QUALITY_STANDARD to qualityLabel(SettingsRepository.QUALITY_STANDARD),
             ),
             selected = uiState.audioQuality,
-            onSelect = { viewModel.setAudioQuality(it); showQualityDialog = false },
-            onDismiss = { showQualityDialog = false },
+            onSelect = { viewModel.setAudioQuality(it); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showLoopDialog) {
-        OptionDialog(
+        SettingsDialog.Loop -> OptionDialog(
             title = "循环模式",
             options = listOf(
                 "NONE" to loopModeLabel("NONE"),
@@ -344,88 +328,86 @@ fun SettingsScreen(
                 "ONE" to loopModeLabel("ONE"),
             ),
             selected = uiState.loopMode,
-            onSelect = { viewModel.setLoopMode(it); showLoopDialog = false },
-            onDismiss = { showLoopDialog = false },
+            onSelect = { viewModel.setLoopMode(it); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showChromeDialog) {
-        OptionDialog(
+        SettingsDialog.Chrome -> OptionDialog(
             title = "界面风格",
             options = listOf(
                 SettingsRepository.UI_CHROME_PIXEL to chromeLabel(SettingsRepository.UI_CHROME_PIXEL),
                 SettingsRepository.UI_CHROME_IPOD to chromeLabel(SettingsRepository.UI_CHROME_IPOD),
             ),
             selected = uiState.uiChrome,
-            onSelect = { viewModel.setUiChrome(it); showChromeDialog = false },
-            onDismiss = { showChromeDialog = false },
+            onSelect = { viewModel.setUiChrome(it); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showThemeDialog) {
-        OptionDialog(
+        SettingsDialog.Theme -> OptionDialog(
             title = "主题",
             options = SettingsRepository.THEME_MODES.map { it to themeLabel(it) }
                 .sortedBy { (mode, _) -> THEME_ORDER.indexOf(mode) },
             selected = uiState.themeMode,
-            onSelect = { viewModel.setThemeMode(it); showThemeDialog = false },
-            onDismiss = { showThemeDialog = false },
+            onSelect = { viewModel.setThemeMode(it); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showDeviceColorDialog) {
-        OptionDialog(
+        SettingsDialog.DeviceColor -> OptionDialog(
             title = "机身颜色",
-            options = listOf(
-                SettingsRepository.DEVICE_COLOR_SILVER to deviceColorLabel(SettingsRepository.DEVICE_COLOR_SILVER),
-                SettingsRepository.DEVICE_COLOR_BLACK to deviceColorLabel(SettingsRepository.DEVICE_COLOR_BLACK),
-            ),
+            options = deviceColorOptions(),
             selected = uiState.deviceColor,
-            onSelect = { viewModel.setDeviceColor(it); showDeviceColorDialog = false },
-            onDismiss = { showDeviceColorDialog = false },
+            onSelect = { viewModel.setDeviceColor(it); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showThemePackSheet && uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD) {
-        ThemePackSheet(
-            packs = themePacks,
-            themeId = uiState.themeId,
-            importing = uiState.themePackImporting,
-            onPick = themePackPicker,
-            onSelect = viewModel::setThemeId,
-            onDelete = viewModel::deleteThemePack,
-            onDismiss = { showThemePackSheet = false },
-        )
-    }
-    if (showTokenDialog) {
-        TokenDialog(
+        SettingsDialog.ThemePack -> if (uiState.uiChrome != SettingsRepository.UI_CHROME_IPOD) {
+            ThemePackSheet(
+                packs = themePacks,
+                themeId = uiState.themeId,
+                importing = uiState.themePackImporting,
+                onPick = themePackPicker,
+                onSelect = viewModel::setThemeId,
+                onDelete = viewModel::deleteThemePack,
+                onDismiss = { activeDialog = null },
+            )
+        }
+        SettingsDialog.Token -> TokenDialog(
             current = uiState.downloadToken,
-            onSave = { viewModel.setDownloadToken(it); showTokenDialog = false },
-            onClear = { viewModel.setDownloadToken(null); showTokenDialog = false },
-            onDismiss = { showTokenDialog = false },
+            onSave = { viewModel.setDownloadToken(it); activeDialog = null },
+            onClear = { viewModel.setDownloadToken(null); activeDialog = null },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showLogoutDialog) {
-        PixelDialog(
+        SettingsDialog.Logout -> PixelDialog(
             title = "退出登录",
             text = "将清除本机登录会话（已下载曲目保留）",
             icon = PixelIcons.Logout,
             confirmLabel = "退出登录",
-            onConfirm = { viewModel.logout(); showLogoutDialog = false },
+            onConfirm = { viewModel.logout(); activeDialog = null },
             confirmDestructive = true,
             dismissLabel = "取消",
-            onDismiss = { showLogoutDialog = false },
+            onDismiss = { activeDialog = null },
         )
-    }
-    if (showClearCacheDialog) {
-        // §6.16 危险项确认——清除动作仍走原 VM 调用
-        PixelDialog(
+        SettingsDialog.ClearCache -> PixelDialog(
             title = "清除缓存",
             text = "清空封面与网络缓存（不影响已下载曲目与登录态），确定继续？",
             icon = PixelIcons.Trash,
             confirmLabel = "清除",
-            onConfirm = { viewModel.clearCaches(context); showClearCacheDialog = false },
+            onConfirm = { viewModel.clearCaches(context); activeDialog = null },
             confirmDestructive = true,
             dismissLabel = "取消",
-            onDismiss = { showClearCacheDialog = false },
+            onDismiss = { activeDialog = null },
         )
+        null -> Unit
     }
+}
+
+private enum class SettingsDialog {
+    Quality,
+    Loop,
+    Chrome,
+    Theme,
+    DeviceColor,
+    ThemePack,
+    Token,
+    Logout,
+    ClearCache,
+    About,
 }
 
 /** §6.16 分节头：`title` 档 `pxPrimary`（对齐 PixelGallery `▮ SECTION` 口径）。 */
@@ -722,7 +704,23 @@ internal fun chromeLabel(chrome: String): String = when (chrome) {
     else -> "像素复古"
 }
 
+internal fun deviceColorOptions(): List<Pair<String, String>> =
+    SettingsRepository.DEVICE_COLOR_ORDER.map { it to deviceColorOptionLabel(it) }
+
+private fun deviceColorOptionLabel(color: String): String = when (color) {
+    SettingsRepository.DEVICE_COLOR_BLACK -> "黑色"
+    SettingsRepository.DEVICE_COLOR_U2 -> "U2 特别版（黑壳 · 红圈）"
+    SettingsRepository.DEVICE_COLOR_SAKURA -> "樱花粉（白壳 · 粉圈）"
+    SettingsRepository.DEVICE_COLOR_BLACK_PINK -> "暗夜粉（黑壳 · 粉圈）"
+    SettingsRepository.DEVICE_COLOR_RED_WHEEL -> "经典红圈（银壳 · 红圈）"
+    else -> "银色"
+}
+
 internal fun deviceColorLabel(color: String): String = when (color) {
     SettingsRepository.DEVICE_COLOR_BLACK -> "黑色"
+    SettingsRepository.DEVICE_COLOR_U2 -> "U2 红圈"
+    SettingsRepository.DEVICE_COLOR_SAKURA -> "樱花粉"
+    SettingsRepository.DEVICE_COLOR_BLACK_PINK -> "暗夜粉"
+    SettingsRepository.DEVICE_COLOR_RED_WHEEL -> "经典红圈"
     else -> "银色"
 }

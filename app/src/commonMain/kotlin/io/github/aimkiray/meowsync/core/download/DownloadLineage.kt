@@ -26,16 +26,17 @@ internal fun DownloadResult.requireComplete(part: PlatformFile) {
     }
 }
 
-internal data class ResumeValidator(val etag: String, val total: Long?)
+internal data class ResumeValidator(val etag: String, val total: Long?, val ext: String? = null)
 
 internal class DownloadLineage(private val marker: PlatformFile, private val key: String) {
     fun read(): ResumeValidator? = runCatching {
         val size = marker.diskLength() ?: return null
         if (size > 512) return null
         val fields = platformReadText(marker).split('\n')
-        if (fields.size != 3 || fields[0] != key || !strongEtag.matches(fields[1])) return null
+        if ((fields.size != 3 && fields.size != 4) || fields[0] != key || !strongEtag.matches(fields[1])) return null
         val total = fields[2].toLongOrNull()?.takeIf { it >= -1 } ?: return null
-        ResumeValidator(fields[1], total.takeIf { it >= 0 })
+        val ext = fields.getOrNull(3)?.takeIf { lineageExt.matches(it) }
+        ResumeValidator(fields[1], total.takeIf { it >= 0 }, ext)
     }.getOrNull()
 
     fun clear() = marker.removeDownloadPart()
@@ -46,10 +47,19 @@ internal class DownloadLineage(private val marker: PlatformFile, private val key
             platformWriteText(marker, "$key\n$etag\n${total ?: -1}")
         }
     }
+
+    /** 音频主体落盘 .part 后记录真实扩展名（供副工件期中断后的 100% .part 复用，避免无后缀 URL 误落 .mp3） */
+    fun recordExt(ext: String) {
+        if (!lineageExt.matches(ext)) return
+        val current = read() ?: return
+        marker.getParentFile()?.mkdirs()
+        platformWriteText(marker, "$key\n${current.etag}\n${current.total ?: -1}\n$ext")
+    }
 }
 
 // Accept a conservative subset of strong opaque tags; never persist URLs or signed headers.
 private val strongEtag = Regex("\"[A-Za-z0-9._-]{1,128}\"")
+private val lineageExt = Regex("[a-z0-9]{1,5}")
 private val fullTail = Regex("""(?i)bytes +(\d+)-(\d+)/(\d+)""")
 
 /** A response to bytes=start- must cover the whole tail, not merely start at that offset. */

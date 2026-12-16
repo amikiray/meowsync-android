@@ -51,7 +51,8 @@ class Batch6PixelFixesTest {
         assertEquals(1, resolveSegments(widthPx = 96f, pitchPx = -4f, explicit = 0))
         assertEquals(1, resolveSegments(widthPx = 0f, pitchPx = 8f, explicit = 0))
         assertEquals(1, resolveSegments(widthPx = Float.NaN, pitchPx = 8f, explicit = 0))
-        assertEquals(13, resolveSegments(widthPx = 96f, pitchPx = 8f, explicit = 0))
+        assertEquals(12, resolveSegments(widthPx = 96f, pitchPx = 8f, explicit = 0))
+        assertEquals(13, resolveSegments(widthPx = 97f, pitchPx = 8f, explicit = 0))
         assertEquals(5, resolveSegments(widthPx = 0f, pitchPx = 0f, explicit = 5))
     }
 

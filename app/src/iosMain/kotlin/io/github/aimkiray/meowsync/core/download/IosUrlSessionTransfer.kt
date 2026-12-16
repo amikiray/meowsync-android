@@ -90,6 +90,8 @@ internal class IosDownloadTransfer(
     var contentType: String? = null
     var contentDisposition: String? = null
 
+    internal inline fun <T> withTransferLock(block: () -> T): T = stateLock.locked(block)
+
     private inline fun <T> locked(block: () -> T): T = stateLock.locked(block)
 
     fun aborted(): Boolean = locked { aborted }
@@ -163,6 +165,30 @@ internal class IosDownloadTransfer(
                         NSURLSessionResponseCancel
                     },
                 )
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            // scope 已取消时 LAZY 协程体不会执行——兜底交付 Cancel / 收口 acceptDone，
+            // 防止 NSURLSessionDataDelegate completionHandler 与 downloadTask 门控永久泄漏
+            if (cause != null) {
+                setAbort(cause)
+                if (isDownloadTask) {
+                    val shouldFinalize = locked {
+                        if (!acceptDone) {
+                            acceptDone = true
+                            accepted = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFinalize) {
+                        task?.cancel()
+                        maybeFinish()
+                    }
+                } else {
+                    deliverResponse(NSURLSessionResponseCancel)
+                }
             }
         }
         locked { gateJob = job }
@@ -271,19 +297,23 @@ internal class IosDownloadTransfer(
             return
         }
         val bytes = try {
-            locked {
+            // finishClaimed 单认领保证此时已独占终态；先锁内读取必要字段，
+            // 再锁外执行大文件 mergeStaged + fsync，不阻塞任何并发锁
+            val snapshot = locked {
                 if (aborted) throw IOException("download aborted before merging part")
-                mergeStaged()
-                val actual = partFile.diskLength() ?: throw DownloadLengthException()
-                if (actual != prefix + written || (expectedTotal != null && actual != expectedTotal)) {
-                    if (!isDownloadTask && actual == prefix + written &&
-                        expectedTotal?.let { actual < it } == true && lineage?.read() != null
-                    ) throw IOException("short download response")
-                    throw DownloadLengthException()
-                }
-                fsync()
-                actual
+                Triple(prefix, written, expectedTotal)
             }
+            mergeStaged()
+            val actual = partFile.diskLength() ?: throw DownloadLengthException()
+            val (snapPrefix, snapWritten, snapExpectedTotal) = snapshot
+            if (actual != snapPrefix + snapWritten || (snapExpectedTotal != null && actual != snapExpectedTotal)) {
+                if (!isDownloadTask && actual == snapPrefix + snapWritten &&
+                    snapExpectedTotal?.let { actual < it } == true && lineage?.read() != null
+                ) throw IOException("short download response")
+                throw DownloadLengthException()
+            }
+            fsync()
+            actual
         } catch (e: Throwable) {
             runCatching { FileSystem.SYSTEM.delete(staged) }
             fail(e)

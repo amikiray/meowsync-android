@@ -78,14 +78,20 @@ open class PrefetcherCore(
         collectJob = scope.launch {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             queueManager.queueState
-                .distinctUntilChanged { old, new ->
-                    old.currentIndex == new.currentIndex &&
-                        old.loopMode == new.loopMode &&
-                        old.items.size == new.items.size &&
-                        old.items.indices.all { i -> old.items[i].queueId == new.items[i].queueId }
+                .map { state ->
+                    Triple(
+                        state.currentIndex,
+                        state.loopMode,
+                        prefetchTargets(state.items, state.currentIndex, state.loopMode),
+                    )
                 }
-                .map { state -> prefetchTargets(state.items, state.currentIndex, state.loopMode) }
-                .collect { targets -> scheduleBatch(targets) }
+                .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
+                    oldIdx == newIdx &&
+                        oldLoop == newLoop &&
+                        oldTargets.size == newTargets.size &&
+                        oldTargets.indices.all { i -> oldTargets[i].queueId == newTargets[i].queueId }
+                }
+                .collect { (_, _, targets) -> scheduleBatch(targets) }
         }
     }
 

@@ -9,6 +9,8 @@ import okio.Path.Companion.toPath
 import okio.openZip
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
 
 /**
@@ -19,8 +21,18 @@ import platform.Foundation.NSUserDomainMask
  * `iosDataModule` ThemePackStore 单件），[themePackImportSupported]=true
  * 渲染「主题包」入口——原 §8.2 v1 降级解除。
  */
-internal actual fun themePacksRoot(context: Any?): Path =
-    "${documentDirectoryPath()}/themes".toPath()
+internal actual fun themePacksRoot(context: Any?): Path {
+    val path = "${documentDirectoryPath()}/themes".toPath()
+    runCatching {
+        FileSystem.SYSTEM.createDirectories(path)
+        NSURL.fileURLWithPath(path.toString()).setResourceValue(
+            true,
+            forKey = NSURLIsExcludedFromBackupKey,
+            error = null,
+        )
+    }
+    return path
+}
 
 internal actual fun themePacksScratch(context: Any?): Path =
     "${cachesDirectoryPath()}/themepack-scratch".toPath()
@@ -37,7 +49,7 @@ private fun cachesDirectoryPath(): String {
         directory = NSCachesDirectory,
         inDomain = NSUserDomainMask,
         appropriateForURL = null,
-        create = false,
+        create = true,
         error = null,
     )
     return requireNotNull(dir?.path) { "NSCachesDirectory 不可解析" }

@@ -385,12 +385,12 @@ class ApiDownloadPlanResolver(
             throw e
         } catch (_: Throwable) {
             null
-        } ?: return null
+        }
         // 占位词归缺词：服务端 file-downloader 对 qq 合成包过 neteaseLyricOf
         //（含 isInstrumentalPlaceholder 判定）——「纯音乐，请欣赏」占位稿
         // 不落工件，归 neteaseId 嫁接/external 级联。只限下载侧：播放链
         // qqBundle 不做占位判定，与 web getQQLyric 同口径（占位稿照常播）。
-        val lrc = resp.lyric?.takeIf { it.isNotBlank() && !isInstrumentalPlaceholder(it) }
+        val lrc = resp?.lyric?.takeIf { it.isNotBlank() && !isInstrumentalPlaceholder(it) }
         if (lrc != null) {
             // lyric 非空 → 主词+trans 合并落盘（与服务端 mergeLrcLayers
             // 同形态——播放侧 parseMergedLrc 折叠回双语行）
@@ -398,13 +398,14 @@ class ApiDownloadPlanResolver(
                 mergeLrcText(lrc, resp.trans?.ifBlank { null }),
             )
         }
-        // lyric 空 → 服务端 file-downloader 同口径：trans 不作主词（无词即无
-        // 工件——播放侧在线链本就以 mergeTranslations 合 trans，不存在「只有
-        // 译文没有原词」的落盘形态）；neteaseId 词源嫁接（neteaseLyrics 内含
-        // lyric/lyric_new/external 全链）→ external 兜底 → null
+        // lyric 空或 /qq/lyric 失败 → 服务端 file-downloader 同口径：
+        // neteaseId 词源嫁接（neteaseLyrics 内部已含 /lyric/external 兜底）→ 无嫁接时走 external
         val graftId = track?.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) }
-        return graftId?.let { neteaseLyrics(it, track) }
-            ?: externalLyrics(trackId, track)
+        return if (graftId != null) {
+            neteaseLyrics(graftId, track)
+        } else {
+            externalLyrics(trackId, track)
+        }
     }
 
     /**

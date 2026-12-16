@@ -108,6 +108,10 @@ class SettingsRepository internal constructor(
         const val DEFAULT_UI_CHROME = UI_CHROME_PIXEL
         const val DEVICE_COLOR_SILVER = "silver"
         const val DEVICE_COLOR_BLACK = "black"
+        const val DEVICE_COLOR_U2 = "u2"
+        const val DEVICE_COLOR_SAKURA = "sakura"
+        const val DEVICE_COLOR_BLACK_PINK = "black_pink"
+        const val DEVICE_COLOR_RED_WHEEL = "red_wheel"
         const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
         const val DEFAULT_IPOD_FULLSCREEN = true
         val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
@@ -118,7 +122,15 @@ class SettingsRepository internal constructor(
          */
         fun defaultPlaybackVolume(uiChrome: String?): Float =
             if (uiChrome == UI_CHROME_IPOD) DEFAULT_PLAYBACK_VOLUME else DEFAULT_PLAYBACK_VOLUME_PIXEL
-        val DEVICE_COLORS = setOf(DEVICE_COLOR_SILVER, DEVICE_COLOR_BLACK)
+        val DEVICE_COLOR_ORDER = listOf(
+            DEVICE_COLOR_SILVER,
+            DEVICE_COLOR_BLACK,
+            DEVICE_COLOR_U2,
+            DEVICE_COLOR_SAKURA,
+            DEVICE_COLOR_BLACK_PINK,
+            DEVICE_COLOR_RED_WHEEL,
+        )
+        val DEVICE_COLORS = DEVICE_COLOR_ORDER.toSet()
     }
 
     private val kvRevision = MutableStateFlow(0L)
@@ -201,7 +213,7 @@ class SettingsRepository internal constructor(
 
     /** 0.5–3.0（§8.2 playbackParameters.speed 持久化） */
     val playbackSpeed: Flow<Float> = dataStore.data.map {
-        it[KEY_PLAYBACK_SPEED]?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
+        it[KEY_PLAYBACK_SPEED]?.takeUnless { v -> v.isNaN() }?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
     }
 
     /** 归一化 player-media volume（0–1；未写键时 Pixel=1.0 / iPod=0.5；非硬件 stream volume） */
@@ -222,7 +234,7 @@ class SettingsRepository internal constructor(
 
     /** §13.4 歌词字号缩放 0.8–1.6（读口钳制同 playbackSpeed 口径） */
     val lyricFontScale: Flow<Float> = dataStore.data.map {
-        it[KEY_LYRIC_FONT_SCALE]?.coerceIn(LYRIC_FONT_SCALE_RANGE)
+        it[KEY_LYRIC_FONT_SCALE]?.takeUnless { v -> v.isNaN() }?.coerceIn(LYRIC_FONT_SCALE_RANGE)
             ?: DEFAULT_LYRIC_FONT_SCALE
     }.distinctUntilChanged()
 
@@ -315,7 +327,8 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
-        dataStore.edit { it[KEY_PLAYBACK_SPEED] = speed.coerceIn(SPEED_RANGE) }
+        val clamped = if (speed.isNaN()) DEFAULT_SPEED else speed.coerceIn(SPEED_RANGE)
+        dataStore.edit { it[KEY_PLAYBACK_SPEED] = clamped }
     }
 
     suspend fun setPlaybackVolume(volume: Float) {
@@ -328,7 +341,8 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun setLyricFontScale(scale: Float) {
-        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale.coerceIn(LYRIC_FONT_SCALE_RANGE) }
+        val clamped = if (scale.isNaN()) DEFAULT_LYRIC_FONT_SCALE else scale.coerceIn(LYRIC_FONT_SCALE_RANGE)
+        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = clamped }
     }
 
     suspend fun setLyricDisplayMode(mode: String) {

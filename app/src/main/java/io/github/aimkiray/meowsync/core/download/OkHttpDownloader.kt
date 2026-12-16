@@ -27,9 +27,10 @@ import okhttp3.Request
  */
 open class OkHttpDownloader(client: OkHttpClient) {
 
-    /** 流式派生客户端：同 pool/拦截器，readTimeout 归零 */
+    /** 流式派生客户端：总耗时不限（callTimeout=0），但设有限包间读超时防死 TCP 永久占槽 */
     private val streamClient: OkHttpClient = client.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(STREAM_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -189,6 +190,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
         isSessionAuthMarked(header(SESSION_AUTH_HEADER))
 
     private companion object {
+        const val STREAM_READ_TIMEOUT_SEC = 60L
         const val CHUNK = 64 * 1024
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416

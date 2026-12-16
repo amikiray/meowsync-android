@@ -45,11 +45,11 @@ object HistoryDocCodec {
         docArray(valueJson, json).mapNotNull { el ->
             runCatching { json.decodeFromJsonElement<Track>(el) }.getOrNull()
                 ?.takeIf { it.id.isNotBlank() }
-        }
+        }.distinctBy { it.id }
 
     /** playlist-history 文档值 → 歌单摘要列 */
     fun playlists(valueJson: String?, json: Json): List<PlaylistEntry> =
-        docArray(valueJson, json).mapNotNull(::playlistEntry)
+        docArray(valueJson, json).mapNotNull(::playlistEntry).distinctBy { it.id }
 
     private fun docArray(valueJson: String?, json: Json): List<JsonElement> {
         if (valueJson.isNullOrBlank()) return emptyList()

@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.sqliteUtcMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -95,16 +96,19 @@ class DownloadRefreshScanner(
     /**
      * 发起扫描。返回 false = 已有扫描在飞（全局单飞）；调用方报「已有检查任务进行中」。
      */
-    fun start(ownerKey: String?, tracks: List<Track>, playlistId: String?): Boolean =
-        jobLock.withLock {
+    fun start(ownerKey: String?, tracks: List<Track>, playlistId: String?): Boolean {
+        val launched = jobLock.withLock {
             if (job?.isActive == true) {
-                false
+                null
             } else {
                 val myId = ++activeScanId
-                job = scope.launch { scan(myId, ownerKey, tracks, playlistId) }
-                true
+                scope.launch(start = CoroutineStart.LAZY) { scan(myId, ownerKey, tracks, playlistId) }
+                    .also { job = it }
             }
-        }
+        } ?: return false
+        launched.start()
+        return true
+    }
 
     /**
      * 取消在飞扫描：job.cancel——在途 GET/退避 abort（CE 沿链路传播）；

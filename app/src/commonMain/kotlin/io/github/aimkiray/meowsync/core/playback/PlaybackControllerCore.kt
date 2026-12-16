@@ -5,6 +5,7 @@ import io.github.aimkiray.meowsync.core.model.Track
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * `_poll` 心跳样本载体（R2 终案——**属主标签投影期判定**）：样本原值
@@ -348,7 +350,13 @@ open class PlaybackControllerCore(
             }
             volumePersistMutex.withLock {
                 if (volumeWriteSeq.load() == seq) {
-                    settings.setPlaybackVolume(clamped)
+                    // 持久化落盘不因外层 UI 协程取消而半途中断（否则前序调用跳过写盘，
+                    // observeSettingsVolume 会把已生效的音量回跳成旧偏好值）
+                    withContext(NonCancellable) {
+                        if (volumeWriteSeq.load() == seq) {
+                            settings.setPlaybackVolume(clamped)
+                        }
+                    }
                 }
             }
         } finally {

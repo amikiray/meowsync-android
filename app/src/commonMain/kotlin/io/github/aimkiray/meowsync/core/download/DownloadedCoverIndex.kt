@@ -8,6 +8,8 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -39,28 +41,31 @@ class DownloadedCoverIndex(
 
     /** collect 协程私账：trackId → 已探 (coverPath, downloadedAt)（重下即使同扩展名也会复探） */
     private val probed = HashMap<String, Pair<String, Long?>>()
+    private var lastWanted: Map<String, Pair<String, Long?>> = emptyMap()
+    private var hasPendingRetry = false
 
     /** 已下载曲的本地封面 `file://` URI；无工件/未下载/未探到 → null */
     fun coverUri(trackId: String): String? = uris[trackId]
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        appScope.launch { rows.collect(::refresh) }
+        appScope.launch { rows.collect(::refreshRows) }
     }
 
-    private suspend fun refresh(rows: List<DownloadEntity>) {
-        // 命中口径 = LocalFileLocator.coverFile 前半段（COMPLETED + coverPath
-        // 非空）——coverPath 恒空的行不必探；exists() 复检交 locator 一并判
+    private suspend fun refreshRows(rows: List<DownloadEntity>) {
         val wanted = HashMap<String, Pair<String, Long?>>()
         for (r in rows) {
             r.coverPath?.takeIf { r.state == DownloadState.COMPLETED }
                 ?.let { wanted[r.trackId] = it to r.downloadedAt }
         }
-        // 行摘除/离 COMPLETED/coverPath 被清 → URI 与探记同摘（重下自动复探）
+        // 稳态进度刷新（300ms）且无待重试异常时直接跳过，避免重复集合拷贝与扫表
+        if (!hasPendingRetry && wanted == lastWanted) return
+        lastWanted = wanted
         probed.entries.removeAll { it.key !in wanted }
         for (id in uris.keys.toSet()) {
             if (id !in wanted) uris.remove(id)
         }
+        var failed = false
         for ((id, token) in wanted) {
             if (probed[id] == token) continue
             val file = try {
@@ -69,10 +74,12 @@ class DownloadedCoverIndex(
                 throw e    // 协程取消不可吞
             } catch (e: Throwable) {
                 // 探测异常不算终态——不记账，下次发射重探
+                failed = true
                 continue
             }
             probed[id] = token  // null 命中（文件缺席）与文件在案同为终态，逐对只探一次
             if (file != null) uris[id] = platformFileUri(file) else uris.remove(id)
         }
+        hasPendingRetry = failed
     }
 }

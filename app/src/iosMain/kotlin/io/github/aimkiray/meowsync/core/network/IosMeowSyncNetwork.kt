@@ -1,7 +1,9 @@
 package io.github.aimkiray.meowsync.core.network
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.darwin.Darwin
+import io.ktor.client.engine.darwin.DarwinClientEngineConfig
 import io.ktor.http.Url
 import platform.CoreFoundation.CFAbsoluteTimeGetCurrent
 import platform.Foundation.setValue
@@ -28,7 +30,10 @@ fun iosSessionCookies(store: CookieStore): SessionCookies =
  * 600s 会半途误杀长任务。prefetch 专用 client 不挂本项（逐请求 15s
  * requestTimeout 已收口，见 `IosModules.prefetchHttpClientQualifier`）。
  */
-fun iosMeowSyncHttpClient(config: MeowSyncClientConfig): HttpClient =
+fun iosMeowSyncHttpClient(
+    config: MeowSyncClientConfig,
+    configure: HttpClientConfig<DarwinClientEngineConfig>.() -> Unit = {},
+): HttpClient =
     meowSyncHttpClient(Darwin, config) {
         engine {
             configureSession {
@@ -54,6 +59,7 @@ fun iosMeowSyncHttpClient(config: MeowSyncClientConfig): HttpClient =
                 }
             }
         }
+        configure()
     }
 
 /** Darwin 会话级资源超时（秒）——对齐 android `callTimeout(660, SECONDS)` 语义 */

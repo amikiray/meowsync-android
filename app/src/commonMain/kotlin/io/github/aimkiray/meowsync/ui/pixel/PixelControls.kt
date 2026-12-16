@@ -625,7 +625,7 @@ fun PixelProgressBar(
 internal fun resolveSegments(widthPx: Float, pitchPx: Float, explicit: Int): Int {
     if (explicit > 0) return explicit
     if (!widthPx.isFinite() || !pitchPx.isFinite() || widthPx <= 0f || pitchPx <= 0f) return 1
-    return ceil((widthPx + 2f) / pitchPx).toInt().coerceAtLeast(1)
+    return ceil(widthPx / pitchPx).toInt().coerceAtLeast(1)
 }
 
 /** §5.7 indeterminate 亮窗段数上限。 */

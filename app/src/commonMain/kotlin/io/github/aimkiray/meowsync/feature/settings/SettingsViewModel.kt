@@ -147,6 +147,14 @@ class SettingsViewModel(
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
+    /** 一次性提示通道：避免 StateFlow 合并重复提示或切换 chrome 时重放旧 snackbar */
+    private val _notices = Channel<String>(Channel.BUFFERED)
+    val notices: Flow<String> = _notices.receiveAsFlow()
+
+    private fun emitNotice(message: String) {
+        _notices.trySend(message)
+    }
+
     private val prefsFlow = combine(
         settings.serverUrl,
         settings.audioQuality,
@@ -218,17 +226,19 @@ class SettingsViewModel(
     val themePacks: StateFlow<List<ThemePackManifest>> = _themePacks.asStateFlow()
 
     private var refreshAccountJob: Job? = null
+    private var refreshThemePacksJob: Job? = null
     private val logoutInFlight = AtomicBoolean(false)
 
     init {
         refreshAccount()
         refreshThemePacks()
-        // 换服或登出后旧 _account 快照立即作废并取消在途账号探测，避免旧服回写
+        // 换服或地址归一化更新后作废旧 _account 快照，非空地址自动重探防卡「加载中…」
         viewModelScope.launch {
-            settings.serverUrl.distinctUntilChanged().drop(1).collect {
+            settings.serverUrl.distinctUntilChanged().drop(1).collect { url ->
                 refreshAccountJob?.cancel()
                 refreshAccountJob = null
                 _account.value = null
+                if (url.isNotBlank()) refreshAccount()
             }
         }
         viewModelScope.launch {
@@ -245,7 +255,8 @@ class SettingsViewModel(
 
     private fun refreshThemePacks() {
         val store = themePackStore ?: return
-        viewModelScope.launch {
+        refreshThemePacksJob?.cancel()
+        refreshThemePacksJob = viewModelScope.launch {
             _themePacks.value = runSuspendCatching { store.list() }.getOrDefault(emptyList())
         }
     }
@@ -325,7 +336,7 @@ class SettingsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _ephemeral.update { it.copy(notice = "保存下载令牌失败，请重试") }
+                emitNotice("保存下载令牌失败，请重试")
             }
         }
     }
@@ -388,13 +399,9 @@ class SettingsViewModel(
                 when (r) {
                     is ThemePackImportResult.Ok -> {
                         refreshThemePacks()
-                        _ephemeral.update {
-                            it.copy(notice = "已导入「${r.manifest.displayName}」")
-                        }
+                        emitNotice("已导入「${r.manifest.displayName}」")
                     }
-                    is ThemePackImportResult.Err -> _ephemeral.update {
-                        it.copy(notice = themePackErrorMessage(r.error))
-                    }
+                    is ThemePackImportResult.Err -> emitNotice(themePackErrorMessage(r.error))
                 }
             } finally {
                 withContext(NonCancellable + platformIoDispatcher) {
@@ -417,15 +424,21 @@ class SettingsViewModel(
             // 激活态读不出即中止——不探明就不删（避免激活包删后 theme_id 脏挂
             // 「pack:已删包」；读侧虽有 load()==null→pixel 自愈，写侧卫生不破窗）
             val activeThemeId = runSuspendCatching { settings.themeId.first() }.getOrElse {
-                _ephemeral.update { s -> s.copy(notice = "删除主题包失败") }
+                emitNotice("删除主题包失败")
                 return@launch
             }
             if (activeThemeId == SettingsRepository.THEME_ID_PACK_PREFIX + packId) {
-                runSuspendCatching { settings.setThemeId(SettingsRepository.THEME_ID_PIXEL) }
+                val switched = runSuspendCatching {
+                    settings.setThemeId(SettingsRepository.THEME_ID_PIXEL)
+                }.isSuccess
+                if (!switched) {
+                    emitNotice("删除主题包失败")
+                    return@launch
+                }
             }
             val ok = runSuspendCatching { store.delete(packId) }.getOrDefault(false)
             refreshThemePacks()
-            if (!ok) _ephemeral.update { it.copy(notice = "删除主题包失败") }
+            if (!ok) emitNotice("删除主题包失败")
         }
     }
 
@@ -520,6 +533,10 @@ class SettingsViewModel(
     // ── §14 清除缓存：Coil memory+disk + 应用 cacheDir（不下歌、不登出） ──
 
     fun clearCaches(context: PlatformContext) {
+        if (importInFlight.load()) {
+            emitNotice("正在导入主题包，请稍后再试")
+            return
+        }
         if (!clearCacheInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
@@ -534,9 +551,7 @@ class SettingsViewModel(
                         platformClearAppCacheDir(context)
                     }
                 }.isSuccess
-                _ephemeral.update {
-                    it.copy(notice = if (ok) "缓存已清理" else "缓存清理失败")
-                }
+                emitNotice(if (ok) "缓存已清理" else "缓存清理失败")
             } finally {
                 clearCacheInFlight.store(false)
             }

@@ -207,10 +207,9 @@ class IosUrlSessionDownloadTransport(
 
     /**
      * §3 后台会话事件回放收口（登记/竞序记位/DidFinishEvents 交付）——
-     * 协作者 `IosBackgroundSessionEvents`（`IosUrlSessionDownloadEvents.kt`）
-     * 持同一 stateLock 实例，登记/记位/交付口径逐字提取不变。
+     * 持有独立锁，不与传输表/磁盘 I/O 锁竞争。
      */
-    private val backgroundEvents = IosBackgroundSessionEvents(stateLock, sessionIdentifier)
+    private val backgroundEvents = IosBackgroundSessionEvents(sessionIdentifier)
 
     /**
      * §7.5 可达性记账协作者（`IosUrlSessionDownloadReachability.kt`
@@ -319,7 +318,7 @@ class IosUrlSessionDownloadTransport(
         onProgress: suspend (Long, Long?) -> Unit,
     ): DownloadResult = coroutineScope {
         val scope = this
-        val progressChan = Channel<Pair<Long, Long?>>(Channel.UNLIMITED)
+        val progressChan = Channel<Pair<Long, Long?>>(Channel.CONFLATED)
         // 串行消费保序——onProgress 为 suspend 口，逐块顺序执行对齐 okhttp 行内回调
         launch {
             for ((bytes, total) in progressChan) onProgress(bytes, total)
@@ -352,7 +351,7 @@ class IosUrlSessionDownloadTransport(
                     scope = scope,
                     progressChan = progressChan,
                     cont = cont,
-                    stateLock = stateLock,
+                    stateLock = NSLock(),
                     noteServerContact = transportReachability::noteServerContact,
                     lineage = lineage,
                     validator = validator,
@@ -374,6 +373,7 @@ class IosUrlSessionDownloadTransport(
                     table[task.taskIdentifier] = transfer
                 }
                 cont.invokeOnCancellation { onCallerCancel(transfer, task) }
+                if (transfer.isDownloadTask) backgroundEvents.clearFinishedMarker()
                 task.resume()
             }
         } finally {
@@ -420,9 +420,19 @@ class IosUrlSessionDownloadTransport(
             return
         }
         var sawHttp = false
-        val abort = locked {
-            t.responseHandler = handler
-            classifyDownloadResponse(t, response).also { sawHttp = t.sawHttpResponse }
+        var alreadyAborted = false
+        val abort = t.withTransferLock {
+            if (t.aborted) {
+                alreadyAborted = true
+                null
+            } else {
+                t.responseHandler = handler
+                classifyDownloadResponse(t, response).also { sawHttp = t.sawHttpResponse }
+            }
+        }
+        if (alreadyAborted) {
+            handler(NSURLSessionResponseCancel)
+            return
         }
         if (sawHttp) transportReachability.noteServerContact(t.requestUrl)
         if (abort != null) {
@@ -448,7 +458,7 @@ class IosUrlSessionDownloadTransport(
             // readBytes 的 ByteArray 分配移入 try——分配失败 Throwable 逸出
             // delegate 回调在 K/N 下穿透 ObjC 边界=crash，按写失败归因收口
             val chunk = bytes.reinterpret<ByteVar>().readBytes(len)
-            locked {
+            t.withTransferLock {
                 if (t.aborted) return
                 val sink = t.sink ?: throw IOException("data before response accepted")
                 val remaining = t.remainingBytes
@@ -477,7 +487,8 @@ class IosUrlSessionDownloadTransport(
         val t = lookupTransferForTask(session, task, expectDownloadTask = true)
             ?: return cancelOrphan(task)
         t.ensureStarted(task)
-        val progress = locked {
+        val progress = t.withTransferLock {
+            if (t.aborted) return
             t.written = totalBytesWritten
             t.prefix + t.written to t.expectedTotal
         }
@@ -505,13 +516,29 @@ class IosUrlSessionDownloadTransport(
         val staged = t.staged
         try {
             val tmpSize = FileSystem.SYSTEM.metadata(tmp).size ?: throw DownloadLengthException()
-            locked {
-                if (t.aborted) return
-                val remaining = t.remainingBytes
-                if (remaining != null && tmpSize != remaining) throw DownloadLengthException()
-                t.written = tmpSize
-                staged.parent?.let { FileSystem.SYSTEM.createDirectories(it) }
-                FileSystem.SYSTEM.atomicMove(tmp, staged)
+            val allowMove = t.withTransferLock {
+                if (t.aborted) {
+                    false
+                } else {
+                    val remaining = t.remainingBytes
+                    if (remaining != null && tmpSize != remaining) throw DownloadLengthException()
+                    true
+                }
+            }
+            if (!allowMove) return
+            // 目录创建与原子改名在锁外执行；随后锁内登记 written（若期间并发中止则清理暂存）
+            staged.parent?.let { FileSystem.SYSTEM.createDirectories(it) }
+            FileSystem.SYSTEM.atomicMove(tmp, staged)
+            val abortedAfterMove = t.withTransferLock {
+                if (t.aborted) {
+                    true
+                } else {
+                    t.written = tmpSize
+                    false
+                }
+            }
+            if (abortedAfterMove) {
+                runCatching { FileSystem.SYSTEM.delete(staged) }
             }
         } catch (e: Throwable) {
             t.setAbort(e)
@@ -532,13 +559,13 @@ class IosUrlSessionDownloadTransport(
         // 直产、恒属 NSURLErrorDomain；`NetworkPlatform.ios` 双锚
         //（domain+code）针对 ktor `DarwinHttpRequestException.origin`
         // 包装链上域未筛的 NSError——两径语境不同，判据不冲突。
-        if (error != null && error.code != NSURLErrorCancelled) {
+        if (error != null && error.code != NSURLErrorCancelled && !error.isDiskFullError() && !t.sawHttpResponse) {
             transportReachability.noteServerFailure(t.requestUrl)
         }
         // 响应门未达即终（headers 前失败/门协程被取消未起跑）——强制定案
         // 收口，否则 download() 无事件续推挂起；残余 disposition 兜底 Cancel
         // 释放。门协程在飞（job.isActive）时不抢跑——其尾部必然自收口。
-        val orphanHandler = locked {
+        val orphanHandler = t.withTransferLock {
             t.completeSeen = true
             if (t.completeError == null && error != null) {
                 t.completeError = error.toThrowable()

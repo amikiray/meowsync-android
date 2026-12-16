@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -45,10 +44,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -133,8 +130,8 @@ internal fun ipodShellScale(usableWidth: Dp, usableHeight: Dp): Float {
 
 /**
  * Whether system status/navigation bar icons should use light-on-dark appearance
- * when the iPod chassis is enabled. A black chassis always wants light icons; a
- * silver chassis also wants light icons whenever the viewport exceeds the capped
+ * when the iPod chassis is enabled. A dark chassis always wants light icons; a
+ * light chassis also wants light icons whenever the viewport exceeds the capped
  * chassis box and exposes `#000000` black letterbox behind the status bar icons
  * (e.g. landscape tablets).
  */
@@ -143,7 +140,7 @@ internal fun ipodSystemBarDark(
     virtualWidth: Dp,
     virtualHeight: Dp,
 ): Boolean {
-    if (deviceColor == "black") return true
+    if (ipodDeviceChrome(deviceColor).isDarkChassis) return true
     val maxChassisW = IpodFrameMaxWidth + IpodLcdMarginH * 2
     val maxChassisH = IpodFrameMaxHeight + IpodLcdMarginT
     return virtualWidth > maxChassisW || virtualHeight > maxChassisH
@@ -246,6 +243,7 @@ internal data class IpodLcdImeAdjustment(
     val effectiveLcdHeight: Dp,
     val imeOverlap: Dp,
     val applyColumnImePadding: Boolean,
+    val columnImePadding: Dp = 0.dp,
 )
 
 internal fun ipodLcdImeAdjustment(
@@ -265,8 +263,10 @@ internal fun ipodLcdImeAdjustment(
     val safeMargin = topMargin.coerceAtLeast(0.dp)
 
     val frameHeight = minOf(safeViewport, IpodFrameMaxHeight + safeMargin)
+    val outerV = ((safeViewport - frameHeight) / 2f).coerceAtLeast(0.dp)
     if (!showWheel) {
-        val effectiveBottom = maxOf(safeBottom, safeIme)
+        val effectiveIme = (safeIme - outerV).coerceAtLeast(0.dp)
+        val effectiveBottom = maxOf(safeBottom, effectiveIme)
         val available = (frameHeight - safeTop - safeMargin - effectiveBottom)
             .coerceAtLeast(0.dp)
         val effectiveLcd = minOf(safeLcd, available)
@@ -275,6 +275,7 @@ internal fun ipodLcdImeAdjustment(
             effectiveLcdHeight = effectiveLcd,
             imeOverlap = overlap,
             applyColumnImePadding = true,
+            columnImePadding = (effectiveBottom - safeBottom).coerceAtLeast(0.dp),
         )
     }
     val frameTop = ((safeViewport - frameHeight) / 2f).coerceAtLeast(0.dp)
@@ -314,17 +315,10 @@ fun IpodDeviceFrame(
     val chrome = if (enabled) ipodDeviceChrome(deviceColor) else null
     val lcd = if (enabled) LocalIpodColors.current else null
     val screenHeight = if (enabled) lcdHeight.coerceAtLeast(0.dp) else 0.dp
-    var reveal by remember { mutableFloatStateOf(if (enabled) 0f else 1f) }
+    val revealAnim = remember(enabled) { Animatable(if (enabled) 0f else 1f) }
     LaunchedEffect(enabled) {
-        if (!enabled) {
-            reveal = 1f
-            return@LaunchedEffect
-        }
-        val fade = Animatable(0f)
-        reveal = 0f
-        fade.animateTo(1f, tween(500, easing = LinearEasing)) {
-            reveal = value
-        }
+        if (!enabled) return@LaunchedEffect
+        revealAnim.animateTo(1f, tween(500, easing = LinearEasing))
     }
     val baseDensity = LocalDensity.current
     val effectiveDensity = remember(baseDensity, enabled, scale) {
@@ -404,11 +398,8 @@ fun IpodDeviceFrame(
                                 .clip(RectangleShape)
                                 .background(chrome.bodyBrush)
                                 .ipodInsetVignette(
-                                    if (deviceColor == "black") {
-                                        Color.Black
-                                    } else {
-                                        Color(0xFF555555)
-                                    },
+                                    color = chrome.vignetteColor,
+                                    isDarkChassis = chrome.isDarkChassis,
                                 )
                         } else {
                             Modifier
@@ -451,7 +442,7 @@ fun IpodDeviceFrame(
                                     .then(
                                         if (imeAdjustment?.applyColumnImePadding == true) {
                                             Modifier
-                                                .imePadding()
+                                                .padding(bottom = imeAdjustment.columnImePadding)
                                                 .consumeWindowInsets(WindowInsets.ime)
                                         } else {
                                             Modifier
@@ -477,7 +468,7 @@ fun IpodDeviceFrame(
                     Box(
                         Modifier.then(
                             if (lcd != null) {
-                                val isDarkChassis = deviceColor == "black"
+                                val isDarkChassis = chrome?.isDarkChassis == true
                                 val bezelShadow = Color.Black.copy(
                                     alpha = if (isDarkChassis) 0.55f else 0.24f,
                                 )
@@ -513,16 +504,13 @@ fun IpodDeviceFrame(
                                         }
                                     }
                                     .clip(RoundedCornerShape(8.dp))
-                                    .then(
-                                        if (reveal < 1f) {
-                                            Modifier.drawWithContent {
-                                                drawContent()
-                                                drawRect(Color.Black.copy(alpha = 1f - reveal))
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
+                                    .drawWithContent {
+                                        drawContent()
+                                        val r = revealAnim.value
+                                        if (r < 1f) {
+                                            drawRect(Color.Black.copy(alpha = 1f - r))
+                                        }
+                                    }
                                     .background(Color.Black)
                                     .padding(IpodLcdBezel)
                                     .clip(RoundedCornerShape(3.dp))
@@ -615,118 +603,84 @@ internal val IpodInsetShadowStops: List<Pair<Float, Float>> = listOf(
 internal fun ipodInsetGradientStops(
     color: Color,
     edgeFrac: Float,
+    alphaScale: Float = 1f,
 ): Array<Pair<Float, Color>> {
     val frac = edgeFrac.coerceIn(0.02f, 0.5f)
+    val scale = alphaScale.coerceIn(0f, 1f)
     val rising = IpodInsetShadowStops.map { (t, alpha) ->
-        ((t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to color.copy(alpha = alpha)
+        ((t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to
+            color.copy(alpha = alpha * scale)
     }
     val lastRise = rising.last().first
+    val rawFirstFall = 1f - frac
     val falling = IpodInsetShadowStops.asReversed().map { (t, alpha) ->
-        (1f - (t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to color.copy(alpha = alpha)
+        (1f - (t / IpodInsetShadowExtent) * frac).coerceIn(0f, 1f) to
+            color.copy(alpha = alpha * scale)
     }.filter { it.first > lastRise + 0.0001f }
-    return (rising + falling).toTypedArray()
+    val clear = color.copy(alpha = 0f)
+    // Check rawFirstFall (before deduping overlap at 0.5f) so narrow viewports with frac == 0.5f
+    // stay symmetric instead of inserting an off-center zero-alpha notch.
+    val center = if (rawFirstFall - lastRise > 0.02f) {
+        listOf(
+            (lastRise + 0.005f) to clear,
+            (rawFirstFall - 0.005f) to clear,
+        )
+    } else {
+        emptyList()
+    }
+    return (rising + center + falling).toTypedArray()
 }
 
 /**
- * `box-shadow: inset 0 0 2.4em`. Clips each of the 4 edge gradients to its
- * exact 45°-mitered trapezoid so corners never double-stack alpha, plus a
- * delicate top metallic rim highlight. Draw-only behind children; hits pass through.
+ * `box-shadow: inset 0 0 2.4em`.
+ *
+ * A 2D Gaussian blur of a rectangle exterior is strictly separable into X and Y:
+ * `alpha_2d(x, y) = 1 - (1 - alpha_x(x)) * (1 - alpha_y(y))`, which equals
+ * SrcOver compositing of one horizontal and one vertical edge-gradient rect.
+ * This yields C∞-smooth rounded iso-contours at all four corners with zero
+ * 45° miter creases or anti-aliased clipPath seams. The delicate top metallic
+ * rim sheen is drawn underneath so the curved corner shadows naturally attenuate it.
  */
-internal fun Modifier.ipodInsetVignette(color: Color): Modifier =
+internal fun Modifier.ipodInsetVignette(
+    color: Color,
+    isDarkChassis: Boolean = color == Color.Black,
+): Modifier =
     this.drawWithCache {
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) {
             onDrawBehind {}
         } else {
-            val isBlackChassis = color == Color.Black
-            val alphaScale = if (isBlackChassis) 1f else 0.72f
+            // Calibrated for separable 2D SrcOver compositing:
+            // - light: edge alpha 0.32, smooth curved corner 1-(1-0.32)^2 = 0.54 (matches CSS 0.72*0.75)
+            // - dark:  edge alpha 0.46, smooth curved corner 1-(1-0.46)^2 = 0.71
+            val alphaScale = if (isDarkChassis) 0.92f else 0.64f
             val extent = IpodInsetVignetteBlur.toPx() * IpodInsetShadowExtent
-            val m = minOf(extent, minOf(w, h) / 2f)
-
-            val inwardStops = IpodInsetShadowStops.map { (t, alpha) ->
-                (t / IpodInsetShadowExtent).coerceIn(0f, 1f) to
-                    color.copy(alpha = alpha * alphaScale)
-            }.toTypedArray()
-            val outwardStops = IpodInsetShadowStops.asReversed().map { (t, alpha) ->
-                (1f - (t / IpodInsetShadowExtent)).coerceIn(0f, 1f) to
-                    color.copy(alpha = alpha * alphaScale)
-            }.toTypedArray()
-
-            val topPath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(w, 0f)
-                lineTo(w - m, m)
-                lineTo(m, m)
-                close()
-            }
-            val bottomPath = Path().apply {
-                moveTo(0f, h)
-                lineTo(w, h)
-                lineTo(w - m, h - m)
-                lineTo(m, h - m)
-                close()
-            }
-            val leftPath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(m, m)
-                lineTo(m, h - m)
-                lineTo(0f, h)
-                close()
-            }
-            val rightPath = Path().apply {
-                moveTo(w, 0f)
-                lineTo(w, h)
-                lineTo(w - m, h - m)
-                lineTo(w - m, m)
-                close()
-            }
-
-            val topBrush = Brush.verticalGradient(
-                colorStops = inwardStops,
+            val vf = (extent / h).coerceIn(0.02f, 0.5f)
+            val hf = (extent / w).coerceIn(0.02f, 0.5f)
+            val verticalBrush = Brush.verticalGradient(
+                colorStops = ipodInsetGradientStops(color, vf, alphaScale),
                 startY = 0f,
-                endY = extent,
-            )
-            val bottomBrush = Brush.verticalGradient(
-                colorStops = outwardStops,
-                startY = h - extent,
                 endY = h,
             )
-            val leftBrush = Brush.horizontalGradient(
-                colorStops = inwardStops,
+            val horizontalBrush = Brush.horizontalGradient(
+                colorStops = ipodInsetGradientStops(color, hf, alphaScale),
                 startX = 0f,
-                endX = extent,
-            )
-            val rightBrush = Brush.horizontalGradient(
-                colorStops = outwardStops,
-                startX = w - extent,
                 endX = w,
             )
-
-            val rimAlpha = if (isBlackChassis) 0.08f else 0.22f
-            val rimHeight = (h * 0.02f).coerceIn(0f, h)
+            val rimAlpha = if (isDarkChassis) 0.06f else 0.18f
+            val rimHeight = 4.dp.toPx().coerceIn(0f, h)
             val rimBrush = Brush.verticalGradient(
-                colors = listOf(Color.White.copy(alpha = rimAlpha), Color.Transparent),
+                colors = listOf(Color.White.copy(alpha = rimAlpha), Color.White.copy(alpha = 0f)),
                 startY = 0f,
                 endY = rimHeight.coerceAtLeast(1f),
             )
-
             onDrawBehind {
-                clipPath(topPath) {
-                    drawRect(topBrush, topLeft = Offset.Zero, size = Size(w, m))
-                }
-                clipPath(bottomPath) {
-                    drawRect(bottomBrush, topLeft = Offset(0f, h - m), size = Size(w, m))
-                }
-                clipPath(leftPath) {
-                    drawRect(leftBrush, topLeft = Offset.Zero, size = Size(m, h))
-                }
-                clipPath(rightPath) {
-                    drawRect(rightBrush, topLeft = Offset(w - m, 0f), size = Size(m, h))
-                }
                 if (rimHeight > 0f) {
                     drawRect(rimBrush, topLeft = Offset.Zero, size = Size(w, rimHeight))
                 }
+                drawRect(verticalBrush)
+                drawRect(horizontalBrush)
             }
         }
     }

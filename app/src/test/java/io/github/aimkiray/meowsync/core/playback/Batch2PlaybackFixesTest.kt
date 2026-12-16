@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -155,5 +156,56 @@ class Batch2PlaybackFixesTest {
         assertEquals("2", reg.get("2")?.id)
         reg.clear()
         assertEquals(0, reg.size)
+    }
+
+    @Test
+    fun `classifyPlaybackError maps HTTP 429 and 5xx media responses to PAUSE_NETWORK`() {
+        assertEquals(
+            PlaybackErrorAction.PAUSE_NETWORK,
+            classifyPlaybackError(unplayableReason = null, httpStatus = 429, authMarked = false),
+        )
+        assertEquals(
+            PlaybackErrorAction.PAUSE_NETWORK,
+            classifyPlaybackError(unplayableReason = null, httpStatus = 503, authMarked = false),
+        )
+        assertEquals(
+            PlaybackErrorAction.PAUSE_NETWORK,
+            classifyPlaybackError(unplayableReason = null, httpStatus = 500, authMarked = false),
+        )
+    }
+
+    @Test
+    fun `QueueManager removeByQueueId and moveByQueueId operate safely by identity`() = runTest {
+        val (qm, _) = newManager(backgroundScope)
+        qm.playQueue(listOf(track("a"), track("b"), track("c")), startIndex = 0, source = src)
+        val idB = qm.queueState.value.items[1].queueId
+        val idC = qm.queueState.value.items[2].queueId
+
+        assertTrue(qm.moveByQueueId(idC, -1))
+        assertEquals(listOf("a", "c", "b"), qm.queueState.value.items.map { it.track.id })
+
+        assertTrue(qm.removeByQueueId(idB))
+        assertEquals(listOf("a", "c"), qm.queueState.value.items.map { it.track.id })
+        assertFalse(qm.removeByQueueId(idB))
+    }
+
+    @Test
+    fun `replaceUpcoming evicts dropped tracks from TrackRegistry`() = runTest {
+        val reg = TrackRegistry()
+        val qm = QueueManager(
+            snapshotDao = FakeQueueSnapshotDao(),
+            registry = reg,
+            settings = fakeSettingsRepository(),
+            json = JsonUtil.json,
+            scope = backgroundScope,
+        )
+        qm.playQueue(listOf(track("keep"), track("drop1"), track("drop2")), startIndex = 0, source = src)
+        assertNotNull(reg.get("drop1"))
+
+        qm.replaceUpcoming(listOf(track("fresh")), source = src)
+        assertNotNull(reg.get("keep"))
+        assertNotNull(reg.get("fresh"))
+        assertNull(reg.get("drop1"))
+        assertNull(reg.get("drop2"))
     }
 }

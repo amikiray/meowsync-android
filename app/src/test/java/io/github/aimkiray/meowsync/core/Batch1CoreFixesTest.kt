@@ -222,7 +222,7 @@ class Batch1CoreFixesTest {
             override fun currentHttpUrl(): HttpUrl = current
         }
         val reach = ServerReachability(
-            serverUrlStore = store,
+            serverUrlProvider = store,
             connectivity = FakeConnectivityObserver(),
             pingRepository = { error("not called") },
             scope = backgroundScope,

@@ -177,8 +177,8 @@ class SettingsViewModelTest {
     fun `importThemePack ok lists pack, posts notice, consumes staged file`() =
         runTest(scheduler) {
             val zip = writeFixturePack("10006048.zip")
-            val notices = mutableListOf<String?>()
-            val job = launch { vm.uiState.collect { notices += it.notice } }
+            val notices = mutableListOf<String>()
+            val job = launch { vm.notices.collect { notices += it } }
             advanceUntilIdle()
 
             vm.importThemePack(zip, "10006048.zip")
@@ -191,7 +191,7 @@ class SettingsViewModelTest {
             assertEquals("qq10006048", m.packId)
             assertEquals("QQ 皮肤 #10006048", m.displayName)
             assertEquals("10006048", m.qqPackId)
-            assertTrue(notices.any { it?.contains("QQ 皮肤 #10006048") == true })
+            assertTrue(notices.any { it.contains("QQ 皮肤 #10006048") })
             // SAF 暂存件用后即焚（import 路径 finally 回收）
             assertFalse(FileSystem.SYSTEM.exists(zip))
             job.cancel()
@@ -201,8 +201,8 @@ class SettingsViewModelTest {
     fun `importThemePack not-zip maps error to user notice`() = runTest(scheduler) {
         val zip = tmp.newFile("junk.zip").toOkioPath()
         FileSystem.SYSTEM.write(zip) { write("not a zip".encodeToByteArray()) }
-        val notices = mutableListOf<String?>()
-        val job = launch { vm.uiState.collect { notices += it.notice } }
+        val notices = mutableListOf<String>()
+        val job = launch { vm.notices.collect { notices += it } }
         advanceUntilIdle()
 
         vm.importThemePack(zip, "junk.zip")

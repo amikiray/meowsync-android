@@ -1,5 +1,6 @@
 package io.github.aimkiray.meowsync.feature.player
 
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aimkiray.meowsync.core.lyrics.LyricLine
 import io.github.aimkiray.meowsync.ui.pixel.PixelColors
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 // ── §13.4 滚动跟随引擎（自 LyricsScreen.kt 拆分）：SyncedLyrics 隐式状态机 ──
 // （跟随/抑制/程序滚动令牌/首落位/lines 重建世代）+ centerLyricLine 两阶段居中
@@ -59,7 +62,9 @@ internal fun SyncedLyrics(
     /** 词文色地板参考底——LyricsScreen 透传 adaptiveDecorWash 的 effBg；默认 pxBg 与旧行为等价 */
     legibleRef: Color = PixelColors.pxBg,
 ) {
-    val listState = remember(trackId) { LazyListState() }
+    // 以条目实例身份 linesOwnerQueueId 为键（缺省回退 trackId），同曲连播两遍不继承上遍滚位与抑制窗
+    val scrollKey: Any? = linesOwnerQueueId ?: trackId
+    val listState = remember(scrollKey) { LazyListState() }
     // 不做 `by` 解包——把 State.value 读取推迟到 derivedStateOf 内部，避免 8.3Hz
     // 内插发射在 SyncedLyrics 组合体直接触发全列表重组（D-H4）
     val sampleState = positionFlow.collectAsStateWithLifecycle()
@@ -72,19 +77,24 @@ internal fun SyncedLyrics(
         }
     }
 
-    var autoScrollSuppressedUntil by remember(trackId) { mutableLongStateOf(0L) }
-    var programmaticScroll by remember(trackId) { mutableStateOf(false) }
-    var userScrollSeen by remember(trackId) { mutableStateOf(false) }
-    var firstPositioned by remember(trackId) { mutableStateOf(false) }
-    // 居中滚动的世代令牌：新一趟滚动取消旧协程后，旧 finally 凭 gen 失配
-    // 不再清 programmaticScroll（避免把进行中的新滚动误判成用户手势）
-    var scrollGeneration by remember(trackId) { mutableIntStateOf(0) }
-    // 上次已居中的 lines 引用：AI 译文 attach 等重建 lines（新实例）那一趟
-    // 须直跳重居中——行高已变，从漂移位做动画会出现二次跳感
-    var prevLines by remember(trackId) { mutableStateOf(lines) }
+    var autoScrollSuppressedUntil by remember(scrollKey) { mutableLongStateOf(0L) }
+    var programmaticScroll by remember(scrollKey) { mutableStateOf(false) }
+    var userScrollSeen by remember(scrollKey) { mutableStateOf(false) }
+    var firstPositioned by remember(scrollKey) { mutableStateOf(false) }
+    var scrollGeneration by remember(scrollKey) { mutableIntStateOf(0) }
+    var prevLines by remember(scrollKey) { mutableStateOf(lines) }
+    var resumeFollowToken by remember(scrollKey) { mutableIntStateOf(0) }
 
-    // 用户手势滚动（排除程序动画）：窗口自滚动结束起计——长拖/长惯性期不恢复跟随
+    // 同时监听 DragInteraction 与 isScrollInProgress：即使手指在程序动画中途打断无缝接管滚动，
+    // 也能捕获 DragInteraction.Start 准确挂上 4s 抑制窗
     LaunchedEffect(listState) {
+        launch {
+            listState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    userScrollSeen = true
+                }
+            }
+        }
         snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
             if (inProgress && !programmaticScroll) {
                 userScrollSeen = true
@@ -92,6 +102,16 @@ internal fun SyncedLyrics(
                 userScrollSeen = false
                 autoScrollSuppressedUntil = platformUptimeMillis() + USER_SCROLL_PAUSE_MS
             }
+        }
+    }
+
+    // 4s 抑制窗自然到期后主动触发一次重居中（长句/间奏/暂停期间不卡在手动滚位）
+    LaunchedEffect(autoScrollSuppressedUntil) {
+        if (autoScrollSuppressedUntil <= 0L) return@LaunchedEffect
+        val wait = autoScrollSuppressedUntil - platformUptimeMillis()
+        if (wait > 0L) delay(wait)
+        if (platformUptimeMillis() >= autoScrollSuppressedUntil && !listState.isScrollInProgress) {
+            resumeFollowToken++
         }
     }
 
@@ -104,12 +124,7 @@ internal fun SyncedLyrics(
         // 冷启行高估算随字号缩放（真实行高由四档 scaledLyricStyle 决定）
         val fallbackRowPx = with(density) { (AVG_ROW_HEIGHT_DP * fontScale).dp.roundToPx() }
 
-        // 跟随高亮行滚到视口中央：首次命中直跳（进屏即落位，无滚动残影），之后动画；
-        // 用户滚动结束起 USER_SCROLL_PAUSE_MS 内不抢滚。vpH 入键——折叠屏形态切换
-        // 视口变高时按新视口高重新居中；lines 入键——译文 attach 重建行列表后
-        // 按新行高重居中（该趟直跳，见 prevLines）；fontScale 入键——字号变化后
-        // 行高整体变化，当前行走 animate 分支平滑重居中
-        LaunchedEffect(currentLine, vpH, lines, fontScale) {
+        LaunchedEffect(scrollKey, currentLine, vpH, lines, fontScale, resumeFollowToken) {
             if (vpH <= 0 || currentLine < 0 ||
                 platformUptimeMillis() < autoScrollSuppressedUntil ||
                 listState.isScrollInProgress
@@ -118,7 +133,6 @@ internal fun SyncedLyrics(
             }
             val linesRebuilt = prevLines !== lines
             prevLines = lines
-            // seek 跨行：目标距首可见行过远时直跳，不逐行滚过中间行
             val farJump = abs(currentLine - listState.firstVisibleItemIndex) > FAR_JUMP_LINES
             programmaticScroll = true
             val gen = ++scrollGeneration
@@ -149,7 +163,13 @@ internal fun SyncedLyrics(
                     line = line,
                     highlighted = i == currentLine,
                     fontScale = fontScale,
-                    onLineClick = onLineClick,
+                    onLineClick = { targetMs ->
+                        // 点击歌词行跳播立即解除手动滚动抑制并触发居中
+                        autoScrollSuppressedUntil = 0L
+                        userScrollSeen = false
+                        resumeFollowToken++
+                        onLineClick(targetMs)
+                    },
                     legibleRef = legibleRef,
                 )
             }

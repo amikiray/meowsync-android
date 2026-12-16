@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -74,16 +75,24 @@ class StreamPrefetcher(
         scope.launch(Dispatchers.Main) {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             var batch: Job? = null
-            queueManager.queueState.distinctUntilChanged { old, new ->
-                old.currentIndex == new.currentIndex &&
-                    old.loopMode == new.loopMode &&
-                    old.items.size == new.items.size &&
-                    old.items.indices.all { i -> old.items[i].queueId == new.items[i].queueId }
-            }.collect { state ->
+            queueManager.queueState
+                .map { state ->
+                    Triple(
+                        state.currentIndex,
+                        state.loopMode,
+                        prefetchTargets(state.items, state.currentIndex, state.loopMode),
+                    )
+                }
+                .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
+                    oldIdx == newIdx &&
+                        oldLoop == newLoop &&
+                        oldTargets.size == newTargets.size &&
+                        oldTargets.indices.all { i -> oldTargets[i].queueId == newTargets[i].queueId }
+                }
+                .collect { (_, _, rawTargets) ->
                 batch?.cancel()
                 val context = resolution.capture()
-                val targets = prefetchTargets(state.items, state.currentIndex, state.loopMode)
-                    .distinctBy { it.track.id }
+                val targets = rawTargets.distinctBy { it.track.id }
                 batch = launch {
                     supervisorScope {
                         for (item in targets) launch prefetch@{

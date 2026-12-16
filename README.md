@@ -114,9 +114,10 @@ iOS 下载：携带会话凭据的请求仅使用前台会话，不保证切到�
 # Android debug
 ./gradlew :app:installDebug
 
-# Android release（arm64-v8a，产出未签名 APK）
+# Android release（arm64-v8a；若 local.properties 已配签名键则自动产出已签名 APK）
 ./gradlew :app:assembleRelease
-# → app/build/outputs/apk/release/app-release-unsigned.apk
+# 已配置签名 → app/build/outputs/apk/release/app-release.apk
+# 未配置签名 → app/build/outputs/apk/release/app-release-unsigned.apk
 
 # iOS
 xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
@@ -125,7 +126,10 @@ xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp \
 
 ### Release 签名
 
-Gradle 不内置签名配置，release 包在构建后用 `apksigner`（Android SDK `build-tools` 自带）手动签名：
+本地约定：keystore 路径与口令放在 `local.properties`（已列入 `.gitignore`，不入库），键名
+`KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`。配置齐全且文件存在时，
+`./gradlew :app:assembleRelease` 会自动使用该证书签名并输出 `app/build/outputs/apk/release/app-release.apk`；
+未配置时产出未签名 APK，也可用 `apksigner`（Android SDK `build-tools` 自带）手动签名：
 
 ```bash
 apksigner sign \
@@ -136,16 +140,12 @@ apksigner sign \
   app/build/outputs/apk/release/app-release-unsigned.apk
 
 # 校验签名（所有已装设备须同证书才能覆盖升级）
-apksigner verify --print-certs meowsync-release.apk
+apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 ```
-
-本地约定：keystore 路径与口令放在 `local.properties`（不入库），键名
-`KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`，
-签名命令从该文件读取，口令不写进任何脚本或历史。
 
 ```bash
 # 安装到已连接设备
-adb install -r meowsync-release.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 ## 测试

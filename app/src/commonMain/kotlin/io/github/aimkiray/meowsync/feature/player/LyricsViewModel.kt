@@ -435,18 +435,12 @@ class LyricsViewModel(
             lastConfirmedOffsetMs = offset
             lastConfirmedOffsetGen = offsetSaveGen
             postProcessTranslation(track, result, gen)
-        }
-        // 外源终态无滚动行（级联全灭/只命中纯文本词——timeMs 全 -1 哨兵只算
-        // 「有字」不算「有词」）→ 未绑定 UGC 曲后台自动首配一次（web
-        // rematchUnbound：绑上网易词源换滚动词是严格升级）。非阻塞后台链——
-        // 命中经 bindingEvents 热重载；每曲每会话一次，闸/释槽语义在 repo。
-        // 手选绑定曲除外（hasManualBinding——此窗 manual 读口已落账，键可靠）：
-        // 用户点名的纯文本词是终态而非「外源全灭」，误触会非自愿打
-        // /match/retry 写口 + 烧本会话唯一 rematch 槽
-        if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L } &&
-            !lyrics.hasManualBinding(track.id)
-        ) {
-            appScope.launch { lyrics.rematchUnbound(track) }
+            // 仅在仍为本轮有效属主时触发后台自动首配，防已被切歌作废的旧 load 误烧本曲唯一 rematch 槽
+            if (isUgcTrack(track) && result.lines.none { it.timeMs >= 0L } &&
+                !lyrics.hasManualBinding(track.id)
+            ) {
+                appScope.launch { lyrics.rematchUnbound(track) }
+            }
         }
     }
 

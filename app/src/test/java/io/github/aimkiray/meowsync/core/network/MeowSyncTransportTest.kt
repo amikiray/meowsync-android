@@ -8,6 +8,7 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
@@ -94,7 +95,7 @@ class MeowSyncTransportTest {
     }
 
     @Test
-    fun `HttpRequestTimeoutException 翻译为 SocketTimeoutException`() = runTest {
+    fun `HttpRequestTimeoutException 翻译为 SocketTimeoutException 且记账失联`() = runTest {
         val api = KtorMeowSyncApi(
             clientWith { throw HttpRequestTimeoutException("http://x/", 1000L) },
         )
@@ -105,6 +106,20 @@ class MeowSyncTransportTest {
             assertTrue(e.message!!.contains("Request timeout"))
             assertTrue(e.cause is HttpRequestTimeoutException)
         }
+        assertEquals(1, failures.get())
+    }
+
+    @Test
+    fun `HTTP 304 Not Modified 豁免不抛 ApiException`() = runTest {
+        val client = clientWith {
+            respond(
+                "",
+                HttpStatusCode.NotModified,
+                headersOf(HttpHeaders.ETag, "\"v1\""),
+            )
+        }
+        val resp = client.get("http://192.168.0.5:1234/img-proxy?url=test")
+        assertEquals(HttpStatusCode.NotModified, resp.status)
     }
 
     // ── §6.4b 豁免标记：neteaseApi(exemptUiRequestTimeout) 置位跳过 requestTimeout 档 ──

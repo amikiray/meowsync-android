@@ -165,10 +165,13 @@ class ThemePackStore(
                         throw StoreFail(ThemePackError.IO, "theme.json 回读解码失败")
                     }
 
-                    // 原子发布：旧包先移入 .old-<rand>，新包落位后再清理旧目录；落位失败则回滚旧包
+                    // 原子发布：旧包先移入 .old-<packId>-<rand>，新包落位后再清理旧目录；
+                    // 崩溃中断在两 move 之间时 sweepWipInternal 识别 .old-<packId>-* 且目标缺席自动回滚
                     val target = themesDir / draft.packId
                     val backup = if (fs.exists(target)) {
-                        (themesDir / "$OLD_PREFIX${randomSuffix()}").also { fs.atomicMove(target, it) }
+                        (themesDir / "$OLD_PREFIX${draft.packId}-${randomSuffix()}").also {
+                            fs.atomicMove(target, it)
+                        }
                     } else {
                         null
                     }
@@ -202,6 +205,7 @@ class ThemePackStore(
         if (!PACK_ID_PATTERN.matches(packId)) return@withContext false
         writeMutex.withLock {
             val dir = themesDir / packId
+            var hadDir = false
             try {
                 if (!fs.exists(dir)) {
                     // 防幽灵快照（既有边界）：目录已被外部删除/半删时早退，也
@@ -209,11 +213,14 @@ class ThemePackStore(
                     invalidateLoadedCache()
                     return@withLock true   // 幂等：不在即删毕
                 }
+                hadDir = true
                 fs.deleteRecursively(dir)
-                invalidateLoadedCache()
                 true
             } catch (e: IOException) {
                 false
+            } finally {
+                // 部分删除失败也可能已破坏 decor/*，无条件失效缓存防陈旧快照悬垂
+                if (hadDir) invalidateLoadedCache()
             }
         }
     }
@@ -303,8 +310,12 @@ class ThemePackStore(
         // 路径闸（评审 NIT-9）：manifest 可被手改——值须 `decor/` 前缀且不含
         // `..`，防路径穿越指到包外/非 decor 件；不符键剔除（防御纵深）
         val decorPaths = manifest.decor
-            .filter { it.value.startsWith(DECOR_DIR_PREFIX) && !it.value.contains("..") }
-            .filter { fs.exists(dir / it.value) }
+            .filter {
+                it.value.startsWith(DECOR_DIR_PREFIX) &&
+                    !it.value.contains("..") &&
+                    !it.value.contains('\\')
+            }
+            .filter { fs.metadataOrNull(dir / it.value)?.isRegularFile == true }
             // §0#8（v5 C-9）旧快照迁移闸：闸前导入的包 manifest.decor 可能仍持
             // QQ 公版模板键——受限键读落盘件比对指纹表（与 Parser 发射环同
             // 源判定），命中即剔除该键（文件留盘无害）；读失败视同缺件同口径
@@ -393,8 +404,24 @@ class ThemePackStore(
     private fun sweepWipInternal() {
         runCatching {
             val top = fs.listOrNull(themesDir).orEmpty()
-            top.filter { it.name.startsWith(WIP_PREFIX) || it.name.startsWith(OLD_PREFIX) }
+            // 崩溃恢复：若覆盖导入中断在 target→.old-<packId>-* 与 wip→target 之间，自动恢复旧包
+            top.filter { it.name.startsWith(OLD_PREFIX) }.forEach { oldDir ->
+                val rest = oldDir.name.removePrefix(OLD_PREFIX)
+                val dash = rest.lastIndexOf('-')
+                val packId = if (dash > 0) rest.substring(0, dash) else null
+                if (packId != null && PACK_ID_PATTERN.matches(packId) && !fs.exists(themesDir / packId)) {
+                    val restored = runCatching { fs.atomicMove(oldDir, themesDir / packId); true }
+                        .getOrDefault(false)
+                    if (restored) return@forEach
+                }
+                runCatching { fs.deleteRecursively(oldDir) }
+            }
+            top.filter { it.name.startsWith(WIP_PREFIX) }
                 .forEach { runCatching { fs.deleteRecursively(it) } }
+            // 清扫 scratchDir 崩溃遗留的内层 skin-*.zip（仅清 skin- 前缀，不碰调用方暂存的 pick-*.zip）
+            fs.listOrNull(scratchDir).orEmpty()
+                .filter { it.name.startsWith("skin-") && it.name.endsWith(".zip") }
+                .forEach { runCatching { fs.delete(it) } }
             // F1：迁移回写暂存件 `theme.json.mig-<rand>` 残件清扫——落在各包
             // 目录内（与 theme.json 同级），按包名形态多扫一层（迁移失败路径
             // 已就地 delete，这里兜进程死亡的逃逸件）

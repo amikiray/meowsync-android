@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -406,20 +407,26 @@ fun PixelDivider(
         modifier
             .fillMaxWidth()
             .height(thickness)
-            .drawBehind {
-                if (dashed) {
-                    val y = size.height / 2f
-                    drawLine(
-                        color = dashColor,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = size.height,
-                        pathEffect = PathEffect.dashPathEffect(
-                            floatArrayOf(4.dp.toPx(), 4.dp.toPx()),
-                        ),
-                    )
+            .drawWithCache {
+                val dashEffect = if (dashed) {
+                    val seg = 4.dp.toPx()
+                    PathEffect.dashPathEffect(floatArrayOf(seg, seg))
                 } else {
-                    drawRect(dashColor, size = Size(size.width, size.height))
+                    null
+                }
+                onDrawBehind {
+                    if (dashEffect != null) {
+                        val y = size.height / 2f
+                        drawLine(
+                            color = dashColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = size.height,
+                            pathEffect = dashEffect,
+                        )
+                    } else {
+                        drawRect(dashColor, size = Size(size.width, size.height))
+                    }
                 }
             },
     )

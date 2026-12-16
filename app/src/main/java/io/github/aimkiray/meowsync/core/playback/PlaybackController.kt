@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -168,6 +169,10 @@ actual class PlaybackController(
         }
     }
 
+    /** ExoPlayer 强制应用主 Looper 亲和；Main.immediate 在已在主线程时零额外派发 */
+    override suspend fun <T> onPlayerThread(block: suspend () -> T): T =
+        withContext(Dispatchers.Main.immediate) { block() }
+
     /**
      * `playQueue` 尾步缝——连接结果仍显面：超时/失败抛显式异常——runCatching
      * 调用点（列表页 snackbar）可 notice；意图已落定（QueueManager 记账先行，
@@ -203,6 +208,9 @@ actual class PlaybackController(
             val cached = controllerFuture
             if (cached != null && !futureFailed(cached)) return cached
             val future = futureFactory()
+            // 先赋值再挂 DIRECT_EXECUTOR 监听：同步已完成 future 会在 addListener 内联执行回调，
+            // 若晚赋值则 `controllerFuture === future` 恒假，controllerLost 永不复位
+            controllerFuture = future
             future.addListener(
                 {
                     // DIRECT_EXECUTOR：完成回调内联执行——失败即作废缓存，
@@ -221,7 +229,6 @@ actual class PlaybackController(
                 },
                 DIRECT_EXECUTOR,
             )
-            controllerFuture = future
             return future
         }
     }
