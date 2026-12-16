@@ -30,18 +30,27 @@ internal class DownloadSidecarFetcher(
             return null
         } ?: return null
         if (artifact !is RemoteArtifact.Url) return null
+        val tmp = layout.coverPartFile(trackId)
+        var placed = false
         return try {
-            val tmp = layout.coverPartFile(trackId)
             tmp.removeDownloadPart()
             layout.coverResumePartFile(trackId).removeDownloadPart()
             transport.download(artifact.url, tmp, { _, _ -> }, { _, _ -> }).requireComplete(tmp)
-            placePart(tmp, layout.coverFile(trackId, ext))
-                ?: run { notes += "cover:rename"; null }
+            val path = placePart(tmp, layout.coverFile(trackId, ext))
+            if (path != null) {
+                placed = true
+                path
+            } else {
+                notes += "cover:rename"
+                null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             notes += "cover:${e.brief()}"
             null
+        } finally {
+            if (!placed) runCatching { tmp.removeDownloadPart() }
         }
     }
 
@@ -60,8 +69,9 @@ internal class DownloadSidecarFetcher(
             notes += "lrc:resolve:${e.brief()}"
             return null
         } ?: return null
+        val tmp = layout.lyricsPartFile(trackId)
+        var placed = false
         return try {
-            val tmp = layout.lyricsPartFile(trackId)
             tmp.removeDownloadPart()
             layout.lyricsResumePartFile(trackId).removeDownloadPart()
             when (artifact) {
@@ -72,18 +82,25 @@ internal class DownloadSidecarFetcher(
                     platformWriteText(tmp, artifact.content)
                 }
             }
-            placePart(tmp, layout.lyricsFile(trackId, ext))
-                ?: run { notes += "lrc:rename"; null }
+            val path = placePart(tmp, layout.lyricsFile(trackId, ext))
+            if (path != null) {
+                placed = true
+                path
+            } else {
+                notes += "lrc:rename"
+                null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             notes += "lrc:${e.brief()}"
             null
+        } finally {
+            if (!placed) runCatching { tmp.removeDownloadPart() }
         }
     }
 
     private fun placePart(part: PlatformFile, target: PlatformFile): String? {
-        layout.relative(part)
         val path = layout.relative(target)
         return if (part.renameTo(target)) path else null
     }

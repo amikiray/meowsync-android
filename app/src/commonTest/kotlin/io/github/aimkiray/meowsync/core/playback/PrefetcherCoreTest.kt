@@ -432,4 +432,30 @@ class PrefetcherCoreTest {
         assertEquals(0L, captured["1"]?.trackEpoch)
         assertEquals(listOf("https://cdn.x/3.mp3", "https://cdn.x/1.mp3"), warmed)
     }
+
+    @Test
+    fun `mid-flight batch cancellation does not drop same track in newer batch`() = runTest {
+        val qm = newManager()
+        val pf = newPrefetcher(qm)
+        val firstGate = CompletableDeferred<Unit>()
+        var attempts = 0
+        pf.warmFirstByte = { _, url, _ ->
+            attempts++
+            if (attempts == 1) {
+                firstGate.await()
+            } else {
+                warmed += url
+            }
+        }
+        pf.start()
+        qm.playQueue(tracks(2), startIndex = 0, source = src)   // NONE: target "2"
+        runCurrent()
+        assertEquals(1, attempts)
+
+        // Flip loopMode while batch 1 is still suspended on "2": batch 2 must still warm "2".
+        qm.setLoopMode(LoopMode.ALL)
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(listOf("https://cdn.x/2.mp3"), warmed)
+    }
 }

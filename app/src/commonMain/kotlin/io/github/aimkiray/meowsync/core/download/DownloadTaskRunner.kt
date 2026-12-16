@@ -38,14 +38,18 @@ internal class DownloadTaskRunner(
         // QUEUED→RUNNING 条件夺行：pump 摘头与 worker 起跑间的 pause/cancel
         // 已把行转走 → 0，直接退出（不读-改-写，绝无复活窗）
         val claimStamp = clock()
-        if (dao.markRunningIfQueued(trackId, claimStamp) == 0) return
+        if (dao.markRunningIfQueued(trackId, claimStamp) == 0) {
+            if (dao.byTrackId(trackId) == null) trackRefs.remove(trackId)
+            return
+        }
         val row = dao.byTrackId(trackId)
         try {
             val track = trackRefs[trackId]
             var plan = planResolver.audioUrl(trackId, track)
             logger.info("下载开始 url=${redactUrlForLog(plan.url)} artifact=${plan.isArtifactPlan}")
             val part = layout.partFile(trackId)
-            var resumeGate = reconcilePartLineage(trackId, plan)
+            val lineageStatus = reconcilePartLineage(trackId, plan)
+            var resumeGate = lineageStatus.gate
             val onStart: suspend (Long?, Long?) -> Unit = { total, remaining ->
                 // §11.4 存储门：enqueue 时 Content-Length 未知，响应头
                 // 到达后校验。D4：判「还需写入的字节」——206 续传时
@@ -80,66 +84,100 @@ internal class DownloadTaskRunner(
                 }
                 throw e
             }
-            val result = try {
-                transfer()
-            } catch (e: DownloadHttpException) {
-                if (e.code != 404 || !plan.isArtifactPlan) throw e
-                resetParts(trackId, resumeGate.lineage)
-                artifactProber?.forget(trackId)
-                plan = planResolver.audioUrl(trackId, track)
-                logger.info("工件 404 重 plan url=${redactUrlForLog(plan.url)}")
-                resumeGate = reconcilePartLineage(trackId, plan)
-                transfer()
+            val result = if (lineageStatus.alreadyCompleteBytes != null) {
+                DownloadResult(
+                    bytes = lineageStatus.alreadyCompleteBytes,
+                    totalBytes = lineageStatus.alreadyCompleteBytes,
+                    contentType = null,
+                    contentDisposition = null,
+                    url = plan.url,
+                )
+            } else {
+                try {
+                    transfer()
+                } catch (e: DownloadHttpException) {
+                    if (e.code != 404 || !plan.isArtifactPlan) throw e
+                    resetParts(trackId, resumeGate.lineage)
+                    artifactProber?.forget(trackId)
+                    plan = planResolver.audioUrl(trackId, track)
+                    logger.info("工件 404 重 plan url=${redactUrlForLog(plan.url)}")
+                    resumeGate = reconcilePartLineage(trackId, plan).gate
+                    transfer()
+                }
             }
-            val ext = layout.audioExt(
+            val ext = lineageStatus.alreadyCompleteExt ?: layout.audioExt(
                 result.contentType,
                 result.contentDisposition,
                 result.url,
-            )
+            ).also { resolvedExt ->
+                // 副工件阶段可能被暂停/取消：把已解析的真实音频扩展名写入 lineage，避免复下无后缀 URL 时误回退 .mp3
+                runCatching { resumeGate.lineage.recordExt(resolvedExt) }
+            }
             val target = layout.audioFile(trackId, ext)
             val targetPath = layout.relative(target)
-            if (!part.renameTo(target)) {
-                throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
-            }
-            val notes = mutableListOf<String>()
-            val coverPath = sidecars.fetchCover(trackId, track, ext, notes)
-            val lyricsPath = sidecars.fetchLyrics(trackId, track, ext, notes)
-            val completed = dao.completeIfRunning(
-                trackId = trackId,
-                filePath = targetPath,
-                coverPath = coverPath,
-                lyricsPath = lyricsPath,
-                bytes = result.bytes,
-                totalBytes = result.totalBytes,
-                now = clock(),
-            )
-            if (completed == 0) {
-                // 收尾窗行被外部转移：
-                // - PAUSED/QUEUED（pause→resume 连击）：音频回退 .part 保续传
-                //   语义、已落位副工件清除防 DB 无引用孤儿
-                // - COMPLETED（pause→resume 后另一路径已收口）：文件归属
-                //   有效保留；仅命名脱钩的残件删除
-                val cur = dao.byTrackId(trackId)
-                if (cur?.state == DownloadState.COMPLETED) {
-                    if (cur.filePath != targetPath) {
+            var placedCover: String? = null
+            var placedLyrics: String? = null
+            var renamedToTarget = false
+            var finalized = false
+            try {
+                // Fetch cancellable sidecars BEFORE renaming .part -> target so a pause/cancel
+                // during cover/lyrics I/O keeps the completed audio safely in .part for instant resume.
+                val notes = mutableListOf<String>()
+                placedCover = sidecars.fetchCover(trackId, track, ext, notes)
+                placedLyrics = sidecars.fetchLyrics(trackId, track, ext, notes)
+                if (!part.renameTo(target)) {
+                    throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
+                }
+                renamedToTarget = true
+                val completed = dao.completeIfRunning(
+                    trackId = trackId,
+                    filePath = targetPath,
+                    coverPath = placedCover,
+                    lyricsPath = placedLyrics,
+                    bytes = result.bytes,
+                    totalBytes = result.totalBytes,
+                    now = clock(),
+                )
+                if (completed == 0) {
+                    val cur = dao.byTrackId(trackId)
+                    if (cur?.state == DownloadState.COMPLETED) {
+                        if (cur.filePath != targetPath) {
+                            runCatching { target.delete() }
+                        }
+                        if (placedCover != null && placedCover != cur.coverPath) {
+                            runCatching { layout.resolve(placedCover)?.delete() }
+                        }
+                        if (placedLyrics != null && placedLyrics != cur.lyricsPath) {
+                            runCatching { layout.resolve(placedLyrics)?.delete() }
+                        }
+                    } else if (cur == null) {
                         runCatching { target.delete() }
+                        listOfNotNull(placedCover, placedLyrics)
+                            .forEach { runCatching { layout.resolve(it)?.delete() } }
+                    } else {
+                        runCatching { if (!target.renameTo(part)) target.delete() }
+                        listOfNotNull(placedCover, placedLyrics)
+                            .forEach { runCatching { layout.resolve(it)?.delete() } }
                     }
-                } else {
-                    runCatching { if (!target.renameTo(part)) target.delete() }
-                    listOfNotNull(coverPath, lyricsPath)
+                    finalized = true
+                    return
+                }
+                finalized = true
+                runCatching { resumeGate.lineage.clear() }
+                logger.info("下载完成 bytes=${result.bytes}")
+                if (notes.isNotEmpty()) {
+                    dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
+                }
+                trackRefs.remove(trackId)       // 终态清凭据，防只增不减
+            } finally {
+                if (!finalized) {
+                    if (renamedToTarget) {
+                        runCatching { if (!target.renameTo(part)) target.delete() }
+                    }
+                    listOfNotNull(placedCover, placedLyrics)
                         .forEach { runCatching { layout.resolve(it)?.delete() } }
                 }
-                return
             }
-            logger.info("下载完成 bytes=${result.bytes}")
-            // 副工件失败备注：completeIfRunning 不写 error 列——COMPLETED
-            // 稳定态上补登。D6：条件 UPDATE（WHERE state='COMPLETED'）替代
-            // 旧「读-改-写」upsert——读与写之间 delete 可插队复活整行，
-            // 条件写命中即写、行不在则 0，无复活窗
-            if (notes.isNotEmpty()) {
-                dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
-            }
-            trackRefs.remove(trackId)       // 终态清凭据，防只增不减
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -147,8 +185,13 @@ internal class DownloadTaskRunner(
             // PAUSED/已删行写不动（返回 0），替代旧「读-改-写」复检路径
             val offline = !connectivity.isOnlineNow()
             val storage = e.isStorageFull()
+            // 确定性错误（存储不足 / 服务端 HTTP 响应 / 不可播异常）优先于离线态，
+            // 避免把 401 AUTH 或 UNPLAYABLE 误写为可自动续跑的 PAUSED(NETWORK)
+            val deterministicFailure = storage ||
+                e is DownloadHttpException ||
+                e is DownloadUnplayableException
             val newState = when {
-                storage -> DownloadState.FAILED
+                deterministicFailure -> DownloadState.FAILED
                 offline -> DownloadState.PAUSED       // §11.4 网络断开 → PAUSED
                 else -> DownloadState.FAILED
             }
@@ -166,18 +209,33 @@ internal class DownloadTaskRunner(
         }
     }
 
-    private suspend fun reconcilePartLineage(trackId: String, plan: AudioPlan): DownloadResumeGate {
+    private data class PartLineageStatus(
+        val gate: DownloadResumeGate,
+        val alreadyCompleteBytes: Long? = null,
+        val alreadyCompleteExt: String? = null,
+    )
+
+    private suspend fun reconcilePartLineage(trackId: String, plan: AudioPlan): PartLineageStatus {
         val lineage = DownloadLineage(layout.srcFile(trackId), plan.lineageKey())
         // URLSession resumeData does not expose a validator bound to this plan.
         layout.resumePartFile(trackId).removeDownloadPart()
         val size = layout.partFile(trackId).diskLength() ?: 0L
         val validator = lineage.read()
+        val completeExt = validator?.ext ?: layout.extFromUrl(plan.url)
+        // 100% 已下载完的 .part（如在副工件拉取或落位前暂停/取消）仅在扩展名明确时直接复用，否则清档重下以拿响应头扩展名
+        if (validator != null && validator.total != null && size > 0L && size == validator.total && completeExt != null) {
+            return PartLineageStatus(
+                gate = DownloadResumeGate(lineage),
+                alreadyCompleteBytes = size,
+                alreadyCompleteExt = completeExt,
+            )
+        }
         if (validator == null || size <= 0 || (validator.total != null && size >= validator.total)) {
             resetParts(trackId, lineage)
             dao.updateProgressIfRunning(trackId, 0f, 0L, null)
             progress.evict(trackId)
         }
-        return DownloadResumeGate(lineage)
+        return PartLineageStatus(DownloadResumeGate(lineage))
     }
 
     private fun resetParts(trackId: String, lineage: DownloadLineage) {

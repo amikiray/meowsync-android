@@ -10,6 +10,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,9 +27,10 @@ import okhttp3.Request
  */
 open class OkHttpDownloader(client: OkHttpClient) {
 
-    /** 流式派生客户端：同 pool/拦截器，readTimeout 归零 */
+    /** 流式派生客户端：总耗时不限（callTimeout=0），但设有限包间读超时防死 TCP 永久占槽 */
     private val streamClient: OkHttpClient = client.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(STREAM_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -66,6 +68,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
             try {
                 return@withContext executeOnce(url, partFile, resumeFrom, validator, lineage, onStart, onProgress)
             } catch (e: IOException) {
+                coroutineContext.ensureActive()
                 if (e is DownloadLengthException) {
                     lineage?.clear()
                     partFile.removeDownloadPart()
@@ -148,9 +151,11 @@ open class OkHttpDownloader(client: OkHttpClient) {
                 partFile.parentFile?.mkdirs()
                 var written = 0L
                 FileOutputStream(partFile, prefix > 0).use { out ->
+                    val input = body.byteStream()
                     val buf = ByteArray(CHUNK)
                     while (true) {
-                        val n = body.byteStream().read(buf)
+                        coroutineContext.ensureActive()
+                        val n = input.read(buf)
                         if (n < 0) break
                         if (remaining != null && n > remaining - written) throw DownloadLengthException()
                         out.write(buf, 0, n)
@@ -185,6 +190,7 @@ open class OkHttpDownloader(client: OkHttpClient) {
         isSessionAuthMarked(header(SESSION_AUTH_HEADER))
 
     private companion object {
+        const val STREAM_READ_TIMEOUT_SEC = 60L
         const val CHUNK = 64 * 1024
         const val HTTP_PARTIAL = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416

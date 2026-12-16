@@ -102,12 +102,18 @@ class SettingsRepository internal constructor(
         // ── 界面 chrome（与 theme_mode / theme_id 正交；ipod 不是 theme_id） ──
         val KEY_UI_CHROME = stringPreferencesKey("ui_chrome")
         val KEY_DEVICE_COLOR = stringPreferencesKey("device_color")
+        val KEY_IPOD_FULLSCREEN = booleanPreferencesKey("ipod_fullscreen")
         const val UI_CHROME_PIXEL = "pixel"
         const val UI_CHROME_IPOD = "ipod"
         const val DEFAULT_UI_CHROME = UI_CHROME_PIXEL
         const val DEVICE_COLOR_SILVER = "silver"
         const val DEVICE_COLOR_BLACK = "black"
+        const val DEVICE_COLOR_U2 = "u2"
+        const val DEVICE_COLOR_SAKURA = "sakura"
+        const val DEVICE_COLOR_BLACK_PINK = "black_pink"
+        const val DEVICE_COLOR_RED_WHEEL = "red_wheel"
         const val DEFAULT_DEVICE_COLOR = DEVICE_COLOR_SILVER
+        const val DEFAULT_IPOD_FULLSCREEN = true
         val UI_CHROMES = setOf(UI_CHROME_PIXEL, UI_CHROME_IPOD)
 
         /**
@@ -116,7 +122,15 @@ class SettingsRepository internal constructor(
          */
         fun defaultPlaybackVolume(uiChrome: String?): Float =
             if (uiChrome == UI_CHROME_IPOD) DEFAULT_PLAYBACK_VOLUME else DEFAULT_PLAYBACK_VOLUME_PIXEL
-        val DEVICE_COLORS = setOf(DEVICE_COLOR_SILVER, DEVICE_COLOR_BLACK)
+        val DEVICE_COLOR_ORDER = listOf(
+            DEVICE_COLOR_SILVER,
+            DEVICE_COLOR_BLACK,
+            DEVICE_COLOR_U2,
+            DEVICE_COLOR_SAKURA,
+            DEVICE_COLOR_BLACK_PINK,
+            DEVICE_COLOR_RED_WHEEL,
+        )
+        val DEVICE_COLORS = DEVICE_COLOR_ORDER.toSet()
     }
 
     private val kvRevision = MutableStateFlow(0L)
@@ -199,7 +213,7 @@ class SettingsRepository internal constructor(
 
     /** 0.5–3.0（§8.2 playbackParameters.speed 持久化） */
     val playbackSpeed: Flow<Float> = dataStore.data.map {
-        it[KEY_PLAYBACK_SPEED]?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
+        it[KEY_PLAYBACK_SPEED]?.takeUnless { v -> v.isNaN() }?.coerceIn(SPEED_RANGE) ?: DEFAULT_SPEED
     }
 
     /** 归一化 player-media volume（0–1；未写键时 Pixel=1.0 / iPod=0.5；非硬件 stream volume） */
@@ -220,7 +234,7 @@ class SettingsRepository internal constructor(
 
     /** §13.4 歌词字号缩放 0.8–1.6（读口钳制同 playbackSpeed 口径） */
     val lyricFontScale: Flow<Float> = dataStore.data.map {
-        it[KEY_LYRIC_FONT_SCALE]?.coerceIn(LYRIC_FONT_SCALE_RANGE)
+        it[KEY_LYRIC_FONT_SCALE]?.takeUnless { v -> v.isNaN() }?.coerceIn(LYRIC_FONT_SCALE_RANGE)
             ?: DEFAULT_LYRIC_FONT_SCALE
     }.distinctUntilChanged()
 
@@ -269,6 +283,11 @@ class SettingsRepository internal constructor(
         KEY_DEVICE_COLOR, DEVICE_COLORS, DEFAULT_DEVICE_COLOR,
     )
 
+    /** iPod 模式沉浸式全屏显示（隐藏状态栏/导航栏，手势边缘上滑临时呼出），默认开。 */
+    val ipodFullscreen: Flow<Boolean> = appearancePrefs.map {
+        it[KEY_IPOD_FULLSCREEN] ?: DEFAULT_IPOD_FULLSCREEN
+    }.distinctUntilChanged()
+
     suspend fun setServerUrl(raw: String) {
         val normalized = raw.trim().takeIf { it.isNotBlank() && isHttpUrl(it) }
         // Invalidate the only legacy URL source before a user write/clear can supersede it.
@@ -308,7 +327,8 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
-        dataStore.edit { it[KEY_PLAYBACK_SPEED] = speed.coerceIn(SPEED_RANGE) }
+        val clamped = if (speed.isNaN()) DEFAULT_SPEED else speed.coerceIn(SPEED_RANGE)
+        dataStore.edit { it[KEY_PLAYBACK_SPEED] = clamped }
     }
 
     suspend fun setPlaybackVolume(volume: Float) {
@@ -321,7 +341,8 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun setLyricFontScale(scale: Float) {
-        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = scale.coerceIn(LYRIC_FONT_SCALE_RANGE) }
+        val clamped = if (scale.isNaN()) DEFAULT_LYRIC_FONT_SCALE else scale.coerceIn(LYRIC_FONT_SCALE_RANGE)
+        dataStore.edit { it[KEY_LYRIC_FONT_SCALE] = clamped }
     }
 
     suspend fun setLyricDisplayMode(mode: String) {
@@ -365,6 +386,10 @@ class SettingsRepository internal constructor(
         dataStore.edit { it[KEY_DEVICE_COLOR] = value }
     }
 
+    suspend fun setIpodFullscreen(enabled: Boolean) {
+        dataStore.edit { it[KEY_IPOD_FULLSCREEN] = enabled }
+    }
+
     /**
      * 白名单字符串偏好：缺席 → 默认（不eager写）；在场但不在白名单 → 发射默认
      * 并在同一 DataStore 事务里回写默认，且只动本键。
@@ -381,8 +406,14 @@ class SettingsRepository internal constructor(
                 raw == null -> emit(default)
                 raw in allowed -> emit(raw)
                 else -> {
-                    dataStore.edit { prefs ->
-                        if (prefs[key] == raw) prefs[key] = default
+                    try {
+                        dataStore.edit { prefs ->
+                            if (prefs[key] == raw) prefs[key] = default
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Self-heal write is best-effort; still emit the safe default.
                     }
                     emit(default)
                 }

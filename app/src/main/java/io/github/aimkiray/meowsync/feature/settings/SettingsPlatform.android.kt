@@ -28,6 +28,8 @@ internal actual val appVersionName: String
 internal actual val appVersionCode: String
     get() = BuildConfig.VERSION_CODE.toString()
 
+internal actual val ipodFullscreenSupported: Boolean = true
+
 /** SAF mime 过滤：zip 主判定 + octet-stream 与通配兜底（部分 ROM/网盘 provider 不上报 zip mime） */
 private val THEME_PACK_MIMES =
     arrayOf("application/zip", "application/octet-stream", "*/*")

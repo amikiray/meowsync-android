@@ -282,16 +282,14 @@ class IpodCoverFlowStateTest {
         assertEquals(35f, CoverFlowPlayingRotation)
         assertEquals(8.dp, CoverFlowPlayingY)
         assertEquals(9f, CoverFlowPlayingXDivisor)
-        // Selected translateY is proportional to the dynamic cover edge: 25%.
-        assertEquals(0.25f, CoverFlowSelectedTranslateYFraction)
-        assertEquals(32.dp, 128.dp * CoverFlowSelectedTranslateYFraction)
-        // Backside panel sizes from the CAROUSEL (it is meowsync's own feature
-        // with no Classipod spec): 85% of carousel width and height so the
-        // title header plus as many rows as reasonably fit are visible.
-        assertEquals(0.85f, CoverFlowBacksideWidthFraction)
-        assertEquals(0.85f, CoverFlowBacksideHeightFraction)
-        assertEquals(500, CoverFlowSelectedAnimMs)
-        assertEquals(300, CoverFlowBacksideExitAnimMs)
+        // Backside panel sizes from the CAROUSEL: 90% of carousel width and
+        // height for symmetric 5% margins on all four sides.
+        assertEquals(0.90f, CoverFlowBacksideWidthFraction)
+        assertEquals(0.90f, CoverFlowBacksideHeightFraction)
+        assertEquals(450, CoverFlowSelectedAnimMs)
+        assertEquals(360, CoverFlowActiveAnimMs)
+        assertTrue(CoverFlowActiveBacksideZ > CoverFlowBacksideScrimZ)
+        assertTrue(CoverFlowBacksideScrimZ > CoverFlowAlbumsZ + 1f)
     }
 
     @Test
@@ -330,20 +328,17 @@ class IpodCoverFlowStateTest {
     @Test
     fun backsidePanelSizesFromCarouselAndCentersSymmetrically() {
         // Panel dimensions are pure carousel fractions: a 300x222dp carousel
-        // (the device-verified compact LCD geometry) yields a 255x188.7dp
-        // panel — much larger than the retired cover-proportional 204x169.32dp
-        // panel that clipped rows at ~4 visible entries.
-        assertNear(255f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
-        assertNear(188.7f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
+        // (the device-verified compact LCD geometry) yields a 270x199.8dp
+        // panel with symmetric 5% margins on all four sides.
+        assertNear(270f, coverFlowBacksideWidth(300.dp).value, tol = 0.001f)
+        assertNear(199.8f, coverFlowBacksideHeight(222.dp).value, tol = 0.001f)
         // Constraint auto-centering centers the oversized panel on the cover
-        // box in BOTH axes: the horizontal overhang splits evenly because the
-        // cover is horizontally centered in the carousel, and there is no
-        // asymmetric inset target anymore — hence no manual x/y offset
-        // correction anywhere in the panel layout.
+        // box in BOTH axes, and coverFlowBacksideOffsetY shifts that square's
+        // center to carouselHeight / 2.
         val cover = 102.dp
         val panelWidth = coverFlowBacksideWidth(300.dp)
         val perSideOverhang = (panelWidth - cover) / 2
-        assertNear((255f - 102f) / 2f, perSideOverhang.value, tol = 0.001f)
+        assertNear((270f - 102f) / 2f, perSideOverhang.value, tol = 0.001f)
         assertEquals(panelWidth, cover + perSideOverhang * 2)
     }
 

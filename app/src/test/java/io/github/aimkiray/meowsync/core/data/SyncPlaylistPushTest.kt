@@ -1,11 +1,16 @@
 package io.github.aimkiray.meowsync.core.data
 
+import io.github.aimkiray.meowsync.core.model.Artist
 import io.github.aimkiray.meowsync.core.model.PushConflict
 import io.github.aimkiray.meowsync.core.model.SyncItem
 import io.github.aimkiray.meowsync.core.model.SyncPushResponse
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistAppendResult
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistCoverMode
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistEditInput
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistUpdateError
+import io.github.aimkiray.meowsync.feature.playlist.TrackMetaPatch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -306,5 +311,107 @@ class SyncPlaylistPushTest {
         assertEquals("远端名", row.name)
         assertEquals(300L, row.updatedAt)
         assertFalse(row.localDirty)                            // 采纳远端现值清脏收敛
+    }
+
+    @Test
+    fun `createLocalPlaylist 置顶 lib-index order 并自动处理重名与推送`() = runTest {
+        store.upsertPlaylist(seedRow("p_old", """{"id":"p_old","name":"旧单","tracks":[]}""", name = "旧单"))
+        store.upsertKv(SyncedKvEntity("lib:index", """{"order":["p_old"],"custom":1}""", 100, deleted = false))
+
+        val c1 = repo.createLocalPlaylist("深夜循环")
+        assertTrue(c1.ok)
+        assertFalse(c1.autoNumbered)
+        assertEquals("深夜循环", c1.name)
+        val id1 = c1.playlistId!!
+        assertTrue(id1.startsWith("local_pl_"))
+
+        val c2 = repo.createLocalPlaylist("深夜循环")
+        assertTrue(c2.ok && c2.autoNumbered)
+        assertEquals("深夜循环(2)", c2.name)
+        val id2 = c2.playlistId!!
+
+        val libObj = json.parseToJsonElement(store.kvs["lib:index"]!!.valueJson!!) as JsonObject
+        val order = (libObj["order"] as JsonArray).map { (it as JsonPrimitive).content }
+        assertEquals(listOf(id2, id1, "p_old"), order)
+        assertEquals("1", libObj["custom"].toString())
+
+        scope.testScheduler.advanceUntilIdle()
+        val sentKeys = api.pushedBodies.flatMap { it.changes }.map { it.key }.toSet()
+        assertTrue("playlist:$id1" in sentKeys)
+        assertTrue("playlist:$id2" in sentKeys)
+        assertTrue("lib:index" in sentKeys)
+        assertFalse(store.playlists[id1]!!.localDirty)
+        assertFalse(store.playlists[id2]!!.localDirty)
+    }
+
+    @Test
+    fun `createLocalPlaylistAndAppend 单事务建单加歌并自动派生首曲封面`() = runTest {
+        val cover = "https://p1.music.126.net/track1.jpg"
+        val out = repo.createLocalPlaylistAndAppend(
+            "随手收藏",
+            Track(id = "s1", name = "歌一", picUrl = cover),
+        )
+        assertTrue(out.ok)
+        assertEquals(PlaylistAppendResult.ADDED, out.appendResult)
+        val row = store.playlists[out.playlistId!!]!!
+        assertEquals(1, row.trackCount)
+        assertEquals(cover, row.coverImgUrl)
+        assertTrue(row.localDirty)
+    }
+
+    @Test
+    fun `updateSyncedPlaylist 与 reorderLibraryPlaylists 正确更新实体、lib-index 并拦截重名`() = runTest {
+        val c1 = repo.createLocalPlaylist("甲")
+        val c2 = repo.createLocalPlaylist("乙")
+        val id1 = c1.playlistId!!
+        val id2 = c2.playlistId!!
+
+        val dup = repo.updateSyncedPlaylist(id1, PlaylistEditInput("乙"))
+        assertFalse(dup.ok)
+        assertEquals(PlaylistUpdateError.DUPLICATE_NAME, dup.error)
+
+        val customCover = "https://p2.music.126.net/mycover.jpg"
+        val updated = repo.updateSyncedPlaylist(id1, PlaylistEditInput("甲改", PlaylistCoverMode.URL, customCover))
+        assertTrue(updated.ok && updated.changed)
+        assertEquals("甲改", store.playlists[id1]!!.name)
+        assertEquals(customCover, store.playlists[id1]!!.coverImgUrl)
+
+        val moved = repo.reorderLibraryPlaylists(listOf(id1, id2))
+        assertTrue(moved)
+        val libObj = json.parseToJsonElement(store.kvs["lib:index"]!!.valueJson!!) as JsonObject
+        val order = (libObj["order"] as JsonArray).map { (it as JsonPrimitive).content }
+        assertEquals(listOf(id1, id2), order)
+
+        // 同序重排不产生脏写
+        repo.pushPending()
+        api.pushedBodies.clear()
+        val same = repo.reorderLibraryPlaylists(listOf(id1, id2))
+        assertFalse(same)
+    }
+
+    @Test
+    fun `歌单内曲目编辑、重排、移除联动更新 rawJson、trackCount 与空白单自动封面`() = runTest {
+        val c1 = "https://p1.music.126.net/c1.jpg"
+        val c2 = "https://p1.music.126.net/c2.jpg"
+        val created = repo.createLocalPlaylist("我的单")
+        val id = created.playlistId!!
+        repo.appendTrackToPlaylist(id, Track(id = "t1", name = "歌1", ar = listOf(Artist(name = "A")), picUrl = c1))
+        repo.appendTrackToPlaylist(id, Track(id = "t2", name = "歌2", ar = listOf(Artist(name = "B")), picUrl = c2))
+        assertEquals(c1, store.playlists[id]!!.coverImgUrl)
+
+        val edited = repo.editTrackInPlaylist(id, "t1", TrackMetaPatch("歌1改", "A改", "专1", 123_000L))
+        assertTrue(edited.hit && edited.changed)
+
+        val reordered = repo.reorderTracksInPlaylist(id, listOf("t2", "t1"))
+        assertTrue(reordered)
+        assertEquals(c2, store.playlists[id]!!.coverImgUrl)
+
+        val removed = repo.removeTrackFromPlaylist(id, "t2", currentVisibleCount = 2)
+        assertTrue(removed.removed)
+        assertEquals(1, store.playlists[id]!!.trackCount)
+        assertEquals(c1, store.playlists[id]!!.coverImgUrl)
+
+        scope.testScheduler.advanceUntilIdle()
+        assertFalse(store.playlists[id]!!.localDirty)
     }
 }

@@ -1,7 +1,9 @@
 package io.github.aimkiray.meowsync.ui.pixel
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -43,15 +45,56 @@ import org.jetbrains.compose.resources.Font
 val PixelBody: FontFamily
     @Composable get() {
         val fusion = Font(Res.font.fusion_pixel_12, weight = FontWeight.Normal)
-        return remember { FontFamily(listOf(fusion)) }
+        return remember(fusion) { FontFamily(listOf(fusion)) }
     }
 
 val PixelDisplay: FontFamily
     @Composable get() {
         val regular = Font(Res.font.silkfusion_merged_regular, weight = FontWeight.Normal)
         val bold = Font(Res.font.silkfusion_merged_bold, weight = FontWeight.Bold)
-        return remember { FontFamily(listOf(regular, bold)) }
+        return remember(regular, bold) { FontFamily(listOf(regular, bold)) }
     }
+
+/**
+ * 缓存化像素字级表：在 `PixelTheme` 根节点按字族构造一次并经 [LocalPixelTypography] 下发，
+ * 避免每处 `PixelTypography.*` 读取重复分配 `TextStyle` 与 `FontFamily`。
+ */
+@Immutable
+class PixelTypographyScheme(
+    val display: TextStyle,
+    val title: TextStyle,
+    val titleSm: TextStyle,
+    val body: TextStyle,
+    val bodySm: TextStyle,
+    val caption: TextStyle,
+    val mono: TextStyle,
+    val chip: TextStyle,
+    val lyric: TextStyle,
+    val lyricCurrent: TextStyle,
+)
+
+internal val LocalPixelTypography = staticCompositionLocalOf<PixelTypographyScheme?> { null }
+
+@Composable
+internal fun rememberPixelTypographyScheme(): PixelTypographyScheme {
+    val bodyFamily = PixelBody
+    val displayFamily = PixelDisplay
+    return remember(bodyFamily, displayFamily) {
+        val lyric = pixelStyle(bodyFamily, 16, 26)
+        PixelTypographyScheme(
+            display = pixelStyle(displayFamily, 24, 32),
+            title = pixelStyle(bodyFamily, 16, 24),
+            titleSm = pixelStyle(displayFamily, 12, 16),
+            body = pixelStyle(bodyFamily, 12, 18),
+            bodySm = pixelStyle(bodyFamily, 11, 16),
+            caption = pixelStyle(bodyFamily, 10, 14),
+            mono = pixelStyle(displayFamily, 10, 14).copy(fontFeatureSettings = "tnum"),
+            chip = pixelStyle(displayFamily, 8, 12),
+            lyric = lyric,
+            lyricCurrent = lyric,
+        )
+    }
+}
 
 /**
  * DESIGN.md §3.2 字级表。全部 `letterSpacing = 0`、`FontWeight.Normal`
@@ -60,43 +103,44 @@ val PixelDisplay: FontFamily
 object PixelTypography {
     /** 24sp 展示大字——仅限短拉丁/数字（PS2P 风格），长句用 [title]。 */
     val display: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 24, 32)
+        @Composable get() = LocalPixelTypography.current?.display ?: pixelStyle(PixelDisplay, 24, 32)
 
     /** 16sp 区块/TopBar/对话框标题。 */
     val title: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 16, 24)
+        @Composable get() = LocalPixelTypography.current?.title ?: pixelStyle(PixelBody, 16, 24)
 
     /** 12sp 展示小号——播放器曲名（拉丁走 Silkscreen，CJK 落 Fusion）。 */
     val titleSm: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 12, 16)
+        @Composable get() = LocalPixelTypography.current?.titleSm ?: pixelStyle(PixelDisplay, 12, 16)
 
     /** 12sp 正文/列表主行/按钮文字。 */
     val body: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 12, 18)
+        @Composable get() = LocalPixelTypography.current?.body ?: pixelStyle(PixelBody, 12, 18)
 
     /** 11sp 次级行/说明文字（小屏正文下限）。 */
     val bodySm: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 11, 16)
+        @Composable get() = LocalPixelTypography.current?.bodySm ?: pixelStyle(PixelBody, 11, 16)
 
     /** 10sp 徽标/时间戳/meta（CJK 绝对下限）。 */
     val caption: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 10, 14)
+        @Composable get() = LocalPixelTypography.current?.caption ?: pixelStyle(PixelBody, 10, 14)
 
     /** 10sp 数字串——进度时间、比特率、计数。 */
     val mono: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 10, 14)
+        @Composable get() = LocalPixelTypography.current?.mono
+            ?: pixelStyle(PixelDisplay, 10, 14).copy(fontFeatureSettings = "tnum")
 
     /** 8sp 特性 chip / VIP·HTTP 徽标（拉丁短词专用）。 */
     val chip: TextStyle
-        @Composable get() = pixelStyle(PixelDisplay, 8, 12)
+        @Composable get() = LocalPixelTypography.current?.chip ?: pixelStyle(PixelDisplay, 8, 12)
 
     /** 16sp 歌词行。 */
     val lyric: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 16, 26)
+        @Composable get() = LocalPixelTypography.current?.lyric ?: pixelStyle(PixelBody, 16, 26)
 
     /** 16sp 当前歌词行（不换号，换色+描边底块表达当前）。 */
     val lyricCurrent: TextStyle
-        @Composable get() = pixelStyle(PixelBody, 16, 26)
+        @Composable get() = LocalPixelTypography.current?.lyricCurrent ?: pixelStyle(PixelBody, 16, 26)
 }
 
 private fun pixelStyle(family: FontFamily, sizeSp: Int, lineSp: Int): TextStyle =

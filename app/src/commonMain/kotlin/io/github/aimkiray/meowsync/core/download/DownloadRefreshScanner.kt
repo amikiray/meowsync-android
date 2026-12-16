@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.core.util.isUnlockManualTrackId
 import io.github.aimkiray.meowsync.core.util.sqliteUtcMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -72,84 +73,93 @@ class DownloadRefreshScanner(
     private val _state = MutableStateFlow<ScanState?>(null)
     val state: StateFlow<ScanState?> = _state.asStateFlow()
 
-    /** start/cancel 的 check-then-act 非挂起互斥（同包 PlatformLock 薄口） */
     private val jobLock = PlatformLock()
     private var job: Job? = null
+    private var activeScanId: Long = 0L
+
+    private fun updateStateIfCurrent(scanId: Long, next: ScanState) {
+        jobLock.withLock {
+            if (activeScanId == scanId) _state.value = next
+        }
+    }
+
+    /** Clear a resident Done state once its owner has announced it (prevents stale snackbar replay on re-entry). */
+    fun consumeDone(ownerKey: String?) {
+        jobLock.withLock {
+            val cur = _state.value
+            if (cur is ScanState.Done && cur.ownerKey == ownerKey) {
+                _state.value = null
+            }
+        }
+    }
 
     /**
      * 发起扫描。返回 false = 已有扫描在飞（全局单飞）；调用方报「已有检查任务进行中」。
      */
-    fun start(ownerKey: String?, tracks: List<Track>, playlistId: String?): Boolean =
-        jobLock.withLock {
+    fun start(ownerKey: String?, tracks: List<Track>, playlistId: String?): Boolean {
+        val launched = jobLock.withLock {
             if (job?.isActive == true) {
-                false
+                null
             } else {
-                job = scope.launch { scan(ownerKey, tracks, playlistId) }
-                true
+                val myId = ++activeScanId
+                scope.launch(start = CoroutineStart.LAZY) { scan(myId, ownerKey, tracks, playlistId) }
+                    .also { job = it }
             }
-        }
+        } ?: return false
+        launched.start()
+        return true
+    }
 
     /**
      * 取消在飞扫描：job.cancel——在途 GET/退避 abort（CE 沿链路传播）；
      * 已重排队的下载保留在队列（用户意图已发生，不回滚）。
-     * `job` 读写与 `start` 同持 [jobLock]——裸读存在跨线程读旧引用窗。
      */
     fun cancel() {
         jobLock.withLock { job?.cancel() }
     }
 
-    private suspend fun scan(ownerKey: String?, tracks: List<Track>, playlistId: String?) {
-        // 起跑快照：候选集一次算定（扫中完成的下载不补进本轮）
+    private suspend fun scan(scanId: Long, ownerKey: String?, tracks: List<Track>, playlistId: String?) {
         val rows = downloads.downloads.value.associateBy { it.trackId }
         val candidates = scanCandidates(tracks, rows)
         var requeued = 0
         var failed = 0
         try {
-            _state.value = ScanState.Running(ownerKey, candidates.size, 0, 0, 0)
+            updateStateIfCurrent(scanId, ScanState.Running(ownerKey, candidates.size, 0, 0, 0))
             candidates.forEachIndexed { i, track ->
-                currentCoroutineContext().ensureActive()     // CE 点——取消即时断
+                currentCoroutineContext().ensureActive()
                 val t0 = clock()
                 when (val p = probeWithRateLimitBackoff(track.id)) {
                     is ManualProbe.Bound -> {
-                        val row = rows[track.id]                   // 起跑快照行
-                        if (row != null && isStaleBinding(p.hit, row, clock()) &&
-                            // CTO裁注#2：重下前现值复检——快照行起跑后可能被
-                            // 用户删/转移态，非 COMPLETED 现值不复活入队。
-                            // 本复检是锁外快路径（免锁早退）；复检到落锁间的
-                            // 跨锁窗由 redownload(requireStates=) 锁内守卫收口
-                            downloads.downloads.value
-                                .firstOrNull { it.trackId == track.id }
-                                ?.state == DownloadState.COMPLETED
+                        val liveRow = downloads.downloads.value
+                            .firstOrNull { it.trackId == track.id }
+                        if (liveRow != null &&
+                            liveRow.state == DownloadState.COMPLETED &&
+                            isStaleBinding(p.hit, liveRow, clock())
                         ) {
                             val r = downloads.redownload(
                                 track,
                                 playlistId,
-                                // 可动集={COMPLETED} 单元素——扫描只重下
-                                // 「已下载旧音源」行，语义与原单值守卫同
                                 requireStates = setOf(DownloadState.COMPLETED),
                             )
-                            if (r == EnqueueResult.ENQUEUED) {
-                                requeued++
+                            when (r) {
+                                EnqueueResult.ENQUEUED -> requeued++
+                                EnqueueResult.FAILED -> failed++
+                                else -> Unit
                             }
                         }
                     }
                     is ManualProbe.Failed -> failed++
-                    ManualProbe.NotBound -> {}                     // 未绑=非过期
+                    ManualProbe.NotBound -> {}
                 }
-                _state.value = ScanState.Running(ownerKey, candidates.size, i + 1, requeued, failed)
-                // 节奏闸：每发起间隔 ≥ intervalMs
+                updateStateIfCurrent(scanId, ScanState.Running(ownerKey, candidates.size, i + 1, requeued, failed))
                 delay(maxOf(0L, intervalMs - (clock() - t0)))
             }
-            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = false)
+            updateStateIfCurrent(scanId, ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = false))
         } catch (e: CancellationException) {
-            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = true)
+            updateStateIfCurrent(scanId, ScanState.Done(ownerKey, candidates.size, requeued, failed, cancelled = true))
             throw e
         } catch (_: Throwable) {
-            // 防御：probe 实现/redownload 的意外异常不留 Running 僵尸态
-            // （在飞那曲按失败收口）。吞掉不上抛——appScope SupervisorJob 根
-            // 无 CoroutineExceptionHandler，rethrow 在 Android 即进程崩；
-            // 语义承认：单曲级故障扩散为整轮提前终止（已完成曲的计数保留）
-            _state.value = ScanState.Done(ownerKey, candidates.size, requeued, failed + 1, cancelled = false)
+            updateStateIfCurrent(scanId, ScanState.Done(ownerKey, candidates.size, requeued, failed + 1, cancelled = false))
             logger.warn("扫描循环异常终止")
         }
     }

@@ -59,59 +59,7 @@ val playbackModule =
          */
         factory { buildExoPlayer(androidContext(), get()) }
 
-        // ── playback 域 @Inject 构造器类（scope 与原注解同口径） ──
-
-        single {
-            QueueManager(
-                snapshotDao = get(),
-                json = get(),
-                registry = get(),
-                settings = get(),
-                scope = get(applicationScopeQualifier),
-            )
-        }
-        single { TrackRegistry() }
-        /**
-         * local-file-shortcut 工件探测闸——播放/下载两腿共用单例（下载腿经
-         * `ApiDownloadPlanResolver`/`TrackDownloadManager` 消费同实例）：
-         * 绑定判决窄口由 `UnlockRepository`（同模块注册）实现；verdict/floor
-         * 缓存按 host 键段隔离，epoch 墙钟与 `DownloadRefreshScanner` 同口径。
-         */
-        single {
-            ServerArtifactProber(
-                api = get(),
-                bindings = get<UnlockRepository>(),
-                serverUrlProvider = get(),
-                // br-gate：audioQuality 顶层快照源（databaseModule 单例）
-                settings = get(),
-                clock = System::currentTimeMillis,
-                logger = get(),
-            )
-        }
-        single {
-            StreamUrlResolver(
-                music = get(),
-                downloads = get(),
-                settings = get(),
-                connectivity = get(),
-                registry = get(),
-                baseUrlStore = get(),
-                prober = get(),
-            )
-        }
-        /**
-         * §12.9 在播曲封面水合（slimTrack 历史条/下载 stub 进队后封面兜底——
-         * `start()` 由 `MeowSyncApp.onCreate` 驱动，iOS `iosPlaybackModule` 同条目）。
-         */
-        single {
-            PlayingTrackCoverHydrator(
-                queueManager = get(),
-                music = get(),
-                connectivity = get(),
-                appScope = get(applicationScopeQualifier),
-                localCovers = get(),
-            )
-        }
+        // ── Android 平台专属播放宿主件（公共 Queue/Resolver/Prober/Lyrics/Unlock 已收口至 commonCoreModule） ──
         single {
             StreamPrefetcher(
                 queueManager = get(),
@@ -138,15 +86,7 @@ val playbackModule =
             )
         }
 
-        // 原 unscoped → factory
         factory { MediaItemMapper(get(), get()) }
-
-        // lyrics 域单体（消费侧挂播放链，归本模块）
-        single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }
-
-        // unlock-manual 域单体（手选媒体源绑定 repo——消费侧挂换源面板链，
-        // 与 LyricsRepository 同条目口径）
-        single { UnlockRepository(api = get(), json = get()) }
     }
 
 @OptIn(UnstableApi::class)    // setLoadControl/DefaultLoadControl 为 unstable

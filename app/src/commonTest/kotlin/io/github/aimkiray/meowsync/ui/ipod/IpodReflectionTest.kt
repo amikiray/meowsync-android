@@ -150,6 +150,40 @@ class IpodReflectionTest {
     }
 
     @Test
+    fun artworkBorderRect_hugsFittedBottomCenterBounds() {
+        // Landscape 16:9 inside 160x160 square slot -> painted 160x90 pinned at bottom (top = 70).
+        val landscape = requireNotNull(
+            ipodArtworkBorderRect(160f, 160f, 1600f, 900f, imageLoaded = true, showPlaceholder = true),
+        )
+        assertNear(0f, landscape.left)
+        assertNear(70f, landscape.top)
+        assertNear(160f, landscape.right)
+        assertNear(160f, landscape.bottom)
+
+        // Portrait 1:2 inside 100x100 square slot -> painted 50x100 centered horizontally (left = 25).
+        val portrait = requireNotNull(
+            ipodArtworkBorderRect(100f, 100f, 500f, 1000f, imageLoaded = true, showPlaceholder = true),
+        )
+        assertNear(25f, portrait.left)
+        assertNear(0f, portrait.top)
+        assertNear(75f, portrait.right)
+        assertNear(100f, portrait.bottom)
+
+        // Unloaded with placeholder -> full box; unloaded without placeholder -> null (skip).
+        val placeholderRect = requireNotNull(
+            ipodArtworkBorderRect(100f, 100f, 1f, 1f, imageLoaded = false, showPlaceholder = true),
+        )
+        assertNear(0f, placeholderRect.left)
+        assertNear(0f, placeholderRect.top)
+        assertNear(100f, placeholderRect.right)
+        assertNear(100f, placeholderRect.bottom)
+        assertEquals(
+            null,
+            ipodArtworkBorderRect(100f, 100f, 1f, 1f, imageLoaded = false, showPlaceholder = false),
+        )
+    }
+
+    @Test
     fun candidateErrorCorrelation_acceptsOnlyTheOwningRequestData() {
         assertTrue(ipodCoverCandidateErrorMatches("cover-a", "cover-a"))
         assertFalse(ipodCoverCandidateErrorMatches("cover-b", "cover-a"))

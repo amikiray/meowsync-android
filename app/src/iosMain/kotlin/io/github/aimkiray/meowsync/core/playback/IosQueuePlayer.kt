@@ -18,6 +18,7 @@ import platform.AVFoundation.AVPlayerItemErrorLog
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
+import platform.AVFoundation.AVPlayerItemStatusUnknown
 import platform.AVFoundation.AVPlayerTimeControlStatusPaused
 import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
@@ -151,7 +152,12 @@ class IosQueuePlayer(
     private var activationGen = 0L
     private var pendingResolve = false
     private var pendingSeekMs = 0L
-    private class LoadedSeek(val queueId: Long, val positionMs: Long?, var issued: Boolean = false)
+    private class LoadedSeek(
+        val queueId: Long,
+        val positionMs: Long?,
+        var issued: Boolean = false,
+        var waitForReady: Boolean = false,
+    )
     private var loadedSeek: LoadedSeek? = null
 
     internal var issueLoadedSeek: (CValue<CMTime>, (Boolean) -> Unit) -> Unit = { time, completion ->
@@ -416,7 +422,14 @@ class IosQueuePlayer(
 
     override fun seekToIndex(index: Int, positionMs: Long) {
         if (index !in slots.indices) return
-        if (index == logicalIndex && player.currentItem != null) {
+        val slot = slots[index]
+        if (index == logicalIndex &&
+            !pendingResolve &&
+            player.currentItem != null &&
+            loadedSlot === slot &&
+            !slot.failed &&
+            player.currentItem?.status != AVPlayerItemStatusFailed
+        ) {
             seekToPosition(positionMs)
             return
         }
@@ -449,14 +462,23 @@ class IosQueuePlayer(
 
     private fun issueSeekWhenReady() {
         val request = loadedSeek ?: return
-        val protected = loadedMedia?.loader != null
-        if (request.issued || (protected && loadedItem?.status != AVPlayerItemStatusReadyToPlay)) return
+        val needsReady = loadedMedia?.loader != null ||
+            request.waitForReady ||
+            request.positionMs == null ||
+            request.positionMs > 0L
+        if (request.issued || (needsReady && loadedItem?.status != AVPlayerItemStatusReadyToPlay)) return
         request.issued = true
-        issueLoadedSeek(request.positionMs?.let(::msToCm) ?: SEEK_END_FALLBACK_CM) {
+        issueLoadedSeek(request.positionMs?.let(::msToCm) ?: SEEK_END_FALLBACK_CM) { finished ->
             dispatch_async(dispatch_get_main_queue()) {
                 if (loadedSeek === request && currentQueueId == request.queueId) {
+                    if (!finished && loadedItem?.status == AVPlayerItemStatusUnknown) {
+                        // AVPlayerItem 尚未 ReadyToPlay 致 seek 被中止：标记待 ReadyToPlay 边沿再重发，避免 100ms 空转重发
+                        request.waitForReady = true
+                        request.issued = false
+                        return@dispatch_async
+                    }
                     loadedSeek = null
-                    if (protected) applyPlayWhenReady()
+                    if (needsReady) applyPlayWhenReady()
                     emitStateChanged() // Re-sample actual time even if playback stayed paused.
                 }
             }
@@ -512,11 +534,14 @@ class IosQueuePlayer(
             Triple(it.playerItem != null, it.failed, it.linkHealed)
         }
 
-    /** loop NONE 越界 hack：seek 至曲尾触发 DidPlayToEnd 自然推进/结束（§9.4） */
+    /** loop NONE 越界：清 playWhenReady 并在有加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
     override fun seekCurrentToEnd() {
-        val item = player.currentItem ?: return
-        val durMs = itemDurationMs(item)
-        seekLoadedItem(durMs.takeIf { it > 0 })
+        setPlayWhenReady(false)
+        val item = player.currentItem
+        if (item != null) {
+            val durMs = itemDurationMs(item)
+            seekLoadedItem(durMs.takeIf { it > 0 })
+        }
         emitStateChanged()
     }
 
@@ -545,6 +570,8 @@ class IosQueuePlayer(
             // 对齐 android ExoPlayer IDLE+prepare 的重试语义
             logicalIndex in slots.indices && slots[logicalIndex].failed ->
                 activate(logicalIndex, 0)
+            // 解析/自愈在途——禁止对已死旧 currentItem 调 playImmediatelyAtRate，待物化落地统一生效
+            pendingResolve -> Unit
             player.currentItem != null -> {
                 applyPlayWhenReady()
                 // P6② play() 恢复路径超龄终链刷新：签发龄过线的槽后台重解析
@@ -552,8 +579,6 @@ class IosQueuePlayer(
                 // 若已死由失败自愈直接换装 staged item（恢复失败时刻位置）
                 loadedSlot?.let(::maybeRefreshStaleLink)
             }
-            // 解析在途——物化落地时 applyPlayWhenReady
-            pendingResolve -> Unit
             // items 经 insertItems 进未备播放器（空队列首插）——补激活
             logicalIndex in slots.indices -> activate(logicalIndex, pendingSeekMs)
         }
@@ -619,8 +644,9 @@ class IosQueuePlayer(
         if (released) return
         released = true
         activationGen++
+        pendingResolve = false
         cancelAllResolves()
-        slots.forEach { if (it.playerItem?.loader != null) it.playerItem = null }
+        slots.forEach { it.playerItem = null }
         observers.release()   // 摘观测链（status 轮询/周期观测——提取件原位调用）
         unloadCurrentItem()
         listener = null
@@ -864,7 +890,12 @@ class IosQueuePlayer(
 
     private fun applyPlayWhenReady() {
         if (playWhenReadyFlag) {
-            if (loadedMedia?.loader != null && loadedSeek != null) return
+            val pendingSeek = loadedSeek
+            if (pendingSeek != null &&
+                (loadedMedia?.loader != null || pendingSeek.positionMs == null || pendingSeek.positionMs > 0L)
+            ) {
+                return
+            }
             // playImmediatelyAtRate 等价 ExoPlayer play()+speed（rate=速度一步起播）
             player.playImmediatelyAtRate(speedValue)
         } else {
@@ -880,7 +911,14 @@ class IosQueuePlayer(
         loadedMedia = null
         loadedSlot = null
         player.replaceCurrentItemWithPlayerItem(null)
-        if (previous !== owner?.playerItem) previous?.dispose()
+        // 受保护槽位（loader != null）持有 NSURLSession 与 delegate 循环引用，切走时立即解除槽位引用并 dispose；
+        // 非受保护/本地槽位保持原有轻量物化缓存语义（由 refreshItem/release 负责清理）
+        if (previous != null) {
+            if (previous.loader != null && owner?.playerItem === previous) {
+                owner.playerItem = null
+            }
+            if (previous !== owner?.playerItem) previous.dispose()
+        }
     }
 
     private fun cancelAllResolves() {
@@ -920,7 +958,10 @@ class IosQueuePlayer(
         // 残留会把 playbackState 钉死 ENDED）；保持内联不走统一入口——非嫌疑
         // 分支语义不同：此处落正常推进/循环/结束，统一入口落失败面
         val error = item.error
-        if (loadedMedia?.let { (it.loader == null || error != null) && isTerminalLinkSuspect(it, error) } == true) {
+        val truncated = error != null || (durationMs > 0L && positionMs + 2_000L < durationMs)
+        if (truncated &&
+            loadedMedia?.let { (it.loader == null || error != null) && isTerminalLinkSuspect(it, error) } == true
+        ) {
             handleLoadedItemFailure(item, error)
             return
         }

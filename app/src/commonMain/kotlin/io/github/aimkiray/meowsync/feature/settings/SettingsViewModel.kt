@@ -14,6 +14,7 @@ import io.github.aimkiray.meowsync.core.themepack.ThemePackManifest
 import io.github.aimkiray.meowsync.core.themepack.ThemePackStore
 import io.github.aimkiray.meowsync.core.util.platformClearAppCacheDir
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.onboarding.NavTarget
 import io.github.aimkiray.meowsync.feature.onboarding.pingErrorMessage
 import coil3.PlatformContext
@@ -22,7 +23,8 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -97,6 +101,7 @@ class SettingsViewModel(
         val themeId: String = SettingsRepository.DEFAULT_THEME_ID,
         val uiChrome: String = SettingsRepository.DEFAULT_UI_CHROME,
         val deviceColor: String = SettingsRepository.DEFAULT_DEVICE_COLOR,
+        val ipodFullscreen: Boolean = SettingsRepository.DEFAULT_IPOD_FULLSCREEN,
         /** 主题包导入在飞态——Sheet「导入主题包」钮据此禁用（AtomicBoolean 不入重组，镜像入 UiState） */
         val themePackImporting: Boolean = false,
     )
@@ -117,11 +122,13 @@ class SettingsViewModel(
         val themeId: String,
         val uiChrome: String,
         val deviceColor: String,
+        val ipodFullscreen: Boolean,
     )
 
     private data class ChromePrefs(
         val uiChrome: String,
         val deviceColor: String,
+        val ipodFullscreen: Boolean,
     )
 
     private data class Ephemeral(
@@ -140,6 +147,14 @@ class SettingsViewModel(
     private val _navEvents = Channel<NavTarget>(Channel.BUFFERED)
     val navEvents: Flow<NavTarget> = _navEvents.receiveAsFlow()
 
+    /** 一次性提示通道：避免 StateFlow 合并重复提示或切换 chrome 时重放旧 snackbar */
+    private val _notices = Channel<String>(Channel.BUFFERED)
+    val notices: Flow<String> = _notices.receiveAsFlow()
+
+    private fun emitNotice(message: String) {
+        _notices.trySend(message)
+    }
+
     private val prefsFlow = combine(
         settings.serverUrl,
         settings.audioQuality,
@@ -151,6 +166,7 @@ class SettingsViewModel(
     private val chromePrefsFlow = combine(
         settings.uiChrome,
         settings.deviceColor,
+        settings.ipodFullscreen,
         ::ChromePrefs,
     )
 
@@ -161,7 +177,15 @@ class SettingsViewModel(
         settings.themeId,
         chromePrefsFlow,
     ) { scan, dither, loop, themeId, chrome ->
-        MiscPrefs(scan, dither, loop, themeId, chrome.uiChrome, chrome.deviceColor)
+        MiscPrefs(
+            scan,
+            dither,
+            loop,
+            themeId,
+            chrome.uiChrome,
+            chrome.deviceColor,
+            chrome.ipodFullscreen,
+        )
     }
 
     val uiState: StateFlow<UiState> = combine(
@@ -189,6 +213,7 @@ class SettingsViewModel(
             themeId = misc.themeId,
             uiChrome = misc.uiChrome,
             deviceColor = misc.deviceColor,
+            ipodFullscreen = misc.ipodFullscreen,
             themePackImporting = ep.themePackImporting,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
@@ -200,26 +225,54 @@ class SettingsViewModel(
     private val _themePacks = MutableStateFlow<List<ThemePackManifest>>(emptyList())
     val themePacks: StateFlow<List<ThemePackManifest>> = _themePacks.asStateFlow()
 
+    private var refreshAccountJob: Job? = null
+    private var refreshThemePacksJob: Job? = null
+    private val logoutInFlight = AtomicBoolean(false)
+
     init {
         refreshAccount()
         refreshThemePacks()
+        // 换服或地址归一化更新后作废旧 _account 快照，非空地址自动重探防卡「加载中…」
+        viewModelScope.launch {
+            settings.serverUrl.distinctUntilChanged().drop(1).collect { url ->
+                refreshAccountJob?.cancel()
+                refreshAccountJob = null
+                _account.value = null
+                if (url.isNotBlank()) refreshAccount()
+            }
+        }
+        viewModelScope.launch {
+            sessionManager.state.collect { state ->
+                if (state != SessionManager.SessionState.LOGGED_IN) {
+                    _account.update { prev ->
+                        if (prev?.authenticated == true) prev.copy(authenticated = false, username = null, role = null)
+                        else prev
+                    }
+                }
+            }
+        }
     }
 
     private fun refreshThemePacks() {
         val store = themePackStore ?: return
-        viewModelScope.launch {
-            _themePacks.value = runCatching { store.list() }.getOrDefault(emptyList())
+        refreshThemePacksJob?.cancel()
+        refreshThemePacksJob = viewModelScope.launch {
+            _themePacks.value = runSuspendCatching { store.list() }.getOrDefault(emptyList())
         }
     }
 
     /** §14 账号信息：authStatus 定部署态；已登录时补 /auth/me 的 role */
     fun refreshAccount() {
-        viewModelScope.launch {
-            val status = runCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+        if (logoutInFlight.load()) return
+        refreshAccountJob?.cancel()
+        refreshAccountJob = viewModelScope.launch {
+            val status = runSuspendCatching { apiCall(json) { api.authStatus() } }.getOrNull()?.data
+            if (logoutInFlight.load()) return@launch
             if (status != null) {
                 sessionManager.applyStatus(status)
                 if (status.authEnabled && status.authenticated) {
-                    val me = runCatching { apiCall(json) { api.authMe() } }.getOrNull()?.data
+                    val me = runSuspendCatching { apiCall(json) { api.authMe() } }.getOrNull()?.data
+                    if (logoutInFlight.load()) return@launch
                     _account.value = AccountInfo(
                         authEnabled = true,
                         authenticated = true,
@@ -247,23 +300,23 @@ class SettingsViewModel(
     // ── §14 设置项写口 ─────────────────────────────────────────
 
     fun setAudioQuality(br: Int) {
-        viewModelScope.launch { runCatching { settings.setAudioQuality(br) } }
+        viewModelScope.launch { runSuspendCatching { settings.setAudioQuality(br) } }
     }
 
     fun setWifiOnly(enabled: Boolean) {
-        viewModelScope.launch { runCatching { settings.setWifiOnly(enabled) } }
+        viewModelScope.launch { runSuspendCatching { settings.setWifiOnly(enabled) } }
     }
 
     fun setThemeMode(mode: String) {
-        viewModelScope.launch { runCatching { settings.setThemeMode(mode) } }
+        viewModelScope.launch { runSuspendCatching { settings.setThemeMode(mode) } }
     }
 
     fun setPixelScanlines(enabled: Boolean) {
-        viewModelScope.launch { runCatching { settings.setPixelScanlines(enabled) } }
+        viewModelScope.launch { runSuspendCatching { settings.setPixelScanlines(enabled) } }
     }
 
     fun setPixelDither(enabled: Boolean) {
-        viewModelScope.launch { runCatching { settings.setPixelDither(enabled) } }
+        viewModelScope.launch { runSuspendCatching { settings.setPixelDither(enabled) } }
     }
 
     /**
@@ -272,7 +325,7 @@ class SettingsViewModel(
      * VM 不引 playback 枚举/不持 QueueManager（F1 单向数据流）。
      */
     fun setLoopMode(mode: String) {
-        viewModelScope.launch { runCatching { settings.setLoopMode(mode) } }
+        viewModelScope.launch { runSuspendCatching { settings.setLoopMode(mode) } }
     }
 
     /** §4.9 下载令牌：blank 视为清除。 */
@@ -283,7 +336,7 @@ class SettingsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _ephemeral.update { it.copy(notice = "保存下载令牌失败，请重试") }
+                emitNotice("保存下载令牌失败，请重试")
             }
         }
     }
@@ -295,15 +348,19 @@ class SettingsViewModel(
      * （格式白名单在 repo require——脏值 runCatching 吞错不崩，同其余写口）。
      */
     fun setThemeId(id: String) {
-        viewModelScope.launch { runCatching { settings.setThemeId(id) } }
+        viewModelScope.launch { runSuspendCatching { settings.setThemeId(id) } }
     }
 
     fun setUiChrome(value: String) {
-        viewModelScope.launch { runCatching { settings.setUiChrome(value) } }
+        viewModelScope.launch { runSuspendCatching { settings.setUiChrome(value) } }
     }
 
     fun setDeviceColor(value: String) {
-        viewModelScope.launch { runCatching { settings.setDeviceColor(value) } }
+        viewModelScope.launch { runSuspendCatching { settings.setDeviceColor(value) } }
+    }
+
+    fun setIpodFullscreen(enabled: Boolean) {
+        viewModelScope.launch { runSuspendCatching { settings.setIpodFullscreen(enabled) } }
     }
 
     /**
@@ -312,6 +369,7 @@ class SettingsViewModel(
      * 可双过——CAS 认领单飞；形制同 [pingInFlight]。
      */
     private val importInFlight = AtomicBoolean(false)
+    private val clearCacheInFlight = AtomicBoolean(false)
 
     /**
      * SAF 暂存件 → `store.import`（暂存→原子落盘在 store 内）→ 结果文案出口。
@@ -323,11 +381,11 @@ class SettingsViewModel(
     fun importThemePack(path: Path, fileNameHint: String?) {
         val store = themePackStore
         if (store == null) {
-            runCatching { FileSystem.SYSTEM.delete(path) }
+            appScope.launch(platformIoDispatcher) { runCatching { FileSystem.SYSTEM.delete(path) } }
             return
         }
         if (!importInFlight.compareAndSet(false, true)) {
-            runCatching { FileSystem.SYSTEM.delete(path) }
+            appScope.launch(platformIoDispatcher) { runCatching { FileSystem.SYSTEM.delete(path) } }
             return
         }
         _ephemeral.update { it.copy(themePackImporting = true) }
@@ -335,23 +393,20 @@ class SettingsViewModel(
             // 旗标双写（原子 + uiState 镜像）必须 finally 归还——否则 launch 体内
             // 任何非取消异常都会让「导入主题包」永久禁用（同 testConnection S2 注释）
             try {
-                val r = runCatching { store.import(path, fileNameHint) }.getOrElse {
-                    if (it is CancellationException) throw it   // 协程取消不吞——全仓惯例
+                val r = runSuspendCatching { store.import(path, fileNameHint) }.getOrElse {
                     ThemePackImportResult.Err(ThemePackError.IO, it.message ?: "import throw")
                 }
                 when (r) {
                     is ThemePackImportResult.Ok -> {
                         refreshThemePacks()
-                        _ephemeral.update {
-                            it.copy(notice = "已导入「${r.manifest.displayName}」")
-                        }
+                        emitNotice("已导入「${r.manifest.displayName}」")
                     }
-                    is ThemePackImportResult.Err -> _ephemeral.update {
-                        it.copy(notice = themePackErrorMessage(r.error))
-                    }
+                    is ThemePackImportResult.Err -> emitNotice(themePackErrorMessage(r.error))
                 }
             } finally {
-                runCatching { FileSystem.SYSTEM.delete(path) }
+                withContext(NonCancellable + platformIoDispatcher) {
+                    runCatching { FileSystem.SYSTEM.delete(path) }
+                }
                 importInFlight.store(false)
                 _ephemeral.update { it.copy(themePackImporting = false) }
             }
@@ -368,17 +423,22 @@ class SettingsViewModel(
         viewModelScope.launch {
             // 激活态读不出即中止——不探明就不删（避免激活包删后 theme_id 脏挂
             // 「pack:已删包」；读侧虽有 load()==null→pixel 自愈，写侧卫生不破窗）
-            val activeThemeId = runCatching { settings.themeId.first() }.getOrElse {
-                if (it is CancellationException) throw it   // 协程取消不吞——全仓惯例
-                _ephemeral.update { s -> s.copy(notice = "删除主题包失败") }
+            val activeThemeId = runSuspendCatching { settings.themeId.first() }.getOrElse {
+                emitNotice("删除主题包失败")
                 return@launch
             }
             if (activeThemeId == SettingsRepository.THEME_ID_PACK_PREFIX + packId) {
-                runCatching { settings.setThemeId(SettingsRepository.THEME_ID_PIXEL) }
+                val switched = runSuspendCatching {
+                    settings.setThemeId(SettingsRepository.THEME_ID_PIXEL)
+                }.isSuccess
+                if (!switched) {
+                    emitNotice("删除主题包失败")
+                    return@launch
+                }
             }
-            val ok = runCatching { store.delete(packId) }.getOrDefault(false)
+            val ok = runSuspendCatching { store.delete(packId) }.getOrDefault(false)
             refreshThemePacks()
-            if (!ok) _ephemeral.update { it.copy(notice = "删除主题包失败") }
+            if (!ok) emitNotice("删除主题包失败")
         }
     }
 
@@ -452,32 +512,48 @@ class SettingsViewModel(
     // ── §14 退出登录：/auth/logout + CookieJar.clear → 回 login ──
 
     fun logout() {
+        if (!logoutInFlight.compareAndSet(false, true)) return
+        // Cancel any in-flight refreshAccount() before logout starts so its /auth/status
+        // response cannot bump SessionManager.sessionGen and abort local cookie clearing.
+        refreshAccountJob?.cancel()
+        refreshAccountJob = null
         viewModelScope.launch {
-            // 先导航再善后——用户不被 /auth/logout 网络调用卡住；
-            // 清会话（api.authLogout + CookieJar.clear + LOGGED_OUT）挂 applicationScope
-            // fire-and-forget，VM 随 settings 离屏销毁也不中断
-            _navEvents.send(NavTarget("login", clearBackStack = true))
-            appScope.launch { runCatching { sessionManager.logout(api) } }
+            try {
+                // Run bounded server-side /auth/logout BEFORE clearing cookies & navigating to login
+                // so the existing session cookie is actually sent for revocation and cannot race with re-login.
+                withContext(NonCancellable) { sessionManager.logout(api, timeoutMs = 1_500L) }
+                _account.value = null
+                _navEvents.send(NavTarget("login", clearBackStack = true))
+            } finally {
+                logoutInFlight.store(false)
+            }
         }
     }
 
     // ── §14 清除缓存：Coil memory+disk + 应用 cacheDir（不下歌、不登出） ──
 
     fun clearCaches(context: PlatformContext) {
+        if (importInFlight.load()) {
+            emitNotice("正在导入主题包，请稍后再试")
+            return
+        }
+        if (!clearCacheInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val ok = runCatching {
-                SingletonImageLoader.get(context).memoryCache?.clear()
-                // 阻塞磁盘段走平台 IO 调度器（android=Dispatchers.IO 逐字；
-                // iOS 无 IO dispatcher→Default，coroutines 原生同型回落）
-                withContext(platformIoDispatcher) {
-                    SingletonImageLoader.get(context).diskCache?.clear()
-                    // 应用 cacheDir 清空走平台缝（android=原 cacheDir 遍历逐字；
-                    // iOS=NSCachesDirectory 同口径）
-                    platformClearAppCacheDir(context)
-                }
-            }.isSuccess
-            _ephemeral.update {
-                it.copy(notice = if (ok) "缓存已清理" else "缓存清理失败")
+            try {
+                val ok = runSuspendCatching {
+                    SingletonImageLoader.get(context).memoryCache?.clear()
+                    // 阻塞磁盘段走平台 IO 调度器（android=Dispatchers.IO 逐字；
+                    // iOS 无 IO dispatcher→Default，coroutines 原生同型回落）
+                    withContext(platformIoDispatcher) {
+                        SingletonImageLoader.get(context).diskCache?.clear()
+                        // 应用 cacheDir 清空走平台缝（android=原 cacheDir 遍历逐字；
+                        // iOS=NSCachesDirectory 同口径）
+                        platformClearAppCacheDir(context)
+                    }
+                }.isSuccess
+                emitNotice(if (ok) "缓存已清理" else "缓存清理失败")
+            } finally {
+                clearCacheInFlight.store(false)
             }
         }
     }

@@ -198,10 +198,13 @@ fun ArchivesTab(
 
     // srv_ 删除会级联清服务器已下载文件——轻确认（参照 DownloadsScreen 删除确认用法）
     pendingDeleteId?.let { id ->
-        val p = (state as? ScreenState.Ready)?.data?.firstOrNull { it.id == id }
+        val ready = state as? ScreenState.Ready
+        val p = ready?.data?.firstOrNull { it.id == id }
         if (p == null) {
-            // 行已被乐观摘/重拉抹掉——清挂起 id，不留指向幽灵行的确认框
-            LaunchedEffect(id) { pendingDeleteId = null }
+            // 仅在数据就绪且目标行确已不存在时清挂起 id，避免配置变更/首载 Loading 误吞确认框
+            if (ready != null) {
+                LaunchedEffect(id) { pendingDeleteId = null }
+            }
         } else {
             PixelDialog(
                 title = "删除歌单",

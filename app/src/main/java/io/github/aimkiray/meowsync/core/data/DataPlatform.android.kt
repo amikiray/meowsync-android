@@ -40,10 +40,17 @@ internal actual fun settingsDataStorePath(context: Any?): Path {
     return ctx.filesDir.resolve("datastore/settings.preferences_pb").absolutePath.toPath()
 }
 
-internal actual fun isHttpUrl(raw: String): Boolean = raw.toHttpUrlOrNull() != null
+internal actual fun isHttpUrl(raw: String): Boolean = normalizeHttpUrlOrNull(raw) != null
 
-internal actual fun normalizeHttpUrlOrNull(raw: String): String? =
-    raw.toHttpUrlOrNull()?.toString()
+internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
+    val parsed = raw.toHttpUrlOrNull() ?: return null
+    if (parsed.encodedQuery != null || parsed.encodedFragment != null ||
+        parsed.encodedUsername.isNotEmpty() || parsed.encodedPassword.isNotEmpty()
+    ) {
+        return null
+    }
+    return parsed.toString()
+}
 
 /**
  * 兼容构造签名（T3 前 `SettingsRepository` 构造面为 `(DataStore, SharedPreferences)`）：

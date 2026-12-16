@@ -1,6 +1,5 @@
 package io.github.aimkiray.meowsync.core.playback
 
-import io.github.aimkiray.meowsync.core.download.PlatformConcurrentMap
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver.ResolveSnapshot
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
@@ -12,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
@@ -35,8 +35,8 @@ import kotlinx.coroutines.supervisorScope
  * 原三分叉统一（F-06 漂移合并）：
  * - 计数器/世代号：`kotlin.concurrent.atomics`（JVM 即 `java.util.concurrent.atomic`
  *   同源实现——`compareAndSet`/`incrementAndFetch`/`load` 逐语义等价）；
- * - `inflight` 去重：`PlatformConcurrentMap`（android actual 即
- *   `ConcurrentHashMap` typealias，`putIfAbsent` 原子判重 ≡ 原 `newKeySet().add`）；
+ * - 同批同曲去重：`scheduleBatch` 入口 `targets.distinctBy { it.track.id }` 单点完成，
+ *   配合 `batchJob.cancel()` 与 `generation` 世代栅栏消除跨批取消竞态；
  * - `batchJob`：`AtomicReference` 承载原 android `@Volatile var` 同序可见性
  *   （仓内 `@Volatile`→common 迁移惯例；iOS 原裸 var 语义是原子面的子集）。
  */
@@ -62,13 +62,6 @@ open class PrefetcherCore(
     private var collectJob: Job? = null
 
     /**
-     * 同曲在途去重集（trackId）：prev/next 目标可能同曲（同 id 两次入队），批间
-     * 切换也可能撞在途——`putIfAbsent` 原子判重（PlatformConcurrentMap 语义），
-     * 完成即移除允许下批重热。
-     */
-    private val inflight = PlatformConcurrentMap<String, Unit>()
-
-    /**
      * 首字节 GET 段——internal 可变供单测注入计数/挂起 fake（默认实参=平台壳
      * 覆写的 [defaultWarmFirstByte] 传输实现）。抽成可替换 lambda：单测不必为
      * 断言调用面起 MockWebServer/真 client（默认实现另有平台测试直调覆盖）。
@@ -85,30 +78,35 @@ open class PrefetcherCore(
         collectJob = scope.launch {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             queueManager.queueState
-                // 只在 items/currentIndex/loopMode 变化时重算——loopMode 决定队首/队尾
-                // 是否回卷预热（S3-2）；nextUpIds/revision 等字段抖动不触发新批
-                //（StateFlow 同值发射也被 distinct 挡下）
-                .distinctUntilChanged { old, new ->
-                    old.items == new.items &&
-                        old.currentIndex == new.currentIndex &&
-                        old.loopMode == new.loopMode
+                .map { state ->
+                    Triple(
+                        state.currentIndex,
+                        state.loopMode,
+                        prefetchTargets(state.items, state.currentIndex, state.loopMode),
+                    )
                 }
-                .collect { scheduleBatch(it.items, it.currentIndex, it.loopMode) }
+                .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
+                    oldIdx == newIdx &&
+                        oldLoop == newLoop &&
+                        oldTargets.size == newTargets.size &&
+                        oldTargets.indices.all { i -> oldTargets[i].queueId == newTargets[i].queueId }
+                }
+                .collect { (_, _, targets) -> scheduleBatch(targets) }
         }
     }
 
-    private fun scheduleBatch(items: List<QueueItem>, currentIndex: Int, loopMode: LoopMode) {
+    private fun scheduleBatch(targets: List<QueueItem>) {
         val gen = generation.incrementAndFetch()
         batchJob.load()?.cancel()                    // 世代作废：旧批协程整体取消
-        val targets = prefetchTargets(items, currentIndex, loopMode)
-        if (targets.isEmpty()) {
+        val uniqueTargets = targets.distinctBy { it.track.id }
+        if (uniqueTargets.isEmpty()) {
             batchJob.store(null)
             return
         }
         batchJob.store(scope.launch {
             // supervisorScope：单目标失败不连坐另一目标（双曲并发隔离）
             supervisorScope {
-                for (item in targets) launch { prefetchOne(item, gen) }
+                for (item in uniqueTargets) launch { prefetchOne(item, gen) }
             }
         })
     }
@@ -116,7 +114,6 @@ open class PrefetcherCore(
     /** 单目标：`resolve`（走 §3.1 正缓存）→ http(s) 终链才发首字节 GET */
     private suspend fun prefetchOne(item: QueueItem, gen: Long) {
         val trackId = item.track.id
-        if (inflight.putIfAbsent(trackId, Unit) != null) return   // 同曲在途——去重
         try {
             if (gen != generation.load()) return     // 批已作废——不发起解析
             val snapshot = resolver.resolveEpochSnapshot(trackId)
@@ -128,8 +125,6 @@ open class PrefetcherCore(
             warmFirstByte(trackId, resolved.uri, snapshot)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-        } finally {
-            inflight.remove(trackId)
         }
     }
 

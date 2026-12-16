@@ -36,6 +36,7 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.IpodTrackDownloadOptions
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.ipodTrackIsDownloaded
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
@@ -66,21 +67,28 @@ internal fun IpodPlaylistLcd(
     onDismissOverlay: () -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {},
     onDeleteTrackDownload: (Track) -> Unit = {},
+    onEditPlaylist: (() -> Unit)? = null,
+    onRemovePlaylist: (() -> Unit)? = null,
+    onRemoveTrackFromPlaylist: ((Track) -> Unit)? = null,
 ) {
     val playing = LocalIpodPlaying.current
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var songsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var optionsSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var trackOptionsKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val tracks = (state as? ScreenState.Ready)?.data?.tracks.orEmpty()
+    val ready = state as? ScreenState.Ready
+    val tracks = ready?.data?.tracks.orEmpty()
     val optionsTrack = trackOptionsKey?.let { key ->
         val i = key.substringBefore(':').toIntOrNull() ?: return@let null
         tracks.getOrNull(i)?.takeIf { key == "$i:${it.id}" }
     }
-    BackHandler(enabled = overlayOpen || showOptions || trackOptionsKey != null) {
+    LaunchedEffect(trackOptionsKey, ready, tracks) {
+        if (ready != null && trackOptionsKey != null && optionsTrack == null) trackOptionsKey = null
+    }
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || showOptions || optionsTrack != null)) {
         when {
             overlayOpen -> onDismissOverlay()
-            trackOptionsKey != null -> trackOptionsKey = null
+            optionsTrack != null -> trackOptionsKey = null
             else -> showOptions = false
         }
     }
@@ -98,6 +106,9 @@ internal fun IpodPlaylistLcd(
                 onDownload = { onDownloadTrack(optionsTrack); trackOptionsKey = null },
                 onDelete = { onDeleteTrackDownload(optionsTrack); trackOptionsKey = null },
                 onBack = { trackOptionsKey = null; true },
+                onRemoveFromPlaylist = onRemoveTrackFromPlaylist?.let { fn ->
+                    { fn(optionsTrack); trackOptionsKey = null }
+                },
             )
             showOptions -> OptionsPage(
                 playing = playing,
@@ -111,6 +122,12 @@ internal fun IpodPlaylistLcd(
                 onDownloadAll = { onDownloadAll(); showOptions = false },
                 onDeleteDownloaded = onDeleteDownloaded?.let { del ->
                     { del(); showOptions = false }
+                },
+                onEditPlaylist = onEditPlaylist?.let { edit ->
+                    { edit(); showOptions = false }
+                },
+                onRemovePlaylist = onRemovePlaylist?.let { remove ->
+                    { remove(); showOptions = false }
                 },
                 onBack = { showOptions = false },
             )
@@ -178,12 +195,18 @@ private fun OptionsPage(
     onPlayShuffled: () -> Unit,
     onDownloadAll: () -> Unit,
     onDeleteDownloaded: (() -> Unit)?,
+    onEditPlaylist: (() -> Unit)?,
+    onRemovePlaylist: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
+    val editLabel = "编辑歌单"
+    val removeLabel = "从曲库移除"
     val labels = buildList {
         add(IpodMenuTree.PLAY_TITLE)
         add(IpodMenuTree.SHUFFLE_PLAY_TITLE)
         add(IpodMenuTree.DOWNLOAD_TITLE)
+        if (onEditPlaylist != null) add(editLabel)
+        if (onRemovePlaylist != null) add(removeLabel)
         if (downloadedCount > 0 && onDeleteDownloaded != null) {
             add(IpodMenuTree.DELETE_DOWNLOAD_TITLE)
         }
@@ -201,6 +224,8 @@ private fun OptionsPage(
                 IpodMenuTree.PLAY_TITLE -> onPlayAll()
                 IpodMenuTree.SHUFFLE_PLAY_TITLE -> onPlayShuffled()
                 IpodMenuTree.DOWNLOAD_TITLE -> onDownloadAll()
+                editLabel -> onEditPlaylist?.invoke()
+                removeLabel -> onRemovePlaylist?.invoke()
                 IpodMenuTree.DELETE_DOWNLOAD_TITLE -> onDeleteDownloaded?.invoke()
             }
         },

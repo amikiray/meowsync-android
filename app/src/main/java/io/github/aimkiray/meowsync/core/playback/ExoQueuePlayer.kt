@@ -80,6 +80,11 @@ class ExoQueuePlayer(
             listener?.onVolumeChanged(volume)
         }
 
+        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+            if (refreshDepth > 0) return
+            listener?.onStateChanged()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -142,6 +147,11 @@ class ExoQueuePlayer(
 
     override fun seekToIndex(index: Int, positionMs: Long) {
         player.seekTo(index, positionMs)
+        // Error recovery (e.g. noteFailureAndSkip) leaves ExoPlayer in STATE_IDLE with
+        // playWhenReady=true; seekTo alone never exits STATE_IDLE, so prepare() is required.
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+            player.prepare()
+        }
     }
 
     override fun seekToPosition(positionMs: Long) {
@@ -193,6 +203,9 @@ class ExoQueuePlayer(
             // REPEAT_ONE 特例：掩蔽曾瞬落窗首（内部线程或对窗首项白打一次
             // resolve，有界单次）——seekTo 归位顺带拉回 current
             player.seekTo(index, pos)
+            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                player.prepare()
+            }
             player.playWhenReady = pwr
         } finally {
             refreshDepth--
@@ -200,7 +213,12 @@ class ExoQueuePlayer(
     }
 
     override fun seekCurrentToEnd() {
-        // §9.4 Finamp 同款 hack；曲长未知时 seek 到窗口末（ExoPlayer 侧夹取/判负兜底）
+        // §9.4 Finamp 同款 hack；若播放器已因错误处于 STATE_IDLE，seekTo 不会进入 STATE_ENDED，
+        // 直接清 playWhenReady 触发意图收口避免 UI 卡在播放态。
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.playWhenReady = false
+            return
+        }
         runCatching {
             val duration = player.duration
             if (duration > 0 && duration != C.TIME_UNSET) {

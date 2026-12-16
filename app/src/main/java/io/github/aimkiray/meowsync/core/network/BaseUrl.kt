@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.core.network
 
 import android.content.SharedPreferences
 import io.github.aimkiray.meowsync.core.data.KeyValueStore
+import io.github.aimkiray.meowsync.core.data.normalizeHttpUrlOrNull
 import java.io.IOException
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,13 +25,13 @@ interface ServerUrlStore : ServerUrlProvider {
 class SharedPrefsServerUrlStore(prefs: SharedPreferences) : ServerUrlStore {
     private val kv = KeyValueStore(prefs)
     override fun currentHttpUrl(): HttpUrl? =
-        kv.getString(KEY)?.takeIf { it.isNotBlank() }
-            ?.let { runCatching { it.trim().toHttpUrlOrNull() }.getOrNull() }
+        kv.getString(KEY)?.let(::normalizeHttpUrlOrNull)
+            ?.let { runCatching { it.toHttpUrlOrNull() }.getOrNull() }
 
-    /** 归一化：去空白；HttpUrl 解析失败/非 http(s) 视为清除 */
+    /** 归一化校验：仅允许无 query/fragment/userinfo 的合法 http(s) URL；保留去空白原文不补尾斜杠 */
     fun set(raw: String?) {
-        val normalized = raw?.trim()?.takeIf { it.isNotBlank() && it.toHttpUrlOrNull() != null }
-        kv.setString(KEY, normalized)
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() && normalizeHttpUrlOrNull(it) != null }
+        kv.setString(KEY, trimmed)
     }
 
     private companion object { const val KEY = "server_url" }
@@ -75,15 +76,4 @@ class BaseUrlInterceptor(
     }
 
     companion object { const val PLACEHOLDER_HOST = "meowsync.invalid" }
-}
-
-/**
- * §4.5/§8.6 url 形态归一：`http(s)://` 原样；`/` 开头拼到 base URL（含前缀，
- * 如 `/audio-proxy/t/<token>` → `<base>/audio-proxy/t/<token>`）；其他形态判非法。
- */
-fun ServerUrlStore.absoluteUrl(url: String): String? {
-    if (url.startsWith("http://") || url.startsWith("https://")) return url
-    if (!url.startsWith("/")) return null
-    val base = currentHttpUrl() ?: return null
-    return base.toString().removeSuffix("/") + url
 }

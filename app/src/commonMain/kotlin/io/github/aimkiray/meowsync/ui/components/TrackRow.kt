@@ -80,12 +80,12 @@ fun TrackRow(
                 if (index != null) {
                     Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
                         if (isCurrent && !ipod) {
-                            val on = rememberBlink()
+                            val on = if (isPlaying) rememberBlink() else false
                             Icon(
                                 imageVector = PixelIcons.Waveform,
                                 contentDescription = null,
                                 tint = PixelColors.pxPrimary.copy(
-                                    alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                                    alpha = if (on) 1f else 0.25f,
                                 ),
                                 modifier = Modifier.size(14.dp),
                             )
@@ -119,12 +119,12 @@ fun TrackRow(
                                 .clip(PixelCornerShape(steps = 2, step = 2.dp))
                                 .background(PixelColors.pxScrim),
                         )
-                        val on = rememberBlink()
+                        val on = if (isPlaying) rememberBlink() else false
                         Icon(
                             imageVector = PixelIcons.Waveform,
                             contentDescription = "正在播放",
                             tint = PixelColors.pxPrimary.copy(
-                                alpha = if (!isPlaying) 0.25f else if (on) 1f else 0.25f,
+                                alpha = if (on) 1f else 0.25f,
                             ),
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -216,6 +216,9 @@ fun TrackMenuButton(
     // 「换源」面板入口透传（android-source-switch D6——非 null 且曲 id 过
     // 服务端收单闸行才渲染；宿主回调置 SourcePickerSheet 开屏态）
     onSwitchSource: (() -> Unit)? = null,
+    // lib_ 歌单曲目编辑/移除入口透传（缺省 null = 非歌单编辑态）
+    onEditTrack: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -239,6 +242,8 @@ fun TrackMenuButton(
             downloadState = downloadState,
             onDeleteDownload = onDeleteDownload,
             onAddToPlaylist = onAddToPlaylist,
+            onEditTrack = onEditTrack,
+            onRemoveFromPlaylist = onRemoveFromPlaylist,
         )
     }
 }

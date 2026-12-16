@@ -20,6 +20,8 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
@@ -240,6 +242,13 @@ internal fun applicationSupportDirectoryPath(): String {
         attributes = null,
         error = null,
     )
+    // Align with Android backup_rules.xml: exclude Room DB, DataStore prefs, and settings-kv.json
+    // from iCloud/iTunes backup so restoring onto a new device without ThisDeviceOnly Keychain
+    // credentials cannot brick startup (`Missing initialized Keychain record`) or leak stale DB rows.
+    runCatching {
+        NSURL.fileURLWithPath(path)
+            .setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+    }
     return path
 }
 
@@ -248,26 +257,20 @@ private val productionDataStorePath by lazy { productionSettings.prepareDataStor
 
 internal actual fun settingsDataStorePath(context: Any?): Path = productionDataStorePath
 
-internal actual fun isHttpUrl(raw: String): Boolean {
-    // okhttp `toHttpUrlOrNull` 判据的最小镜像：可解析 + http/https scheme + 非空 host。
-    // 解析端用 ktor Url（iOS 网络栈同族）——port 上界等边角与 okhttp 有出入，
-    // 属 iOS 新平台实现期校验项（Android 侧 okhttp actual 保真原口径）。
-    val url = runCatching { Url(raw) }.getOrNull() ?: return false
-    val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
-    return schemeOk && url.host.isNotBlank()
-}
+internal actual fun isHttpUrl(raw: String): Boolean = normalizeHttpUrlOrNull(raw) != null
 
 internal actual fun normalizeHttpUrlOrNull(raw: String): String? {
-    // 与上方 isHttpUrl 同判据集；序列化形对齐 okhttp `HttpUrl.toString()`：
-    // - scheme / host 小写（S2：ktor `Url.toString()` 保留 host 原大小写，
-    //   实测 `HTTP://EXAMPLE.COM` → `http://EXAMPLE.COM/`，而 okhttp →
-    //   `http://example.com/`）；
-    // - 默认端口折叠（ktor `URLBuilder.buildString()` 同 okhttp 口径省略）；
-    // - 空 path 补尾斜杠（ktor 无尾斜杠）；path 非空时原样保留（不折叠
-    //   大小写/层级——path 的大小写是服务端路由语义的一部分）。
+    // 与上方 isHttpUrl 同判据集；拒绝携带 query/fragment/userinfo 的地址，
+    // 序列化形对齐 okhttp `HttpUrl.toString()`
     val url = runCatching { Url(raw) }.getOrNull() ?: return null
-    val schemeOk = url.protocol == URLProtocol.HTTP || url.protocol == URLProtocol.HTTPS
+    val schemeOk = url.protocolOrNull == URLProtocol.HTTP || url.protocolOrNull == URLProtocol.HTTPS
     if (!schemeOk || url.host.isBlank()) return null
+    if (url.encodedQuery.isNotEmpty() || '?' in raw ||
+        url.fragment.isNotEmpty() || '#' in raw ||
+        url.encodedUser != null || url.encodedPassword != null
+    ) {
+        return null
+    }
     val rebuilt = runCatching {
         URLBuilder(url).apply { host = url.host.lowercase() }.buildString()
     }.getOrNull() ?: return null

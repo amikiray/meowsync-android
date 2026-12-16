@@ -88,6 +88,43 @@ class PlayerLayoutLogicTest {
         assertEquals(0.dp, ipodNowPlayingCoverSize(0.dp))
     }
 
+    // ── ipodNowPlayingTrackPositionLabel & ipodTrackSwitchDirection ──
+
+    @Test
+    fun `ipodNowPlayingTrackPositionLabel - 有效索引格式化为 1-based 分数`() {
+        assertEquals("1 / 67", ipodNowPlayingTrackPositionLabel(0, 67))
+        assertEquals("67 / 67", ipodNowPlayingTrackPositionLabel(66, 67))
+        assertEquals("1 / 1", ipodNowPlayingTrackPositionLabel(0, 1))
+    }
+
+    @Test
+    fun `ipodNowPlayingTrackPositionLabel - 空队列或越界返回 null`() {
+        assertEquals(null, ipodNowPlayingTrackPositionLabel(-1, 0))
+        assertEquals(null, ipodNowPlayingTrackPositionLabel(0, 0))
+        assertEquals(null, ipodNowPlayingTrackPositionLabel(-1, 10))
+        assertEquals(null, ipodNowPlayingTrackPositionLabel(10, 10))
+        assertEquals(null, ipodNowPlayingTrackPositionLabel(0, -3))
+    }
+
+    @Test
+    fun `ipodTrackSwitchDirection - 前进后退与首尾回卷方向正确`() {
+        assertEquals(1, ipodTrackSwitchDirection(0, 1, 10))
+        assertEquals(-1, ipodTrackSwitchDirection(5, 4, 10))
+        assertEquals(1, ipodTrackSwitchDirection(9, 0, 10))
+        assertEquals(-1, ipodTrackSwitchDirection(0, 9, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, 1, 2))
+        assertEquals(-1, ipodTrackSwitchDirection(1, 0, 2))
+    }
+
+    @Test
+    fun `ipodTrackSwitchDirection - 非法索引或空队列安全回退前进方向`() {
+        assertEquals(1, ipodTrackSwitchDirection(-1, 0, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, -1, 10))
+        assertEquals(1, ipodTrackSwitchDirection(10, 0, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, 10, 10))
+        assertEquals(1, ipodTrackSwitchDirection(0, 0, 0))
+    }
+
     // ── queueSummaryText（全部时长已知才拼总时长）──
 
     @Test

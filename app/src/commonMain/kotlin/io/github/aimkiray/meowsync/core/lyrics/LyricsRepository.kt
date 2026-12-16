@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.core.lyrics
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.download.PlatformConcurrentMap
 import io.github.aimkiray.meowsync.core.download.PlatformLock
+import io.github.aimkiray.meowsync.core.download.diskLength
 import io.github.aimkiray.meowsync.core.download.platformReadText
 import io.github.aimkiray.meowsync.core.download.withLock
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
@@ -23,8 +24,10 @@ import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
 import io.github.aimkiray.meowsync.core.util.QQ_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.YT_TRACK_ID_RE
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
@@ -32,6 +35,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -92,13 +96,27 @@ class LyricsRepository(
     // ── song-meta 偏移校准（§4.10，歌词屏可选挂载）──
 
     suspend fun lyricOffsetMs(songId: String): Int =
-        runCatching { api.songMeta(songId) }
-            .getOrNull()?.takeIf { it.code == 200 }?.offsetMs ?: 0
+        try {
+            api.songMeta(songId).takeIf { it.code == 200 }?.offsetMs ?: 0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            0
+        }
 
     suspend fun setLyricOffsetMs(songId: String, offsetMs: Int): Boolean =
-        runCatching {
+        try {
             api.putSongMeta(songId, SongMetaBody(offsetMs.coerceIn(-300_000, 300_000))).code == 200
-        }.getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+
+    /** Monotonic session generation bumped on [clearSessionCaches] to reject stale in-flight writes. */
+    private val sessionGen = kotlin.concurrent.atomics.AtomicLong(0L)
+    /** Monotonic mutation generation bumped on pick/unbind/clear to fence stale GET /lyric/manual responses. */
+    private val manualMutationGen = kotlin.concurrent.atomics.AtomicLong(0L)
 
     // ── UGC 曲词源绑定（web hydrateMatchBinding/rematchUnbound 同语义）──
 
@@ -132,15 +150,18 @@ class LyricsRepository(
      * = hit?.extId || song.id` 同键）；冷启窗（本进程首次读口未落账）回退常轨
      * 预判——绑后首载 meta 键读偏一次（曲 id 键），提示账落账后次载即正。
      */
-    fun preOwnerKey(track: Track): String? = manualOwners[track.id] ?: when {
-        FILE_TRACK_ID_RE.matches(track.id) -> track.id
-        track.qq != null || QQ_TRACK_ID_RE.matches(track.id) ->
-            (track.qq?.mid ?: QQ_TRACK_ID_RE.find(track.id)?.groupValues?.get(1))
-                ?.let { "qq_$it" } ?: track.id
-        NETEASE_ID_RE.matches(track.id) -> track.id
-        isUgcTrack(track) -> null
-        else -> track.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) } ?: track.id
-    }
+    fun preOwnerKey(track: Track): String? =
+        manualOwners[track.id]
+            ?: bundleCachePeek(track.id)?.result?.ownerId
+            ?: when {
+                FILE_TRACK_ID_RE.matches(track.id) -> track.id
+                track.qq != null || QQ_TRACK_ID_RE.matches(track.id) ->
+                    (track.qq?.mid ?: QQ_TRACK_ID_RE.find(track.id)?.groupValues?.get(1))
+                        ?.let { "qq_$it" } ?: track.id
+                NETEASE_ID_RE.matches(track.id) -> track.id
+                isUgcTrack(track) -> null
+                else -> track.neteaseId?.takeIf { NETEASE_ID_RE.matches(it) } ?: track.id
+            }
 
     /**
      * 绑定态水合（web hydrateMatchBinding 同语义）：UGC 曲本地 neteaseId 缺席 ≠
@@ -152,27 +173,40 @@ class LyricsRepository(
      */
     private suspend fun hydrateMatchBinding(track: Track) {
         if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
-        if (hydrateTried.putIfAbsent(track.id, true) != null) return
+        val gen = bundleInvalidationLock.withLock {
+            if (hydrateTried.putIfAbsent(track.id, true) != null) return
+            sessionGen.load()
+        }
         val resp = try {
             apiCall(json) { api.matchState(track.id) }
         } catch (e: Throwable) {
             // CE 与 429 同列释槽（web abort/ERR_CANCELED 同口径）：切歌打断在途
             // 请求不烧本曲下次播放的水合机会——释槽后 CE 仍须外抛维持取消语义
             if (e is CancellationException) {
-                hydrateTried.remove(track.id)
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+                }
                 throw e
             }
-            if (e.isRateLimited()) hydrateTried.remove(track.id)
+            if (e.isRateLimited()) {
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+                }
+            }
             return
         }
         if (resp.code == 429) {
-            hydrateTried.remove(track.id)
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen) hydrateTried.remove(track.id)
+            }
             return
         }
         // match=null（无正绑/负缓存行）与非 200 业务码同终态：不留痕、记账保留
         val boundId = resp.takeIf { it.code == 200 }?.match
             ?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
-        bindingCache[track.id] = boundId
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) bindingCache[track.id] = boundId
+        }
     }
 
     /**
@@ -185,7 +219,10 @@ class LyricsRepository(
      */
     suspend fun rematchUnbound(track: Track) {
         if (!isUgcTrack(track) || effectiveNeteaseId(track) != null) return
-        if (rematchTried.putIfAbsent(track.id, true) != null) return
+        val gen = bundleInvalidationLock.withLock {
+            if (rematchTried.putIfAbsent(track.id, true) != null) return
+            sessionGen.load()
+        }
         val feed = lyricSearchFeedOf(track)
         // provider 块无 artists 字段——authorClean 是剥 ' - Topic'/'VEVO' 后的
         // 真艺人名，一并喂打分器（web retryMatch 同口径）
@@ -211,14 +248,25 @@ class LyricsRepository(
             // 与水合读口同口径：CE（切歌打断在途请求）也释槽再外抛——RTT 窗内
             // 打断不烧本曲下次播放的首配机会（web rematchUnboundTried.delete 同列）
             if (e is CancellationException) {
-                rematchTried.remove(track.id)
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) rematchTried.remove(track.id)
+                }
                 throw e
             }
-            if (e.isRateLimited()) rematchTried.remove(track.id)
+            if (e.isRateLimited()) {
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen) rematchTried.remove(track.id)
+                }
+            }
             return
         }
         val boundId = matched?.id?.takeIf { NETEASE_ID_RE.matches(it) } ?: return
-        bindingCache[track.id] = boundId
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            bindingCache[track.id] = boundId
+            true
+        }
+        if (!committed) return
         bundleInvalidate(track.id)
         _bindingEvents.tryEmit(track.id)
     }
@@ -245,29 +293,44 @@ class LyricsRepository(
      * [manualOwners] 提示账；瞬态故障不记账（绑定可能仍在，留旧值）。
      */
     private suspend fun manualHitOrNull(trackId: String): ManualLyricHit? {
+        val gen = sessionGen.load()
+        val manualGen = manualMutationGen.load()
         val resp = try {
             apiCall(json) { api.manualLyric(trackId) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            // 404 = 「没绑过」常态结局——确证无绑除提示账；其余异常（含传输层
-            // 已归一的 ApiException）留账放行，归 null 不落 commit
             if (e is ApiException && (e.httpStatus == 404 || e.code == 404)) {
-                manualOwners.remove(trackId)
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen && manualMutationGen.load() == manualGen) {
+                        manualOwners.remove(trackId)
+                    }
+                }
             }
             return null
         }
-        if (resp.code == 404) {          // 体 code 404（契约漂移防御，web 读口同查）
-            manualOwners.remove(trackId)
+        if (resp.code == 404) {
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen && manualMutationGen.load() == manualGen) {
+                    manualOwners.remove(trackId)
+                }
+            }
             return null
         }
         val hit = resp.takeIf { it.code == 200 }?.resolvedHit ?: return null
-        // 纯文本绑定 lrc 可缺席（正文在 plain）——两槽皆空才算「无绑」
         if (hit.lrc.isNullOrBlank() && hit.plain.isNullOrBlank()) {
-            manualOwners.remove(trackId)
+            bundleInvalidationLock.withLock {
+                if (sessionGen.load() == gen && manualMutationGen.load() == manualGen) {
+                    manualOwners.remove(trackId)
+                }
+            }
             return null
         }
-        manualOwners[trackId] = hit.extId?.takeIf { it.isNotBlank() } ?: trackId
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen && manualMutationGen.load() == manualGen) {
+                manualOwners[trackId] = hit.extId?.takeIf { it.isNotBlank() } ?: trackId
+            }
+        }
         return hit
     }
 
@@ -359,6 +422,7 @@ class LyricsRepository(
      */
     suspend fun pickManualLyric(track: Track, candidate: LyricCandidate): Boolean {
         val extId = candidate.extId.takeIf { it.isNotBlank() } ?: return false
+        val gen = sessionGen.load()
         val resp = runCatching {
             apiCall(json) {
                 api.bindManualLyric(
@@ -369,9 +433,15 @@ class LyricsRepository(
         // code==200 即绑定已落库——hit 缺席（契约漂移）不挡收口：属主提示
         // 回退 extId，缓存作废+事件照常（服务端态已变，界面不能停在旧词）
         if (resp?.code != 200) return false
-        manualOwners[track.id] =
-            resp.resolvedHit?.extId?.takeIf { it.isNotBlank() } ?: extId
-        bundleInvalidate(track.id)
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            manualMutationGen.incrementAndFetch()
+            manualOwners[track.id] =
+                resp.resolvedHit?.extId?.takeIf { it.isNotBlank() } ?: extId
+            bundleInvalidateLocked(track.id)
+            true
+        }
+        if (!committed) return true
         _bindingEvents.tryEmit(track.id)
         return true
     }
@@ -382,12 +452,19 @@ class LyricsRepository(
      * 作废缓存 + 发事件）；失败归 false 不动本地态。
      */
     suspend fun unbindManualLyric(track: Track): Boolean {
+        val gen = sessionGen.load()
         val ok = runCatching {
             apiCall(json) { api.unbindManualLyric(track.id) }.code == 200
         }.getOrElse { e -> if (e is CancellationException) throw e else false }
         if (!ok) return false
-        manualOwners.remove(track.id)
-        bundleInvalidate(track.id)
+        val committed = bundleInvalidationLock.withLock {
+            if (sessionGen.load() != gen) return@withLock false
+            manualMutationGen.incrementAndFetch()
+            manualOwners.remove(track.id)
+            bundleInvalidateLocked(track.id)
+            true
+        }
+        if (!committed) return true
         _bindingEvents.tryEmit(track.id)
         return true
     }
@@ -400,50 +477,106 @@ class LyricsRepository(
      */
     private val aiEnabledCache = AtomicReference<Boolean?>(null)
 
-    suspend fun aiEnabled(): Boolean =
-        aiEnabledCache.load() ?: runCatching { api.aiStatus() }
-            .getOrNull()
-            ?.takeIf { it.code == 200 }
-            ?.enabled
-            ?.also { aiEnabledCache.store(it) }
-            ?: false
+    suspend fun aiEnabled(): Boolean {
+        aiEnabledCache.load()?.let { return it }
+        val gen = sessionGen.load()
+        val enabled = try {
+            api.aiStatus().takeIf { it.code == 200 }?.enabled
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        bundleInvalidationLock.withLock {
+            if (sessionGen.load() == gen) aiEnabledCache.store(enabled)
+        }
+        return enabled
+    }
 
     /** 译文会话记忆：含 null 负结果（skip/already-zh/无词不重打）；请求异常不落缓存 */
-    private val translationCache = AtomicReference<Map<String, String?>>(emptyMap())
+    private val translationCache = LruCacheMap<String?>(TRANSLATION_CACHE_CAP)
+    private val translationInflight = PlatformConcurrentMap<String, CompletableDeferred<String?>>()
 
     /**
      * `POST /ai/lyric-translate`：返回已带原时间戳的译文 LRC 文本；
      * null = 无译文/already-zh/无词等 skip 语义。翻译最坏 ~150s（readTimeout 已覆写 240s）。
-     * 请求异常/code!=200 → 不落缓存（下轮可重试）；200 响应缓存 tlyric 归一值（含 null 负结果）。
+     * 带在途去重，防切歌折返或同 lyricId 并发触发重复 LLM 调用。
      */
     suspend fun lyricTranslation(lyricId: String): String? {
-        translationCache.load().let {
-            if (it.containsKey(lyricId)) return it[lyricId]
+        while (true) {
+            val cached = bundleInvalidationLock.withLock {
+                if (translationCache.containsKey(lyricId)) {
+                    true to translationCache.get(lyricId)
+                } else {
+                    false to null
+                }
+            }
+            if (cached.first) return cached.second
+            val mine = CompletableDeferred<String?>()
+            val existing = translationInflight.putIfAbsent(lyricId, mine)
+            if (existing != null) {
+                try {
+                    return existing.await()
+                } catch (_: Throwable) {
+                    coroutineContext.ensureActive()
+                    translationInflight.remove(lyricId, existing)
+                    continue
+                }
+            }
+            val gen = sessionGen.load()
+            try {
+                val resp = try {
+                    api.aiLyricTranslate(AiLyricTranslateBody(lyricId))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }?.takeIf { it.code == 200 }
+                if (resp == null) {
+                    translationInflight.remove(lyricId, mine)
+                    // 正常请求失败（非取消/非换服失效）以 null 收口，避免所有并发等待者误当失效重发重复 LLM 请求
+                    mine.complete(null)
+                    return null
+                }
+                val t = resp.tlyric?.takeIf { it.isNotBlank() }
+                bundleInvalidationLock.withLock {
+                    if (sessionGen.load() == gen && translationInflight.remove(lyricId, mine)) {
+                        translationCache.put(lyricId, t)
+                    }
+                }
+                mine.complete(t)
+                return t
+            } catch (e: Throwable) {
+                translationInflight.remove(lyricId, mine)
+                mine.completeExceptionally(e)
+                throw e
+            }
         }
-        val resp = runCatching { api.aiLyricTranslate(AiLyricTranslateBody(lyricId)) }
-            .getOrNull()?.takeIf { it.code == 200 } ?: return null
-        val t = resp.tlyric?.takeIf { it.isNotBlank() }
-        cacheUpdate(translationCache) { it[lyricId] = t }
-        return t
     }
 
     /**
-     * 换服迁移（`ServerSwitchJanitor.migrate`，S3-4）：清裸 trackId/lyricId
-     * 键的会话缓存——AI 开关探针态、译文记忆、词 bundle 全是向旧服取到的
-     * 结果，跨服裸奔会把 A 服词源/开关态带进 B 服。`bundleInflight` 不动：
-     * 在飞 deferred 完成即自摘，跟随后进者拿到旧结果属可容窗口。
-     * UGC 词源绑定账（bindingCache/两本 tried）同样指向旧服 song_match 行，
-     * 一并清——新服要重新水合/首配。手选属主提示账（manualOwners）指向旧服
-     * song_lyric_manual 行同清——绑定行不落本地，新服按新库重查。
+     * 换服迁移（`ServerSwitchJanitor.migrate`，S3-4）：递增 sessionGen 并清全部会话缓存，
+     * 同时在 `bundleInvalidationLock` 下摘除并作废全部在途 `bundleInflight`，防止切服前
+     * 在途请求返回后把旧服歌词/开关态回写进新服缓存。
      */
     fun clearSessionCaches() {
-        aiEnabledCache.store(null)
-        cacheUpdate(translationCache) { it.clear() }
-        cacheUpdate(bundleCache) { it.clear() }
-        bindingCache.clear()
-        hydrateTried.clear()
-        rematchTried.clear()
-        manualOwners.clear()
+        bundleInvalidationLock.withLock {
+            sessionGen.incrementAndFetch()
+            manualMutationGen.incrementAndFetch()
+            val inflight = bundleInflight.values.toList()
+            bundleInflight.clear()
+            inflight.forEach { it.completeExceptionally(StaleBundleException()) }
+            val transInflight = translationInflight.values.toList()
+            translationInflight.clear()
+            transInflight.forEach { it.completeExceptionally(StaleBundleException()) }
+            aiEnabledCache.store(null)
+            translationCache.clear()
+            bundleCache.clear()
+            bindingCache.clear()
+            hydrateTried.clear()
+            rematchTried.clear()
+            manualOwners.clear()
+        }
     }
 
     /**
@@ -469,47 +602,55 @@ class LyricsRepository(
     private class LocalHit(val result: LyricsResult, val text: String)
 
     /**
-     * 不可变快照 CAS 写口（SessionCookies/TrackRegistry 同式）：commonMain 无
-     * `synchronized`——`AtomicReference<Map>` CAS 换图承载原 synchronized(map)
-     * 临界区语义；LinkedHashMap 迭代序=插入序，「摘除并回插尾端」复刻 JVM
-     * access-order 提新，容量检查挤最旧（首项）= `removeEldestEntry` 同口径。
+     * O(1) 单锁访问序 LRU 缓存（由 [bundleInvalidationLock] 统一保护），
+     * 取代原先每读必全表拷贝的 `AtomicReference<Map>` CAS。
      */
-    private fun <V> cacheUpdate(
-        ref: AtomicReference<Map<String, V>>,
-        block: (MutableMap<String, V>) -> Unit,
-    ) {
-        while (true) {
-            val cur = ref.load()
-            val next = LinkedHashMap<String, V>(cur.size + 1)
-            next.putAll(cur)
-            block(next)
-            if (ref.compareAndSet(cur, next)) return
+    private class LruCacheMap<V>(private val capacity: Int) {
+        private val map = LinkedHashMap<String, V>()
+
+        fun containsKey(key: String): Boolean = map.containsKey(key)
+
+        fun peek(key: String): V? = map[key]
+
+        fun get(key: String): V? {
+            if (!map.containsKey(key)) return null
+            val v = map.remove(key)
+            @Suppress("UNCHECKED_CAST")
+            val typed = v as V
+            map[key] = typed
+            return typed
+        }
+
+        fun put(key: String, value: V) {
+            map.remove(key)
+            map[key] = value
+            if (map.size > capacity) {
+                map.keys.firstOrNull()?.let(map::remove)
+            }
+        }
+
+        fun remove(key: String) {
+            map.remove(key)
+        }
+
+        fun clear() {
+            map.clear()
         }
     }
 
     // ── A2 bundle 级缓存（LRU access-order cap 48）+ 在途去重 ──
 
-    private val bundleCache = AtomicReference<Map<String, Bundle>>(emptyMap())
+    private val bundleCache = LruCacheMap<Bundle>(BUNDLE_CACHE_CAP)
     private val bundleInflight = PlatformConcurrentMap<String, CompletableDeferred<Bundle>>()
 
-    private fun bundleCacheGet(id: String): Bundle? {
-        while (true) {
-            val cur = bundleCache.load()
-            val b = cur[id] ?: return null
-            // access-order：命中提至最新端
-            val next = LinkedHashMap<String, Bundle>(cur.size + 1)
-            next.putAll(cur)
-            next.remove(id)
-            next[id] = b
-            if (bundleCache.compareAndSet(cur, next)) return b
-        }
-    }
+    private fun bundleCachePeek(id: String): Bundle? =
+        bundleInvalidationLock.withLock { bundleCache.peek(id) }
 
-    private fun bundleCachePut(id: String, b: Bundle) = cacheUpdate(bundleCache) { m ->
-        m.remove(id)
-        m[id] = b
-        if (m.size > BUNDLE_CACHE_CAP) m.keys.firstOrNull()?.let(m::remove)
-    }
+    private fun bundleCacheGet(id: String): Bundle? =
+        bundleInvalidationLock.withLock { bundleCache.get(id) }
+
+    private fun bundleCachePut(id: String, b: Bundle) =
+        bundleInvalidationLock.withLock { bundleCache.put(id, b) }
 
     /**
      * 在途 leader 被写口摘牌的信号：pick/unbind/rematchUnbound 作废旧词时以此
@@ -538,9 +679,13 @@ class LyricsRepository(
      */
     private fun bundleInvalidate(trackId: String) {
         bundleInvalidationLock.withLock {
-            bundleInflight.remove(trackId)?.completeExceptionally(StaleBundleException())
-            cacheUpdate(bundleCache) { it.remove(trackId) }
+            bundleInvalidateLocked(trackId)
         }
+    }
+
+    private fun bundleInvalidateLocked(trackId: String) {
+        bundleInflight.remove(trackId)?.completeExceptionally(StaleBundleException())
+        bundleCache.remove(trackId)
     }
 
     /**
@@ -561,8 +706,8 @@ class LyricsRepository(
      * 已缓本地词期间 `.lrc` 工件被外删/换源，同会话不回流在线链。
      */
     private suspend fun bundleCached(track: Track): Bundle {
-        bundleCacheGet(track.id)?.let { return it }
         while (true) {
+            bundleCacheGet(track.id)?.let { return it }
             val mine = CompletableDeferred<Bundle>()
             val existing = bundleInflight.putIfAbsent(track.id, mine)
             if (existing != null) {
@@ -673,11 +818,15 @@ class LyricsRepository(
     }
 
     private suspend fun localResult(trackId: String): LocalHit {
-        val text = downloads.lyricsFile(trackId)?.let { runCatching { platformReadText(it) }.getOrNull() }
-            ?: return LocalHit(LyricsResult.Empty, "")
-        // 工件按合并 LRC 口径读（服务端落盘与本端自写同形——同戳附属行折叠
-        // 成 translation/romaji，已下载曲才显双语）；纯主词工件产出等价旧表
-        val parsed = parseMergedLrc(text)
+        val file = downloads.lyricsFile(trackId) ?: return LocalHit(LyricsResult.Empty, "")
+        // 磁盘读取与合并 LRC 正则解析切离主线程，并对本地文件设 2MiB 安全上限防 OOM/ANR
+        val text = withContext(platformIoDispatcher) {
+            runCatching {
+                val len = file.diskLength() ?: 0L
+                if (len > MAX_LOCAL_LRC_BYTES) null else platformReadText(file)
+            }.getOrNull()
+        } ?: return LocalHit(LyricsResult.Empty, "")
+        val parsed = withContext(platformIoDispatcher) { parseMergedLrc(text) }
         val result = if (parsed.isNotEmpty()) {
             LyricsResult(
                 lines = parsed,
@@ -778,16 +927,24 @@ class LyricsRepository(
 
         val extParsed = LrcParser.parse(ext.lrc)
         return when {
-            ext.synced == false -> Bundle(
-                result = LyricsResult(
-                    lines = plainTextLines(ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc),
-                    synced = false,
-                    source = ext.source,
-                    extId = ext.extId,
-                    ownerId = ext.extId,
-                ),
-                raw = ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc,
-            )
+            ext.synced == false -> {
+                val plainText = ext.plain?.takeIf { it.isNotBlank() } ?: ext.lrc
+                val plainLines = plainTextLines(plainText)
+                if (plainLines.isEmpty()) {
+                    Bundle(LyricsResult.Empty, null)
+                } else {
+                    Bundle(
+                        result = LyricsResult(
+                            lines = plainLines,
+                            synced = false,
+                            source = ext.source,
+                            extId = ext.extId,
+                            ownerId = ext.extId,
+                        ),
+                        raw = plainText,
+                    )
+                }
+            }
             extParsed.isNotEmpty() -> Bundle(
                 result = LyricsResult(
                     lines = extParsed.map { LyricLine(it.timeMs, it.text) },
@@ -809,10 +966,7 @@ class LyricsRepository(
                 raw = ext.plain,
             )
             else -> {
-                // web applyExternalLyricHit 末支 `plainLyricLines(plain || lrc)` 同口径：
-                // lrc 文无有效时间戳（extParsed 空）时取字兜底——「有字无轴」仍是
-                // 可读词稿而非无词；plain 空串按 JS `||` 语义落到 lrc
-                val plainText = ext.plain?.takeIf { it.isNotEmpty() } ?: ext.lrc
+                val plainText = ext.plain?.takeIf { it.isNotBlank() } ?: ext.lrc
                 val plainLines = plainTextLines(plainText)
                 if (plainLines.isEmpty()) {
                     Bundle(LyricsResult.Empty, null)
@@ -834,11 +988,13 @@ class LyricsRepository(
 
     companion object {
         const val SOURCE_LOCAL = "local"
+        private const val MAX_LOCAL_LRC_BYTES = 2L * 1024 * 1024
         const val SOURCE_QQ = "qq"
         const val SOURCE_NETEASE = "lyric"
 
         /** A2 歌词 bundle LRU 上限（歌词屏切换来回重访命中） */
         private const val BUNDLE_CACHE_CAP = 48
+        private const val TRANSLATION_CACHE_CAP = 64
 
         /** `/ai/lyric-translate` 可接受的 extId 前缀（服务端契约） */
         private val EXT_LYRIC_ID_RE = Regex("^(ytm|lrclib|kugou)_")

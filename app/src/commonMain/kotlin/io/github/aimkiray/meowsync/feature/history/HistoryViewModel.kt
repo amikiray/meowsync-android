@@ -14,10 +14,12 @@ import io.github.aimkiray.meowsync.core.playback.QueueManager
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.playback.QueueState
 import io.github.aimkiray.meowsync.core.util.NETEASE_ID_RE
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import io.github.aimkiray.meowsync.feature.downloads.enqueueResultNotice
 import io.github.aimkiray.meowsync.feature.downloads.removeDownloadsWithNotice
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
 import io.github.aimkiray.meowsync.feature.playlist.playlistAppendNotice
+import io.github.aimkiray.meowsync.feature.playlist.playlistCreateAndAppendNotice
 import io.github.aimkiray.meowsync.ui.components.userMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -55,6 +58,7 @@ class HistoryViewModel(
                 else HistoryDocCodec.tracks(entity.valueJson, json).take(CAP)
             }
             .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentPlaylists: StateFlow<List<HistoryDocCodec.PlaylistEntry>> =
@@ -64,6 +68,7 @@ class HistoryViewModel(
                 else HistoryDocCodec.playlists(entity.valueJson, json).take(CAP)
             }
             .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -72,9 +77,6 @@ class HistoryViewModel(
     /** 「最近歌单」行导航事件：元素 = PlaylistIdCodec 编码串（lib_/nc_） */
     private val _openPlaylist = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val openPlaylist: SharedFlow<String> = _openPlaylist.asSharedFlow()
-
-    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // 当前曲高亮事实源：queueState 热流直传 + isPlaying Eagerly 起收
     //（QueueViewModel 同式——屏侧 TrackRow isCurrent/isPlaying）
@@ -90,7 +92,7 @@ class HistoryViewModel(
     suspend fun playAtAccepted(index: Int): Boolean {
         val tracks = recentTracks.value
         if (tracks.isEmpty()) return false
-        return runCatching {
+        return runSuspendCatching {
             controller.playQueue(
                 tracks,
                 index.coerceIn(0, tracks.size - 1),
@@ -101,13 +103,13 @@ class HistoryViewModel(
     }
 
     fun addNext(track: Track) = viewModelScope.launch {
-        runCatching { queueManager.addNext(track) }
+        runSuspendCatching { queueManager.addNext(track) }
             .onSuccess { _notice.tryEmit("已添加到下一首播放") }
             .onFailure { _notice.tryEmit(it.userMessage()) }
     }
 
     fun addToQueue(track: Track) = viewModelScope.launch {
-        runCatching { queueManager.addToQueue(listOf(track)) }
+        runSuspendCatching { queueManager.addToQueue(listOf(track)) }
             .onSuccess { _notice.tryEmit("已加入队列") }
             .onFailure { _notice.tryEmit(it.userMessage()) }
     }
@@ -139,8 +141,14 @@ class HistoryViewModel(
 
     /** 「添加到歌单」写口（picker 行选落点；写路径与文案口径与 Player/Queue/Search VM 同——`playlistAppendNotice`） */
     fun addToPlaylist(track: Track, playlistId: String) = viewModelScope.launch {
-        runCatching { sync.appendTrackToPlaylist(playlistId, track) }
+        runSuspendCatching { sync.appendTrackToPlaylist(playlistId, track) }
             .onSuccess { _notice.tryEmit(playlistAppendNotice(it, track.name)) }
+            .onFailure { _notice.tryEmit(it.userMessage()) }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: Track) = viewModelScope.launch {
+        runSuspendCatching { sync.createLocalPlaylistAndAppend(name, track) }
+            .onSuccess { _notice.tryEmit(playlistCreateAndAppendNotice(it)) }
             .onFailure { _notice.tryEmit(it.userMessage()) }
     }
 

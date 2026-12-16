@@ -17,7 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -225,21 +225,26 @@ fun IpodSplitScreenLayer(
                     clip = false
                 }
                 .background(lcd.background)
-                .drawWithContent {
-                    drawContent()
-                    val shadowAlpha = ipodSplitShadowAlpha(menuHiddenProgress.value)
-                    if (shadowAlpha > 0f) {
-                        val shadowWidth = IpodSplitPreviewShadowWidth.toPx()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = IpodSplitPreviewShadowStops,
-                                startX = size.width,
-                                endX = size.width + shadowWidth,
-                            ),
-                            topLeft = Offset(size.width, 0f),
-                            size = Size(shadowWidth, size.height),
-                            alpha = shadowAlpha,
-                        )
+                .drawWithCache {
+                    val shadowWidth = IpodSplitPreviewShadowWidth.toPx()
+                    val shadowBrush = Brush.horizontalGradient(
+                        colorStops = IpodSplitPreviewShadowStops,
+                        startX = size.width,
+                        endX = size.width + shadowWidth,
+                    )
+                    val shadowTopLeft = Offset(size.width, 0f)
+                    val shadowSize = Size(shadowWidth, size.height)
+                    onDrawWithContent {
+                        drawContent()
+                        val shadowAlpha = ipodSplitShadowAlpha(menuHiddenProgress.value)
+                        if (shadowAlpha > 0f) {
+                            drawRect(
+                                brush = shadowBrush,
+                                topLeft = shadowTopLeft,
+                                size = shadowSize,
+                                alpha = shadowAlpha,
+                            )
+                        }
                     }
                 },
         ) {

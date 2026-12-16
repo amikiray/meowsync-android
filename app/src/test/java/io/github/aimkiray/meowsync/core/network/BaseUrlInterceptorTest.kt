@@ -117,5 +117,75 @@ class BaseUrlInterceptorTest {
         assertEquals("http://x/y", urlStore.absoluteUrl("http://x/y"))
         assertNull(urlStore.absoluteUrl("ftp://x"))
         assertNull(urlStore.absoluteUrl("relative/path"))
+        assertNull(urlStore.absoluteUrl("//m701.music.126.net/a.mp3"))
+    }
+
+    @Test
+    fun `resolveAbsoluteMediaUrl - 网易音频 CDN 明文自动升级 HTTPS 且保签名查询串`() {
+        assertEquals(
+            "https://m701.music.126.net/2026/a%20b.mp3?auth=1&sig=x%2Fy",
+            resolveAbsoluteMediaUrl(
+                "http://192.168.1.5:3101/",
+                "http://m701.music.126.net/2026/a%20b.mp3?auth=1&sig=x%2Fy",
+            ),
+        )
+        assertEquals(
+            "https://m801.music.126.net/song.flac",
+            resolveAbsoluteMediaUrl(null, "http://m801.music.126.net:80/song.flac"),
+        )
+        assertEquals(
+            "https://music.126.net/song.mp3",
+            resolveAbsoluteMediaUrl(null, "HTTP://MUSIC.126.NET/song.mp3"),
+        )
+        // 非默认端口或伪后缀域不误升级
+        assertEquals(
+            "http://m701.music.126.net:8080/song.mp3",
+            resolveAbsoluteMediaUrl(null, "http://m701.music.126.net:8080/song.mp3"),
+        )
+        assertEquals(
+            "http://evilmusic.126.net/song.mp3",
+            resolveAbsoluteMediaUrl(null, "http://evilmusic.126.net/song.mp3"),
+        )
+    }
+
+    @Test
+    fun `resolveAbsoluteMediaUrl - HTTPS 反代同 host 明文回链升级为 baseUrl 同 origin`() {
+        assertEquals(
+            "https://music.example.com/audio-proxy/t/tok?r=1",
+            resolveAbsoluteMediaUrl(
+                "https://music.example.com/meowsync/",
+                "http://music.example.com/audio-proxy/t/tok?r=1",
+            ),
+        )
+        assertEquals(
+            "https://music.example.com:8443/audio-proxy/t/tok",
+            resolveAbsoluteMediaUrl(
+                "https://music.example.com:8443/",
+                "http://music.example.com/audio-proxy/t/tok",
+            ),
+        )
+        assertEquals(
+            "https://music.example.com:8443/audio-proxy/t/tok",
+            resolveAbsoluteMediaUrl(
+                "https://music.example.com:8443/",
+                "http://music.example.com:8443/audio-proxy/t/tok",
+            ),
+        )
+        // 异端口同 host 不误升级
+        assertEquals(
+            "http://music.example.com:9000/audio-proxy/t/tok",
+            resolveAbsoluteMediaUrl(
+                "https://music.example.com:8443/",
+                "http://music.example.com:9000/audio-proxy/t/tok",
+            ),
+        )
+        // 局域网 http base 保持 http
+        assertEquals(
+            "http://192.168.1.5:3101/audio-proxy/t/tok",
+            resolveAbsoluteMediaUrl(
+                "http://192.168.1.5:3101/",
+                "http://192.168.1.5:3101/audio-proxy/t/tok",
+            ),
+        )
     }
 }

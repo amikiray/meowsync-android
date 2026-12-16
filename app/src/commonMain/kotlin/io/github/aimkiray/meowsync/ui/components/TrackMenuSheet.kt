@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -86,9 +88,11 @@ fun TrackMenuSheet(
     downloadState: DownloadState? = null,
     onDeleteDownload: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onEditTrack: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     PixelBottomSheet(onDismiss = onDismiss) {
-        Column {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             // 头部：封面 + 曲名 + 艺人（展示行，不可点）
             PixelListItem(
                 headline = track.name,
@@ -151,6 +155,13 @@ fun TrackMenuSheet(
                     onClick = { onSwitchSource?.invoke(); onDismiss() },
                 )
             }
+            if (onEditTrack != null) {
+                MenuActionRow(
+                    icon = PixelIcons.Pencil,
+                    label = "编辑歌曲信息",
+                    onClick = { onEditTrack(); onDismiss() },
+                )
+            }
             if (onMoveUp != null) {
                 MenuActionRow(
                     icon = PixelIcons.ChevronDown,
@@ -164,6 +175,14 @@ fun TrackMenuSheet(
                     icon = PixelIcons.ChevronDown,
                     label = "下移",
                     onClick = { onMoveDown(); onDismiss() },
+                )
+            }
+            if (onRemoveFromPlaylist != null) {
+                MenuActionRow(
+                    icon = PixelIcons.Trash,
+                    label = "从歌单移除",
+                    tint = PixelColors.pxError,
+                    onClick = { onRemoveFromPlaylist(); onDismiss() },
                 )
             }
             if (onRemove != null) {

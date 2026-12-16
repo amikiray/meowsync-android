@@ -29,10 +29,10 @@ import io.github.aimkiray.meowsync.ui.ipod.IpodOptionsList
 import io.github.aimkiray.meowsync.ui.ipod.IpodSettingsRow
 import io.github.aimkiray.meowsync.ui.ipod.IpodStatusBar
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodColors
+import io.github.aimkiray.meowsync.ui.ipod.LocalIpodDestinationActive
 import io.github.aimkiray.meowsync.ui.ipod.LocalIpodPlaying
 import io.github.aimkiray.meowsync.ui.ipod.downloadsWheelIds
 import io.github.aimkiray.meowsync.ui.ipod.jumpToSelectedIfHidden
-import io.github.aimkiray.meowsync.ui.ipod.onOffLabel
 import io.github.aimkiray.meowsync.ui.ipod.preserveSelection
 import io.github.aimkiray.meowsync.ui.ipod.rememberLiveSelectionIndex
 import io.github.aimkiray.meowsync.ui.ipod.wheelActivateIfUnlocked
@@ -48,7 +48,6 @@ internal fun IpodDownloadsLcd(
     uiState: DownloadsViewModel.DownloadsUiState,
     overlayOpen: Boolean,
     onDismissOverlay: () -> Unit,
-    onSetWifiOnly: (Boolean) -> Unit,
     onRetryFailed: () -> Unit,
     onCancelAll: () -> Unit,
     onPlay: (DownloadRowUi) -> Unit,
@@ -60,7 +59,8 @@ internal fun IpodDownloadsLcd(
     val rows = uiState.rows
     var optionsTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     val optionsRow = optionsTrackId?.let { id -> rows.firstOrNull { it.trackId == id } }
-    LaunchedEffect(optionsTrackId, rows) {
+    LaunchedEffect(optionsTrackId, uiState.loaded, rows) {
+        if (!uiState.loaded) return@LaunchedEffect
         if (optionsTrackId != null && optionsRow == null) optionsTrackId = null
     }
     val ids = downloadsWheelIds(
@@ -82,7 +82,6 @@ internal fun IpodDownloadsLcd(
     fun activate(index: Int) {
         val id = ids.getOrNull(index) ?: return
         when (id) {
-            "wifi" -> onSetWifiOnly(!uiState.wifiOnly)
             "retry" -> onRetryFailed()
             "cancel_all" -> onCancelAll()
             else -> {
@@ -95,7 +94,7 @@ internal fun IpodDownloadsLcd(
             }
         }
     }
-    BackHandler(enabled = overlayOpen || optionsTrackId != null) {
+    BackHandler(enabled = LocalIpodDestinationActive.current && (overlayOpen || optionsRow != null)) {
         if (overlayOpen) onDismissOverlay() else optionsTrackId = null
     }
     if (optionsRow != null) {
@@ -124,7 +123,7 @@ internal fun IpodDownloadsLcd(
         onLongActivate = {
             wheelActivateIfUnlocked(overlayOpen) {
                 val id = ids.getOrNull(liveIndex.current) ?: return@wheelActivateIfUnlocked
-                if (id != "wifi" && id != "retry" && id != "cancel_all") {
+                if (id != "retry" && id != "cancel_all") {
                     if (rows.any { it.trackId == id }) {
                         optionsTrackId = id
                     }
@@ -138,7 +137,7 @@ internal fun IpodDownloadsLcd(
     val lastHeaderId = when {
         uiState.inFlightCount > 0 -> "cancel_all"
         uiState.hasRetryableFailed -> "retry"
-        else -> "wifi"
+        else -> null
     }
     Scaffold(containerColor = Color.Transparent) { padding ->
         padding
@@ -151,24 +150,6 @@ internal fun IpodDownloadsLcd(
                     modifier = Modifier.fillMaxSize(),
                 )
                 else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    item(key = "wifi") {
-                        Column(Modifier.fillMaxWidth()) {
-                            IpodSettingsRow(
-                                label = "仅 Wi-Fi 下载",
-                                value = onOffLabel(uiState.wifiOnly),
-                                selected = resolvedId == "wifi",
-                                navigable = false,
-                                onClick = {
-                                    if (overlayOpen) return@IpodSettingsRow
-                                    selectedId = "wifi"
-                                    onSetWifiOnly(!uiState.wifiOnly)
-                                },
-                            )
-                            if (lastHeaderId == "wifi") {
-                                HorizontalDivider(thickness = 1.dp, color = lcd.divider)
-                            }
-                        }
-                    }
                     if (uiState.hasRetryableFailed) {
                         item(key = "retry") {
                             Column(Modifier.fillMaxWidth()) {

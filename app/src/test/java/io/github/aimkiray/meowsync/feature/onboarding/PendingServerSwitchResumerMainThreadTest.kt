@@ -405,6 +405,17 @@ class PendingServerSwitchResumerMainThreadTest {
         assertNull(syncRepository.localWriteDeployment)
     }
 
+    @Test
+    fun `saveServer 拒绝非法目标地址且不污染 pending marker`() = runBlocking {
+        val settings = fakeSettingsRepository()
+        settings.setServerUrl("http://old.lan:3101/")
+        val resumer = newResumer(settings)
+        val err = runCatching { resumer.saveServer("not-a-valid-url") }.exceptionOrNull()
+        assertTrue(err is IllegalArgumentException)
+        assertNull(settings.pendingServerSwitch.first())
+        assertEquals("http://old.lan:3101/", settings.serverUrl.first())
+    }
+
     private companion object {
         /** 续做含一次真实 IO + 一次主线程迁移；超时即失败而非挂死 */
         const val RESUME_TIMEOUT_MS = 30_000L

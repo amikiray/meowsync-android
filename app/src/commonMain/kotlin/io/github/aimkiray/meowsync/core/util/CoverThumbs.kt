@@ -111,7 +111,7 @@ private val IMG_PROXY_HOSTS = listOf(
 
 // 判定口径 `h == d || h.endsWith('.'+d)`（小写化后比）：挡 xytimg.com 蹭名
 // 与 ytimg.com.evil.com 尾挂——与 web isImgProxyHost 同款
-private fun isImgProxyHost(host: String): Boolean {
+internal fun isImgProxyHost(host: String): Boolean {
     val h = host.lowercase()
     return IMG_PROXY_HOSTS.any { d -> h == d || h.endsWith(".$d") }
 }
@@ -122,6 +122,11 @@ private fun isImgProxyHost(host: String): Boolean {
  * 主不算）与本服务前缀绝对形。其余同形（evil.example/img-proxy?url=x、
  * 带端口/凭据形）不做裸 includes 子串判直通，交回主判定按非白名单归 null。
  */
+private fun matchesBasePrefix(s: String, baseStr: String): Boolean {
+    val prefix = if (baseStr.endsWith("/")) baseStr else "$baseStr/"
+    return s.startsWith(prefix) || s == baseStr
+}
+
 private fun isProxiedImg(s: String, base: ServerUrlProvider): Boolean {
     val baseStr = base.currentHttpUrlString() ?: return false
     val baseParsed = platformParseHttpUrl(baseStr) ?: return false
@@ -130,7 +135,7 @@ private fun isProxiedImg(s: String, base: ServerUrlProvider): Boolean {
     if (!p.encodedPath.endsWith("/img-proxy")) return false
     if (p.queryParameter("url").isNullOrEmpty()) return false
     if (absolute == null && !s.startsWith("//") && p.host == baseParsed.host) return true
-    return s.startsWith(baseStr)
+    return matchesBasePrefix(s, baseStr)
 }
 
 /**
@@ -152,7 +157,7 @@ fun proxiedCoverUrl(url: String?, base: ServerUrlProvider?): String? {
     val baseStr = baseNonNull.currentHttpUrlString() ?: return s
     // 幂等：已代理形逐字节原样——宿主闸后只认裸相对形与本服务前缀绝对形
     if (isProxiedImg(s, baseNonNull)) return s
-    if (s.startsWith(baseStr)) return s                        // 本服务工件（file_ 封面等）
+    if (matchesBasePrefix(s, baseStr)) return s              // 本服务工件（file_ 封面等）
     // 同源相对 URL 直通；'/\h' 不放此支——反斜杠会被升格 //h 外联，落畸形口径
     if (s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\")) return s
     // 协议相对按 https 升格解析；余下非 http(s) scheme（data:/blob:）与裸
@@ -180,6 +185,7 @@ private fun String.toHttps(): String = when {
 
 private val NETEASE_PARAM_RE = Regex("([?&]param=)\\d+y\\d+", RegexOption.IGNORE_CASE)
 private val HDSLB_SIZED_RE = Regex("@\\d+w_")
+private val QQ_T002R_RE = Regex("T002R\\d+x\\d+")
 
 // QQ 专辑封面 T002R{w}x{h} 尺寸段只认离散桶——上游实测（2026-04 实机逐档
 // 探测 y.gtimg.cn/music/photo_new/）仅 68/90/150/180/300/500/800 返 200，
@@ -218,14 +224,14 @@ private fun thumbUrl(url: String, sizePx: Int): String {
             // 的最大档（web usePlayer/song.js 同判据）——sddefault(640)/
             // maxresdefault 在非高清/老视频上 404 不可用，不升档
             url.replace(
-                Regex("/[\\w-]*default[^/]*$"),
+                YT_DEFAULT_SEGMENT_RE,
                 if (sizePx <= 320) "/mqdefault.jpg" else "/hqdefault.jpg",
             )
         host == "y.gtimg.cn" || host.endsWith(".gtimg.cn") ->
             // T002R{w}x{h} 尺寸值不可任意直写——上游只认 QQ_COVER_SIZE_BUCKETS
             // 离散桶，其余值 404，故 sizePx 先吸附成桶值再落令牌
             qqCoverBucket(sizePx).let { b ->
-                url.replace(Regex("T002R\\d+x\\d+"), "T002R${b}x$b")
+                url.replace(QQ_T002R_RE, "T002R${b}x$b")
             }
         else -> url
     }
@@ -233,12 +239,18 @@ private fun thumbUrl(url: String, sizePx: Int): String {
 
 /**
  * `file_` 曲封面 URL：`<base>/downloads/songs/<id>/file?playlistId=local_uploads&kind=cover[&v=]`。
- * - androidMain：`base.toHttpUrlOrNull()?.newBuilder()...build().toString()`——
- *   与原 `Track.coverUrl(HttpUrl?)` 同一构建链，序列化/编码输出逐字不变；
- * - iosMain：ktor `URLBuilder` 同构拼接（path 段追加 + 同序 query）。
+ * 统一复用 [io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder] 构造，消除双端 `expect/actual` 冗余。
  */
-internal expect fun platformCoverFileUrl(
+internal fun platformCoverFileUrl(
     base: String,
     trackId: String,
     coverV: Long?,
-): String?
+): String? = io.github.aimkiray.meowsync.core.network.platformHttpUrlBuilder(base)
+    ?.addPathSegment("downloads")
+    ?.addPathSegment("songs")
+    ?.addPathSegment(trackId)
+    ?.addPathSegment("file")
+    ?.addQueryParameter("playlistId", "local_uploads")
+    ?.addQueryParameter("kind", "cover")
+    ?.apply { coverV?.let { addQueryParameter("v", it.toString()) } }
+    ?.build()

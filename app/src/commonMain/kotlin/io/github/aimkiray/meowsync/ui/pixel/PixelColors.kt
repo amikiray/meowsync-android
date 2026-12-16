@@ -124,7 +124,6 @@ internal fun chromeColor(pixel: Color): Color {
         p.pxInfo -> lcd.selectedBottom
         p.pxWarn -> lcd.text
         p.pxScrim -> Color.Black.copy(alpha = 0.45f)
-        p.pxShadow -> Color.Transparent
         else -> pixel
     }
 }

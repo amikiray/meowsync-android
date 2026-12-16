@@ -21,10 +21,18 @@ import io.github.aimkiray.meowsync.core.playback.PlaybackOrder
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueSource
 import io.github.aimkiray.meowsync.core.util.refreshableByUpstream
+import io.github.aimkiray.meowsync.core.util.runSuspendCatching
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import io.github.aimkiray.meowsync.feature.history.HistoryDocCodec
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistCoverCandidate
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistDoc
+import io.github.aimkiray.meowsync.feature.playlist.PlaylistEditInput
 import io.github.aimkiray.meowsync.feature.playlist.PlaylistIdCodec
+import io.github.aimkiray.meowsync.feature.playlist.isBlankLocalPlaylistId
+import io.github.aimkiray.meowsync.feature.playlist.isEditablePlaylistId
+import io.github.aimkiray.meowsync.feature.playlist.playlistUpdateErrorMessage
+import io.github.aimkiray.meowsync.feature.playlist.trackCoverCandidates
 import io.github.aimkiray.meowsync.ui.components.AppNotices
 import io.github.aimkiray.meowsync.ui.components.ScreenState
 import io.github.aimkiray.meowsync.ui.components.ServerPlaylistEvents
@@ -43,6 +51,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -56,6 +65,17 @@ import kotlinx.serialization.json.Json
 
 /** home 屏双 Tab（§13.1 library/archives） */
 enum class HomeTab { LIBRARY, ARCHIVES }
+
+/** 曲库行编辑弹窗初态（从 synced_playlist.rawJson 解析） */
+data class LibraryPlaylistEditTarget(
+    val playlistId: String,
+    val name: String,
+    val coverImgUrl: String?,
+    val isBlankLocal: Boolean,
+    val hasCustomCover: Boolean,
+    val originName: String?,
+    val coverCandidates: List<PlaylistCoverCandidate>,
+)
 
 /**
  * §13.4 home 屏 ViewModel：
@@ -105,8 +125,12 @@ class HomeViewModel(
     /** 「最近播放」横排：`doc:meowsync-play-history`（Web slimTrack 数组，20 条封顶同源） */
     val recentTracks: StateFlow<List<Track>> =
         playlistCache.observeDoc(HistoryDocCodec.DOC_PLAY_HISTORY.removePrefix("doc:"))
-            .map { HistoryDocCodec.tracks(it?.valueJson, json).take(RECENT_CAP) }
+            .map { entity ->
+                if (entity == null || entity.deleted) emptyList()
+                else HistoryDocCodec.tracks(entity.valueJson, json).take(RECENT_CAP)
+            }
             .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -125,6 +149,7 @@ class HomeViewModel(
             }
         }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptySet()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     /** 下载完成计数 join：key=下载时登记的 playlistId 上下文（PlaylistIdCodec 编码串） */
@@ -175,12 +200,15 @@ class HomeViewModel(
      */
     fun playCoverFlowBackside(index: Int, onResult: (Boolean) -> Unit) {
         val ready = coverFlowBackside.value as? CoverFlowBacksideResult.Ready
-        if (ready == null || index !in ready.tracks.indices) {
+        if (ready == null ||
+            coverFlowBacksideSelection.value != ready.playlistId ||
+            index !in ready.tracks.indices
+        ) {
             onResult(false)
             return
         }
         viewModelScope.launch {
-            val ok = runCatching {
+            val ok = runSuspendCatching {
                 controller.playQueue(
                     ready.tracks,
                     index,
@@ -202,7 +230,7 @@ class HomeViewModel(
 
     /** Embedded wheel volume; volume never starts the playback service by itself. */
     fun setCoverFlowVolume(volume: Float) = viewModelScope.launch {
-        runCatching { controller.setVolume(volume) }
+        runSuspendCatching { controller.setVolume(volume) }
             .onFailure { notify("音量设置失败") }
     }
 
@@ -233,13 +261,10 @@ class HomeViewModel(
     private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val notice: SharedFlow<String> = _notice.asSharedFlow()
 
-    val qqLoggedIn: StateFlow<Boolean> = settings.qqLoggedIn
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     init {
         refreshArchives()
         viewModelScope.launch {
-            runCatching { apiCall(json) { api.qqStatus() } }
+            runSuspendCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
         }
         // 详情屏 srv_ 乐观删回播（ServerPlaylistEvents）：摘行 + 清在途登记，防幽灵行
@@ -290,17 +315,138 @@ class HomeViewModel(
         }
     }
 
+    /** 新建空白本地歌单（重名自动编号并置顶 lib:index.order） */
+    fun createLocalPlaylist(
+        name: String,
+        onCreated: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            runSuspendCatching { sync.createLocalPlaylist(name) }
+                .onSuccess { out ->
+                    if (!out.ok || out.playlistId == null) {
+                        notify("请输入歌单名称")
+                        return@onSuccess
+                    }
+                    notify(
+                        if (out.autoNumbered) {
+                            "已创建歌单《${out.name}》（重名已自动编号）"
+                        } else {
+                            "已创建歌单《${out.name}》"
+                        },
+                    )
+                    onCreated?.invoke(PlaylistIdCodec.encodeLib(out.playlistId))
+                }
+                .onFailure { notify(it.userMessage()) }
+        }
+    }
+
+    /** 读取单条已同步歌单的编辑弹窗初态（含封面候选与原名） */
+    fun loadPlaylistEditTarget(
+        playlistId: String,
+        onLoaded: (LibraryPlaylistEditTarget?) -> Unit,
+    ) {
+        if (!isEditablePlaylistId(playlistId)) {
+            onLoaded(null)
+            return
+        }
+        viewModelScope.launch {
+            val target = runSuspendCatching {
+                val entity = playlistCache.observePlaylist(playlistId).first()
+                    ?: return@runSuspendCatching null
+                if (entity.deleted) return@runSuspendCatching null
+                val doc = PlaylistDoc.rawObject(entity.rawJson, json)
+                    ?: return@runSuspendCatching null
+                val parsed = PlaylistDoc.parse(doc, json, playlistId = playlistId)
+                val resolvedName = parsed.name.ifBlank { entity.name }
+                LibraryPlaylistEditTarget(
+                    playlistId = playlistId,
+                    name = resolvedName,
+                    coverImgUrl = parsed.coverImgUrl ?: entity.coverImgUrl,
+                    isBlankLocal = isBlankLocalPlaylistId(playlistId),
+                    hasCustomCover = parsed.coverCustom,
+                    originName = parsed.originName?.takeIf { parsed.nameCustom && it != resolvedName },
+                    coverCandidates = trackCoverCandidates(parsed.tracks),
+                )
+            }.getOrNull()
+            onLoaded(target)
+        }
+    }
+
+    /** 编辑已同步歌单的名称与封面 */
+    fun updateLibraryPlaylist(
+        playlistId: String,
+        input: PlaylistEditInput,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            runSuspendCatching { sync.updateSyncedPlaylist(playlistId, input) }
+                .onSuccess { out ->
+                    if (out.ok) {
+                        if (out.changed) notify("已更新《${out.name}》")
+                        onResult(true)
+                    } else {
+                        notify(playlistUpdateErrorMessage(out.error))
+                        onResult(false)
+                    }
+                }
+                .onFailure {
+                    notify(it.userMessage())
+                    onResult(false)
+                }
+        }
+    }
+
+    /** 从曲库移除歌单（落墓碑 + 重建 lib:index + 顺带清服务端镜像，与 PlaylistViewModel 同口径） */
+    fun deleteLibraryPlaylist(playlistId: String) {
+        appScope.launch {
+            runSuspendCatching { sync.deleteSyncedPlaylist(playlistId) }
+                .onSuccess {
+                    appScope.launch {
+                        runSuspendCatching { api.removeLocalMirror(playlistId) }
+                            .onSuccess { ServerPlaylistEvents.postChanged() }
+                    }
+                    AppNotices.post("已从曲库移除")
+                }
+                .onFailure { AppNotices.post(it.userMessage()) }
+        }
+    }
+
+    /** 调整曲库歌单顺序：direction = -1 上移 / +1 下移 / Int.MIN_VALUE 置顶 */
+    fun moveLibraryPlaylist(playlistId: String, direction: Int) {
+        val current = (library.value as? ScreenState.Ready)?.data ?: return
+        val ids = current.filterNot { it.fromIndexOnly }.map { it.playlistId }.toMutableList()
+        val from = ids.indexOf(playlistId)
+        if (from < 0 || ids.size < 2) return
+        val to = when (direction) {
+            Int.MIN_VALUE -> 0
+            else -> (from + direction).coerceIn(0, ids.lastIndex)
+        }
+        if (from == to) return
+        val item = ids.removeAt(from)
+        ids.add(to, item)
+        viewModelScope.launch {
+            runSuspendCatching { sync.reorderLibraryPlaylists(ids) }
+                .onFailure { notify(it.userMessage()) }
+        }
+    }
+
     /** 最近播放行点击 → 以整条历史为队列播放（QueueSource.HISTORY） */
     fun playRecent(index: Int) = viewModelScope.launch {
+        playRecentAccepted(index)
+    }
+
+    /** 挂起版播放最近历史：确认成功建队且 current 非空再返回 true，供页面决定是否跳转 Player */
+    suspend fun playRecentAccepted(index: Int): Boolean {
         val recent = recentTracks.value
-        if (recent.isEmpty()) return@launch
-        runCatching {
+        if (recent.isEmpty()) return false
+        return runSuspendCatching {
             controller.playQueue(
                 recent,
                 index.coerceIn(0, recent.size - 1),
                 QueueSource(QueueItemSourceType.HISTORY, null, "最近播放"),
             )
-        }.onFailure { AppNotices.post(it.userMessage()) }
+            controller.queueState.value.current != null
+        }.onFailure { AppNotices.post(it.userMessage()) }.getOrDefault(false)
     }
 
     val hasNowPlaying: StateFlow<Boolean> = controller.queueState
@@ -330,7 +476,7 @@ class HomeViewModel(
                 controller.queueState.value.items.map { it.track },
             )
             if (tracks.isEmpty()) return false
-            return runCatching {
+            return runSuspendCatching {
                 controller.playQueue(
                     tracks,
                     0,
@@ -405,7 +551,14 @@ class HomeViewModel(
         viewModelScope.launch {
             try {
                 refreshArchives()
-                withTimeoutOrNull(ARCHIVES_PULL_JOIN_TIMEOUT_MS) { archivesJob?.join() }
+                withTimeoutOrNull(ARCHIVES_PULL_JOIN_TIMEOUT_MS) {
+                    // 若期间因 ServerPlaylistEvents 等触发新 refreshArchives 重启，继续跟等到最新 job 收口
+                    while (true) {
+                        val current = archivesJob ?: break
+                        current.join()
+                        if (archivesJob === current) break
+                    }
+                }
             } finally {
                 _archivesRefreshing.value = false
             }
@@ -506,10 +659,17 @@ class HomeViewModel(
         }
         appScope.launch {
             try {
-                val resp = apiCall(json) { api.deletePlaylist(p.id) }
-                if (resp.code == 200 || resp.code == 404) {
+                val resp = withTimeoutOrNull(BUSY_OP_TIMEOUT_MS) {
+                    apiCall(json) { api.deletePlaylist(p.id) }
+                }
+                if (resp == null) {
+                    pendingDeleteIds.update { it - p.id }
+                    restoreArchiveRow(p, index)
+                    AppNotices.post("删除超时，请稍后重试")
+                } else if (resp.code == 200 || resp.code == 404) {
                     AppNotices.post("已删除")
                 } else {
+                    pendingDeleteIds.update { it - p.id }
                     restoreArchiveRow(p, index)
                     AppNotices.post("删除失败 (${resp.code})")
                 }
@@ -519,6 +679,7 @@ class HomeViewModel(
                 if (e is ApiException && (e.code == 404 || e.httpStatus == 404)) {
                     AppNotices.post("已删除")
                 } else {
+                    pendingDeleteIds.update { it - p.id }
                     restoreArchiveRow(p, index)
                     AppNotices.post(e.userMessage())
                 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -154,7 +156,9 @@ fun AppScaffold(
     // §13.2 底槽分带：nav_bg 合带图（迷你区+TabBar 一体设计）按列高
     // 等比铺——空队列时 MiniPlayer 早退槽高塌 0，整带图被压到
     // TabBar+垫高，带内按钮顶出设计带面；据此垫住迷你区画布
-    val queue by playbackController.queueState.collectAsStateWithLifecycle()
+    val hasCurrent by remember(playbackController) {
+        playbackController.queueState.map { it.current != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playbackController.queueState.value.current != null)
     val widthClass = currentWindowWidthClass()
     // sheet（player/login/onboarding 等隐藏路由屏）在场信号 → bottomBar/NavRail
     // 隐藏口径，见 LocalSheetChromeSuppressed（v5 C-4 集合语义——非空即抑制）
@@ -187,7 +191,7 @@ fun AppScaffold(
                 if (prev != SessionManager.SessionState.LOGGED_OUT &&
                     !sessionManager.consumeVoluntaryLogoutEdge()
                 ) {
-                    snackbarHostState.showSnackbar("登录已过期，请重新登录")
+                    launch { snackbarHostState.showSnackbar("登录已过期，请重新登录") }
                 }
             }
             prev = state
@@ -242,13 +246,15 @@ fun AppScaffold(
         PendingNavigation.events
             .onSubscription {
                 PendingNavigation.consumeHeld()?.let { held ->
-                    if (shouldDeliverPending(sessionManager.state.value, startDestination)) {
+                    val curRoute = routeBase(navController.currentDestination?.route)
+                    if (longMenuHomeAllowed(curRoute, sessionManager.state.value, startDestination)) {
                         emit(held)
                     }
                 }
             }
             .collect { route ->
-                if (shouldDeliverPending(sessionManager.state.value, startDestination)) {
+                val curRoute = routeBase(navController.currentDestination?.route)
+                if (longMenuHomeAllowed(curRoute, sessionManager.state.value, startDestination)) {
                     navController.navigate(route) { launchSingleTop = true }
                 }
             }
@@ -262,7 +268,7 @@ fun AppScaffold(
             val routeBaseNow = routeBase(currentRoute)
             val density = LocalDensity.current
             val layoutDir = LocalLayoutDirection.current
-            val bars = WindowInsets.systemBars
+            val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
             val usableW = maxWidth - with(density) {
                 (bars.getLeft(this, layoutDir) + bars.getRight(this, layoutDir)).toDp()
             }
@@ -289,17 +295,18 @@ fun AppScaffold(
                 LocalIpodMenuController provides menuController,
                 LocalIpodHomePageHolder provides homePageHolder,
             ) {
+                ProvideIpodPlaying(enabled = framed, playback = playbackController.playback) {
                 IpodDeviceFrame(
                     enabled = framed,
                     showWheel = showWheel,
                     deviceColor = deviceColor,
                     lcdHeight = shell.lcdHeight,
+                    scale = shell.scale,
                     wheel = {
                         IpodWheelPlayingSlot(
                             deviceColor = deviceColor,
                             diameter = shell.wheelDiameter,
                             selectDiameter = shell.selectDiameter,
-                            playback = playbackController.playback,
                             onMenuClick = {
                                 if (menuLatest.value.localBack()) return@IpodWheelPlayingSlot
                                 val nav = navLatest.value
@@ -311,6 +318,10 @@ fun AppScaffold(
                                 }
                             },
                             onMenuLongClick = {
+                                if (menuLatest.value.hasOverlayOwner) {
+                                    menuLatest.value.localBack()
+                                    return@IpodWheelPlayingSlot
+                                }
                                 val nav = navLatest.value
                                 val route = routeBase(nav.currentBackStackEntry?.destination?.route)
                                 if (!longMenuHomeAllowed(route, sessionManager.state.value, startDestination)) {
@@ -320,9 +331,11 @@ fun AppScaffold(
                                 if (route == "home") {
                                     return@IpodWheelPlayingSlot
                                 }
-                                nav.navigate(Routes.Home) {
-                                    popUpTo(Routes.Home) { inclusive = false }
-                                    launchSingleTop = true
+                                if (!nav.popBackStack(Routes.Home, inclusive = false)) {
+                                    nav.navigate(Routes.Home) {
+                                        popUpTo(0) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onSelectClick = {
@@ -349,7 +362,6 @@ fun AppScaffold(
                         )
                     },
                 ) {
-        ProvideIpodPlaying(playbackController.playback) {
         Box(Modifier.fillMaxSize()) {
             // CRT 底衬：只垫 Scaffold 之下——透明 containerColor 透出
             // pxBg+扫描线；不叠任何文本/控件层（§5.15 仅底衬/大色块区）。
@@ -402,13 +414,17 @@ fun AppScaffold(
             LaunchedEffect(wantDeltaChrome, navIdle) {
                 // 防御复检：navIdle 为组合期快照，协程内再读 currentState——
                 // 免疫未来库内 effect 发射序变更（快照→执行间状态可再翻转）；
-                // resumed=false 时 want&&false=false 恰为「卸载当帧」语义
+                // 已挂载 chrome 在 STARTED（弹窗/分屏/切后台）下保持挂载，
+                // 仅对「从无到有」的新挂载加 RESUMED 闸（卸载当帧立即生效）。
                 val resumed = navIdle &&
                     backStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
-                appliedDeltaChrome =
-                    (wantDeltaChrome.first && resumed) to
-                        (wantDeltaChrome.second && resumed)
+                appliedDeltaChrome = nextDeltaChrome(
+                    applied = appliedDeltaChrome,
+                    want = wantDeltaChrome,
+                    resumed = resumed,
+                )
             }
+            val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
             Scaffold(
                 containerColor = Color.Transparent,
                 // v5 C-1 常驻 edge-to-edge（D-9 反转）：壳层 inset 永久置零、
@@ -416,7 +432,9 @@ fun AppScaffold(
                 // 底槽/各屏底条自持 navigationBars（见 C-2/C-3）；按路由门控
                 // inset 会在转场首帧翻转两端页面上下跳变，常驻 0 无翻转点
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+                // 非 sheet 路由下 bottomBar 已占导航栏手势区，snackbarHost 为兄弟节点不受
+                // consumeWindowInsets 影响，仅在 sheetActive（bottomBar 零高）时自持底垫避免双垫
+                snackbarHost = { PixelSnackbarHost(snackbarHostState, bottomNavPadding = sheetActive) },
                 bottomBar = {
                     // v6 #2（B-1）底槽分带重构：外层 Column 恒透明——nav_bg 收敛到
                     // 仅 TabBar 挂载时存在的带容器（铺满 TabBar+手势区），不再铺
@@ -431,7 +449,6 @@ fun AppScaffold(
                     // sheet 存活窗口（含退场动画）内维持隐藏路由口径：整槽零高度
                     // 无 chrome 占位（外层 AnimatedVisibility 不挂内容即无垫），
                     // NavHost 容器高度恒定，退场层全身下滑不被框架居中残差位移
-                    val sheetActive = sheetChromeSuppressed.value.isNotEmpty()
                     // themepack-decor-v2 §5.4 + v6 #2：nav_bg 订阅门控取
                     // wantDeltaChrome.first（路由意愿，非闸后挂载态）——home 转场
                     // 起步即暖缓存：want 在 RESUMED 前已 true，applied 挂载帧
@@ -489,11 +506,13 @@ fun AppScaffold(
                                         },
                                     ),
                             ) {
+                                val navBgPainted = navBg != null && appliedDeltaChrome.first
                                 MiniPlayerSlot(
                                     currentRoute = currentRoute,
                                     onExpand = {
                                         navController.navigate(Routes.Player) { launchSingleTop = true }
                                     },
+                                    navBgPainted = navBgPainted,
                                 )
                                 // 空队列画布垫（navbg-empty-band）：带图解码成功且
                                 // current 缺席 → MiniPlayer 早退槽高塌 0，整列
@@ -507,7 +526,7 @@ fun AppScaffold(
                                 if (miniCanvasPadVisible(
                                         navBgReady = navBg != null,
                                         tabBarMounted = appliedDeltaChrome.first,
-                                        hasCurrent = queue.current != null,
+                                        hasCurrent = hasCurrent,
                                     )
                                 ) {
                                     Spacer(
@@ -646,7 +665,7 @@ fun AppScaffold(
                 }
             }
         }
-        }
+                }
                 }
             }
         }
@@ -655,12 +674,19 @@ fun AppScaffold(
 
 @Composable
 private fun ProvideIpodPlaying(
+    enabled: Boolean,
     playback: StateFlow<PlaybackUiState>,
     content: @Composable () -> Unit,
 ) {
-    val playing by remember(playback) {
-        playback.map { it.playingIntent }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    // Keep a single CompositionLocalProvider call site so toggling Pixel<->iPod or
+    // framed<->unframed never tears down IpodDeviceFrame / NavHost subtree state.
+    val playing = if (enabled) {
+        remember(playback) {
+            playback.map { it.playingIntent }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent).value
+    } else {
+        false
+    }
     CompositionLocalProvider(LocalIpodPlaying provides playing, content = content)
 }
 
@@ -761,7 +787,6 @@ private fun IpodWheelPlayingSlot(
     deviceColor: String,
     diameter: Dp,
     selectDiameter: Dp,
-    playback: StateFlow<PlaybackUiState>,
     onMenuClick: () -> Unit,
     onMenuLongClick: () -> Unit,
     onSelectClick: () -> Unit,
@@ -771,9 +796,8 @@ private fun IpodWheelPlayingSlot(
     onNextClick: () -> Unit,
     onRotate: (io.github.aimkiray.meowsync.ui.ipod.IpodWheelRotation) -> Unit = {},
 ) {
-    val playing by remember(playback) {
-        playback.map { it.playingIntent }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = playback.value.playingIntent)
+    // 复用外层 ProvideIpodPlaying 提供的单份 playingIntent，避免二次订阅 playback 流
+    val playing = LocalIpodPlaying.current
     IpodClickWheel(
         deviceColor = deviceColor,
         playing = playing,
@@ -829,6 +853,22 @@ private const val CHROME_RETURN_MS = 180
  */
 private const val DELTA_CHROME_MS = 180
 private const val DELTA_CHROME_EXIT_MS = 150
+
+/**
+ * Transitions delta chrome (`tabBar to navRail`) without collapsing already-mounted chrome
+ * when lifecycle momentarily drops to `STARTED` (e.g., dialog, split-screen, or pause).
+ * Unmounts (`!want`) apply immediately; new mounts from unmounted (`!mounted && want`)
+ * wait for `RESUMED`, while `TabBar <-> NavRail` swaps across split-screen resizes remain live.
+ */
+internal fun nextDeltaChrome(
+    applied: Pair<Boolean, Boolean>,
+    want: Pair<Boolean, Boolean>,
+    resumed: Boolean,
+): Pair<Boolean, Boolean> {
+    val mounted = applied.first || applied.second
+    return (want.first && (mounted || resumed)) to
+        (want.second && (mounted || resumed))
+}
 
 /** home 路由且非 Expanded → 底部 HomeTabBar。 */
 internal fun showsHomeTabBar(route: String?, widthClass: WindowWidthClass): Boolean =

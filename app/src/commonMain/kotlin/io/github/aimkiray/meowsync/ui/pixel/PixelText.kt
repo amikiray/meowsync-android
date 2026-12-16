@@ -63,7 +63,7 @@ fun PixelText(
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
-        fontFamily = if (isIpodChrome()) IpodLcdFontFamily else style.fontFamily,
+        fontFamily = if (isIpodChrome()) (resolved.fontFamily ?: IpodLcdFontFamily) else style.fontFamily,
     )
 }
 

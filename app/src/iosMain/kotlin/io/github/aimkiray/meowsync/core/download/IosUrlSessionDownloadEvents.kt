@@ -12,7 +12,7 @@ import platform.darwin.dispatch_get_main_queue
  * S3「DidFinish 先于登记」竞序界窗：合法 wake→登记亚秒级；
  * 运行期（非 wake）DidFinish 置位超龄视为污染——登记处不就地交付
  */
-private const val BG_EVENTS_RACE_WINDOW_MS = 60_000L
+private const val BG_EVENTS_RACE_WINDOW_MS = 5_000L
 
 /**
  * §3 后台会话事件回放收口（自 `IosUrlSessionDownloadTransport` 的
@@ -31,9 +31,11 @@ private const val BG_EVENTS_RACE_WINDOW_MS = 60_000L
  * `get<DownloadTransport>()` 即完成重建。
  */
 internal class IosBackgroundSessionEvents(
-    private val stateLock: NSLock,
     private val sessionIdentifier: String?,
 ) {
+    /** 独立锁：与传输表/单次传输锁解耦，防止主线程 handleEventsForBackgroundSession 被磁盘 I/O 阻塞 */
+    private val eventsLock = NSLock()
+
     /** §3：后台会话事件流收尾回调（`URLSessionDidFinishEventsForBackgroundURLSession` → 应用侧 handler） */
     private var backgroundEventsHandler: (() -> Unit)? = null
 
@@ -49,7 +51,7 @@ internal class IosBackgroundSessionEvents(
      */
     private var backgroundEventsFinishedAtMs: Long? = null
 
-    private inline fun <T> locked(block: () -> T): T = stateLock.locked(block)
+    private inline fun <T> locked(block: () -> T): T = eventsLock.locked(block)
 
     /**
      * AppDelegate 接线本体：identifier 匹配本传输后台会话则登记
@@ -94,6 +96,11 @@ internal class IosBackgroundSessionEvents(
             else -> iosNsLog("BGSession: completionHandler 已登记——待 DidFinishEvents 回放交付")
         }
         return true
+    }
+
+    /** 新后台任务启动时清除前一次运行期 DidFinish 记位，避免下一次后台唤醒误提前释放 completionHandler */
+    fun clearFinishedMarker() {
+        locked { backgroundEventsFinishedAtMs = null }
     }
 
     /** `URLSessionDidFinishEventsForBackgroundURLSession` 回调体（逐字提取） */
