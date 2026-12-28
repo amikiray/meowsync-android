@@ -81,19 +81,44 @@ class LogDownloadLogger : DownloadLogger {
     }
 }
 
-/** ConnectivityManager 默认网络回调包装（§11.2 wifi_only 调度用；接口见 common `DownloadPorts`） */
+/**
+ * ConnectivityManager 默认网络回调包装（§11.2 wifi_only 调度用；接口见 common `DownloadPorts`）。
+ * 仅在 `NET_CAPABILITY_NOT_METERED` 计量性状态发生真实变化（或网络丢失/切换）时发射信号，
+ * 过滤 Wi-Fi RSSI / 5G 带宽估算抖动触发的无效 `onCapabilitiesChanged` 唤醒。
+ */
 class ConnectivityManagerChangeSignal(
     context: Context,
 ) : NetworkChangeSignal {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 
     override val changes: Flow<Unit> = callbackFlow {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(Unit) }
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                trySend(Unit)
+        val lock = Any()
+        var lastUnmetered: Boolean? = null
+        fun emitIfChanged(unmetered: Boolean?) {
+            val changed = synchronized(lock) {
+                if (unmetered == lastUnmetered) {
+                    false
+                } else {
+                    lastUnmetered = unmetered
+                    true
+                }
             }
-            override fun onLost(network: Network) { trySend(Unit) }
+            if (changed) trySend(Unit)
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val unmetered = cm?.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                emitIfChanged(unmetered)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                emitIfChanged(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+            }
+
+            override fun onLost(network: Network) {
+                emitIfChanged(null)
+            }
         }
         val registered = cm != null && runCatching {
             cm.registerDefaultNetworkCallback(callback)

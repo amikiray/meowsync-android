@@ -5,6 +5,8 @@ import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.util.platformLogWarn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSThread
@@ -31,7 +33,8 @@ actual class PlaybackController(
     scope: CoroutineScope,
     private val player: IosQueuePlayer,
     private val host: IosPlaybackHost,
-) : PlaybackControllerCore(queueManager, settings, scope) {
+    isForeground: StateFlow<Boolean> = MutableStateFlow(true),
+) : PlaybackControllerCore(queueManager, settings, scope, isForeground) {
 
     init {
         // 等价 android `awaitController()` 的 service 拉起语义：attach（幂等）

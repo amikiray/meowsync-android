@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -90,6 +91,7 @@ class LyricsViewModel(
      * 末道比对真决策面前钉「闸拒显 0 / 戳追平恢复」。
      */
     private val playbackSource: StateFlow<PlaybackUiState>? = null,
+    private val isForeground: StateFlow<Boolean> = MutableStateFlow(true),
 ) : ViewModel() {
 
     /** 歌词屏 UI 态（§13.5 语义：loading/ready/empty 由 lines+loading 派生） */
@@ -227,28 +229,37 @@ class LyricsViewModel(
             }
         }
         viewModelScope.launch {
-            while (true) {
-                delay(LYRIC_TICK_MS)
-                // 闸内整个跳过——连内插也不推进（陈旧样本外推正是跳底元凶）
-                if (positionHoldActive()) continue
-                val p = playback.value
-                // 首个 emission 前 lastEmitAt=null：退化透传（守卫防天文偏移）；
-                // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
-                val elapsed = lastEmitAt.load()
-                    ?.elapsedNow()?.inWholeMilliseconds
-                    ?.coerceIn(0L, MAX_INTERP_MS)
-                    ?: 0L
-                // R3-01 末道比对：戳不符 → 0（不以滞留帧的 isPlaying/speed
-                // 外推——整条 p 对现 current 皆陈旧，非仅位置位）
-                _lyricPositionMs.value = LyricPosition(
-                    when {
-                        !progressOwnerOk(p) -> 0L
-                        p.isPlaying -> p.positionMs + (elapsed * p.speed).toLong()
-                        else -> p.positionMs
-                    },
-                    p.progressOwnerQueueId,
-                )
-            }
+            // 仅在前台且播放中才跑 120ms 高亮内插；暂停或退后台立即挂起，避免后台 8.3Hz 持续唤醒 CPU
+            combine(
+                isForeground,
+                playback.map { it.isPlaying }.distinctUntilChanged(),
+            ) { fg, playing -> fg && playing }
+                .distinctUntilChanged()
+                .collectLatest { active ->
+                    if (!active) return@collectLatest
+                    while (true) {
+                        delay(LYRIC_TICK_MS)
+                        // 闸内整个跳过——连内插也不推进（陈旧样本外推正是跳底元凶）
+                        if (positionHoldActive()) continue
+                        val p = playback.value
+                        // 首个 emission 前 lastEmitAt=null：退化透传（守卫防天文偏移）；
+                        // 内插须乘倍速——2x 下媒体位置流逝速度同样翻倍，否则高亮滞后
+                        val elapsed = lastEmitAt.load()
+                            ?.elapsedNow()?.inWholeMilliseconds
+                            ?.coerceIn(0L, MAX_INTERP_MS)
+                            ?: 0L
+                        // R3-01 末道比对：戳不符 → 0（不以滞留帧的 isPlaying/speed
+                        // 外推——整条 p 对现 current 皆陈旧，非仅位置位）
+                        _lyricPositionMs.value = LyricPosition(
+                            when {
+                                !progressOwnerOk(p) -> 0L
+                                p.isPlaying -> p.positionMs + (elapsed * p.speed).toLong()
+                                else -> p.positionMs
+                            },
+                            p.progressOwnerQueueId,
+                        )
+                    }
+                }
         }
 
         viewModelScope.launch {

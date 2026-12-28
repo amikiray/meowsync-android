@@ -27,6 +27,7 @@ import io.github.aimkiray.meowsync.core.download.IosUrlSessionDownloadTransport
 import io.github.aimkiray.meowsync.core.download.NetworkChangeSignal
 import io.github.aimkiray.meowsync.core.download.PlatformFile
 import io.github.aimkiray.meowsync.core.download.TrackDownloadManager
+import io.github.aimkiray.meowsync.core.util.AppForegroundState
 import io.github.aimkiray.meowsync.core.util.iosNsLog
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.KeyValueCookieStore
@@ -65,7 +66,10 @@ import org.koin.dsl.module
 import org.koin.mp.KoinPlatformTools
 import platform.Foundation.NSBundle
 import platform.Foundation.NSNotificationCenter
+import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationState
 import platform.UIKit.UIDevice
 
 /** 主线程亲和 scope——IosQueuePlayer（resolve 协程）/IosPlaybackHost（类头契约）注入用 */
@@ -171,6 +175,7 @@ val iosPlaybackModule: Module =
                 scope = get(applicationScopeQualifier),
                 player = get(),
                 host = get(),
+                isForeground = get<AppForegroundState>().isForeground,
             )
         }
     }
@@ -233,6 +238,11 @@ fun startIosKoin(): Koin {
         }
     }.onFailure { iosNsLog("Coil ImageLoader 装配失败：${it.message}") }
 
+    val foregroundState = koin.get<AppForegroundState>()
+    foregroundState.setForeground(
+        UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateBackground,
+    )
+
     warmUpCommonRuntime(koin) { step, err ->
         iosNsLog("$step 预热失败：${err.message}")
     }
@@ -241,7 +251,17 @@ fun startIosKoin(): Koin {
         UIApplicationDidBecomeActiveNotification,
         null,
         null,
-    ) { runCatching { koin.get<SyncRepository>().onForeground() } }
+    ) {
+        foregroundState.setForeground(true)
+        runCatching { koin.get<SyncRepository>().onForeground() }
+    }
+    NSNotificationCenter.defaultCenter.addObserverForName(
+        UIApplicationDidEnterBackgroundNotification,
+        null,
+        null,
+    ) {
+        foregroundState.setForeground(false)
+    }
     return koin
 }
 

@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -24,6 +25,7 @@ import io.github.aimkiray.meowsync.core.playback.StreamResolvingDataSourceFactor
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
+import io.github.aimkiray.meowsync.core.util.AppForegroundState
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
@@ -83,6 +85,7 @@ val playbackModule =
                 settings = get(),
                 prefetcher = get(),
                 scope = get(applicationScopeQualifier),
+                isForeground = get<AppForegroundState>().isForeground,
             )
         }
 
@@ -117,4 +120,18 @@ private fun buildExoPlayer(
         .also {
             it.repeatMode = Player.REPEAT_MODE_OFF
             it.shuffleModeEnabled = false           // §9.2：队列物理序=播放序，恒 false
+            // 启用硬件 Audio Offload：息屏 1.0x 播歌时由音频 DSP 硬件解码，允许主 CPU 进入
+            // 休眠并释放 ExoPlayer WakeLock；倍速非 1.0x 或不支持格式时 Media3 自动回退软解。
+            it.trackSelectionParameters = it.trackSelectionParameters
+                .buildUpon()
+                .setAudioOffloadPreferences(
+                    TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(
+                            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED,
+                        )
+                        .setIsGaplessSupportRequired(false)
+                        .setIsSpeedChangeSupportRequired(false)
+                        .build(),
+                )
+                .build()
         }
