@@ -17,6 +17,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.aimkiray.meowsync.R
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
+import io.github.aimkiray.meowsync.core.util.AppForegroundState
 import io.github.aimkiray.meowsync.ui.nav.NavTrampolineActivity
 import io.github.aimkiray.meowsync.ui.nav.PendingNavigation
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -45,12 +50,15 @@ class MeowSyncPlaybackService : MediaSessionService() {
     // exoPlayer 是 factory 定义，每次注入新建实例，同原 unscoped 口径
     private val exoPlayer: ExoPlayer by inject()
     private val queueManager: QueueManager by inject()
+    private val playbackController: PlaybackController by inject()
     private val playbackErrorHandler: PlaybackErrorHandler by inject()
     private val mediaItemMapper: MediaItemMapper by inject()
     private val settings: SettingsRepository by inject()
+    private val foregroundState: AppForegroundState by inject()
 
     private var mediaSession: MediaSession? = null
     private var volumeSyncJob: Job? = null
+    private var idleStopJob: Job? = null
 
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -231,6 +239,27 @@ class MeowSyncPlaybackService : MediaSessionService() {
         volumeSyncJob = serviceScope.launch {
             queueManager.observeSettingsVolume()
         }
+        // 后台长时间暂停/结束自动收尾释放 ExoPlayer 与 MediaSession，避免空闲服务无限驻留
+        idleStopJob?.cancel()
+        idleStopJob = serviceScope.launch {
+            combine(
+                foregroundState.isForeground,
+                queueManager.playback,
+            ) { fg, p ->
+                !fg && !p.playingIntent && !p.isPlaying
+            }.distinctUntilChanged().collectLatest { idleInBackground ->
+                if (!idleInBackground) return@collectLatest
+                delay(IDLE_STOP_DELAY_MS)
+                val state = exoPlayer.playbackState
+                val stillPlaying = exoPlayer.playWhenReady &&
+                    (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+                if (!foregroundState.isForeground.value && !stillPlaying) {
+                    runCatching { queueManager.persistSnapshot() }
+                    playbackController.releaseForServiceStop()
+                    pauseAllPlayersAndStopSelf()
+                }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -243,11 +272,15 @@ class MeowSyncPlaybackService : MediaSessionService() {
             // 仅真正播放中/缓冲中保活；STATE_ENDED/STATE_IDLE 下 playWhenReady 仍可能为 true，不得滞留僵尸服务
             return
         }
+        // 先解除同进程 MediaController 绑定，否则 stopSelf() 无法进入 onDestroy()
+        playbackController.releaseForServiceStop()
         // 交回基类默认：pauseAllPlayersAndStopSelf（清 playWhenReady + stopSelf + 通知账管）
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        idleStopJob?.cancel()
+        idleStopJob = null
         volumeSyncJob?.cancel()
         volumeSyncJob = null
         playbackErrorHandler.reset()
@@ -264,6 +297,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     companion object {
         const val SESSION_ID = "meowsync-main"
         const val NOTIFICATION_CHANNEL_ID = "meowsync_playback"
+        private const val IDLE_STOP_DELAY_MS = 10L * 60_000L
 
         // 通知体落地路由值 `navigate_to=player` 单源已上 commonMain
         // `PendingNavigation.ROUTE_PLAYER`（spec §5.3 常量解耦），此处直引。

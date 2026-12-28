@@ -19,17 +19,15 @@ internal class DownloadProgressLedger(
     private val lastPersistAt = PlatformConcurrentMap<String, Long>()
     private val lastPersistBytes = PlatformConcurrentMap<String, Long>()
 
-    /** §11.3 每 ~256KB / 300ms 落库节流；完成帧（bytes==total）强制写 */
+    /** §11.3 按时间下限节流落库（防高速 Wi-Fi/局域网按 256KB 触发高频写库与通知风暴）；完成帧强制写 */
     suspend fun persist(trackId: String, bytes: Long, total: Long?) {
         val now = clock()
         val done = total != null && bytes >= total
         val prevAt = lastPersistAt[trackId]
         val prevBytes = lastPersistBytes[trackId]
-        if (!done &&
-            prevAt != null &&
-            prevBytes != null &&
-            now - prevAt < TrackDownloadManager.PROGRESS_PERSIST_MS &&
-            kotlin.math.abs(bytes - prevBytes) < TrackDownloadManager.PROGRESS_STEP_BYTES
+        if (!done && prevAt != null &&
+            (now - prevAt < TrackDownloadManager.PROGRESS_PERSIST_MS ||
+                (prevBytes != null && bytes == prevBytes))
         ) {
             return
         }

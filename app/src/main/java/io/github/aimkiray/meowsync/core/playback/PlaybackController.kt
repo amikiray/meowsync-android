@@ -15,7 +15,10 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,7 +52,8 @@ actual class PlaybackController(
     settings: SettingsRepository,
     private val prefetcher: StreamPrefetcher,
     scope: CoroutineScope,
-) : PlaybackControllerCore(queueManager, settings, scope) {
+    isForeground: StateFlow<Boolean> = MutableStateFlow(true),
+) : PlaybackControllerCore(queueManager, settings, scope, isForeground) {
 
     // future 缓存走 futureLock：obtainFuture 可被任意线程命令路径 +
     // DIRECT_EXECUTOR 回调并发触达（listener 完成回调内联在投递线程）
@@ -62,17 +66,32 @@ actual class PlaybackController(
     @Volatile
     private var controllerLost = false
 
+    /** 反应式断连信号——用于在暂停/后台静默挂起期及时感知服务断开 */
+    private val controllerLostFlow = MutableStateFlow(false)
+
+    /** 服务因划卡/空闲停服主动解绑标记（StateFlow 化消除与 isForeground 收集器竞序） */
+    private val stoppedByTaskRemoval = MutableStateFlow(false)
+
+    /** 后台暂停态主动解绑宽限时长（internal 供单测缩短时间窗） */
+    internal var backgroundUnbindGraceMs: Long = BACKGROUND_UNBIND_GRACE_MS
+
     init {
+        scope.launch {
+            isForeground.drop(1).collect { fg ->
+                if (fg) stoppedByTaskRemoval.value = false
+            }
+        }
         scope.launch(Dispatchers.Main) {
             var backoffMs = RECONNECT_INITIAL_MS
             while (isActive) {
-                // 断连态门槛：无队列且无播放意图——主动停的 service 不复活
-                //（划卡 stopSelf→onDestroy→断连→立刻 buildAsync = 僵尸 service），
-                // 停此挂起等下一次命令点火（playerActivator 拉起链路与镜像翻转
-                // 同帧落定即醒）。首连 controllerLost=false 不拦——冷启 attach
-                // + 快照恢复照常。
-                if (controllerLost && !playbackDemanded()) {
+                // 断连态或后台冷启无播放需求门槛：主动停服/后台静置时不复活僵尸 service，
+                // 停此挂起等前台进入或下一次播放命令点火。
+                if ((stoppedByTaskRemoval.value && !hasActivePlayback()) ||
+                    (controllerLost && !playbackDemanded()) ||
+                    (!isForeground.value && !hasActivePlayback())
+                ) {
                     awaitPlaybackDemand()
+                    if (hasActivePlayback()) stoppedByTaskRemoval.value = false
                     continue
                 }
                 val controller = awaitControllerSafely()
@@ -86,7 +105,8 @@ actual class PlaybackController(
                 // §3.2 service 已起、queueState 已有内容——启动邻曲首字节预热（幂等，
                 // 后续重复调用无副作用）
                 prefetcher.start()
-                // 断连置位即退内环，回外层重建（buildAsync → 重连 service）
+                var intentionalIdleUnbind = false
+                // 断连置位即退内环，回外层按需求重建（buildAsync → 重连 service）
                 while (isActive && !controllerLost) {
                     val ok = runCatching {
                         // 样本采集留 runCatching 内——controller.currentPosition
@@ -104,9 +124,19 @@ actual class PlaybackController(
                         break
                     }
                     queueManager.onPositionHeartbeat()
-                    delay(POSITION_POLL_MS)
+                    if (isPositionPollingNeeded()) {
+                        delay(POSITION_POLL_MS)
+                        if (isPositionPollingNeeded()) continue
+                    }
+                    // 暂停或后台态：零定时唤醒挂起；后台且无播放持续超宽限期后主动释放
+                    // MediaController 解绑服务，允许系统回收空闲服务与冻结进程。
+                    if (awaitIdleOrResume()) {
+                        unbindForBackgroundIdle(controller)
+                        intentionalIdleUnbind = true
+                        break
+                    }
                 }
-                if (controllerLost) {
+                if (controllerLost && !intentionalIdleUnbind && !stoppedByTaskRemoval.value) {
                     // 断连→重建与 connect 失败共用同一退避序列——service 连环
                     // 崩溃时热循环被退避节流
                     delay(backoffMs)
@@ -135,19 +165,116 @@ actual class PlaybackController(
     actual override suspend fun seekTo(positionMs: Long, expectedQueueId: Long?) =
         super.seekTo(positionMs, expectedQueueId)
 
-    /** 断连重建门槛口径：队列非空或播放意图存活才值得复活 service 连接 */
-    private fun playbackDemanded(): Boolean =
-        queueManager.queueState.value.items.isNotEmpty() ||
-            queueManager.playback.value.playingIntent
+    private fun hasActivePlayback(): Boolean =
+        queueManager.playback.value.playingIntent || queueManager.playback.value.isPlaying
 
     /**
-     * 挂起至播放需求出现（StateFlow 初值即沿——需求已在即刻返回）；
-     * 需求源 = 命令记账落镜像（queueState.items / playback.playingIntent）。
+     * 断连重建门槛口径：仅在「存在播放意图/在播」或「未主动停服且应用在前台且队列非空」时重连；
+     * 后台暂停态即便队列非空也不复活僵尸 service。
+     */
+    private fun playbackDemanded(): Boolean =
+        hasActivePlayback() ||
+            (!stoppedByTaskRemoval.value && isForeground.value && queueManager.queueState.value.items.isNotEmpty())
+
+    /**
+     * 挂起至连接需求出现：
+     * - 前台且队列非空（或冷启尚未连过进入前台）；
+     * - 任意状态下播放意图激活。
      */
     private suspend fun awaitPlaybackDemand() {
-        combine(queueManager.queueState, queueManager.playback) { q, p ->
-            q.items.isNotEmpty() || p.playingIntent
+        combine(
+            isForeground,
+            queueManager.queueState,
+            queueManager.playback,
+            stoppedByTaskRemoval,
+        ) { fg, q, p, stopped ->
+            val active = p.playingIntent || p.isPlaying
+            if (stopped) {
+                active
+            } else if (controllerLost) {
+                active || (fg && q.items.isNotEmpty())
+            } else {
+                fg || active
+            }
         }.first { it }
+    }
+
+    /**
+     * 暂停或退后台时零定时挂起等待；返回 true 表示持续处于「后台且未播放」超宽限期，应解绑释放 MediaController。
+     */
+    private suspend fun awaitIdleOrResume(): Boolean {
+        val pausedEventPosition = queueManager.playback.value.positionMs
+        while (!controllerLost) {
+            if (isPositionPollingNeeded()) return false
+            if (!isForeground.value && !hasActivePlayback()) {
+                val woken = withTimeoutOrNull(backgroundUnbindGraceMs) {
+                    combine(isForeground, queueManager.playback, controllerLostFlow) { fg, p, lost ->
+                        lost || fg || p.playingIntent || p.isPlaying
+                    }.first { it }
+                }
+                if (woken == null && !controllerLost && !isForeground.value && !hasActivePlayback()) {
+                    return true
+                }
+                // 从后台回到前台（即便此时暂停）：刷新一拍位置样本，避免展示退后台前陈旧进度
+                if (!controllerLost && isForeground.value) return false
+            } else {
+                // 前台暂停（含外部通知栏 seek 刷新一拍），或后台正在播放：静默挂起零定时唤醒
+                var externalPausedSeek = false
+                combine(isForeground, queueManager.playback, controllerLostFlow) { fg, p, lost ->
+                    val active = p.playingIntent || p.isPlaying
+                    val seekWhilePaused = fg && !active && p.positionMs != pausedEventPosition
+                    if (seekWhilePaused) externalPausedSeek = true
+                    lost || (fg && active) || (!fg && !active) || seekWhilePaused
+                }.first { it }
+                if (externalPausedSeek) return false
+            }
+        }
+        return false
+    }
+
+    private fun unbindForBackgroundIdle(controller: MediaController) {
+        val released = synchronized(futureLock) {
+            val cached = controllerFuture
+            val isCurrent = cached != null && cached.isDone && !cached.isCancelled &&
+                runCatching { cached.get() }.getOrNull() === controller
+            if (isCurrent) {
+                controllerFuture = null
+                controllerLost = true
+                controllerLostFlow.value = true
+                true
+            } else {
+                false
+            }
+        }
+        if (released) releaseController(controller)
+    }
+
+    /**
+     * 供 `MeowSyncPlaybackService` 在划卡/空闲停服前主动解除同进程 MediaController 绑定，
+     * 避免残留绑定客户端阻止 `stopSelf()` 进入 `onDestroy()`。
+     */
+    internal fun releaseForServiceStop() {
+        stoppedByTaskRemoval.value = true
+        val futureToRelease = synchronized(futureLock) {
+            controllerLost = true
+            controllerLostFlow.value = true
+            controllerFuture.also { controllerFuture = null }
+        } ?: return
+        if (futureToRelease.isDone) {
+            if (!futureToRelease.isCancelled) {
+                runCatching { futureToRelease.get() }.getOrNull()?.let(::releaseController)
+            }
+        } else {
+            futureToRelease.addListener(
+                {
+                    if (!futureToRelease.isCancelled) {
+                        runCatching { futureToRelease.get() }.getOrNull()?.let(::releaseController)
+                    }
+                },
+                DIRECT_EXECUTOR,
+            )
+            futureToRelease.cancel(false)
+        }
     }
 
     /**
@@ -156,6 +283,7 @@ actual class PlaybackController(
      * 同步落定；service 就绪后 attachPlayer 回放意图，命令不真空丢弃。
      */
     override fun ensureServiceUp() {
+        stoppedByTaskRemoval.value = false
         // buildAsync 须主 looper——QueueManager 拉起钩可被任意线程触发
         //（activator 同步回打命令线程），非主线程派回 Main 再建连
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -218,7 +346,10 @@ actual class PlaybackController(
                     runCatching { future.get() }
                         .onSuccess {
                             synchronized(futureLock) {
-                                if (controllerFuture === future) controllerLost = false
+                                if (controllerFuture === future) {
+                                    controllerLost = false
+                                    controllerLostFlow.value = false
+                                }
                             }
                         }
                         .onFailure {
@@ -266,6 +397,7 @@ actual class PlaybackController(
             if (isCurrent) {
                 controllerFuture = null
                 controllerLost = true
+                controllerLostFlow.value = true
             }
         }
     }
@@ -430,6 +562,7 @@ actual class PlaybackController(
         const val PENDING_TIMEOUT_SLICES = 3
         const val RECONNECT_INITIAL_MS = 1_000L
         const val RECONNECT_MAX_MS = 15_000L
+        const val BACKGROUND_UNBIND_GRACE_MS = 5_000L
         private const val TAG = "PlaybackController"
         private val DIRECT_EXECUTOR = Executor { it.run() }
     }
