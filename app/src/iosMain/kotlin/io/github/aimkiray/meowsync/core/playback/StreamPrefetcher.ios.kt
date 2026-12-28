@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -75,14 +76,20 @@ class StreamPrefetcher(
         scope.launch(Dispatchers.Main) {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             var batch: Job? = null
-            queueManager.queueState
-                .map { state ->
+            val activeIntent = queueManager.playback
+                .map { it.playingIntent || it.isPlaying }
+                .distinctUntilChanged()
+            combine(queueManager.queueState, activeIntent) { state, active ->
+                if (!active) {
+                    Triple(-1, state.loopMode, emptyList())
+                } else {
                     Triple(
                         state.currentIndex,
                         state.loopMode,
                         prefetchTargets(state.items, state.currentIndex, state.loopMode),
                     )
                 }
+            }
                 .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
                     oldIdx == newIdx &&
                         oldLoop == newLoop &&
@@ -91,6 +98,10 @@ class StreamPrefetcher(
                 }
                 .collect { (_, _, rawTargets) ->
                 batch?.cancel()
+                if (rawTargets.isEmpty()) {
+                    batch = null
+                    return@collect
+                }
                 val context = resolution.capture()
                 val targets = rawTargets.distinctBy { it.track.id }
                 batch = launch {

@@ -212,14 +212,20 @@ fun AppScaffold(
         val dedup = PlaybackErrorDedup()
         coroutineScope {
             launch {
-                playbackController.playback.collect { state ->
-                    drainPlaybackError(
-                        state = state,
-                        clearError = playbackController::clearError,
-                        channel = errors,
-                        dedup = dedup,
-                    )
-                }
+                // 仅监听 error 字段变更，避免 500ms 位置心跳持续唤醒本协程（含后台期）
+                playbackController.playback
+                    .map { it.error }
+                    .distinctUntilChanged()
+                    .collect { error ->
+                        if (error != null) {
+                            drainPlaybackError(
+                                state = playbackController.playback.value,
+                                clearError = playbackController::clearError,
+                                channel = errors,
+                                dedup = dedup,
+                            )
+                        }
+                    }
             }
             launch {
                 // 串行展示：一条播完再取下一条；采集点不阻塞在 showSnackbar 上

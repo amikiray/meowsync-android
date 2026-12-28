@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -117,6 +118,7 @@ class SyncRepository(
     private val connectivity: ConnectivityObserver,
     private val appScope: CoroutineScope,
     initiallyReady: Boolean = false,
+    private val isForeground: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val syncMutex = Mutex()
     private val readyDeployment = MutableStateFlow(if (initiallyReady) Any() else null)
@@ -134,11 +136,15 @@ class SyncRepository(
         if (!ready) {
             writeGateClosed.store(true)
             readyDeployment.value = null
+            pullRetryFailures.store(0)
+            deferredPullRetryOnForeground.store(false)
             pushJob.exchange(null)?.cancel()
             pullRetryJob.exchange(null)?.cancel()
             activeSyncJob.exchange(null)?.cancel()
         } else if (readyDeployment.value == null) {
             _localPushBlocks.value = emptyMap()
+            pullRetryFailures.store(0)
+            deferredPullRetryOnForeground.store(false)
             writeGateClosed.store(false)
             readyDeployment.value = Any()
         }
@@ -158,6 +164,8 @@ class SyncRepository(
     private val pullRetryJob = AtomicReference<Job?>(null)
     private val activeSyncJob = AtomicReference<Job?>(null)
     private val switchingLockCount = AtomicInt(0)
+    private val pullRetryFailures = AtomicInt(0)
+    private val deferredPullRetryOnForeground = AtomicBoolean(false)
     private val lastPullTry = AtomicLong(0L)
 
     internal enum class LocalPushBlock { TOO_LARGE, INVALID_VALUE_OR_KEY }
@@ -173,6 +181,9 @@ class SyncRepository(
     internal var foregroundPullMs: Long = FOREGROUND_PULL_MS
     internal var pushBatchSize: Int = PUSH_BATCH_SIZE
     internal var pullAllTimeoutMs: Long = PULL_ALL_TIMEOUT_MS
+    internal var maxPushRetriesForeground: Int = MAX_PUSH_RETRIES_FOREGROUND
+    internal var maxPushRetriesBackground: Int = MAX_PUSH_RETRIES_BACKGROUND
+    internal var maxPullRetriesForeground: Int = MAX_PULL_RETRIES_FOREGROUND
     internal var log: (String) -> Unit = {}
 
     /**
@@ -190,14 +201,27 @@ class SyncRepository(
         appScope.launch {
             connectivity.isOnline.combine(readyDeployment) { online, deployment -> deployment.takeIf { online } }
                 .distinctUntilChanged().collect { deployment ->
-                    if (deployment != null) launch { syncSafely() }
+                    if (deployment != null) {
+                        pullRetryFailures.store(0)
+                        launch { syncSafely() }
+                    }
                 }
         }
     }
 
-    /** §12.3 回前台补拉（距上次 pull 发起 >60s 才发——事件不刷请求） */
+    /** §12.3 回前台补拉（距上次 pull 发起 >60s 或后台失败被抑制过才发——事件不刷请求）；未满间隔时若后台曾熔断遗留脏变更则补推 */
     fun onForeground() {
-        if (readyDeployment.value != null && clock() - lastPullTry.load() >= foregroundPullMs) requestSync()
+        pullRetryFailures.store(0)
+        if (readyDeployment.value == null) return
+        val deferred = deferredPullRetryOnForeground.exchange(false)
+        if (deferred || clock() - lastPullTry.load() >= foregroundPullMs) {
+            requestSync()
+        } else if (connectivity.isOnlineNow()) {
+            appScope.launch {
+                val dirty = runCatching { syncMutex.withLock { hasPendingPush() } }.getOrDefault(false)
+                if (dirty) requestPush()
+            }
+        }
     }
 
     /**
@@ -705,6 +729,8 @@ class SyncRepository(
         if (completed == null) {
             throw IOException("sync pull timed out after ${pullAllTimeoutMs}ms (since=$since)")
         }
+        pullRetryFailures.store(0)
+        deferredPullRetryOnForeground.store(false)
         store.putMeta(SyncMetaDao.KEY_LAST_PULL_AT, clock().toString())
         // 远端应用可能带出本地赢回推（lib:index/白名单 doc 标脏、墓碑回推标记）——排一趟 push
         if (hasPendingPush()) requestPush()
@@ -927,7 +953,7 @@ class SyncRepository(
         }
     }
 
-    /** 推送防抖 1.5s 汇聚 + 失败指数退避 2s→60s（§12.3） */
+    /** 推送防抖 1.5s 汇聚 + 失败指数退避 2s→60s（§12.3）；离线/后台超次熔断，待网络恢复或回前台再推 */
     internal fun requestPush() {
         // LAZY 起 + CAS 占位：并发 requestPush 只能一趟落地（check-then-set 原子化），
         // 未占到的 job 从未 start 直接 cancel——不产生双发 push
@@ -936,6 +962,7 @@ class SyncRepository(
                 delay(pushDebounceMs)
                 var fails = 0
                 while (true) {
+                    if (!connectivity.isOnlineNow()) break
                     try {
                         val hasNewWork = syncMutex.withLock {
                             if (readyDeployment.value == null) return@withLock false
@@ -952,6 +979,12 @@ class SyncRepository(
                         throw e
                     } catch (e: Exception) {
                         fails++
+                        val maxRetries = if (isForeground.value) {
+                            maxPushRetriesForeground
+                        } else {
+                            maxPushRetriesBackground
+                        }
+                        if (fails >= maxRetries || !connectivity.isOnlineNow()) break
                         delay(min(RETRY_MAX_MS, retryBaseMs shl min(fails - 1, 5)))
                     }
                 }
@@ -967,8 +1000,15 @@ class SyncRepository(
         job.start()
     }
 
-    /** pull 失败的轻量补拉（60s 节流，已有排程不叠加——与 Web 同口径） */
+    /** pull 失败的轻量补拉（仅前台且在线时有界重试；后台/离线直接停止，交由回前台或回网沿补拉） */
     private fun schedulePullRetry() {
+        if (!isForeground.value) {
+            deferredPullRetryOnForeground.store(true)
+            return
+        }
+        if (!connectivity.isOnlineNow()) return
+        val attempt = pullRetryFailures.addAndFetch(1)
+        if (attempt > maxPullRetriesForeground) return
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             try {
                 delay(pullRetryMs)
@@ -977,7 +1017,9 @@ class SyncRepository(
                 // 再失败时 schedulePullRetry 看到的还是自己 → 重试链断
                 pullRetryJob.compareAndSet(coroutineContext.job, null)
             }
-            syncSafely()
+            if (isForeground.value && connectivity.isOnlineNow()) {
+                syncSafely()
+            }
         }
         if (!pullRetryJob.compareAndSet(null, job)) {
             job.cancel()
@@ -992,6 +1034,9 @@ class SyncRepository(
         const val RETRY_MAX_MS = 60_000L
         const val PULL_RETRY_MS = 60_000L
         const val FOREGROUND_PULL_MS = 60_000L
+        const val MAX_PUSH_RETRIES_FOREGROUND = 5
+        const val MAX_PUSH_RETRIES_BACKGROUND = 2
+        const val MAX_PULL_RETRIES_FOREGROUND = 3
         /** pull 分页循环总截止——PAGE_GUARD=100 页×60s socket 档的 ~100min 上界收紧到 5min */
         const val PULL_ALL_TIMEOUT_MS = 300_000L
         /** §12.4 持久墓碑表有界上限（与 Web PL_TOMB_CAP 同口径） */

@@ -83,7 +83,7 @@ class QueueManagerTest {
         positionPolls(1)
         flushSnapshot()
         assertEquals(initialWrites + 1, dao.saveCount)
-        assertEquals(10_000L, storedSnapshot().positionMs)
+        assertEquals(QueueManager.POSITION_SNAPSHOT_MS, storedSnapshot().positionMs)
 
         dao.beforeUpsert = { error("disk unavailable") }
         positionPolls(polls)
@@ -93,7 +93,7 @@ class QueueManagerTest {
         positionPolls(polls)
         flushSnapshot()
         assertEquals(initialWrites + 2, dao.saveCount)
-        assertEquals(30_000L, storedSnapshot().positionMs)
+        assertEquals(QueueManager.POSITION_SNAPSHOT_MS * 3, storedSnapshot().positionMs)
 
         qm.pause()
         qm.seekTo(4_200L)

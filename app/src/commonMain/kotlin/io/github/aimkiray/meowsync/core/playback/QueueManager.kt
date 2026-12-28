@@ -57,7 +57,7 @@ class QueueManager(
         const val MAX_QUEUE_SIZE = 5000
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val SNAPSHOT_DEBOUNCE_MS = 500L
-        internal const val POSITION_SNAPSHOT_MS = 10_000L
+        internal const val POSITION_SNAPSHOT_MS = 60_000L
     }
 
     private val mutex = Mutex()

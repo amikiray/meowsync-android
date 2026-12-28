@@ -243,15 +243,23 @@ class TrackDownloadManager internal constructor(
             .onSuccess { if (it > 0) logInfo("孤儿 .part 清理 $it 件") }
             .onFailure { if (it is CancellationException) throw it; logWarn("reapOrphanParts 失败") }
         watchContinuously("isOnline") { connectivity.isOnline.collect { onOnline(it) } }
-        // 网络能力变化（unmetered↔metered 等）→ 唤醒 pump 重估 wifi 门；
-        // isOnline 流只覆盖 online 翻转，同网计量性变化要靠这个信号
+        // 网络能力变化（unmetered↔metered 等）→ 仅当存在待下任务（或首帧未载入）时才唤醒 pump，
+        // 避免空下载队列下每次网络波动都触发 DataStore 读 + SQLite 查询。
         watchContinuously("networkSignal") {
-            networkSignal.changes.collect { wake.trySend(Unit) }
+            networkSignal.changes.collect {
+                if (!downloadsLoaded.value || downloads.value.any { it.state == DownloadState.QUEUED }) {
+                    wake.trySend(Unit)
+                }
+            }
         }
         // wifiOnly 开关翻转：on+计量子网下 pump 睡在 wake.receive()，
-        // 用户关开关只写 DataStore——必须有人发 wake，否则死等到下个网络事件
+        // 用户关开关只写 DataStore——仅存在待下任务时唤醒。
         watchContinuously("wifiOnly") {
-            settings.wifiOnly.drop(1).collect { wake.trySend(Unit) }
+            settings.wifiOnly.drop(1).collect {
+                if (!downloadsLoaded.value || downloads.value.any { it.state == DownloadState.QUEUED }) {
+                    wake.trySend(Unit)
+                }
+            }
         }
         // This flow only wakes the pump; the actual admission check reads the marker under the gate.
         watchContinuously("pendingServerSwitch") {

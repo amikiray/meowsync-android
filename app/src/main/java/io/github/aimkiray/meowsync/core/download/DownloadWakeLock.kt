@@ -32,6 +32,7 @@ class PowerManagerDownloadWakeLock(
 
     private companion object {
         const val TAG = "meowsync:downloads"
-        const val TIMEOUT_MS = 2L * 60 * 60 * 1000    // 2h 兜底超时
+        // 单曲下载兜底 10 分钟（每新 worker 启动会续期），防止异常路径遗留长锁触发 Android Vitals 2h 告警
+        const val TIMEOUT_MS = 10L * 60 * 1000
     }
 }
