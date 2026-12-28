@@ -13,7 +13,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -54,6 +53,9 @@ class DownloadExecutorService : Service() {
      */
     private var sawActive = false
     private var batchStartMs = 0L
+    private var lastNotifyAtMs = 0L
+    private var lastNotifiedActive = -1
+    private var lastNotifiedDone = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,8 +75,8 @@ class DownloadExecutorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         enterForeground()
-        // START_STICKY：服务被杀后若系统拉起，manager 的 Room 状态机自然接管
-        return START_STICKY
+        // START_NOT_STICKY：避免进程被系统回收后在后台空拉起僵尸 FGS；未完任务下次前台打开由 Room 状态机自动恢复
+        return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -124,7 +126,20 @@ class DownloadExecutorService : Service() {
         if (active == 0) {
             stopSelf()
         } else {
-            notifier.notify(notifier.build(rows, batchStartMs))
+            val now = System.currentTimeMillis()
+            val done = rows.count {
+                it.state == DownloadState.COMPLETED &&
+                    (it.downloadedAt ?: Long.MIN_VALUE) >= batchStartMs
+            }
+            if (active != lastNotifiedActive ||
+                done != lastNotifiedDone ||
+                now - lastNotifyAtMs >= NOTIFY_MIN_INTERVAL_MS
+            ) {
+                lastNotifiedActive = active
+                lastNotifiedDone = done
+                lastNotifyAtMs = now
+                notifier.notify(notifier.build(rows, batchStartMs))
+            }
         }
     }
 
@@ -147,6 +162,7 @@ class DownloadExecutorService : Service() {
 
     companion object {
         const val ACTION_RUN = "io.github.aimkiray.meowsync.download.RUN"
+        private const val NOTIFY_MIN_INTERVAL_MS = 1_000L
 
         /**
          * 存活实例（N7：`requestStop` 直达口——`context.startService(ACTION_STOP)`

@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -72,19 +73,25 @@ open class PrefetcherCore(
     protected open suspend fun defaultWarmFirstByte(trackId: String, url: String, snapshot: ResolveSnapshot) {
     }
 
-    /** 幂等启动：开始 collect 队列态；重复调用判重直接返回 */
+    /** 幂等启动：开始 collect 队列态与播放意图（仅在有播放意图时预热邻曲，冷启暂停恢复/暂停态零打网） */
     fun start() {
         if (!started.compareAndSet(false, true)) return
         collectJob = scope.launch {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
-            queueManager.queueState
-                .map { state ->
+            val activeIntent = queueManager.playback
+                .map { it.playingIntent || it.isPlaying }
+                .distinctUntilChanged()
+            combine(queueManager.queueState, activeIntent) { state, active ->
+                if (!active) {
+                    Triple(-1, state.loopMode, emptyList())
+                } else {
                     Triple(
                         state.currentIndex,
                         state.loopMode,
                         prefetchTargets(state.items, state.currentIndex, state.loopMode),
                     )
                 }
+            }
                 .distinctUntilChanged { (oldIdx, oldLoop, oldTargets), (newIdx, newLoop, newTargets) ->
                     oldIdx == newIdx &&
                         oldLoop == newLoop &&

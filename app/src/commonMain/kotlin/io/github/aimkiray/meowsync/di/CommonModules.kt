@@ -10,6 +10,7 @@ import io.github.aimkiray.meowsync.core.data.PlaylistTombstoneDao
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.RoomSyncStore
 import io.github.aimkiray.meowsync.core.data.ServerSwitchJanitor
+import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.data.SyncApplier
 import io.github.aimkiray.meowsync.core.data.SyncMetaDao
 import io.github.aimkiray.meowsync.core.data.SyncRepository
@@ -36,6 +37,7 @@ import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.playback.StreamUrlResolver
 import io.github.aimkiray.meowsync.core.playback.TrackRegistry
 import io.github.aimkiray.meowsync.core.unlock.UnlockRepository
+import io.github.aimkiray.meowsync.core.util.AppForegroundState
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import io.github.aimkiray.meowsync.feature.downloads.DownloadsViewModel
@@ -80,6 +82,8 @@ val commonNetworkModule: Module =
                 serverUrlProvider = get(),
                 connectivity = get(),
                 scope = get(applicationScopeQualifier),
+                isForeground = get<AppForegroundState>().isForeground,
+                serverUrlChanges = get<SettingsRepository>().serverUrl,
             )
         }
     }
@@ -92,6 +96,7 @@ val commonNetworkModule: Module =
 val commonCoreModule: Module =
     module {
         includes(commonNetworkModule)
+        single { AppForegroundState(initialForeground = false) }
         single<Json> { JsonUtil.json }
 
         single<CoroutineScope>(applicationScopeQualifier) {
@@ -125,6 +130,7 @@ val commonCoreModule: Module =
                 json = get(),
                 connectivity = get(),
                 appScope = get(applicationScopeQualifier),
+                isForeground = get<AppForegroundState>().isForeground,
             )
         }
 
@@ -340,6 +346,7 @@ val commonViewModelModule: Module =
                 settings = get(),
                 appScope = get(applicationScopeQualifier),
                 localCovers = get(),
+                isForeground = get<AppForegroundState>().isForeground,
             )
         }
         viewModel {

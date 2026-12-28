@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
@@ -76,6 +77,7 @@ open class PlaybackControllerCore(
     protected val queueManager: QueueManager,
     private val settings: SettingsRepository,
     protected val scope: CoroutineScope,
+    protected val isForeground: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
 
     /**
@@ -208,12 +210,28 @@ open class PlaybackControllerCore(
         )
     }
 
+    protected fun isPositionPollingNeeded(): Boolean =
+        isForeground.value &&
+            (queueManager.playback.value.isPlaying || queueManager.playback.value.playingIntent)
+
+    protected suspend fun awaitPositionPollingNeeded() {
+        var sawBackground = !isForeground.value
+        val pausedPosition = queueManager.playback.value.positionMs
+        combine(isForeground, queueManager.playback) { fg, p ->
+            if (!fg) sawBackground = true
+            val active = p.isPlaying || p.playingIntent
+            (fg && active) ||
+                (fg && sawBackground) ||
+                (fg && !active && p.positionMs != pausedPosition)
+        }.first { it }
+    }
+
     /**
      * 位置/缓冲心跳轮询主体——平台壳 init 轮询环调用：每 tick 读平台 player
      * 当前位置/缓冲 + 属主证据（[ownerQueueId] 由壳供给——android
      * `pollSampler` 经 `pollSampleOf` 采 `queueManager.player`，iOS 直供
      * `{ player.currentQueueId }`）经 [emitPoll] 喂 `_poll`，
-     * [POSITION_POLL_MS] 节拍；协作取消经 `delay`（调用协程 isActive 门）。
+     * 仅在前台且处于播放/起播态时按 [POSITION_POLL_MS] 轮询，暂停或退后台即挂起零唤醒。
      */
     protected suspend fun pollPositionHeartbeat(
         ownerQueueId: () -> Long?,
@@ -223,7 +241,11 @@ open class PlaybackControllerCore(
             val (positionMs, bufferedMs) = readPosition()
             emitPoll(positionMs, bufferedMs, ownerQueueId())
             queueManager.onPositionHeartbeat()
-            delay(POSITION_POLL_MS)
+            if (isPositionPollingNeeded()) {
+                delay(POSITION_POLL_MS)
+                if (isPositionPollingNeeded()) continue
+            }
+            awaitPositionPollingNeeded()
         }
     }
 
