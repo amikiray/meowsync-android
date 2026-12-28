@@ -14,17 +14,37 @@ val localSigningProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.isFile) file.inputStream().use(::load)
 }
-val releaseKeystoreFile = localSigningProps.getProperty("KEYSTORE_PATH")
-    ?.takeIf { it.isNotBlank() }
+fun signingProp(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localSigningProps.getProperty(name)?.takeIf { it.isNotBlank() }
+
+val releaseKeystoreFile = signingProp("KEYSTORE_PATH")
     ?.let(::file)
     ?.takeIf { it.isFile }
-val releaseStorePassword = localSigningProps.getProperty("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-val releaseKeyAlias = localSigningProps.getProperty("KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val releaseKeyPassword = localSigningProps.getProperty("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = signingProp("KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("KEY_ALIAS")
+val releaseKeyPassword = signingProp("KEY_PASSWORD")
 val hasReleaseSigning = releaseKeystoreFile != null &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning")
+    .orNull?.equals("true", ignoreCase = true) == true
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "Release signing required (-PrequireReleaseSigning=true) but keystore credentials or file are missing.",
+    )
+}
+val appVersionCode = providers.gradleProperty("releaseVersionCode")
+    .orNull?.takeIf { it.isNotBlank() }
+    ?.let { raw ->
+        raw.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw GradleException("Invalid -PreleaseVersionCode=$raw (must be a positive integer)")
+    }
+    ?: 2
+val appVersionName = providers.gradleProperty("releaseVersionName")
+    .orNull?.takeIf { it.isNotBlank() }
+    ?: "0.1.1"
 
 android {
     namespace = "io.github.aimkiray.meowsync"
@@ -33,8 +53,8 @@ android {
         applicationId = "io.github.aimkiray.meowsync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         ndk {
             abiFilters += "arm64-v8a"
         }

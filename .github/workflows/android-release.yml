@@ -1,0 +1,195 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.1.1)'
+        required: true
+        type: string
+      version_code:
+        description: 'Optional Android versionCode override (defaults to app/build.gradle.kts)'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG_NAME="$REF_NAME"
+            VERSION_CODE=""
+            if [[ "$TAG_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          else
+            TAG_NAME="$INPUT_TAG"
+            VERSION_CODE="$INPUT_VERSION_CODE"
+            IS_PRERELEASE="$INPUT_PRERELEASE"
+          fi
+
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG_NAME (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+
+          VERSION_NAME="${TAG_NAME#v}"
+          if [ -n "$VERSION_CODE" ] && [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid version_code: $VERSION_CODE (must be a positive integer)" >&2
+            exit 1
+          fi
+
+          {
+            echo "tag_name=$TAG_NAME"
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "prerelease=$IS_PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run Android unit tests and lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
+
+      - name: Decode Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "Missing required repository secret: $var" >&2
+              exit 1
+            fi
+          done
+          KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          test -s "$KEYSTORE_FILE"
+
+      - name: Build signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          GRADLE_ARGS=(
+            ":app:assembleRelease"
+            "-PrequireReleaseSigning=true"
+            "-PreleaseVersionName=${VERSION_NAME}"
+            "--stacktrace"
+          )
+          if [ -n "$VERSION_CODE" ]; then
+            GRADLE_ARGS+=("-PreleaseVersionCode=${VERSION_CODE}")
+          fi
+          ./gradlew "${GRADLE_ARGS[@]}"
+
+      - name: Verify APK signature and prepare release assets
+        id: assets
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Signed release APK not found at $APK_SRC" >&2
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "apksigner not found under $SDK_ROOT/build-tools" >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
+
+          ASSET_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSET_DIR"
+          APK_NAME="meowsync-android-${TAG_NAME}-arm64-v8a.apk"
+          cp "$APK_SRC" "$ASSET_DIR/$APK_NAME"
+          (cd "$ASSET_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          cat "$ASSET_DIR/SHA256SUMS.txt"
+
+          {
+            echo "apk_path=$ASSET_DIR/$APK_NAME"
+            echo "checksums_path=$ASSET_DIR/SHA256SUMS.txt"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          APK_PATH: ${{ steps.assets.outputs.apk_path }}
+          CHECKSUMS_PATH: ${{ steps.assets.outputs.checksums_path }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_PATH" "$CHECKSUMS_PATH" --clobber
+          else
+            CREATE_ARGS=(
+              "$TAG_NAME"
+              "$APK_PATH"
+              "$CHECKSUMS_PATH"
+              "--title" "MeowSync Android ${TAG_NAME}"
+              "--generate-notes"
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=("--prerelease")
+            fi
+            if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              CREATE_ARGS+=("--target" "${GITHUB_SHA}")
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
