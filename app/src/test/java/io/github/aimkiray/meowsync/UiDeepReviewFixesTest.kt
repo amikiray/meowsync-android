@@ -81,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -687,6 +688,96 @@ class UiDeepReviewFixesTest {
             appScope = appScope,
         )
     }
+
+    // ── #27-3: PlaylistViewModel.downloadAll does not report success when aborted by cancelAll ──
+
+    @Test
+    fun `PlaylistViewModel downloadAll suppresses success notice when enqueueAllBatch returns SKIPPED`() =
+        runTest(scheduler) {
+            val api = ScriptedPlaylistApi()
+            val tracks = (1..3).map { Track(id = "t$it", name = "Track $it") }
+            api.detailResponder = { id ->
+                ServerPlaylistResponse(
+                    code = 200,
+                    playlist = ServerPlaylist(id = id, name = "BatchTest", tracks = tracks),
+                )
+            }
+            val firstUpsertStarted = CompletableDeferred<Unit>()
+            val releaseFirstUpsert = CompletableDeferred<Unit>()
+            var gatedOnce = false
+            val baseDao = FakeDownloadDao()
+            val gatedDao = object : io.github.aimkiray.meowsync.core.data.DownloadDao by baseDao {
+                override suspend fun upsert(entity: io.github.aimkiray.meowsync.core.data.DownloadEntity) {
+                    if (!gatedOnce) {
+                        gatedOnce = true
+                        firstUpsertStarted.complete(Unit)
+                        releaseFirstUpsert.await()
+                    }
+                    baseDao.upsert(entity)
+                }
+            }
+            val settings = fakeSettingsRepository(StandardTestDispatcher(scheduler))
+            val connectivity = FakeConnectivityObserver(initial = true).apply { unmetered = false }
+            val (controller, queueManager) = newController(api)
+            val manager = testTrackDownloadManager(
+                dao = gatedDao,
+                layout = DownloadLayout(tmp.newFolder()) { Long.MAX_VALUE },
+                settings = settings,
+                connectivity = connectivity,
+                scope = appScope,
+            )
+            val scanner = DownloadRefreshScanner(
+                probe = ManualBindingProbe { ManualProbe.NotBound },
+                downloads = manager,
+                scope = appScope,
+                clock = { 10_000L },
+                intervalMs = 0,
+            )
+            val vm = PlaylistViewModel(
+                savedStateHandle = SavedStateHandle(mapOf("id" to "srv_99")),
+                api = api,
+                music = MusicRepository(api, JsonUtil.json),
+                playlistCache = PlaylistCacheRepository(
+                    FakeSyncedPlaylistDao(),
+                    FakeSyncedKvDao(),
+                    JsonUtil.json,
+                ),
+                sync = SyncRepository(
+                    api = api,
+                    store = FakeSyncStore(),
+                    applier = SyncApplier(),
+                    json = JsonUtil.json,
+                    connectivity = connectivity,
+                    appScope = appScope,
+                    initiallyReady = true,
+                ),
+                downloads = manager,
+                refresher = scanner,
+                controller = controller,
+                queueManager = queueManager,
+                settings = settings,
+                json = JsonUtil.json,
+                appScope = appScope,
+            )
+            val notices = mutableListOf<String>()
+            val noticeJob = launch { vm.notice.collect { notices += it } }
+            advanceUntilIdle()
+
+            // Start downloadAll; pause inside first upsert, then cancelAll() to bump bulkEnqueueEpoch.
+            vm.downloadAll()
+            firstUpsertStarted.await()
+            val cancelJob = launch { manager.cancelAll() }
+            runCurrent()
+            releaseFirstUpsert.complete(Unit)
+            cancelJob.join()
+            advanceUntilIdle()
+
+            assertTrue(
+                "Aborted downloadAll must not falsely emit '已加入下载队列': $notices",
+                notices.isEmpty(),
+            )
+            noticeJob.cancel()
+        }
 }
 
 private class ScriptedPlaylistApi : MeowSyncApi by PlaybackFakeMeowSyncApi() {

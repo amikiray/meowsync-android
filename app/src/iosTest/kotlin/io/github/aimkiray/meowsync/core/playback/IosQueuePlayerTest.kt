@@ -35,6 +35,9 @@ import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.asset
 import platform.AVFoundation.currentItem
+import platform.AVFoundation.pause
+import platform.AVFoundation.playImmediatelyAtRate
+import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.CoreFoundation.CFRunLoopRunInMode
 import platform.CoreFoundation.kCFRunLoopDefaultMode
@@ -907,7 +910,7 @@ class IosQueuePlayerTest {
     }
 
     @Test
-    fun `seekCurrentToEnd - 立即落 STATE_ENDED 且非失败派生`() {
+    fun `seekCurrentToEnd - 立即落 STATE_ENDED 且非失败派生且未就绪项不滞留 loadedSeek`() {
         val h = newHarness()
         try {
             h.localWav("file_a", "a")
@@ -917,6 +920,7 @@ class IosQueuePlayerTest {
             assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
             assertFalse(h.player.endedIsFailure)
             assertFalse(h.player.playWhenReady)
+            assertFalse(h.player.hasPendingLoadedSeekForTest, "未就绪或已结束项不得滞留 loadedSeek")
         } finally {
             h.player.release()
         }
@@ -927,7 +931,12 @@ class IosQueuePlayerTest {
         val h = newHarness()
         try {
             val completions = mutableListOf<(Boolean) -> Unit>()
+            var playCalls = 0
             h.player.issueLoadedSeek = { _, completion -> completions += completion }
+            h.player.playAtRate = { rate ->
+                playCalls++
+                h.av.playImmediatelyAtRate(rate)
+            }
             h.localWav("file_a", "a")
             h.player.repeatMode = QueuePlayer.REPEAT_ONE
             h.player.play()
@@ -937,16 +946,26 @@ class IosQueuePlayerTest {
             completions[0](true)
             pump(0.05)
 
+            // 模拟 AVPlayer 在 EOF 停播并重置计数，验证 seek(0) 完成前不得抢跑续播
+            h.av.pause()
+            val playCallsBeforeEof = playCalls
             val loaded = h.av.currentItem
             NSNotificationCenter.defaultCenter.postNotificationName(
                 AVPlayerItemDidPlayToEndTimeNotification,
                 loaded,
             )
             assertTrue(await { completions.size == 2 }, "REPEAT_ONE EOF 应发起 seek(0)")
-            // seek 未完成前保持 pending（positionMs=0）且未报错，完成后释放并刷新状态
+            pump(0.05)
+            assertEquals(
+                playCallsBeforeEof,
+                playCalls,
+                "seekToTime(0) 完成前不得触发 playImmediatelyAtRate",
+            )
+            assertEquals(0f, h.av.rate, 0.0001f, "seekToTime(0) 完成前 AVPlayer 应维持暂停")
+
             val changesBefore = h.stateChanges
             completions[1](true)
-            assertTrue(await { h.stateChanges > changesBefore })
+            assertTrue(await { playCalls == playCallsBeforeEof + 1 && h.stateChanges > changesBefore })
         } finally {
             h.player.release()
         }

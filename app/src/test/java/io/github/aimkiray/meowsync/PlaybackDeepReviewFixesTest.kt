@@ -3,6 +3,8 @@ package io.github.aimkiray.meowsync
 import android.app.Application
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.TrackSelectionParameters
@@ -13,6 +15,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.SettableFuture
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotEntity
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
@@ -39,6 +42,7 @@ import io.github.aimkiray.meowsync.core.playback.LoopMode
 import io.github.aimkiray.meowsync.core.playback.MapSharedPreferences
 import io.github.aimkiray.meowsync.core.playback.MediaItemMapper
 import io.github.aimkiray.meowsync.core.playback.PlaybackController
+import io.github.aimkiray.meowsync.core.playback.PlaybackControllerCore
 import io.github.aimkiray.meowsync.core.playback.PlaybackErrorHandler
 import io.github.aimkiray.meowsync.core.playback.QueueItemSourceType
 import io.github.aimkiray.meowsync.core.playback.QueueManager
@@ -60,7 +64,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -661,6 +667,133 @@ class PlaybackDeepReviewFixesTest {
                 scheduler.runCurrent()
                 assertEquals("Background idle controller from ensureServiceUp must be unbound", 2, released.size)
                 assertTrue(released[1] === ctrl2)
+            } finally {
+                scope.cancel()
+                Dispatchers.resetMain()
+            }
+        }
+
+    // ── #26-2: QueueManager preference sync stale-read clobber guard & cold-start volumeSetLocally ──
+
+    @Test
+    fun `QueueManager preference sync drops stale DataStore read when local speed or volume write occurs mid-read`() =
+        runTest {
+            val main = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(main)
+            val scope = CoroutineScope(SupervisorJob() + main)
+            try {
+                val prefState = MutableStateFlow(
+                    preferencesOf(
+                        SettingsRepository.KEY_PLAYBACK_VOLUME to 0.4f,
+                        SettingsRepository.KEY_PLAYBACK_SPEED to 1.0f,
+                    ),
+                )
+                val gateStaleSpeedRead = CompletableDeferred<Unit>()
+                val gateStaleVolumeRead = CompletableDeferred<Unit>()
+                var suspendNextSpeedRead = false
+                var suspendNextVolumeRead = false
+                val gatedStore = object : DataStore<Preferences> {
+                    override val data: Flow<Preferences> = flow {
+                        val snapshot = prefState.value
+                        if (suspendNextSpeedRead) {
+                            suspendNextSpeedRead = false
+                            gateStaleSpeedRead.await()
+                            emit(snapshot)
+                            return@flow
+                        }
+                        if (suspendNextVolumeRead) {
+                            suspendNextVolumeRead = false
+                            gateStaleVolumeRead.await()
+                            emit(snapshot)
+                            return@flow
+                        }
+                        prefState.collect { emit(it) }
+                    }
+
+                    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                        val next = transform(prefState.value)
+                        prefState.value = next
+                        return next
+                    }
+                }
+                val settings = SettingsRepository(gatedStore, KeyValueStore(MapSharedPreferences()), main)
+                val qm = QueueManager(
+                    FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), settings, scope,
+                )
+                val player = FakeQueuePlayer()
+                qm.attachPlayer(player)
+                runCurrent()
+                assertEquals(0.4f, player.volume, 0.0001f)
+                assertEquals(1.0f, player.speed, 0.0001f)
+
+                val ctl = PlaybackControllerCore(qm, settings, scope)
+
+                // Trigger an external speed emission whose .first() suspends with stale 1.25f.
+                suspendNextSpeedRead = true
+                settings.setPlaybackSpeed(1.25f)
+                runCurrent()
+
+                // While that .first() is suspended, user locally sets speed to 1.75f (and even finishes writing!).
+                ctl.setSpeed(1.75f)
+                runCurrent()
+                assertEquals(1.75f, player.speed, 0.0001f)
+
+                // Releasing the stale 1.25f read must NOT clobber 1.75f.
+                gateStaleSpeedRead.complete(Unit)
+                runCurrent()
+                assertEquals(1.75f, player.speed, 0.0001f)
+                assertEquals(1.75f, qm.playback.value.speed, 0.0001f)
+
+                // Repeat for volume: stale 0.55f read must NOT clobber local 0.85f write.
+                suspendNextVolumeRead = true
+                settings.setPlaybackVolume(0.55f)
+                runCurrent()
+
+                ctl.setVolume(0.85f)
+                runCurrent()
+                assertEquals(0.85f, player.volume, 0.0001f)
+
+                gateStaleVolumeRead.complete(Unit)
+                runCurrent()
+                assertEquals(0.85f, player.volume, 0.0001f)
+                assertEquals(0.85f, qm.playback.value.volume, 0.0001f)
+            } finally {
+                scope.cancel()
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `observeSettingsVolume preserves cold-start local volume without clobbering or latching volumeSetLocally`() =
+        runTest {
+            val main = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(main)
+            val scope = CoroutineScope(SupervisorJob() + main)
+            try {
+                val settings = testSettingsRepository(
+                    initial = preferencesOf(SettingsRepository.KEY_PLAYBACK_VOLUME to 0.3f),
+                    ioDispatcher = main,
+                )
+                val qm = QueueManager(
+                    FakeQueueSnapshotDao(), JsonUtil.json, TrackRegistry(), settings, scope,
+                )
+                val player = FakeQueuePlayer()
+                qm.attachPlayer(player)
+                // Local cold-start write before async preference collectors run
+                qm.setVolume(0.8f)
+                val observer = scope.launch { qm.observeSettingsVolume() }
+                runCurrent()
+
+                // Neither init nor observeSettingsVolume may overwrite cold-start local 0.8f with stale 0.3f.
+                assertEquals(0.8f, player.volume, 0.0001f)
+                assertEquals(0.8f, qm.playback.value.volume, 0.0001f)
+
+                // Subsequent external preference write still propagates cleanly.
+                settings.setPlaybackVolume(0.6f)
+                runCurrent()
+                assertEquals(0.6f, player.volume, 0.0001f)
+                assertEquals(0.6f, qm.playback.value.volume, 0.0001f)
+                observer.cancel()
             } finally {
                 scope.cancel()
                 Dispatchers.resetMain()

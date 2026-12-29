@@ -170,6 +170,7 @@ class IosAudioSessionCenter(
         if (shouldResume) {
             if (!reactivateSession()) {
                 iosPlayer?.resetAfterMediaServicesReset(reloadCurrent = false)
+                queueManager.pause()
                 return
             }
             if (iosPlayer != null) {

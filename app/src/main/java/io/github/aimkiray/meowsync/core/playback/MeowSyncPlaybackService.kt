@@ -55,7 +55,6 @@ class MeowSyncPlaybackService : MediaSessionService() {
     private val foregroundState: AppForegroundState by inject()
 
     private var mediaSession: MediaSession? = null
-    private var volumeSyncJob: Job? = null
     private var idleStopJob: Job? = null
 
     /** service 级主线程 scope——restore/倍速恢复须碰 player（应用 looper 约束） */
@@ -228,12 +227,6 @@ class MeowSyncPlaybackService : MediaSessionService() {
             // 避免此处预读旧倍速覆写用户在恢复期间显式重置的 1.0x
             runCatching { queueManager.restoreSnapshot() }
         }
-        // player-media volume 持续同步——未写键时切换 Pixel↔iPod 立即更新活播放器与投影，
-        // 且仅写 QueueManager/player 不反向持久化默认音量
-        volumeSyncJob?.cancel()
-        volumeSyncJob = serviceScope.launch {
-            queueManager.observeSettingsVolume()
-        }
         // 后台长时间暂停/结束自动收尾释放 ExoPlayer 与 MediaSession，避免空闲服务无限驻留
         idleStopJob?.cancel()
         idleStopJob = serviceScope.launch {
@@ -276,8 +269,6 @@ class MeowSyncPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         idleStopJob?.cancel()
         idleStopJob = null
-        volumeSyncJob?.cancel()
-        volumeSyncJob = null
         playbackErrorHandler.reset()
         queueManager.detachPlayer()
         mediaSession?.release()

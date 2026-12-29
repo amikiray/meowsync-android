@@ -74,9 +74,6 @@ class IosPlaybackHost(
     /** 播放意图→会话激活的观察任务（attach 期存活，detach 取消） */
     private var sessionActivationJob: Job? = null
 
-    /** 有效音量持续同步任务（attach 期存活，detach 取消——覆盖未写键 chrome 切换） */
-    private var volumeSyncJob: Job? = null
-
     /** 快照与倍速恢复任务（attach 期存活，detach 取消） */
     private var restoreJob: Job? = null
 
@@ -106,12 +103,6 @@ class IosPlaybackHost(
                 if (p.playingIntent) audioSessionCenter.activate()
             }
         }
-        volumeSyncJob?.cancel()
-        volumeSyncJob = scope.launch(Dispatchers.Main) {
-            queueManager.observeSettingsVolume { error ->
-                platformLogWarn(TAG, "音量同步失败", error)
-            }
-        }
         restoreJob?.cancel()
         restoreJob = scope.launch(Dispatchers.Main) {
             // 快照恢复在 attachPlayer 之后；恢复后不自动播（§9.6，Finamp 语义）；
@@ -129,8 +120,6 @@ class IosPlaybackHost(
         restoreJob = null
         onDetach()
         lockScreenBridge.release()
-        volumeSyncJob?.cancel()
-        volumeSyncJob = null
         sessionActivationJob?.cancel()
         sessionActivationJob = null
         audioSessionCenter.deactivate()

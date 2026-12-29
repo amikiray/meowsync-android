@@ -1,6 +1,9 @@
 package io.github.aimkiray.meowsync
 
 import android.app.NotificationManager
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.preferencesOf
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.DownloadEntity
 import io.github.aimkiray.meowsync.core.data.DownloadState
@@ -10,7 +13,6 @@ import io.github.aimkiray.meowsync.core.download.AudioPlan
 import io.github.aimkiray.meowsync.core.download.ConnectivityDownloadNetworkPort
 import io.github.aimkiray.meowsync.core.download.DownloadExecutorService
 import io.github.aimkiray.meowsync.core.download.DownloadLayout
-import io.github.aimkiray.meowsync.core.download.DownloadLineage
 import io.github.aimkiray.meowsync.core.download.DownloadLogger
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
 import io.github.aimkiray.meowsync.core.download.DownloadPlanResolver
@@ -40,10 +42,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -479,6 +483,9 @@ class DownloadDeepReviewFixesTest {
                 partFile.parentFile?.mkdirs()
                 partFile.writeBytes(data)
                 resumeGate?.lineage?.record("\"etag-1\"", data.size.toLong())
+                if (resumeGate != null) {
+                    assertTrue("Lineage marker must exist before commit", layout.srcFile(t.id).exists())
+                }
                 return DownloadResult(data.size.toLong(), data.size.toLong(), "audio/mpeg", null, url)
             }
         }
@@ -519,7 +526,7 @@ class DownloadDeepReviewFixesTest {
         assertTrue("Committed cover sidecar must not be deleted", layout.resolve(row.coverPath!!)!!.exists())
         assertTrue("Committed lyrics sidecar must not be deleted", layout.resolve(row.lyricsPath!!)!!.exists())
         assertFalse(".part must not be resurrected after SQLite commit", layout.partFile(t.id).exists())
-        assertNull("Lineage marker must be cleared", DownloadLineage(layout.srcFile(t.id), "x").read())
+        assertFalse("Lineage marker must be cleared", layout.srcFile(t.id).exists())
         assertFalse("trackRefs must be cleaned up on terminal COMPLETED", trackRefs.containsKey(t.id))
     }
 
@@ -1151,5 +1158,80 @@ class DownloadDeepReviewFixesTest {
         assertEquals("ogg", layout.extFromUrl("https://cdn.example.com/%%20.ogg"))
         assertNull(layout.extFromUrl("https://cdn.example.com/track%2"))
         assertNull(layout.extFromUrl("not-a-url%ZZ"))
+    }
+
+    // ── #27-2: pumpOnce Dekker wifiBlocked recheck exception must not leak waitingForWifi=true ──
+
+    @Test
+    fun `pumpOnce clears waitingForWifi when Dekker wifiBlocked recheck throws transient DataStore IOException`() {
+        val scheduler = TestCoroutineScheduler()
+        val scope = TestScope(scheduler)
+        val dispatcher = StandardTestDispatcher(scheduler)
+        val dao = InMemoryDownloadDao()
+        val layout = DownloadLayout(tmp.newFolder("dl-dekker-io")) { Long.MAX_VALUE }
+        val connectivity = FakeConnectivityObserver(initial = true).apply { unmetered = false }
+        var wifiBlockedReads = 0
+        var failSecondRead = false
+        val prefsState = MutableStateFlow<Preferences>(
+            preferencesOf(SettingsRepository.KEY_WIFI_ONLY to true),
+        )
+        val flakyStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                if (failSecondRead && ++wifiBlockedReads == 2) {
+                    throw kotlinx.io.IOException("transient DataStore read error")
+                }
+                emit(prefsState.value)
+            }
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                val next = transform(prefsState.value)
+                prefsState.value = next
+                return next
+            }
+        }
+        val settings = SettingsRepository(flakyStore, MapSharedPreferences())
+        val manager = TrackDownloadManager(
+            dao = dao,
+            transport = simpleTransport(),
+            planResolver = simpleResolver(),
+            layout = layout,
+            settings = settings,
+            connectivity = ConnectivityDownloadNetworkPort(connectivity),
+            serviceController = object : DownloadServiceController {
+                override fun ensureForeground() {}
+                override fun requestStop() {}
+            },
+            networkSignal = object : NetworkChangeSignal {
+                override val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+            },
+            scope = scope,
+            workerDispatcher = dispatcher,
+            clock = { 10_000L },
+            readyCredentialGeneration = MutableStateFlow(1L),
+        )
+        runTest(scheduler) {
+            try {
+                scope.runCurrent()
+                // Arm failure on the 2nd read (the Dekker recheck right after waitingForWifi.store(true))
+                wifiBlockedReads = 0
+                failSecondRead = true
+                assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("dekker_io"), null))
+                scope.runCurrent()
+
+                // waitingForWifi MUST be cleared by finally even though the recheck threw IOException
+                assertFalse(
+                    "waitingForWifi must not leak true after transient DataStore error",
+                    manager.isWaitingForWifiForTest,
+                )
+
+                // Network becomes unmetered during pump retry backoff -> next iteration completes cleanly
+                connectivity.unmetered = true
+                scope.advanceTimeBy(1_100L)
+                scope.advanceUntilIdle()
+                assertFalse(manager.isWaitingForWifiForTest)
+                assertEquals(DownloadState.COMPLETED, dao.rows["dekker_io"]?.state)
+            } finally {
+                scope.cancel()
+            }
+        }
     }
 }

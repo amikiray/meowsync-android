@@ -333,6 +333,8 @@ class IosUrlSessionDownloadTransport(
                 //（前台会话 S1 门 live）；空（外部直链/免鉴权路径）→ 净荷轨
                 // sessionBg downloadTask（daemon 自动跟跳亦无凭据可泄）。
                 // sessionBg 缺位恒凭据轨——无 identifier 部署语义不变。
+                val startServerBase = serverUrlProvider.currentHttpUrlString()
+                val startGeneration = sessionCookies.generation()
                 val credentialHeaders =
                     serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, url)
                 val viaBackground = sessionBg != null && credentialHeaders.isEmpty()
@@ -359,6 +361,9 @@ class IosUrlSessionDownloadTransport(
                     lineage = lineage,
                     validator = validator,
                     serverBaseUrl = serverUrlProvider::currentHttpUrlString,
+                    startServerBase = startServerBase,
+                    startGeneration = startGeneration,
+                    currentCredentialGeneration = sessionCookies::generation,
                     onSessionExpired = onSessionExpired,
                 )
                 transferRef = transfer
@@ -431,13 +436,14 @@ class IosUrlSessionDownloadTransport(
         var sawHttp = false
         var alreadyAborted = false
         val serverBase = serverUrlProvider.currentHttpUrlString()
+        val currentGen = sessionCookies.generation()
         val abort = t.withTransferLock {
             if (t.aborted) {
                 alreadyAborted = true
                 null
             } else {
                 t.responseHandler = handler
-                classifyDownloadResponse(t, response, serverBase).also { sawHttp = t.sawHttpResponse }
+                classifyDownloadResponse(t, response, serverBase, currentGen).also { sawHttp = t.sawHttpResponse }
             }
         }
         if (alreadyAborted) {

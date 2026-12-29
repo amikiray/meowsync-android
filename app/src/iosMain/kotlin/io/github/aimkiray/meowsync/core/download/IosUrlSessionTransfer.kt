@@ -67,6 +67,9 @@ internal class IosDownloadTransfer(
     val lineage: DownloadLineage? = null,
     val validator: ResumeValidator? = null,
     private val serverBaseUrl: () -> String? = { null },
+    val startServerBase: String? = null,
+    val startGeneration: Long? = null,
+    internal val currentCredentialGeneration: () -> Long? = { null },
     private val onSessionExpired: () -> Unit = {},
 ) {
     var task: NSURLSessionTask? = null
@@ -208,6 +211,7 @@ internal class IosDownloadTransfer(
         var sessionExpired = false
         var abort: Throwable? = null
         val baseUrl = serverBaseUrl()
+        val currentGen = currentCredentialGeneration()
         locked {
             if (!classified) {
                 classified = true
@@ -215,7 +219,7 @@ internal class IosDownloadTransfer(
                 if (r == null) {
                     missingResponse = true
                 } else {
-                    abort = classifyDownloadResponse(this, r, baseUrl)
+                    abort = classifyDownloadResponse(this, r, baseUrl, currentGen)
                     launchGate = abort == null
                     sawHttp = sawHttpResponse
                     sessionExpired = (abort as? DownloadHttpException)?.let {
@@ -510,6 +514,7 @@ internal fun classifyDownloadResponse(
     t: IosDownloadTransfer,
     response: NSURLResponse,
     serverBaseUrl: String? = null,
+    currentCredentialGeneration: Long? = t.currentCredentialGeneration(),
 ): Throwable? {
     val resp = response as? NSHTTPURLResponse
         ?: return IOException("non-http response")
@@ -517,12 +522,17 @@ internal fun classifyDownloadResponse(
     // 出锁后执行（S1，`ServerContactInterceptor` 同口径）
     t.sawHttpResponse = true
     val code = resp.statusCode
-    // D8：x-ms-auth 仅对配置服务端同源且未跨源重定向的响应授信（对齐 Android
-    // OutboundHopInterceptor 剥除跨源 SESSION_AUTH_HEADER），防第三方 CDN 伪造 AUTH/会话失效。
+    // D8：x-ms-auth 仅对配置服务端同源、未跨源重定向、且启动时凭据世代与服务基址均未变更的响应授信
+    //（对齐 MeowSyncTransport / Android OutboundHopInterceptor 的 CredentialScope.permits 契约），
+    // 防第三方 CDN 伪造或旧代/旧部署迟到 401 误清当前新会话。
     val serverOriginUrl = serverBaseUrl?.let { runCatching { Url(it) }.getOrNull() }
     val crossedOrigin = t.crossedOrigin || t.task?.hasCrossedOrigin() == true
     val trustedServerOrigin = serverOriginUrl != null &&
         !crossedOrigin &&
+        t.startGeneration != null &&
+        currentCredentialGeneration == t.startGeneration &&
+        t.startServerBase != null &&
+        t.startServerBase == serverBaseUrl &&
         sameOrigin(NSURL.URLWithString(t.requestUrl), serverOriginUrl) &&
         sameOrigin(resp.URL, serverOriginUrl)
     val authMarked = trustedServerOrigin && resp.isAuthMarked()

@@ -59,9 +59,9 @@ enum class EnqueueResult {
     PAUSED,
 
     /**
-     * `redownload(requireStates=)` 锁内前置态守卫未满足——行缺席或已被
-     * 并发转移到守卫集外（删除方先赢条纹锁），未重排队；
-     * `enqueue` 路径不可达。
+     * 锁内前置守卫未满足或批量入队被并发 `cancelAll` / 换服清域中止：
+     * - `redownload(requireStates=)` 行缺席或已被并发转移到守卫集外；
+     * - `enqueueAll` / `enqueueAllBatch` 世代变更（`bulkEnqueueEpoch`）后提前中止。
      */
     SKIPPED,
 
@@ -175,6 +175,8 @@ class TrackDownloadManager internal constructor(
 
     /** pumpOnce 处于 wifiBlocked 等待态——watcher 据此精确唤醒，免受 Room StateFlow 滞后丢信号 */
     private val waitingForWifi = AtomicBoolean(false)
+
+    internal val isWaitingForWifiForTest: Boolean get() = waitingForWifi.load()
 
     /** 同步缓存 wifiOnly / pendingServerSwitch，供 FGS 无阻塞判读 dispatchBlocked */
     private val wifiOnlyEnabled = AtomicBoolean(true)
@@ -404,17 +406,16 @@ class TrackDownloadManager internal constructor(
 
     private suspend fun pumpOnce() {
         if (wifiBlocked()) {
-            // 计量子网上 QUEUED 原地等待；先置位再复检 wifiBlocked 封住与 watcher 的 Dekker 竞窗
+            // 计量子网上 QUEUED 原地等待；先置位再复检 wifiBlocked 封住与 watcher 的 Dekker 竞窗，
+            // 复检与 receive 共置 try/finally，防瞬时 DataStore IO 异常把 waitingForWifi 泄漏为 true
             waitingForWifi.store(true)
-            if (!wifiBlocked()) {
-                waitingForWifi.store(false)
-            } else {
-                try {
+            try {
+                if (wifiBlocked()) {
                     wake.receive()
-                } finally {
-                    waitingForWifi.store(false)
+                    return
                 }
-                return
+            } finally {
+                waitingForWifi.store(false)
             }
         }
         val started = workerStartGate.withLock {

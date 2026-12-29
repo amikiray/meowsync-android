@@ -3,6 +3,7 @@ package io.github.aimkiray.meowsync.core.playback
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
@@ -71,6 +72,7 @@ class QueueManager(
      * `private set`：attach/detach 是唯一写径（R2-04——裸写绕过 listener
      * 挂接/队列回放/detach 快照的生命周期编排）。
      */
+    @Volatile
     internal var player: QueuePlayer? = null
         private set
     private var consecutiveFailures = 0
@@ -90,9 +92,13 @@ class QueueManager(
      * 音量/倍速标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
      * `SettingsRepository.playbackVolume` / `playbackSpeed`（不写队列快照）。
      */
+    @Volatile
     private var playbackVolume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
+    @Volatile
     private var playbackSpeed: Float = SettingsRepository.DEFAULT_SPEED
+    @Volatile
     private var volumeSetLocally = false
+    @Volatile
     private var speedSetLocally = false
 
     /** 在途本地音量持久化计数——> 0 时屏蔽旧中间值回流，待全部写落定后再对账最新快照 */
@@ -101,7 +107,12 @@ class QueueManager(
     /** 在途本地倍速持久化计数——同 pendingVolumeWrites，避免快速切速回流旧中间值 */
     private val pendingSpeedWrites = MutableStateFlow(0)
 
+    /** 本地标量写世代——DataStore `.first()` 挂起读期间若发生并发本地写，锁内作废陈旧读结果 */
+    private val volumeWriteEpoch = AtomicLong(0L)
+    private val speedWriteEpoch = AtomicLong(0L)
+
     internal fun beginVolumeWrite() {
+        volumeWriteEpoch.incrementAndFetch()
         pendingVolumeWrites.update { it + 1 }
     }
 
@@ -110,6 +121,7 @@ class QueueManager(
     }
 
     internal fun beginSpeedWrite() {
+        speedWriteEpoch.incrementAndFetch()
         pendingSpeedWrites.update { it + 1 }
     }
 
@@ -190,92 +202,8 @@ class QueueManager(
         }
         // 冷启前预热并持续观察 playbackVolume / playbackSpeed（与 loopMode 同构），
         // 避免首次 attachPlayer() 先以默认 1.0f 音量 / 1.0x 倍速开播再被异步偏好覆盖。
-        scope.launch {
-            var firstEmission = true
-            runCatching {
-                combine(
-                    settings.playbackVolume.distinctUntilChanged(),
-                    pendingVolumeWrites,
-                ) { _, pending -> pending }
-                    .conflate()
-                    .collect { pending ->
-                        if (pending != 0) return@collect
-                        val pref = runCatching { settings.playbackVolume.first() }.getOrNull()
-                            ?: return@collect
-                        val clamped = clampPlaybackVolume(pref)
-                        val isInitial = firstEmission
-                        firstEmission = false
-                        val shouldApply = mutex.withLock {
-                            if (isInitial && volumeSetLocally) {
-                                false
-                            } else {
-                                val changed = playbackVolume != clamped
-                                playbackVolume = clamped
-                                if (changed && player == null) {
-                                    projection.updateDetachedVolume(clamped)
-                                }
-                                changed
-                            }
-                        }
-                        if (shouldApply) {
-                            runCatching {
-                                withContext(Dispatchers.Main.immediate) {
-                                    mutex.withLock {
-                                        val target = playbackVolume
-                                        player?.let { p ->
-                                            if (p.volume != target) p.volume = target
-                                        }
-                                        refreshPlayback()
-                                    }
-                                }
-                            }
-                        }
-                    }
-            }
-        }
-        scope.launch {
-            var firstEmission = true
-            runCatching {
-                combine(
-                    settings.playbackSpeed.distinctUntilChanged(),
-                    pendingSpeedWrites,
-                ) { _, pending -> pending }
-                    .conflate()
-                    .collect { pending ->
-                        if (pending != 0) return@collect
-                        val pref = runCatching { settings.playbackSpeed.first() }.getOrNull()
-                            ?: return@collect
-                        val clamped = clampPlaybackSpeed(pref)
-                        val isInitial = firstEmission
-                        firstEmission = false
-                        val shouldApply = mutex.withLock {
-                            if (isInitial && speedSetLocally) {
-                                false
-                            } else {
-                                val changed = playbackSpeed != clamped
-                                playbackSpeed = clamped
-                                if (changed && player == null) {
-                                    projection.updateDetachedSpeed(clamped)
-                                }
-                                changed
-                            }
-                        }
-                        if (shouldApply) {
-                            runCatching {
-                                withContext(Dispatchers.Main.immediate) {
-                                    mutex.withLock {
-                                        val target = playbackSpeed
-                                        player?.let { p ->
-                                            if (p.speed != target) p.setSpeed(target)
-                                        }
-                                        refreshPlayback()
-                                    }
-                                }
-                            }
-                        }
-                    }
-            }
-        }
+        scope.launch { syncVolumePreferences(applyOnMain = true) }
+        scope.launch { syncSpeedPreferences(applyOnMain = true) }
     }
 
     // ── 播放器挂接（由 MeowSyncPlaybackService 生命周期驱动）──
@@ -365,9 +293,9 @@ class QueueManager(
         override fun onVolumeChanged(volume: Float) {
             val clamped = clampPlaybackVolume(volume)
             if (playbackVolume == clamped) return
+            beginVolumeWrite()
             volumeSetLocally = true
             playbackVolume = clamped
-            beginVolumeWrite()
             scope.launch {
                 try {
                     runCatching { settings.setPlaybackVolume(clamped) }
@@ -687,6 +615,7 @@ class QueueManager(
 
     suspend fun setSpeed(speed: Float) = mutex.withLock {
         val clamped = clampPlaybackSpeed(speed)
+        speedWriteEpoch.incrementAndFetch()
         speedSetLocally = true
         if (playbackSpeed == clamped && (player == null || player?.speed == clamped)) {
             return@withLock
@@ -703,6 +632,7 @@ class QueueManager(
      */
     suspend fun setVolume(volume: Float) = mutex.withLock {
         val clamped = clampPlaybackVolume(volume)
+        volumeWriteEpoch.incrementAndFetch()
         volumeSetLocally = true
         if (playbackVolume == clamped && (player == null || player?.volume == clamped)) {
             return@withLock
@@ -714,25 +644,134 @@ class QueueManager(
 
     /**
      * 持续镜像 `settings.playbackVolume`（含未写键时随 chrome 派生的 1.0/0.5 默认值）
-     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量。
-     * 期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0），延迟至全部本地写收敛
-     * 后再读最新已提交快照，避免快速滚轮突发回流旧中间值导致实时音量回跳。
-     * 由平台播放宿主在主线程亲和 scope 内驱动，宿主销毁/detach 时取消。
+     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量，也不置位
+     * `volumeSetLocally`。期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0）或
+     * 在读取间隙发生并发本地写（[volumeWriteEpoch] 变化），丢弃陈旧读并在收敛后
+     * 对账最新快照。由 [init] 与单元测试共用同一核心同步路径。
      */
     suspend fun observeSettingsVolume(onError: (Throwable) -> Unit = {}) {
+        syncVolumePreferences(applyOnMain = false, onError = onError)
+    }
+
+    private suspend fun syncVolumePreferences(
+        applyOnMain: Boolean,
+        onError: (Throwable) -> Unit = {},
+    ) {
+        var firstEmission = true
         combine(
             settings.playbackVolume.distinctUntilChanged(),
             pendingVolumeWrites,
         ) { _, pending -> pending }
             .conflate()
             .onEach { pending ->
-                if (pending == 0) {
-                    runCatching {
-                        setVolume(settings.playbackVolume.first())
-                    }.onFailure { error ->
-                        if (error is CancellationException) throw error
-                        onError(error)
+                if (pending != 0) return@onEach
+                val writeEpochBeforeRead = volumeWriteEpoch.load()
+                val isInitial = firstEmission
+                firstEmission = false
+                try {
+                    val pref = settings.playbackVolume.first()
+                    val clamped = clampPlaybackVolume(pref)
+                    val shouldApply = mutex.withLock {
+                        if (pendingVolumeWrites.value != 0 ||
+                            volumeWriteEpoch.load() != writeEpochBeforeRead
+                        ) {
+                            return@withLock false
+                        }
+                        if (isInitial && volumeSetLocally) return@withLock false
+                        val changed = playbackVolume != clamped
+                        if (changed) {
+                            playbackVolume = clamped
+                            if (player == null) {
+                                projection.updateDetachedVolume(clamped)
+                            }
+                        }
+                        changed || (!applyOnMain && player != null)
                     }
+                    if (!shouldApply) return@onEach
+                    val applyPlayer: suspend () -> Unit = {
+                        mutex.withLock {
+                            if (pendingVolumeWrites.value == 0) {
+                                val target = playbackVolume
+                                player?.let { p ->
+                                    if (p.volume != target) p.volume = target
+                                }
+                                refreshPlayback()
+                            }
+                        }
+                    }
+                    if (applyOnMain) {
+                        withContext(Dispatchers.Main.immediate) { applyPlayer() }
+                    } else {
+                        applyPlayer()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onError(e)
+                }
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                onError(error)
+            }
+            .collect()
+    }
+
+    private suspend fun syncSpeedPreferences(
+        applyOnMain: Boolean,
+        onError: (Throwable) -> Unit = {},
+    ) {
+        var firstEmission = true
+        combine(
+            settings.playbackSpeed.distinctUntilChanged(),
+            pendingSpeedWrites,
+        ) { _, pending -> pending }
+            .conflate()
+            .onEach { pending ->
+                if (pending != 0) return@onEach
+                val writeEpochBeforeRead = speedWriteEpoch.load()
+                val isInitial = firstEmission
+                firstEmission = false
+                try {
+                    val pref = settings.playbackSpeed.first()
+                    val clamped = clampPlaybackSpeed(pref)
+                    val shouldApply = mutex.withLock {
+                        if (pendingSpeedWrites.value != 0 ||
+                            speedWriteEpoch.load() != writeEpochBeforeRead
+                        ) {
+                            return@withLock false
+                        }
+                        if (isInitial && speedSetLocally) return@withLock false
+                        val changed = playbackSpeed != clamped
+                        if (changed) {
+                            playbackSpeed = clamped
+                            if (player == null) {
+                                projection.updateDetachedSpeed(clamped)
+                            }
+                        }
+                        changed || (!applyOnMain && player != null)
+                    }
+                    if (!shouldApply) return@onEach
+                    val applyPlayer: suspend () -> Unit = {
+                        mutex.withLock {
+                            if (pendingSpeedWrites.value == 0) {
+                                val target = playbackSpeed
+                                player?.let { p ->
+                                    if (p.speed != target) p.setSpeed(target)
+                                }
+                                refreshPlayback()
+                            }
+                        }
+                    }
+                    if (applyOnMain) {
+                        withContext(Dispatchers.Main.immediate) { applyPlayer() }
+                    } else {
+                        applyPlayer()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onError(e)
                 }
             }
             .catch { error ->
@@ -1152,6 +1191,8 @@ class QueueManager(
         // 向后兼容载荷，恢复时被偏好覆盖；空行/空快照早返同样吃到本次校准
         //（attach 先于偏好落地的竞态在此收口：service 恒 attach 后即调本函数）
         val revBeforeRead = store.state.revision
+        val volEpochBeforeRead = volumeWriteEpoch.load()
+        val speedEpochBeforeRead = speedWriteEpoch.load()
         val preferred = runCatching { settings.loopMode.first() }
             .getOrNull().toLoopModeOrDefault()
         val preferredVolume = runCatching { settings.playbackVolume.first() }
@@ -1169,7 +1210,11 @@ class QueueManager(
         }
         player?.repeatMode = repeatModeFor(store.state.loopMode)
         var scalarUpdated = false
-        if (!volumeSetLocally && preferredVolume != null) {
+        if (!volumeSetLocally &&
+            pendingVolumeWrites.value == 0 &&
+            volumeWriteEpoch.load() == volEpochBeforeRead &&
+            preferredVolume != null
+        ) {
             val needMirror = playbackVolume != preferredVolume
             val needPlayer = player != null && player?.volume != preferredVolume
             if (needMirror || needPlayer) {
@@ -1178,7 +1223,11 @@ class QueueManager(
                 scalarUpdated = true
             }
         }
-        if (!speedSetLocally && preferredSpeed != null) {
+        if (!speedSetLocally &&
+            pendingSpeedWrites.value == 0 &&
+            speedWriteEpoch.load() == speedEpochBeforeRead &&
+            preferredSpeed != null
+        ) {
             val needMirror = playbackSpeed != preferredSpeed
             val needPlayer = player != null && player?.speed != preferredSpeed
             if (needMirror || needPlayer) {

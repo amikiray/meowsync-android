@@ -358,6 +358,9 @@ class IosUrlSessionDownloadTransportLogicTest {
         ),
         lineage: DownloadLineage? = null,
         serverBaseUrl: () -> String? = { null },
+        startServerBase: String? = null,
+        startGeneration: Long? = null,
+        currentCredentialGeneration: () -> Long? = { startGeneration },
         onSessionExpired: () -> Unit = {},
     ): IosDownloadTransfer = IosDownloadTransfer(
         partFile = partFile,
@@ -373,6 +376,9 @@ class IosUrlSessionDownloadTransportLogicTest {
         lineage = lineage,
         validator = validator,
         serverBaseUrl = serverBaseUrl,
+        startServerBase = startServerBase,
+        startGeneration = startGeneration,
+        currentCredentialGeneration = currentCredentialGeneration,
         onSessionExpired = onSessionExpired,
     ).also { it.task = task }
 
@@ -692,15 +698,22 @@ class IosUrlSessionDownloadTransportLogicTest {
                 mapOf<Any?, Any>("x-ms-auth" to "required"),
             )
 
-        // 1. Legitimate same-origin request & response -> authMarked = true
+        // 1. Legitimate same-origin request & response with matching serverBase + generation -> authMarked = true
         val tSame = contBoundTransfer(
             task = null,
             isDownloadTask = false,
             cont = SuspendedContProbe().contGate.await(),
             requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
         )
         val sameErr = assertIs<DownloadHttpException>(
-            classifyDownloadResponse(tSame, auth401("https://srv.local:8443/base/downloads/songs/1/file"), serverBase),
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
         )
         assertEquals(401, sameErr.code)
         assertTrue(sameErr.authMarked)
@@ -711,9 +724,16 @@ class IosUrlSessionDownloadTransportLogicTest {
             isDownloadTask = false,
             cont = SuspendedContProbe().contGate.await(),
             requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
         )
         val cdnErr = assertIs<DownloadHttpException>(
-            classifyDownloadResponse(tCdn, auth401("https://cdn.evil.test/track.mp3"), serverBase),
+            classifyDownloadResponse(
+                tCdn,
+                auth401("https://cdn.evil.test/track.mp3"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
         )
         assertEquals(401, cdnErr.code)
         assertFalse(cdnErr.authMarked)
@@ -724,9 +744,16 @@ class IosUrlSessionDownloadTransportLogicTest {
             isDownloadTask = false,
             cont = SuspendedContProbe().contGate.await(),
             requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
         ).apply { crossedOrigin = true }
         val crossedErr = assertIs<DownloadHttpException>(
-            classifyDownloadResponse(tCrossed, auth401("https://srv.local:8443/base/downloads/songs/1/file"), serverBase),
+            classifyDownloadResponse(
+                tCrossed,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
         )
         assertFalse(crossedErr.authMarked)
 
@@ -736,34 +763,86 @@ class IosUrlSessionDownloadTransportLogicTest {
             isDownloadTask = true,
             cont = SuspendedContProbe().contGate.await(),
             requestUrl = "https://cdn.evil.test/redirect",
+            startServerBase = serverBase,
+            startGeneration = 7L,
         )
         val extStartErr = assertIs<DownloadHttpException>(
-            classifyDownloadResponse(tExtStart, auth401("https://srv.local:8443/base/downloads/songs/1/file"), serverBase),
+            classifyDownloadResponse(
+                tExtStart,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
         )
         assertFalse(extStartErr.authMarked)
 
         // 5. No configured serverBaseUrl -> fail-closed authMarked = false
         val noServerErr = assertIs<DownloadHttpException>(
-            classifyDownloadResponse(tSame, auth401("https://srv.local:8443/base/downloads/songs/1/file"), null),
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                null,
+                currentCredentialGeneration = 7L,
+            ),
         )
         assertFalse(noServerErr.authMarked)
+
+        // 6. Stale credential generation (logout/re-login mid-flight) -> authMarked = false
+        val staleGenErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 8L,
+            ),
+        )
+        assertFalse(staleGenErr.authMarked)
+
+        // 7. Same-origin base-path deployment switch (/base/ -> /other/) -> authMarked = false
+        val switchedPathErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                "https://srv.local:8443/other/",
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(switchedPathErr.authMarked)
+
+        // 8. Missing startGeneration / startServerBase -> fail-closed authMarked = false
+        val unfenced = contBoundTransfer(
+            task = null,
+            isDownloadTask = false,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+        )
+        val unfencedErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                unfenced,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(unfencedErr.authMarked)
     }
 
     @Test
     fun `onResponse invokes onSessionExpired only for trusted same-origin 401 with x-ms-auth required`() = runBlocking {
         var expiredCount = 0
-        val serverBase = "https://srv.local:8443/base/"
+        var activeServerBase = "https://srv.local:8443/base/"
+        val cookies = SessionCookies(
+            store = object : CookieStore {
+                override fun load(): String? = null
+                override fun save(serialized: String?) {}
+            },
+            nowMs = { 0L },
+        )
         val transport = IosUrlSessionDownloadTransport(
             serverUrlProvider = object : ServerUrlProvider {
-                override fun currentHttpUrlString(): String = serverBase
+                override fun currentHttpUrlString(): String = activeServerBase
             },
-            sessionCookies = SessionCookies(
-                store = object : CookieStore {
-                    override fun load(): String? = null
-                    override fun save(serialized: String?) {}
-                },
-                nowMs = { 0L },
-            ),
+            sessionCookies = cookies,
             downloadToken = { null },
             userAgent = "test-agent",
             backgroundSessionIdentifier = null,
@@ -777,6 +856,8 @@ class IosUrlSessionDownloadTransportLogicTest {
                 statusCode: Long,
                 headers: Map<Any?, Any>?,
                 crossed: Boolean = false,
+                startServerBase: String? = activeServerBase,
+                startGeneration: Long? = cookies.generation(),
             ): Long {
                 val task = transport.sessionFg.dataTaskWithRequest(newDownloadReq(requestUrl))
                 val probe = SuspendedContProbe()
@@ -785,6 +866,9 @@ class IosUrlSessionDownloadTransportLogicTest {
                     isDownloadTask = false,
                     cont = runBlocking { probe.contGate.await() },
                     requestUrl = requestUrl,
+                    startServerBase = startServerBase,
+                    startGeneration = startGeneration,
+                    currentCredentialGeneration = cookies::generation,
                 ).apply { crossedOrigin = crossed }
                 table[task.taskIdentifier] = transfer
                 var disposition = -1L
@@ -836,7 +920,38 @@ class IosUrlSessionDownloadTransportLogicTest {
             )
             assertEquals(0, expiredCount)
 
-            // Legitimate same-origin 401 + x-ms-auth: required -> MUST invoke onSessionExpired once
+            // Stale credential generation after logout/re-login -> must NOT wipe fresh session
+            val staleGen = cookies.generation()
+            cookies.clear()
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                    startGeneration = staleGen,
+                ),
+            )
+            assertEquals(0, expiredCount)
+
+            // Same-origin deployment base-path switch -> must NOT expire new deployment session
+            val oldBase = activeServerBase
+            activeServerBase = "https://srv.local:8443/appB/"
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                    startServerBase = oldBase,
+                ),
+            )
+            assertEquals(0, expiredCount)
+            activeServerBase = oldBase
+
+            // Legitimate same-origin 401 + x-ms-auth: required with current generation & serverBase -> MUST invoke once
             assertEquals(
                 NSURLSessionResponseCancel,
                 runCase(

@@ -536,6 +536,8 @@ class PlaylistViewModel(
         }
         // 统一走实盘自愈入队，避免 DB 状态快照挡住幽灵 COMPLETED 行的 D9 自愈
         val results = downloads.enqueueAllBatch(tracks, ref?.encoded)
+        // 并发 cancelAll / 换服清域中止批量入队：静默收口，不得误报「已加入下载队列」
+        if (EnqueueResult.SKIPPED in results) return@launch
         val enqueued = results.count { it == EnqueueResult.ENQUEUED }
         val failed = results.count { it == EnqueueResult.FAILED }
         val msg = when {

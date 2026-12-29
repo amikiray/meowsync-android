@@ -165,6 +165,12 @@ class IosQueuePlayer(
         player.seekToTime(time, zeroCm(), zeroCm(), completion)
     }
 
+    internal var playAtRate: (Float) -> Unit = { rate ->
+        player.playImmediatelyAtRate(rate)
+    }
+
+    internal val hasPendingLoadedSeekForTest: Boolean get() = loadedSeek != null
+
     private var ended = false
     private var playWhenReadyFlag = false
     private var repeatModeFlag = QueuePlayer.REPEAT_OFF
@@ -566,16 +572,22 @@ class IosQueuePlayer(
             Triple(it.playerItem != null, it.failed, it.linkHealed)
         }
 
-    /** loop NONE 越界：清 playWhenReady、立即置 ENDED 并在有加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
+    /** loop NONE 越界：清 playWhenReady、立即置 ENDED 并在就绪加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
     override fun seekCurrentToEnd() {
         setPlayWhenReady(false)
         player.pause()
         ended = true
-        val item = player.currentItem
+        loadedSeek = null
+        val item = loadedItem
         if (item != null) {
             val durMs = itemDurationMs(item)
-            seekLoadedItem(durMs.takeIf { it > 0 })
+            if (item.status == AVPlayerItemStatusReadyToPlay) {
+                seekLoadedItem(durMs.takeIf { it > 0 })
+            } else {
+                pendingSeekMs = durMs.coerceAtLeast(0L)
+            }
         }
+        observers.syncStatusPoll()
         emitStateChanged()
     }
 
@@ -747,7 +759,12 @@ class IosQueuePlayer(
         slot.healInFlight = false  // P6：新激活意图取代在途/挂起的自愈期，失败重入门复位
         failureReported = false    // 新激活=新失败面（每次激活至多上报一次）
         val item = slot.playerItem
-        if (item != null && !slot.failed && !forceRefresh && mediaResolution.isCurrent(item.context)) {
+        if (item != null &&
+            item.item.status != AVPlayerItemStatusFailed &&
+            !slot.failed &&
+            !forceRefresh &&
+            mediaResolution.isCurrent(item.context)
+        ) {
             pendingResolve = false
             loadSlot(slot)
         } else {
@@ -955,7 +972,7 @@ class IosQueuePlayer(
                 return
             }
             // playImmediatelyAtRate 等价 ExoPlayer play()+speed（rate=速度一步起播）
-            player.playImmediatelyAtRate(speedValue)
+            playAtRate(speedValue)
         } else {
             player.pause()
         }
