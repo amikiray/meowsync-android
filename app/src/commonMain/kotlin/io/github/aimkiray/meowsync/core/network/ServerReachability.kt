@@ -151,8 +151,9 @@ class ServerReachability(
     fun noteContact(host: String, port: Int) {
         val cur = serverUrlProvider.currentHttpUrlString()
             ?.let { runCatching { Url(it) }.getOrNull() } ?: return
-        if (cur.host != host || cur.port != port) return
-        lastContact.store(Contact(host = host, port = port, mark = TimeSource.Monotonic.markNow()))
+        val normalizedHost = normalizeHost(host)
+        if (normalizedHost.isEmpty() || normalizeHost(cur.host) != normalizedHost || cur.port != port) return
+        lastContact.store(Contact(host = normalizedHost, port = port, mark = TimeSource.Monotonic.markNow()))
         unreachableStreak.store(0)
         _reachable.value = true
     }
@@ -176,9 +177,10 @@ class ServerReachability(
         }
         val probeStart = TimeSource.Monotonic.markNow()
         val baseUrl = runCatching { Url(base) }.getOrNull()
+        val baseHost = baseUrl?.let { normalizeHost(it.host) }
         val contact = lastContact.load()
         if (contact != null && baseUrl != null &&
-            contact.host == baseUrl.host && contact.port == baseUrl.port &&
+            contact.host == baseHost && contact.port == baseUrl.port &&
             (probeStart - contact.mark).inWholeMilliseconds < FRESH_CONTACT_MS
         ) {
             unreachableStreak.store(0)
@@ -191,7 +193,7 @@ class ServerReachability(
         if (serverUrlProvider.currentHttpUrlString() != base) return
         val after = lastContact.load()
         if (after != null && after.mark > probeStart && baseUrl != null &&
-            after.host == baseUrl.host && after.port == baseUrl.port
+            after.host == baseHost && after.port == baseUrl.port
         ) {
             return
         }

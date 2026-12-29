@@ -21,15 +21,16 @@ class AndroidKeyValueCommitTest {
     @Test
     fun `both readers and a restart keep committed values after Android mutates memory then fails disk`() = runTest {
         val prefs = DiskFailingPreferences()
-        val repo = SettingsRepository(MapDataStore(), prefs)
+        val ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val repo = SettingsRepository(MapDataStore(), KeyValueStore(prefs), ioDispatcher)
         val old = "https://server.test/old/"
         val next = "https://server.test/new/"
         repo.setServerUrl(old)
         repo.setDownloadToken("old-token")
         val urls = mutableListOf<String>()
         val tokens = mutableListOf<String?>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.serverUrl.collect { urls += it } }
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.downloadToken.collect { tokens += it } }
+        backgroundScope.launch(ioDispatcher) { repo.serverUrl.collect { urls += it } }
+        backgroundScope.launch(ioDispatcher) { repo.downloadToken.collect { tokens += it } }
 
         prefs.failWrites = true
         assertTrue(runCatching { repo.setServerUrl(next) }.exceptionOrNull() is IOException)

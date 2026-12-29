@@ -11,25 +11,32 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.aimkiray.meowsync.core.themepack.PACK_ID_PATTERN
 import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transform
 
 /** DataStore preferences; URL and token use the same synchronous KV as the transport. */
 class SettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val kv: KeyValueStore,
     private val verifyCredentials: (() -> Unit)?,
+    private val ioDispatcher: CoroutineDispatcher = platformIoDispatcher,
 ) {
-    constructor(dataStore: DataStore<Preferences>, kv: KeyValueStore) : this(dataStore, kv, null)
+    constructor(
+        dataStore: DataStore<Preferences>,
+        kv: KeyValueStore,
+        ioDispatcher: CoroutineDispatcher = platformIoDispatcher,
+    ) : this(dataStore, kv, null, ioDispatcher)
 
     // ── 键清单 §7.2 ──
     companion object {
@@ -136,11 +143,11 @@ class SettingsRepository internal constructor(
     private val kvRevision = MutableStateFlow(0L)
     val serverUrl: Flow<String> = kvRevision.map {
         kv.getString(SP_KEY_SERVER_URL)?.trim().orEmpty()
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(ioDispatcher)
 
     internal suspend fun verifyServerCredentials() {
         val verify = verifyCredentials ?: return
-        withContext(platformIoDispatcher) {
+        withContext(ioDispatcher) {
             try {
                 verify()
             } finally {
@@ -153,7 +160,7 @@ class SettingsRepository internal constructor(
     internal suspend fun migrateLegacyServerSettings() {
         val legacy = dataStore.data.first()
         val legacyUrl = legacy[KEY_SERVER_URL]?.trim()?.takeIf { isHttpUrl(it) }
-        withContext(platformIoDispatcher) {
+        withContext(ioDispatcher) {
             if (kv.getString(SP_KEY_SERVER_URL) == null && legacyUrl != null) {
                 writeServerSetting(SP_KEY_SERVER_URL, legacyUrl)
             }
@@ -227,7 +234,7 @@ class SettingsRepository internal constructor(
     /** §4.9 可选写令牌（DOWNLOAD_TOKEN 部署）；null=未配置 */
     val downloadToken: Flow<String?> = kvRevision.map {
         kv.getString(SP_KEY_DOWNLOAD_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(ioDispatcher)
 
     /** /qq/status 缓存（冷启兜底，§4.7 isUnplayable 凭据感知） */
     val qqLoggedIn: Flow<Boolean> = dataStore.data.map { it[KEY_QQ_LOGGED_IN] ?: false }
@@ -307,7 +314,7 @@ class SettingsRepository internal constructor(
         writeServerSetting(SP_KEY_DOWNLOAD_TOKEN, token?.trim()?.takeIf { it.isNotBlank() })
     }
 
-    private suspend fun writeServerSetting(key: String, value: String?) = withContext(platformIoDispatcher) {
+    private suspend fun writeServerSetting(key: String, value: String?) = withContext(ioDispatcher) {
         kv.setString(key, value)
         kvRevision.update { it + 1 }
     }

@@ -85,7 +85,8 @@ internal val EXEMPT_UI_REQUEST_TIMEOUT =
 private fun parseBaseUrl(raw: String): Url? = runCatching { Url(raw) }.getOrNull()
 
 /** host+port 精确匹配（对齐 ServerContactInterceptor 口径）；Url.port 为生效端口 */
-private fun Url.sameServerAs(base: Url): Boolean = host == base.host && port == base.port
+private fun Url.sameServerAs(base: Url): Boolean =
+    normalizeHost(host) == normalizeHost(base.host) && port == base.port
 
 /**
  * 取消判定（对应基线 `!call.isCanceled()` 豁免）：
@@ -156,7 +157,7 @@ fun <T : HttpClientEngineConfig> meowSyncHttpClient(
             // §4.1 UA：每请求覆写（同 UserAgentInterceptor）
             request.headers.set(HttpHeaders.UserAgent, config.userAgent)
 
-            val sameHost = base != null && request.url.host == base.host
+            val sameHost = base != null && normalizeHost(request.url.host) == normalizeHost(base.host)
             // §6.3 `_t` 反缓存：GET + 同 host + 非媒体路径（host-only 口径不变）；
             // 已带 `_t` 不重复 append——onRequest 会随重定向/重试的再发送被重跑
             if (request.method == HttpMethod.Get && sameHost &&

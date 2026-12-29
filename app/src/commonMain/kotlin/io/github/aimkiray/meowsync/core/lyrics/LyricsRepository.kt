@@ -86,6 +86,7 @@ class LyricsRepository(
     private val music: MusicRepository,
     private val downloads: LocalFileLocator,
     private val json: Json,
+    private val isServerReachable: () -> Boolean = { true },
 ) {
 
     suspend fun fetch(track: Track): LyricsResult = bundleCached(track).result
@@ -749,6 +750,14 @@ class LyricsRepository(
     }
 
     private suspend fun bundle(track: Track): Bundle {
+        // When the server is known unreachable and a usable local .lrc sidecar is already on disk,
+        // return it immediately instead of blocking up to 10s/30s on GET /lyric/manual.
+        var preloadedLocal: LocalHit? = null
+        if (!isServerReachable()) {
+            val local = localResult(track.id)
+            if (local.result.lines.isNotEmpty()) return Bundle(local.result, raw = local.text)
+            preloadedLocal = local
+        }
         // 手选绑定覆盖层置顶（web loadLyrics 手动支 + file-downloader:1143 同
         // 口径）：song_lyric_manual 有行即终态，压过 file_ 工件/本地词/QQ/网易/
         // 外源级联全部自动词源；未绑 404/读故障归 null 放行——覆盖层永不锁死
@@ -756,7 +765,7 @@ class LyricsRepository(
         // 非法 id 的 400 与未绑同归 null
         manualBundle(track)?.let { return it }
         // file_ 走既有 localBundle（本地命中即返；退化才落服务端歌词工件兜底一跳）
-        if (FILE_TRACK_ID_RE.matches(track.id)) return localBundle(track.id)
+        if (FILE_TRACK_ID_RE.matches(track.id)) return localBundle(track.id, preloadedLocal)
         // S8 本地优先：非 file_ 已下载曲的 `.lrc` 工件先于一切网络分支
         // （离线/省流正确性；qq_/数字/UGC 同口径）。与 file_ 本地命中同语义——
         // 有词行才算命中；退化/空白工件不算，落回在线链；命中时 raw 携工件
@@ -766,7 +775,7 @@ class LyricsRepository(
         // （无词行）才回流在线链。重下曲目（行删后 enqueue）会重置工件，
         // 但同 id 在线结果若已入 bundleCache 仍按 ① 不回溯。
         // raw 携回工件原文（§11.3 三件式落盘取词源原文不再恒 null）
-        val local = localResult(track.id)
+        val local = preloadedLocal ?: localResult(track.id)
         if (local.result.lines.isNotEmpty()) return Bundle(local.result, raw = local.text)
         return when {
             track.qq != null || QQ_TRACK_ID_RE.matches(track.id) -> qqBundle(track)
@@ -780,8 +789,8 @@ class LyricsRepository(
      * `{base}/downloads/songs/{id}/file?playlistId=local_uploads&kind=lyrics`）。
      * 兜底 404/异常/空白原文归一回本地退化结果，不再级联外链。
      */
-    private suspend fun localBundle(trackId: String): Bundle {
-        val local = localResult(trackId)
+    private suspend fun localBundle(trackId: String, preloadedLocal: LocalHit? = null): Bundle {
+        val local = preloadedLocal ?: localResult(trackId)
         // raw 携回工件原文——file_ 词源即该工件本身（§11.3 rawLrc 不再恒 null）
         if (local.result.lines.isNotEmpty()) return Bundle(local.result, raw = local.text)
         // 挂起调用的 runCatching 须放行 CE：吞掉会让 inflight deferred 携空 bundle

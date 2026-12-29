@@ -1,6 +1,7 @@
 package io.github.aimkiray.meowsync.di
 
 import io.github.aimkiray.meowsync.core.data.AppDatabase
+import io.github.aimkiray.meowsync.core.data.ConnectivityObserver
 import io.github.aimkiray.meowsync.core.data.DownloadDao
 import io.github.aimkiray.meowsync.core.data.LocalFileLocator
 import io.github.aimkiray.meowsync.core.data.PendingServerSwitchResumer
@@ -209,7 +210,18 @@ val commonCoreModule: Module =
                 localCovers = get(),
             )
         }
-        single { LyricsRepository(api = get(), music = get(), downloads = get(), json = get()) }
+        single {
+            LyricsRepository(
+                api = get(),
+                music = get(),
+                downloads = get(),
+                json = get(),
+                isServerReachable = {
+                    get<ServerReachability>().reachable.value &&
+                        get<ConnectivityObserver>().isOnlineNow()
+                },
+            )
+        }
         single { UnlockRepository(api = get(), json = get()) }
 
         // 下载核心

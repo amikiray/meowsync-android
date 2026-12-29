@@ -6,12 +6,14 @@ import kotlinx.io.IOException
 internal const val DOWNLOAD_TOKEN_HEADER = "x-download-token"
 internal val SESSION_CREDENTIAL_HEADERS = listOf("Cookie", DOWNLOAD_TOKEN_HEADER, "Authorization")
 
+internal fun normalizeHost(host: String): String = host.removeSurrounding("[", "]").lowercase()
+
 internal data class HttpOrigin private constructor(val scheme: String, val host: String, val port: Int) {
     companion object {
         fun of(scheme: String, host: String, port: Int): HttpOrigin? {
             val normalized = scheme.lowercase()
             if (normalized != "https" && normalized != "http" || host.isEmpty() || port !in 1..65535) return null
-            return HttpOrigin(normalized, host.removeSurrounding("[", "]").lowercase(), port)
+            return HttpOrigin(normalized, normalizeHost(host), port)
         }
     }
 
