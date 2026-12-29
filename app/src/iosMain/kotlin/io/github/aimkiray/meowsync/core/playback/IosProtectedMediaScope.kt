@@ -64,7 +64,14 @@ internal class IosMediaResolution(
         trackId: String,
         context: IosMediaContext,
         forceRefresh: Boolean = false,
-    ): ResolvedStream = resolver.resolve(snapshot(trackId, context, forceRefresh))
+    ): ResolvedStream = try {
+        resolver.resolve(snapshot(trackId, context, forceRefresh))
+    } catch (_: StreamUrlResolver.StaleResolveSnapshotException) {
+        // Re-snapshot once under the same IosMediaContext: if base/cookie generation changed,
+        // snapshot() fails closed with "Media resolution context changed"; if only quality/qqLoggedIn/
+        // trackEpoch changed mid-probe, resolve cleanly with fresh settings.
+        resolver.resolve(snapshot(trackId, context, forceRefresh = false))
+    }
 }
 
 internal class IosProtectedMediaScope(

@@ -157,6 +157,7 @@ class IosQueuePlayer(
         val positionMs: Long?,
         var issued: Boolean = false,
         var waitForReady: Boolean = false,
+        val deferPlayUntilSettled: Boolean = false,
     )
     private var loadedSeek: LoadedSeek? = null
 
@@ -211,7 +212,22 @@ class IosQueuePlayer(
      * init/[reviveAfterRelease]/[release] 原位调用其
      * `ensureObserversRunning`/`release`。
      */
-    private val observers = IosQueuePlayerObservers(player, ::reconcileAndEmit)
+    private val observers = IosQueuePlayerObservers(player, ::needsStatusPoll, ::reconcileAndEmit)
+
+    internal val isStatusPollActiveForTest: Boolean get() = observers.isStatusPollActiveForTest
+
+    private fun needsStatusPoll(): Boolean {
+        val item = loadedItem ?: return false
+        if (item.status == AVPlayerItemStatusFailed) {
+            val slot = loadedSlot
+            return slot != null && !slot.failed && !slot.healInFlight
+        }
+        if (ended) return false
+        return playWhenReadyFlag ||
+            isPlaying ||
+            item.status == AVPlayerItemStatusUnknown ||
+            loadedSeek != null
+    }
 
     /**
      * `release()` 已摘观测链标记——`IosPlaybackHost.detachPlayer→release`
@@ -373,22 +389,24 @@ class IosQueuePlayer(
                 unloadCurrentItem()
             }
             removedCurrent -> {
-                // ExoPlayer 契约：被删当前项有同下标后继（原下一项滑入）→
-                // 顶替续播（位置归零）；原即队尾（移除后无同下标后继）→
-                // 不顶替，落 ENDED——对齐 DidPlayToEnd REPEAT_OFF 队尾分支
-                //（ended 位 + unload + onStateChanged，pWR 意图保留交
-                // QueueManager ENDED 检出清理）。在途解析世代作废。
+                // ExoPlayer 契约：
+                // - 移除区间后仍有后继（`from < slots.size`，单曲删 `from==old`，多曲删同样落 `from`）
+                //   → 顶替续播（位置归零）；
+                // - 删至队尾无后继：REPEAT_ALL 回卷队首（index 0）继续播；其余模式落 ENDED
+                //   （对齐 DidPlayToEnd REPEAT_OFF 队尾分支）。在途解析世代作废。
                 activationGen++
                 pendingResolve = false
                 unloadCurrentItem()
-                if (old >= slots.size) {
-                    // logicalIndex 夹到新末位——与 QueueManager.afterRemove
-                    //（min(currentIndex, newSize-1)）同口径
-                    logicalIndex = slots.size - 1
-                    pendingSeekMs = 0
-                    ended = true
-                } else {
-                    activate(old, 0)
+                when {
+                    from < slots.size -> activate(from, 0)
+                    repeatModeFlag == QueuePlayer.REPEAT_ALL -> activate(0, 0)
+                    else -> {
+                        // logicalIndex 夹到新末位——与 QueueManager.afterRemove
+                        //（min(currentIndex, newSize-1)）同口径
+                        logicalIndex = slots.size - 1
+                        pendingSeekMs = 0
+                        ended = true
+                    }
                 }
             }
             end <= old -> logicalIndex = old - (end - from)
@@ -453,12 +471,24 @@ class IosQueuePlayer(
         emitStateChanged()
     }
 
-    private fun seekLoadedItem(positionMs: Long?) {
-        val request = LoadedSeek(currentQueueId ?: return, positionMs)
+    private fun seekLoadedItem(positionMs: Long?, deferPlayUntilSettled: Boolean = false) {
+        val request = LoadedSeek(
+            queueId = currentQueueId ?: return,
+            positionMs = positionMs,
+            deferPlayUntilSettled = deferPlayUntilSettled,
+        )
         // Pause and snapshot must sample the requested position until AVPlayer settles.
         loadedSeek = request
+        observers.syncStatusPoll()
         issueSeekWhenReady()
     }
+
+    private fun shouldDeferPlayFor(request: LoadedSeek): Boolean =
+        request.deferPlayUntilSettled ||
+            request.waitForReady ||
+            loadedMedia?.loader != null ||
+            request.positionMs == null ||
+            request.positionMs > 0L
 
     private fun issueSeekWhenReady() {
         val request = loadedSeek ?: return
@@ -466,6 +496,7 @@ class IosQueuePlayer(
             request.waitForReady ||
             request.positionMs == null ||
             request.positionMs > 0L
+        val deferPlay = needsReady || request.deferPlayUntilSettled
         if (request.issued || (needsReady && loadedItem?.status != AVPlayerItemStatusReadyToPlay)) return
         request.issued = true
         issueLoadedSeek(request.positionMs?.let(::msToCm) ?: SEEK_END_FALLBACK_CM) { finished ->
@@ -475,10 +506,11 @@ class IosQueuePlayer(
                         // AVPlayerItem 尚未 ReadyToPlay 致 seek 被中止：标记待 ReadyToPlay 边沿再重发，避免 100ms 空转重发
                         request.waitForReady = true
                         request.issued = false
+                        observers.syncStatusPoll()
                         return@dispatch_async
                     }
                     loadedSeek = null
-                    if (needsReady) applyPlayWhenReady()
+                    if (deferPlay) applyPlayWhenReady()
                     emitStateChanged() // Re-sample actual time even if playback stayed paused.
                 }
             }
@@ -534,9 +566,11 @@ class IosQueuePlayer(
             Triple(it.playerItem != null, it.failed, it.linkHealed)
         }
 
-    /** loop NONE 越界：清 playWhenReady 并在有加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
+    /** loop NONE 越界：清 playWhenReady、立即置 ENDED 并在有加载项时 seek 至曲尾（对齐 ExoQueuePlayer） */
     override fun seekCurrentToEnd() {
         setPlayWhenReady(false)
+        player.pause()
+        ended = true
         val item = player.currentItem
         if (item != null) {
             val durMs = itemDurationMs(item)
@@ -562,16 +596,14 @@ class IosQueuePlayer(
             // currentIndex 回写 + queueId 边沿（退避作废等）依此触发，
             // 与 onItemDidEnd REPEAT_ALL 回卷支同口径（旧 activate 静默漏报）
             replayIndex != null -> activateAndReport(replayIndex, 0)
-            // 失败槽恢复：物化项 Failed/解析失败（`slot.failed` → 派生 ENDED，
-            // `ended` 位未置、currentItem 仍占位但已死）——若直走
-            // `player.currentItem != null` 支，`applyPlayWhenReady` 是对死
-            // item `playImmediatelyAtRate` 静默不动（死链假恢复缺陷）；
-            // 经 `activate` 重解析重建（失败支清 playerItem→resolveSlot）——
-            // 对齐 android ExoPlayer IDLE+prepare 的重试语义
-            logicalIndex in slots.indices && slots[logicalIndex].failed ->
-                activate(logicalIndex, 0)
-            // 解析/自愈在途——禁止对已死旧 currentItem 调 playImmediatelyAtRate，待物化落地统一生效
+            // 解析/自愈在途——禁止对已死旧 currentItem 调 playImmediatelyAtRate 或覆盖在途自愈
             pendingResolve -> Unit
+            // 失败槽恢复：物化项 Failed（含 100ms 轮询尚未跑到的窗口）或解析失败
+            //（`slot.failed` → 派生 ENDED，`ended` 位未置）——经 `activate` 重解析重建，
+            // 对齐 android ExoPlayer IDLE+prepare 的重试语义
+            logicalIndex in slots.indices &&
+                (slots[logicalIndex].failed || player.currentItem?.status == AVPlayerItemStatusFailed) ->
+                activate(logicalIndex, 0)
             player.currentItem != null -> {
                 applyPlayWhenReady()
                 // P6② play() 恢复路径超龄终链刷新：签发龄过线的槽后台重解析
@@ -664,6 +696,34 @@ class IosQueuePlayer(
         observers.ensureObserversRunning()
     }
 
+    /**
+     * `AVAudioSessionMediaServicesWereResetNotification` 恢复口：媒体服务重启会令全部已缓存
+     * `AVPlayerItem` 失效，必须清空各槽物化缓存并按当前播放意图在当前位置重建（绕过
+     * `QueueManager.playAlreadyEffective()` 幂等短路）。
+     */
+    internal fun resetAfterMediaServicesReset(reloadCurrent: Boolean) {
+        val idx = logicalIndex
+        val pos = positionMs
+        val wasEnded = ended
+        activationGen++
+        pendingResolve = false
+        cancelAllResolves()
+        slots.forEach { slot ->
+            slot.playerItem = null
+            slot.failed = false
+            slot.healInFlight = false
+        }
+        unloadCurrentItem()
+        if (idx in slots.indices && !wasEnded) {
+            if (reloadCurrent) {
+                activate(idx, pos, forceRefresh = false)
+            } else {
+                pendingSeekMs = pos
+            }
+        }
+        emitStateChanged()
+    }
+
     // ── 激活/解析 ──
 
     /**
@@ -735,7 +795,7 @@ class IosQueuePlayer(
         slot.resolveJob?.cancel()
         val context = mediaResolution.capture()
         val trackId = slot.queueItem.track.id
-        slot.resolveJob = scope.launch {
+        slot.resolveJob = scope.launch(Dispatchers.Default) {
             val result = runCatching { mediaResolution.resolve(trackId, context, forceRefresh) }
             val failure = result.exceptionOrNull()
             if (failure is CancellationException) throw failure
@@ -746,7 +806,7 @@ class IosQueuePlayer(
             } else {
                 null
             }
-            // 物化段钉主线程——scope 装配面若给错 dispatcher 也不越约
+            // 物化段钉主线程——AVFoundation 与槽位状态全归主线程
             withContext(Dispatchers.Main) {
                 if (slots.none { it === slot }) return@withContext   // 槽已移除——丢弃
                 val landed = gen == activationGen && slots.getOrNull(logicalIndex) === slot
@@ -785,7 +845,7 @@ class IosQueuePlayer(
                                 loadSlot(slot)
                                 if (hitAgeMs != null && hitAgeMs >= CACHE_PREWARM_AGE_MS) {
                                     // Cache-only prewarm inherits the producing context, never a newer one.
-                                    scope.launch {
+                                    scope.launch(Dispatchers.Default) {
                                         runCatching { mediaResolution.resolve(trackId, context, forceRefresh = true) }
                                             .onFailure { if (it is CancellationException) throw it }
                                     }
@@ -832,7 +892,7 @@ class IosQueuePlayer(
         if (resolver.nowMs() - slot.linkIssuedAtMs < STALE_LINK_REFRESH_MS) return
         val oldItem = slot.playerItem ?: return
         val context = mediaResolution.capture()
-        slot.resolveJob = scope.launch {
+        slot.resolveJob = scope.launch(Dispatchers.Default) {
             // resolveSlot/再激活会 cancel 本 job——挂起点传播取消即自然落空
             val stream = runCatching {
                 mediaResolution.resolve(slot.queueItem.track.id, context, forceRefresh = true)
@@ -891,9 +951,7 @@ class IosQueuePlayer(
     private fun applyPlayWhenReady() {
         if (playWhenReadyFlag) {
             val pendingSeek = loadedSeek
-            if (pendingSeek != null &&
-                (loadedMedia?.loader != null || pendingSeek.positionMs == null || pendingSeek.positionMs > 0L)
-            ) {
+            if (pendingSeek != null && shouldDeferPlayFor(pendingSeek)) {
                 return
             }
             // playImmediatelyAtRate 等价 ExoPlayer play()+speed（rate=速度一步起播）
@@ -911,6 +969,7 @@ class IosQueuePlayer(
         loadedMedia = null
         loadedSlot = null
         player.replaceCurrentItemWithPlayerItem(null)
+        observers.syncStatusPoll()
         // 受保护槽位（loader != null）持有 NSURLSession 与 delegate 循环引用，切走时立即解除槽位引用并 dispose；
         // 非受保护/本地槽位保持原有轻量物化缓存语义（由 refreshItem/release 负责清理）
         if (previous != null) {
@@ -967,8 +1026,8 @@ class IosQueuePlayer(
         }
         when {
             repeatModeFlag == QueuePlayer.REPEAT_ONE -> {
-                // 单曲循环：seek 0 重播，不报 transition（ExoPlayer 同语义）
-                seekLoadedItem(0)
+                // 单曲循环：seek 0 完成后再 playImmediatelyAtRate，避免在 EOF 抢跑竞态
+                seekLoadedItem(0L, deferPlayUntilSettled = true)
                 applyPlayWhenReady()
                 emitStateChanged()
             }
@@ -1049,6 +1108,7 @@ class IosQueuePlayer(
     // ── 上报/对账 ──
 
     private fun emitStateChanged() {
+        observers.syncStatusPoll()
         lastEmitted = Triple(playbackState, isPlaying, durationMs)
         listener?.onStateChanged()
     }
@@ -1063,6 +1123,7 @@ class IosQueuePlayer(
         // 落面分支经 handleLoadedItemFailure -> reportItemFailure 归因上报
         loadedItem?.takeIf { it.status == AVPlayerItemStatusFailed }
             ?.let { handleLoadedItemFailure(it, it.error) }
+        observers.syncStatusPoll()
         val snap = Triple(playbackState, isPlaying, durationMs)
         if (snap != lastEmitted) {
             lastEmitted = snap

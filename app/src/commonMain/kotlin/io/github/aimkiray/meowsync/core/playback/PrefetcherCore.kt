@@ -73,6 +73,11 @@ open class PrefetcherCore(
     protected open suspend fun defaultWarmFirstByte(trackId: String, url: String, snapshot: ResolveSnapshot) {
     }
 
+    /** 启动配置变更观察（独立于 prefetcher.start，底层 AtomicBoolean 保证幂等） */
+    internal fun ensureObservingConfiguration() {
+        scope.launch { resolver.observeConfiguration() }
+    }
+
     /** 幂等启动：开始 collect 队列态与播放意图（仅在有播放意图时预热邻曲，冷启暂停恢复/暂停态零打网） */
     fun start() {
         if (!started.compareAndSet(false, true)) return

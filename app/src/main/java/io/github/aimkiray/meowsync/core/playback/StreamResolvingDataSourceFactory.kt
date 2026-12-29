@@ -148,14 +148,17 @@ internal class ArtifactLinkHealer(
     private val healedLock = Any()
 
     /**
-     * 404 工件链自愈重解：命中判形且未在冷却窗 → 新终链 spec（保留续播位与 resolved.headers）；
-     * 否则 null（原异常上抛）。CE 传播不吞且回滚预算；其余失败归 null（原 404 归因面更准）。
+     * 404 工件链自愈重解：仅限流起始字节位（`dataSpec.position == 0L`）且命中判形、
+     * 未在冷却窗 → 新终链 spec（携 resolved.headers）；中段字节偏移（`position > 0L`）
+     * 不在 DataSource 层透明换源，避免把不同编码/码率的回退流硬拼接到旧字节偏移导致
+     * 解复用器报错或 HTTP 416。其余失败归 null（原 404 上抛）。CE 传播不吞且回滚预算。
      */
     fun healSpec(
         dataSpec: DataSpec,
         error: HttpDataSource.InvalidResponseCodeException,
     ): DataSpec? {
         if (error.responseCode != 404) return null
+        if (dataSpec.position != 0L) return null
         val trackId = artifactTrackIdFromUrl(dataSpec.uri.toString()) ?: return null
         val healKey = "$trackId|${dataSpec.uri.host ?: "none"}:${dataSpec.uri.port}"
         val nowMs = System.nanoTime() / 1_000_000L

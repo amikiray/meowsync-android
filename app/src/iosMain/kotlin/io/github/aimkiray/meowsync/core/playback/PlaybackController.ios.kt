@@ -37,6 +37,23 @@ actual class PlaybackController(
 ) : PlaybackControllerCore(queueManager, settings, scope, isForeground) {
 
     init {
+        // 独立于 prefetcher.start() 在后台 scope 启动 resolver 配置变更观察（幂等）
+        prefetcher.ensureObservingConfiguration()
+        // 前台→后台切入时落盘一次当前播放位置（对拍 Android MeowSyncApp.onActivityStopped；
+        // pollPositionHeartbeat 在后台静默挂起，不再做 60s 定期位点检查点）
+        scope.launch(Dispatchers.Main.immediate) {
+            var wasForeground = isForeground.value
+            isForeground.collect { fg ->
+                if (wasForeground && !fg) {
+                    if (queueManager.queueState.value.current != null &&
+                        (queueManager.playback.value.isPlaying || queueManager.playback.value.playingIntent)
+                    ) {
+                        runCatching { queueManager.persistSnapshot() }
+                    }
+                }
+                wasForeground = fg
+            }
+        }
         // 等价 android `awaitController()` 的 service 拉起语义：attach（幂等）
         // → 邻曲首字节预热（幂等）→ 500ms 轮询喂 playback 流
         scope.launch(Dispatchers.Main) {

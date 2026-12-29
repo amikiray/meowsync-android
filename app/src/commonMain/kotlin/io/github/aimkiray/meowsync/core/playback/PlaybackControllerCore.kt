@@ -92,6 +92,10 @@ open class PlaybackControllerCore(
     private val volumeWriteSeq = AtomicLong(0L)
     private val volumePersistMutex = Mutex()
 
+    @OptIn(ExperimentalAtomicApi::class)
+    private val speedWriteSeq = AtomicLong(0L)
+    private val speedPersistMutex = Mutex()
+
     /**
      * P3 三路合一：意图/状态/错误取 `queueManager.playback` 事件镜像（即沿——
      * 播放键图标与缓冲态零轮询延迟）；`positionMs`/`bufferedMs` 取 [_poll]
@@ -347,9 +351,29 @@ open class PlaybackControllerCore(
     }
 
     /** §8.2 倍速：生效于当前播放器 + 持久化（SettingsRepository 为 common 实现，双端同语义） */
+    @OptIn(ExperimentalAtomicApi::class)
     suspend fun setSpeed(speed: Float) {
-        onPlayerThread { queueManager.setSpeed(speed) }
-        settings.setPlaybackSpeed(speed)
+        val clamped = clampPlaybackSpeed(speed)
+        val seq = speedWriteSeq.addAndFetch(1L)
+        queueManager.beginSpeedWrite()
+        try {
+            onPlayerThread {
+                if (speedWriteSeq.load() == seq) {
+                    queueManager.setSpeed(clamped)
+                }
+            }
+            speedPersistMutex.withLock {
+                if (speedWriteSeq.load() == seq) {
+                    withContext(NonCancellable) {
+                        if (speedWriteSeq.load() == seq) {
+                            settings.setPlaybackSpeed(clamped)
+                        }
+                    }
+                }
+            }
+        } finally {
+            queueManager.endSpeedWrite()
+        }
     }
 
     /**

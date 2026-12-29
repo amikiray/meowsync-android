@@ -11,7 +11,6 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -52,7 +51,7 @@ import platform.Foundation.NSURL
  */
 class IosPlaybackHost(
     private val queueManager: QueueManager,
-    private val settings: SettingsRepository,
+    @Suppress("UNUSED_PARAMETER") settings: SettingsRepository,
     private val scope: CoroutineScope,
     serverUrlProvider: ServerUrlProvider? = null,
     artworkLoader: (suspend (url: String) -> ByteArray?)? = null,
@@ -98,15 +97,13 @@ class IosPlaybackHost(
         queueManager.attachPlayer(player)
         lockScreenBridge.attach(player)
         // AVAudioSession 不在 attach 即激活——冷启 setActive(true) 会抢占其他
-        // app 音频。等价 android ExoPlayer `handleAudioFocus` 口径（仅
-        // playWhenReady 时请求焦点）：观察 `playback.playWhenReady` 播放意图
-        // 流，首个 true 边沿激活（activate 幂等——active 早退；其失败路径不置
-        // active，后续 true 值自然重试）。锁屏命令注册与会话激活解耦无害
-        //（MPRemoteCommandCenter 本就可先注册）。
+        // app 音频。等价 android ExoPlayer `handleAudioFocus` 口径：观察
+        // `playback.playingIntent`（排除自然 ENDED 残留 playWhenReady 防止中断后误抢焦点），
+        // 首个 true 边沿激活（activate 幂等——active 早退；失败不置 active，后续重试）。
         sessionActivationJob?.cancel()
         sessionActivationJob = scope.launch(Dispatchers.Main) {
             queueManager.playback.collect { p ->
-                if (p.playWhenReady) audioSessionCenter.activate()
+                if (p.playingIntent) audioSessionCenter.activate()
             }
         }
         volumeSyncJob?.cancel()
@@ -117,15 +114,10 @@ class IosPlaybackHost(
         }
         restoreJob?.cancel()
         restoreJob = scope.launch(Dispatchers.Main) {
-            // 快照恢复在 attachPlayer 之后；恢复后不自动播（§9.6，Finamp 语义）
+            // 快照恢复在 attachPlayer 之后；恢复后不自动播（§9.6，Finamp 语义）；
+            // 音量与倍速已由 QueueManager 统一缓存并在 attach/restore 校准
             runCatching { queueManager.restoreSnapshot() }
                 .onFailure { platformLogWarn(TAG, "队列快照恢复失败", it) }
-            // §8.2 倍速持久化恢复（仅倍速仍为默认 1.0f 时补齐，不覆写用户已调倍速）
-            runCatching {
-                if (queueManager.playback.value.speed == 1.0f) {
-                    queueManager.setSpeed(settings.playbackSpeed.first())
-                }
-            }.onFailure { platformLogWarn(TAG, "倍速恢复失败", it) }
         }
         // 登记收尾：全链挂接落定才可见——上方任一步抛错则保持 null 待重试
         this.player = player

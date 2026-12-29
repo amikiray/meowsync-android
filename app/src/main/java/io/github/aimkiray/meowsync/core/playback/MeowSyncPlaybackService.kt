@@ -15,7 +15,6 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.aimkiray.meowsync.R
-import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.download.DownloadNotifier
 import io.github.aimkiray.meowsync.core.util.AppForegroundState
 import io.github.aimkiray.meowsync.ui.nav.NavTrampolineActivity
@@ -29,7 +28,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -53,7 +51,7 @@ class MeowSyncPlaybackService : MediaSessionService() {
     private val playbackController: PlaybackController by inject()
     private val playbackErrorHandler: PlaybackErrorHandler by inject()
     private val mediaItemMapper: MediaItemMapper by inject()
-    private val settings: SettingsRepository by inject()
+    private val streamPrefetcher: StreamPrefetcher by inject()
     private val foregroundState: AppForegroundState by inject()
 
     private var mediaSession: MediaSession? = null
@@ -223,15 +221,12 @@ class MeowSyncPlaybackService : MediaSessionService() {
         // repeatMode 边沿 → 通知循环钮图标换档（PlayerInfo 变更联动通知重建重读 prefs）
         exoPlayer.addListener(repeatIconSyncListener)
         exoPlayer.addListener(playbackErrorHandler)
+        streamPrefetcher.ensureObservingConfiguration()
         queueManager.attachPlayer(ExoQueuePlayer(exoPlayer, mediaItemMapper))
         serviceScope.launch {
-            val savedSpeed = runCatching { settings.playbackSpeed.first() }.getOrNull()
-            // 快照恢复在 attachPlayer 之后；不自动播（§9.6）
+            // 快照恢复在 attachPlayer 之后；不自动播（§9.6）；倍速与音量由 QueueManager 持续同步并在 attach/restore 校准，
+            // 避免此处预读旧倍速覆写用户在恢复期间显式重置的 1.0x
             runCatching { queueManager.restoreSnapshot() }
-            // §8.2 playbackParameters.speed 持久化恢复（经 QueueManager 同步 UI 投影）
-            if (savedSpeed != null && queueManager.playback.value.speed == 1.0f) {
-                runCatching { queueManager.setSpeed(savedSpeed) }
-            }
         }
         // player-media volume 持续同步——未写键时切换 Pixel↔iPod 立即更新活播放器与投影，
         // 且仅写 QueueManager/player 不反向持久化默认音量

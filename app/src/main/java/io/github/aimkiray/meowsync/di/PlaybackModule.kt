@@ -120,8 +120,9 @@ private fun buildExoPlayer(
         .also {
             it.repeatMode = Player.REPEAT_MODE_OFF
             it.shuffleModeEnabled = false           // §9.2：队列物理序=播放序，恒 false
-            // 启用硬件 Audio Offload：息屏 1.0x 播歌时由音频 DSP 硬件解码，允许主 CPU 进入
-            // 休眠并释放 ExoPlayer WakeLock；倍速非 1.0x 或不支持格式时 Media3 自动回退软解。
+            // 启用硬件 Audio Offload：1.0x 播歌时由音频 DSP 硬件解码，允许主 CPU 休眠；
+            // 倍速 != 1.0x 时由 ExoQueuePlayer.setSpeed() 显式切 AUDIO_OFFLOAD_MODE_DISABLED
+            // 退回软件变速（Media3 1.8 在 isSpeedChangeSupportRequired=false 下不会自动回退）。
             it.trackSelectionParameters = it.trackSelectionParameters
                 .buildUpon()
                 .setAudioOffloadPreferences(

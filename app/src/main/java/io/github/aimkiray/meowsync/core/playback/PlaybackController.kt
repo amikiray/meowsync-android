@@ -69,6 +69,9 @@ actual class PlaybackController(
     /** 反应式断连信号——用于在暂停/后台静默挂起期及时感知服务断开 */
     private val controllerLostFlow = MutableStateFlow(false)
 
+    /** 反应式活跃 future 标记——确保后台空闲时 ensureServiceUp() 创建的连接能唤醒 init 环纳入 5s 解绑托管 */
+    private val hasControllerFuture = MutableStateFlow(false)
+
     /** 服务因划卡/空闲停服主动解绑标记（StateFlow 化消除与 isForeground 收集器竞序） */
     private val stoppedByTaskRemoval = MutableStateFlow(false)
 
@@ -76,6 +79,8 @@ actual class PlaybackController(
     internal var backgroundUnbindGraceMs: Long = BACKGROUND_UNBIND_GRACE_MS
 
     init {
+        // 独立于 prefetcher.start()（不依赖 MediaController 握手成功）启动 resolver 配置变更观察
+        prefetcher.ensureObservingConfiguration()
         scope.launch {
             isForeground.drop(1).collect { fg ->
                 if (fg) stoppedByTaskRemoval.value = false
@@ -85,11 +90,13 @@ actual class PlaybackController(
             var backoffMs = RECONNECT_INITIAL_MS
             while (isActive) {
                 // 断连态或后台冷启无播放需求门槛：主动停服/后台静置时不复活僵尸 service，
-                // 停此挂起等前台进入或下一次播放命令点火。
-                if ((stoppedByTaskRemoval.value && !hasActivePlayback()) ||
+                // 停此挂起等前台进入或下一次播放命令点火；但若已有活跃 controllerFuture
+                //（如后台空闲时 ensureServiceUp() 创建的连接），须接入内环交由 awaitIdleOrResume() 托管。
+                if (!hasControllerFuture.value && (
+                    (stoppedByTaskRemoval.value && !hasActivePlayback()) ||
                     (controllerLost && !playbackDemanded()) ||
                     (!isForeground.value && !hasActivePlayback())
-                ) {
+                )) {
                     awaitPlaybackDemand()
                     if (hasActivePlayback()) stoppedByTaskRemoval.value = false
                     continue
@@ -187,7 +194,9 @@ actual class PlaybackController(
             queueManager.queueState,
             queueManager.playback,
             stoppedByTaskRemoval,
-        ) { fg, q, p, stopped ->
+            hasControllerFuture,
+        ) { fg, q, p, stopped, hasFuture ->
+            if (hasFuture) return@combine true
             val active = p.playingIntent || p.isPlaying
             if (stopped) {
                 active
@@ -232,13 +241,18 @@ actual class PlaybackController(
         return false
     }
 
+    private fun setControllerFutureLocked(future: ListenableFuture<MediaController>?) {
+        controllerFuture = future
+        hasControllerFuture.value = future != null
+    }
+
     private fun unbindForBackgroundIdle(controller: MediaController) {
         val released = synchronized(futureLock) {
             val cached = controllerFuture
             val isCurrent = cached != null && cached.isDone && !cached.isCancelled &&
                 runCatching { cached.get() }.getOrNull() === controller
             if (isCurrent) {
-                controllerFuture = null
+                setControllerFutureLocked(null)
                 controllerLost = true
                 controllerLostFlow.value = true
                 true
@@ -258,7 +272,7 @@ actual class PlaybackController(
         val futureToRelease = synchronized(futureLock) {
             controllerLost = true
             controllerLostFlow.value = true
-            controllerFuture.also { controllerFuture = null }
+            controllerFuture.also { setControllerFutureLocked(null) }
         } ?: return
         if (futureToRelease.isDone) {
             if (!futureToRelease.isCancelled) {
@@ -338,7 +352,7 @@ actual class PlaybackController(
             val future = futureFactory()
             // 先赋值再挂 DIRECT_EXECUTOR 监听：同步已完成 future 会在 addListener 内联执行回调，
             // 若晚赋值则 `controllerFuture === future` 恒假，controllerLost 永不复位
-            controllerFuture = future
+            setControllerFutureLocked(future)
             future.addListener(
                 {
                     // DIRECT_EXECUTOR：完成回调内联执行——失败即作废缓存，
@@ -354,7 +368,7 @@ actual class PlaybackController(
                         }
                         .onFailure {
                             synchronized(futureLock) {
-                                if (controllerFuture === future) controllerFuture = null
+                                if (controllerFuture === future) setControllerFutureLocked(null)
                             }
                         }
                 },
@@ -395,7 +409,7 @@ actual class PlaybackController(
             val isCurrent = cached != null && cached.isDone && !cached.isCancelled &&
                 runCatching { cached.get() }.getOrNull() === controller
             if (isCurrent) {
-                controllerFuture = null
+                setControllerFutureLocked(null)
                 controllerLost = true
                 controllerLostFlow.value = true
             }
@@ -491,7 +505,7 @@ actual class PlaybackController(
             return null
         }
         synchronized(futureLock) {
-            if (controllerFuture === future) controllerFuture = null
+            if (controllerFuture === future) setControllerFutureLocked(null)
         }
         return null
     }

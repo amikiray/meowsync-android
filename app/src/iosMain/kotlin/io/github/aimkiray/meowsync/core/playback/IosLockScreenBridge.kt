@@ -330,19 +330,22 @@ class IosLockScreenBridge(
         direction: Int,
     ): MPRemoteCommandHandlerStatus {
         val p = player ?: return MPRemoteCommandHandlerStatusNoSuchContent
+        val qid = p.currentQueueId ?: return MPRemoteCommandHandlerStatusNoSuchContent
         val intervalSec = (event as? MPSkipIntervalCommandEvent)?.interval
             ?: if (direction > 0) SKIP_FORWARD_SEC else SKIP_BACKWARD_SEC
         val durationMs = p.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
         val targetMs = (p.positionMs + intervalSec * 1000.0 * direction).toLong()
             .coerceIn(0L, durationMs)
-        launch("skipByInterval") { queueManager.seekTo(targetMs) }
+        launch("skipByInterval") { queueManager.seekTo(targetMs, expectedQueueId = qid) }
         return MPRemoteCommandHandlerStatusSuccess
     }
 
     private fun seekToEvent(event: MPRemoteCommandEvent?): MPRemoteCommandHandlerStatus {
         val e = event as? MPChangePlaybackPositionCommandEvent
             ?: return MPRemoteCommandHandlerStatusCommandFailed
-        launch("seekTo") { queueManager.seekTo((e.positionTime * 1000.0).toLong()) }
+        val qid = player?.currentQueueId ?: return MPRemoteCommandHandlerStatusNoSuchContent
+        val targetMs = (e.positionTime * 1000.0).toLong().coerceAtLeast(0L)
+        launch("seekTo") { queueManager.seekTo(targetMs, expectedQueueId = qid) }
         return MPRemoteCommandHandlerStatusSuccess
     }
 

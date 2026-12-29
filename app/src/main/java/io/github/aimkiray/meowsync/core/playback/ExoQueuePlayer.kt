@@ -4,6 +4,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
@@ -82,6 +83,7 @@ class ExoQueuePlayer(
 
         override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
             if (refreshDepth > 0) return
+            syncAudioOffloadForSpeed(playbackParameters.speed)
             listener?.onStateChanged()
         }
 
@@ -96,6 +98,7 @@ class ExoQueuePlayer(
     }
 
     init {
+        syncAudioOffloadForSpeed(player.playbackParameters.speed)
         player.addListener(playerListener)
     }
 
@@ -234,7 +237,38 @@ class ExoQueuePlayer(
     }
 
     override fun setSpeed(speed: Float) {
+        // Media3 1.8.0 Audio Offload with isSpeedChangeSupportRequired=false does not inspect
+        // playbackParameters.speed during track selection or renderer bypass, so DefaultAudioSink
+        // resets playbackParameters to 1.0x in OUTPUT_MODE_OFFLOAD. Disable offload whenever
+        // speed != 1.0f so software SonicAudioProcessor applies the requested speed.
+        syncAudioOffloadForSpeed(speed)
         player.setPlaybackSpeed(speed)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun syncAudioOffloadForSpeed(speed: Float) {
+        val desiredMode = if (speed == 1.0f) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        val current = player.trackSelectionParameters.audioOffloadPreferences
+        if (current.audioOffloadMode == desiredMode &&
+            !current.isGaplessSupportRequired &&
+            !current.isSpeedChangeSupportRequired
+        ) {
+            return
+        }
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(desiredMode)
+                    .setIsGaplessSupportRequired(false)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build(),
+            )
+            .build()
     }
 
     override fun play() {

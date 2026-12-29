@@ -20,6 +20,8 @@ import io.github.aimkiray.meowsync.core.util.QQ_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.YT_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.platformMonotonicMillis
 import io.ktor.http.Url
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
@@ -92,6 +94,12 @@ class StreamUrlResolver(
     private val resolveEpoch = LinkedHashMap<String, Long>()
     private var epochSeq = 0L
     private var configurationEpoch = 0L
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private val observingConfiguration = AtomicBoolean(false)
+
+    internal class StaleResolveSnapshotException :
+        IllegalStateException("Media resolution context changed")
 
     data class ResolveSnapshot internal constructor(
         internal val trackId: String,
@@ -182,51 +190,70 @@ class StreamUrlResolver(
         if (!connectivity.isOnlineNow()) {
             throw UnplayableException(UnplayableReason.NO_NETWORK_LOCAL_ONLY, trackId)
         }
-        val snapshot = prefetchSnapshot ?: resolveEpochSnapshot(trackId)
-        val base = snapshot.baseUrl?.let(::platformHttpUrlBuilder)
-        val key = cacheKey(snapshot)
-        cacheMutex.withLock {
-            if (isCurrentLocked(snapshot)) {
-                if (forceRefresh) {
-                    resolveCache.remove(key)
-                } else {
-                    resolveCache[key]?.let { entry ->
-                        if (nowMs() - entry.atMs <= TTL_MS) {
-                            putCacheLocked(key, entry) // LRU touch
-                            return entry.stream
-                        }
+        var attempt = 0
+        while (true) {
+            val snapshot = prefetchSnapshot ?: resolveEpochSnapshot(trackId)
+            val base = snapshot.baseUrl?.let(::platformHttpUrlBuilder)
+            val key = cacheKey(snapshot)
+            cacheMutex.withLock {
+                if (isCurrentLocked(snapshot)) {
+                    if (forceRefresh) {
                         resolveCache.remove(key)
+                    } else {
+                        resolveCache[key]?.let { entry ->
+                            if (nowMs() - entry.atMs <= TTL_MS) {
+                                putCacheLocked(key, entry) // LRU touch
+                                return entry.stream
+                            }
+                            resolveCache.remove(key)
+                        }
                     }
                 }
             }
-        }
-        // 服务端已下载工件短路（local-file-shortcut）：本地完成件/联网/正缓存闸
-        // 之后、provider 链之前。Ready → 直产 /file 终链返回——不触达下方缓存
-        // 写块（工件可换可删，终链绝不进 60s 正缓存）；forceRefresh 经 miss 路径
-        // 天然重探测。base 缺省不探测——resolveStream 照原径抛 SERVER_NOT_CONFIGURED。
-        if (base != null) {
-            val verdict = prober.probe(
-                trackId,
-                ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
-            )
-            if (verdict is ServerArtifactProber.ArtifactVerdict.Ready && isCurrent(snapshot)) {
-                return ResolvedStream(artifactFileUrl(base, trackId, verdict.audioPlaylistId))
+            // 服务端已下载工件短路（local-file-shortcut）：本地完成件/联网/正缓存闸
+            // 之后、provider 链之前。Ready → 直产 /file 终链返回——不触达下方缓存
+            // 写块（工件可换可删，终链绝不进 60s 正缓存）；forceRefresh 经 miss 路径
+            // 天然重探测。base 缺省不探测——resolveStream 照原径抛 SERVER_NOT_CONFIGURED。
+            if (base != null) {
+                val verdict = prober.probe(
+                    trackId,
+                    ServerArtifactProber.ArtifactProbeMode.TRIAL_LENIENT,
+                )
+                if (verdict is ServerArtifactProber.ArtifactVerdict.Ready) {
+                    if (isCurrent(snapshot)) {
+                        return ResolvedStream(artifactFileUrl(base, trackId, verdict.audioPlaylistId))
+                    }
+                    // 快照在探测在途已失效：禁止落穿 resolveStream 使用旧 base/配置重打上游
+                    if (prefetchSnapshot != null || attempt >= 1) {
+                        throw StaleResolveSnapshotException()
+                    }
+                    attempt++
+                    continue
+                }
+                if (!cacheMutex.withLock { isCurrentLocked(snapshot) }) {
+                    if (prefetchSnapshot != null || attempt >= 1) {
+                        throw StaleResolveSnapshotException()
+                    }
+                    attempt++
+                    continue
+                }
             }
+            val track = registry.get(trackId)
+            val resolved = resolveStream(
+                trackId,
+                track,
+                base ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId),
+                snapshot.bitRate,
+                snapshot.baseUrl,
+                snapshot.qqLoggedIn,
+            )
+            // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）；
+            // 工件终链判形弃写（与 notePrefetchedStream 同判据——/file 产物不落正缓存）
+            if (!resolved.uri.startsWith("file:") && !isProbedArtifactUrl(trackId, resolved.uri)) {
+                cacheResolved(snapshot, resolved)
+            }
+            return resolved
         }
-        val track = registry.get(trackId)
-        val resolved = resolveStream(
-            trackId,
-            track,
-            base ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, trackId),
-            snapshot.bitRate,
-            snapshot.baseUrl,
-        )
-        // §3.1 补：仅成功结果回写（Unplayable/IO 异常在上方已抛出，不污染缓存）；
-        // 工件终链判形弃写（与 notePrefetchedStream 同判据——/file 产物不落正缓存）
-        if (!resolved.uri.startsWith("file:") && !isProbedArtifactUrl(trackId, resolved.uri)) {
-            cacheResolved(snapshot, resolved)
-        }
-        return resolved
     }
 
     /**
@@ -286,27 +313,35 @@ class StreamUrlResolver(
             snapshot.configurationEpoch == configurationEpoch &&
             snapshot.serverKey == playbackServerKey(baseUrlStore.currentHttpUrlString())
 
-    /** Detect A→B→A even when the same cache key is current again at completion. */
-    internal suspend fun observeConfiguration() = coroutineScope {
-        launch(start = CoroutineStart.UNDISPATCHED) {
-            settings.serverUrl.map(::playbackServerKey).distinctUntilChanged().drop(1).catch { }.collect {
-                cacheMutex.withLock {
-                    resolveCache.clear()
-                    configurationEpoch++
-                    prober.invalidateInFlight()
+    /** Detect A→B→A even when the same cache key is current again at completion. Idempotent. */
+    @OptIn(ExperimentalAtomicApi::class)
+    internal suspend fun observeConfiguration() {
+        if (!observingConfiguration.compareAndSet(false, true)) return
+        try {
+            coroutineScope {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    settings.serverUrl.map(::playbackServerKey).distinctUntilChanged().drop(1).catch { }.collect {
+                        cacheMutex.withLock {
+                            resolveCache.clear()
+                            configurationEpoch++
+                            prober.invalidateInFlight()
+                        }
+                    }
+                }
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    settings.qqLoggedIn.distinctUntilChanged().drop(1).catch { }.collect {
+                        cacheMutex.withLock {
+                            resolveCache.clear()
+                            configurationEpoch++
+                        }
+                    }
+                }
+                settings.audioQuality.distinctUntilChanged().drop(1).catch { }.collect {
+                    cacheMutex.withLock { configurationEpoch++ }
                 }
             }
-        }
-        launch(start = CoroutineStart.UNDISPATCHED) {
-            settings.qqLoggedIn.distinctUntilChanged().drop(1).catch { }.collect {
-                cacheMutex.withLock {
-                    resolveCache.clear()
-                    configurationEpoch++
-                }
-            }
-        }
-        settings.audioQuality.distinctUntilChanged().drop(1).catch { }.collect {
-            cacheMutex.withLock { configurationEpoch++ }
+        } finally {
+            observingConfiguration.store(false)
         }
     }
 
@@ -354,6 +389,7 @@ class StreamUrlResolver(
                 ?: throw UnplayableException(UnplayableReason.SERVER_NOT_CONFIGURED, track.id),
             qualityBitRate(track.id),
             baseUrl,
+            qqLoginKey(track.id),
         )
     }
 
@@ -363,6 +399,7 @@ class StreamUrlResolver(
         base: HttpUrlBuilder,
         br: Int,
         baseUrl: String?,
+        qqLoggedIn: Boolean,
     ): ResolvedStream =
         when {
             FILE_TRACK_ID_RE.matches(trackId) -> ResolvedStream(
@@ -396,7 +433,7 @@ class StreamUrlResolver(
                 // 已知边界：open 失败后不做二次换腿（web `_neFallback`
                 // onloaderror 腿暂未移植）。
                 val boundNeteaseId = track?.neteaseId?.takeIf { it.isNotBlank() }
-                if (boundNeteaseId != null && !settings.qqLoggedIn.first()) {
+                if (boundNeteaseId != null && !qqLoggedIn) {
                     resolveNetease(boundNeteaseId, track, base, br, baseUrl)
                 } else {
                     val mid = track?.qq?.mid

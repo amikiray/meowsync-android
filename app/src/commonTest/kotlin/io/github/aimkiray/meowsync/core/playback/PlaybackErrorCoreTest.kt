@@ -230,19 +230,22 @@ class PlaybackErrorCoreTest {
     }
 
     @Test
-    fun `LOG_ONLY 臂 - 提示落镜像不动播放器 预算复位`() = runTest {
+    fun `LOG_ONLY 臂 - 提示落镜像并暂停收口 预算复位`() = runTest {
         val rig = newRig()
         rig.playN(3)
         val baseOps = rig.player.ops.size
         rig.core.fireTransient("NETWORK")                        // attempt1 记账
         rig.core.fireLogOnly("硬错误提示")
+        runCurrent()
         assertEquals("硬错误提示", rig.qm.playback.value.error)
-        assertEquals(baseOps, rig.player.ops.size)               // 不动播放器
-        // LOG_ONLY 复位预算——下一瞬时错误回 attempt1（1s 而非 2s）
+        assertEquals(listOf("pause"), rig.player.ops.drop(baseOps))
+        // 用户再次起播后，LOG_ONLY 已复位预算——下一瞬时错误回 attempt1（1s 而非 2s）
+        rig.qm.play()
+        val afterPlayOps = rig.player.ops.size
         rig.core.fireTransient("NETWORK")
         advanceTimeBy(999); runCurrent()
-        assertTrue(rig.player.ops.drop(baseOps).none { it == "play" })
+        assertTrue(rig.player.ops.drop(afterPlayOps).none { it == "play" })
         advanceTimeBy(1); runCurrent()
-        assertEquals(1, rig.player.ops.drop(baseOps).count { it == "play" })
+        assertEquals(1, rig.player.ops.drop(afterPlayOps).count { it == "play" })
     }
 }
