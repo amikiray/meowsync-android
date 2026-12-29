@@ -90,10 +90,12 @@ internal actual fun platformRelativePath(file: PlatformFile, base: PlatformFile)
     return (ups + fSegs.drop(i)).joinToString("/")
 }
 
-internal actual fun formUrlDecode(value: String): String = percentDecode(value, plusAsSpace = true)
+internal actual fun formUrlDecode(value: String): String =
+    percentDecode(value, plusAsSpace = true, strict = true)
 
 internal actual fun lastUrlPathSegment(url: String): String? {
-    // OkHttp 口径的最小镜像：仅 http/https scheme；authority 后首个 '/' 起为 path
+    // OkHttp 口径的最小镜像：仅 http/https scheme；authority 后首个 '/' 起为 path；
+    // 非法或截断的 '%' 转义按字面保留（不抛 IllegalArgumentException），与 OkHttp HttpUrl 一致。
     val schemeEnd = url.indexOf("://")
     if (schemeEnd <= 0) return null
     val scheme = url.substring(0, schemeEnd)
@@ -104,7 +106,7 @@ internal actual fun lastUrlPathSegment(url: String): String? {
     val pathStart = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }
     if (pathStart < 0 || rest[pathStart] != '/') return ""
     val path = rest.substring(pathStart).substringBefore('?').substringBefore('#')
-    return percentDecode(path.split('/').last(), plusAsSpace = false)
+    return percentDecode(path.split('/').last(), plusAsSpace = false, strict = false)
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -225,8 +227,8 @@ private fun hexValue(c: Char): Int = when (c) {
     else -> -1
 }
 
-/** %XX 字节段 UTF-8 解码；`plusAsSpace` 模拟 URLDecoder 的 '+'→' '（path 段为 false） */
-private fun percentDecode(value: String, plusAsSpace: Boolean): String {
+/** %XX 字节段 UTF-8 解码；`plusAsSpace` 模拟 URLDecoder 的 '+'→' '，`strict=false` 对齐 OkHttp 保留非法 '%' */
+private fun percentDecode(value: String, plusAsSpace: Boolean, strict: Boolean): String {
     val out = StringBuilder(value.length)
     var i = 0
     while (i < value.length) {
@@ -238,19 +240,31 @@ private fun percentDecode(value: String, plusAsSpace: Boolean): String {
             }
             c == '%' -> {
                 val bytes = ArrayList<Byte>()
+                var literalPercent = false
                 while (i < value.length && value[i] == '%') {
-                    if (i + 2 >= value.length) {
-                        throw IllegalArgumentException("Incomplete trailing escape (%) in $value")
-                    }
-                    val hi = hexValue(value[i + 1])
-                    val lo = hexValue(value[i + 2])
+                    val hasTwoChars = i + 2 < value.length
+                    val hi = if (hasTwoChars) hexValue(value[i + 1]) else -1
+                    val lo = if (hasTwoChars) hexValue(value[i + 2]) else -1
                     if (hi < 0 || lo < 0) {
-                        throw IllegalArgumentException("Illegal hex characters in escape (%) in $value")
+                        if (strict) {
+                            if (!hasTwoChars) {
+                                throw IllegalArgumentException("Incomplete trailing escape (%) in $value")
+                            }
+                            throw IllegalArgumentException("Illegal hex characters in escape (%) in $value")
+                        }
+                        literalPercent = true
+                        i++
+                        break
                     }
                     bytes += ((hi shl 4) or lo).toByte()
                     i += 3
                 }
-                out.append(bytes.toByteArray().decodeToString(throwOnInvalidSequence = false))
+                if (bytes.isNotEmpty()) {
+                    out.append(bytes.toByteArray().decodeToString(throwOnInvalidSequence = false))
+                }
+                if (literalPercent) {
+                    out.append('%')
+                }
             }
             else -> {
                 out.append(c)

@@ -193,6 +193,7 @@ val iosDownloadModule: Module =
                 userAgent = iosUserAgent(),
                 backgroundSessionIdentifier = IOS_BACKGROUND_DOWNLOAD_SESSION_ID,
                 serverReachability = { get<ServerReachability>() },
+                onSessionExpired = { get<SessionManager>().notifySessionExpired() },
             )
         }
         single<DownloadNetworkPort> { IosDownloadNetworkPort(get()) }

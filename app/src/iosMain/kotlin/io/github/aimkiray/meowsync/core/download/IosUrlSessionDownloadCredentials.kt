@@ -45,6 +45,9 @@ internal fun buildDownloadRequest(
 private const val COOKIE_PATH = "MeowSync.SessionCookiePath"
 private const val CLEAN_REDIRECT_CHAIN = "MeowSync.CleanRedirectChain"
 
+internal fun NSURLSessionTask.hasCrossedOrigin(): Boolean =
+    taskDescription == CLEAN_REDIRECT_CHAIN
+
 internal fun stripRedirectSessionCredentials(
     session: NSURLSession,
     task: NSURLSessionTask,
@@ -55,12 +58,15 @@ internal fun stripRedirectSessionCredentials(
     completionHandler: (NSURLRequest?) -> Unit,
 ) {
     val original = task.originalRequest
-    val originalUrl = original?.URL ?: stateLock.locked { transfersFor(session)[task.taskIdentifier] }
-        ?.takeUnless { it.isDownloadTask }
-        ?.let { NSURL.URLWithString(it.requestUrl) }
+    val transfer = stateLock.locked { transfersFor(session)[task.taskIdentifier] }
+        ?.takeIf { !it.isDownloadTask && sameTaskIdentity(it.task, task) }
+    val originalUrl = original?.URL ?: transfer?.let { NSURL.URLWithString(it.requestUrl) }
     val source = willPerformHTTPRedirection.URL
     val crossesOrigin = !sameOrigin(originalUrl, newRequest.URL) || !sameOrigin(source, newRequest.URL)
-    if (crossesOrigin) task.taskDescription = CLEAN_REDIRECT_CHAIN
+    if (crossesOrigin) {
+        task.taskDescription = CLEAN_REDIRECT_CHAIN
+        transfer?.withTransferLock { transfer.crossedOrigin = true }
+    }
     val next = runCatching {
         cleanDownloadRedirect(original, source, newRequest, task.taskDescription == CLEAN_REDIRECT_CHAIN)
     }.getOrNull()

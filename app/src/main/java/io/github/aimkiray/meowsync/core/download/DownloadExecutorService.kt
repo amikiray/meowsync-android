@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -67,7 +68,10 @@ class DownloadExecutorService : Service() {
         collectJob = serviceScope.launch {
             // 等待 Room 完成至少一次真实发射（含空表），避免 START_STICKY 冷启在空种子帧误停或空表 conflate 永挂
             downloads.downloadsLoaded.first { it }
-            downloads.downloads.collect { rows ->
+            combine(
+                downloads.downloads,
+                downloads.dispatchBlocked,
+            ) { rows, _ -> rows }.collect { rows ->
                 onRows(rows)
             }
         }
@@ -112,11 +116,17 @@ class DownloadExecutorService : Service() {
      * 闩回写 → 收尾沿有完成先发静态完成通知 → 再按活跃态收口/刷新进度。
      */
     private fun onRows(rows: List<DownloadEntity>) {
-        val active = rows.count {
-            it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
-        }
+        val running = rows.count { it.state == DownloadState.RUNNING }
+        val queued = rows.count { it.state == DownloadState.QUEUED }
+        val active = running + queued
         // Room 流略滞后于新起 worker 时：活跃 worker 仍在飞，推迟空批收尾沿（防误发完成通知）
         if (active == 0 && downloads.hasActiveWorkers()) return
+        // QUEUED 项被 wifiOnly/凭据/换服阻断且无活跃 worker（且无未落盘 RUNNING 滞后帧）：
+        // 直接停 FGS 避免占用 Android 15 dataSync 6h 配额，且不发批次完成通知（解阻后由 register 重拉起）
+        if (running == 0 && queued > 0 && !downloads.hasActiveWorkers() && downloads.isDispatchBlocked()) {
+            stopSelf()
+            return
+        }
         val d = decideBatchEdge(rows, sawActive, batchStartMs, System.currentTimeMillis())
         sawActive = d.sawActive
         batchStartMs = d.batchStartMs

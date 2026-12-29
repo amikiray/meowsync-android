@@ -2,7 +2,9 @@
 
 package io.github.aimkiray.meowsync.core.download
 
+import io.github.aimkiray.meowsync.core.network.sameOrigin
 import io.github.aimkiray.meowsync.core.util.iosNsLog
+import io.ktor.http.Url
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -64,9 +66,12 @@ internal class IosDownloadTransfer(
     private val noteServerContact: (String) -> Unit,
     val lineage: DownloadLineage? = null,
     val validator: ResumeValidator? = null,
+    private val serverBaseUrl: () -> String? = { null },
+    private val onSessionExpired: () -> Unit = {},
 ) {
     var task: NSURLSessionTask? = null
     var finalUrl: String = requestUrl
+    var crossedOrigin = false       // 重定向曾跨出初始源（禁授信 x-ms-auth）
 
     var classified = false          // download task：task.response 已分类
     var sawHttpResponse = false     // 已拿到任意 HTTP 应答（S1 证活记账信号）
@@ -200,7 +205,9 @@ internal class IosDownloadTransfer(
         var launchGate = false
         var missingResponse = false
         var sawHttp = false
+        var sessionExpired = false
         var abort: Throwable? = null
+        val baseUrl = serverBaseUrl()
         locked {
             if (!classified) {
                 classified = true
@@ -208,13 +215,17 @@ internal class IosDownloadTransfer(
                 if (r == null) {
                     missingResponse = true
                 } else {
-                    abort = classifyDownloadResponse(this, r)
+                    abort = classifyDownloadResponse(this, r, baseUrl)
                     launchGate = abort == null
                     sawHttp = sawHttpResponse
+                    sessionExpired = (abort as? DownloadHttpException)?.let {
+                        it.code == 401 && it.authMarked
+                    } == true
                 }
             }
         }
         if (sawHttp) noteServerContact(requestUrl)
+        if (sessionExpired) runCatching { onSessionExpired() }
         when {
             missingResponse -> {
                 setAbort(IOException("no response"))
@@ -292,58 +303,79 @@ internal class IosDownloadTransfer(
         }
         if (failure != null) {
             // 中止面：未并入的暂存件清除（已并入的 .part 保留续传语义）
-            runCatching { FileSystem.SYSTEM.delete(staged) }
+            cleanupStaged()
             fail(failure)
             return
         }
-        val bytes = try {
-            // finishClaimed 单认领保证此时已独占终态；先锁内读取必要字段，
-            // 再锁外执行大文件 mergeStaged + fsync，不阻塞任何并发锁
-            val snapshot = locked {
-                if (aborted) throw IOException("download aborted before merging part")
-                Triple(prefix, written, expectedTotal)
+        // 不在 delegateQueue 上并入 partFile / fsync：把终态元数据回传给 executeOnce，
+        // 由 worker 协程在 workerDispatcher 上完成 mergeStaged + lineage + fsync，
+        // 保证 cancel/redownload/server-switch 的 job.join() 严格等待全部 partFile 写收口。
+        val outcome: Any = locked {
+            if (aborted) {
+                abortError ?: IOException("download aborted before finalizing part")
+            } else {
+                DownloadResult(
+                    bytes = prefix + written,
+                    totalBytes = expectedTotal,
+                    contentType = contentType,
+                    contentDisposition = contentDisposition,
+                    url = finalUrl,
+                )
             }
-            mergeStaged()
-            val actual = partFile.diskLength() ?: throw DownloadLengthException()
-            val (snapPrefix, snapWritten, snapExpectedTotal) = snapshot
-            if (actual != snapPrefix + snapWritten || (snapExpectedTotal != null && actual != snapExpectedTotal)) {
-                if (!isDownloadTask && actual == snapPrefix + snapWritten &&
-                    snapExpectedTotal?.let { actual < it } == true && lineage?.read() != null
-                ) throw IOException("short download response")
-                throw DownloadLengthException()
-            }
-            fsync()
-            actual
-        } catch (e: Throwable) {
-            runCatching { FileSystem.SYSTEM.delete(staged) }
-            fail(e)
+        }
+        if (outcome is Throwable) {
+            cleanupStaged()
+            fail(outcome)
             return
         }
-        // 锁外读字段安全：finish 仅经 maybeFinish 的 finishClaimed 单认领
-        // 进入——锁获取建立 happens-before，此前所有锁内写对本方可见
-        iosNsLog(
-            "DLTransport: 完成 bytes=${prefix + written} total=${expectedTotal ?: -1}",
-        )
-        complete(
-            DownloadResult(
-                bytes = bytes,
-                totalBytes = expectedTotal,
-                contentType = contentType,
-                contentDisposition = contentDisposition,
-                url = finalUrl,
-            ),
-        )
+        complete(outcome as DownloadResult)
     }
 
-    /** download task：staged→.part（append→追加写；否则原子改名=截断重写） */
-    private fun mergeStaged() {
-        if (!isDownloadTask) return
+    /**
+     * executeOnce 收口段（运行于 workerDispatcher，处于 job.join() 同步边界内）：
+     * 对 downloadTask 将 UUID 独占的 staged 合并进 partFile 并写入强 ETag 血缘，
+     * 校验盘上实际字节并执行 fsync。
+     */
+    internal fun finalizePart(result: DownloadResult): DownloadResult {
+        val snapshot = locked {
+            if (aborted) {
+                throw (abortError ?: CancellationException("download aborted before merging part"))
+            }
+            FinalizeSnapshot(prefix, written, expectedTotal, remainingBytes, responseEtag)
+        }
+        if (isDownloadTask) {
+            mergeStaged(snapshot)
+        }
+        val actual = partFile.diskLength() ?: throw DownloadLengthException()
+        if (actual != snapshot.prefix + snapshot.written ||
+            (snapshot.expectedTotal != null && actual != snapshot.expectedTotal)
+        ) {
+            if (!isDownloadTask && actual == snapshot.prefix + snapshot.written &&
+                snapshot.expectedTotal?.let { actual < it } == true && lineage?.read() != null
+            ) throw IOException("short download response")
+            throw DownloadLengthException()
+        }
+        fsync()
+        iosNsLog(
+            "DLTransport: 完成 bytes=$actual total=${snapshot.expectedTotal ?: -1}",
+        )
+        return result.copy(bytes = actual)
+    }
+
+    internal fun cleanupStaged() {
+        if (isDownloadTask) {
+            runCatching { FileSystem.SYSTEM.delete(staged) }
+        }
+    }
+
+    /** download task：staged→.part（append→追加写；否则原子改名=截断重写并记录血缘） */
+    private fun mergeStaged(snapshot: FinalizeSnapshot) {
         val stagedSize = FileSystem.SYSTEM.metadataOrNull(staged)?.takeIf { it.isRegularFile }?.size
-        if (stagedSize == null || stagedSize != written ||
-            remainingBytes?.let { stagedSize != it } == true
+        if (stagedSize == null || stagedSize != snapshot.written ||
+            snapshot.remainingBytes?.let { stagedSize != it } == true
         ) throw DownloadLengthException()
-        if (prefix > 0) {
-            if (partFile.diskLength() != prefix) throw DownloadLengthException()
+        if (snapshot.prefix > 0) {
+            if (partFile.diskLength() != snapshot.prefix) throw DownloadLengthException()
             // okio Closeable 非 AutoCloseable（非 JVM）——手管 try/finally
             val sink = FileSystem.SYSTEM.appendingSink(partFile.path).buffer()
             try {
@@ -359,8 +391,17 @@ internal class IosDownloadTransfer(
             lineage?.clear()
             partFile.removeDownloadPart()
             FileSystem.SYSTEM.atomicMove(staged, partFile.path)
+            lineage?.record(snapshot.responseEtag, snapshot.expectedTotal)
         }
     }
+
+    private data class FinalizeSnapshot(
+        val prefix: Long,
+        val written: Long,
+        val expectedTotal: Long?,
+        val remainingBytes: Long?,
+        val responseEtag: String?,
+    )
 
     /** android `out.fd.sync()` 等价——`NSFileHandle.synchronizeAndReturnError` */
     private fun fsync() {
@@ -465,17 +506,26 @@ internal fun sameTaskIdentity(registered: NSURLSessionTask?, event: NSURLSession
  * content 头提取）。返回 null=接受；非 null=归因错误。须在 `stateLock` 内调
  *（调用点经 `IosDownloadTransfer.locked`/主类 `locked`——同一锁实例）。
  */
-internal fun classifyDownloadResponse(t: IosDownloadTransfer, response: NSURLResponse): Throwable? {
+internal fun classifyDownloadResponse(
+    t: IosDownloadTransfer,
+    response: NSURLResponse,
+    serverBaseUrl: String? = null,
+): Throwable? {
     val resp = response as? NSHTTPURLResponse
         ?: return IOException("non-http response")
     // 拿到任意 HTTP 应答（含非 2xx——服务器活着）即证活；记账在调用点
     // 出锁后执行（S1，`ServerContactInterceptor` 同口径）
     t.sawHttpResponse = true
     val code = resp.statusCode
-    // D8：x-ms-auth 提取与 android `OkHttpDownloader.isAuthMarked` 同口径
-    //（头名大小写不敏感，值 = required）——416/非 2xx 双分支同带，供引擎
-    // `401 && authMarked → AUTH`（裸 401 → HTTP_401）
-    val authMarked = resp.isAuthMarked()
+    // D8：x-ms-auth 仅对配置服务端同源且未跨源重定向的响应授信（对齐 Android
+    // OutboundHopInterceptor 剥除跨源 SESSION_AUTH_HEADER），防第三方 CDN 伪造 AUTH/会话失效。
+    val serverOriginUrl = serverBaseUrl?.let { runCatching { Url(it) }.getOrNull() }
+    val crossedOrigin = t.crossedOrigin || t.task?.hasCrossedOrigin() == true
+    val trustedServerOrigin = serverOriginUrl != null &&
+        !crossedOrigin &&
+        sameOrigin(NSURL.URLWithString(t.requestUrl), serverOriginUrl) &&
+        sameOrigin(resp.URL, serverOriginUrl)
+    val authMarked = trustedServerOrigin && resp.isAuthMarked()
     when {
         code == HTTP_RANGE_NOT_SATISFIABLE.toLong() -> {
             iosNsLog("DLTransport: 416 resumeFrom=${t.resumeFrom}（清档整下）")
