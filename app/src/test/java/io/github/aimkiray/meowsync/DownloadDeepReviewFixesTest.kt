@@ -1170,14 +1170,17 @@ class DownloadDeepReviewFixesTest {
         val dao = InMemoryDownloadDao()
         val layout = DownloadLayout(tmp.newFolder("dl-dekker-io")) { Long.MAX_VALUE }
         val connectivity = FakeConnectivityObserver(initial = true).apply { unmetered = false }
-        var wifiBlockedReads = 0
-        var failSecondRead = false
+        var armed = false
+        var recheckThrows = 0
+        var managerRef: TrackDownloadManager? = null
         val prefsState = MutableStateFlow<Preferences>(
             preferencesOf(SettingsRepository.KEY_WIFI_ONLY to true),
         )
         val flakyStore = object : DataStore<Preferences> {
             override val data: Flow<Preferences> = flow {
-                if (failSecondRead && ++wifiBlockedReads == 2) {
+                if (armed && managerRef?.isWaitingForWifiForTest == true) {
+                    armed = false
+                    recheckThrows++
                     throw kotlinx.io.IOException("transient DataStore read error")
                 }
                 emit(prefsState.value)
@@ -1207,16 +1210,21 @@ class DownloadDeepReviewFixesTest {
             workerDispatcher = dispatcher,
             clock = { 10_000L },
             readyCredentialGeneration = MutableStateFlow(1L),
-        )
+        ).also { managerRef = it }
         runTest(scheduler) {
             try {
                 scope.runCurrent()
-                // Arm failure on the 2nd read (the Dekker recheck right after waitingForWifi.store(true))
-                wifiBlockedReads = 0
-                failSecondRead = true
                 assertEquals(EnqueueResult.ENQUEUED, manager.enqueue(track("dekker_io"), null))
+                // Arm throw after enqueue() finishes so only pumpOnce()'s Dekker recheck
+                // (while waitingForWifi == true) triggers the transient DataStore IOException.
+                armed = true
                 scope.runCurrent()
 
+                assertEquals(
+                    "Injected IOException must trigger inside Dekker wifiBlocked() recheck",
+                    1,
+                    recheckThrows,
+                )
                 // waitingForWifi MUST be cleared by finally even though the recheck threw IOException
                 assertFalse(
                     "waitingForWifi must not leak true after transient DataStore error",
