@@ -45,6 +45,8 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlProvider
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.unlock.ManualBindingProbe
 import io.github.aimkiray.meowsync.core.unlock.ManualProbe
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -416,7 +418,10 @@ class FakePrefsDataStore(initial: Preferences = emptyPreferences()) : DataStore<
  * iosTest=随机 NSUserDefaults suite）。QueueManager 等偏好链钉测用；
  * 默认参数只在 expect 面声明。
  */
-expect fun testSettingsRepository(initial: Preferences = emptyPreferences()): SettingsRepository
+expect fun testSettingsRepository(
+    initial: Preferences = emptyPreferences(),
+    ioDispatcher: CoroutineDispatcher = platformIoDispatcher,
+): SettingsRepository
 
 /**
  * 内存 `SessionManager`——`SessionCookieJar` 为 expect 类（构造面仅平台可见），

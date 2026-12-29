@@ -90,7 +90,8 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
-@OptIn(ExperimentalCoroutinesApi::class, UnstableApi::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackDeepReviewFixesTest {
 
     private val src = QueueSource(QueueItemSourceType.PLAYLIST, "pl-deep", "DeepReview")
@@ -443,7 +444,7 @@ class PlaybackDeepReviewFixesTest {
             try {
                 val baseA = "http://server-a.local/".toHttpUrl()
                 val baseB = "http://server-b.local/".toHttpUrl()
-                val settings = testSettingsRepository()
+                val settings = testSettingsRepository(ioDispatcher = main)
                 settings.setServerUrl(baseA.toString())
                 val urlStore = FakeServerUrlStore(baseA)
                 val api = FakeMeowSyncApi()

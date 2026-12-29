@@ -18,6 +18,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -90,9 +91,12 @@ class PrefetcherCoreTest {
         val high = SettingsRepository.QUALITY_HIGH
         val standard = SettingsRepository.QUALITY_STANDARD
         val service = FakeServerUrlProvider(original)
-        val settings = testSettingsRepository(preferencesOf(
-            SettingsRepository.KEY_AUDIO_QUALITY to high,
-        ))
+        val settings = testSettingsRepository(
+            initial = preferencesOf(
+                SettingsRepository.KEY_AUDIO_QUALITY to high,
+            ),
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
         settings.setServerUrl(original)
         val r = StreamUrlResolver(
             MusicRepository(api, JsonUtil.json), downloads, settings, connectivity, registry, service,

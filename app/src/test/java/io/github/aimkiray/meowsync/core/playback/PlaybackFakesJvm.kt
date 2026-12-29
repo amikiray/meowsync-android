@@ -8,6 +8,7 @@ import io.github.aimkiray.meowsync.core.network.ServerUrlStore
 import io.github.aimkiray.meowsync.core.network.SessionCookieJar
 import io.github.aimkiray.meowsync.core.network.SessionManager
 import io.github.aimkiray.meowsync.core.network.SharedPrefsCookieStore
+import kotlinx.coroutines.CoroutineDispatcher
 import okhttp3.HttpUrl
 
 /**
@@ -22,8 +23,11 @@ class FakeServerUrlStore(var url: HttpUrl? = null) : ServerUrlStore {
 }
 
 /** 真 `SettingsRepository` + 内存载体（`MapSharedPreferences` 兜 SP 双写路径） */
-actual fun testSettingsRepository(initial: Preferences): SettingsRepository =
-    SettingsRepository(FakePrefsDataStore(initial), KeyValueStore(MapSharedPreferences()))
+actual fun testSettingsRepository(
+    initial: Preferences,
+    ioDispatcher: CoroutineDispatcher,
+): SettingsRepository =
+    SettingsRepository(FakePrefsDataStore(initial), KeyValueStore(MapSharedPreferences()), ioDispatcher)
 
 /** `SessionCookieJar` actual 内存载体——`MapSharedPreferences` 同 store 复用 */
 actual fun testSessionManager(): SessionManager =
