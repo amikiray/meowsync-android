@@ -2,40 +2,18 @@
 # xcodebuild 模拟器无签名构建。签名/archive/TestFlight 上传留手动
 # （本地 Xcode 或 runbook 命令行径），见 docs/IOS-RELEASE-RUNBOOK.md。
 # 扩展点：secrets（证书/App Store Connect API key）就绪后可在本文件
-# 追加 archive+upload job；macos 分钟计费 $0.062/min，注意月耗。
+# 追加 archive+upload job；Private 仓库 macos-latest 按 10× 分钟数计费
+# （$0.062/min），为避免 push/PR/merge/tag 重复触发打满月度额度，当前仅保留
+# workflow_dispatch 手动按需触发；若后续放宽额度可按需恢复 push(branches: [main])。
 
 name: iOS
 
 on:
-  push:
-    paths:
-      - 'app/src/iosMain/**'
-      - 'app/src/iosTest/**'
-      - 'app/src/commonMain/**'
-      - 'app/src/commonTest/**'
-      - 'iosApp/**'
-      - 'gradle/**'
-      - 'app/build.gradle.kts'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'gradlew'
-      - '.github/workflows/ios.yml'
-  pull_request:
-    paths:
-      - 'app/src/iosMain/**'
-      - 'app/src/iosTest/**'
-      - 'app/src/commonMain/**'
-      - 'app/src/commonTest/**'
-      - 'iosApp/**'
-      - 'gradle/**'
-      - 'app/build.gradle.kts'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'gradlew'
-      - '.github/workflows/ios.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   compile-check:
