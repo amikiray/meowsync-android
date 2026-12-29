@@ -7,8 +7,10 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
@@ -82,6 +84,23 @@ class ThemePackPickStageIosTest {
         stagePickedFile(src.fileUrl(), dest)
         assertTrue(fs.exists(dest))
         assertContentEquals(readAll(src), readAll(dest))
+    }
+
+    @Test
+    fun `取消拷贝 - 立即删除暂存残件并重抛 CancellationException`() {
+        val src = writeSrc("cancel.bin", Random.nextBytes(128))
+        val dest = workDir / "pick-cancel.zip"
+        var checks = 0
+        assertFailsWith<CancellationException> {
+            stagePickedFile(
+                src.fileUrl(),
+                dest,
+                maxBytes = 1024,
+                chunkBytes = 16,
+                isCancelled = { ++checks >= 3 },
+            )
+        }
+        assertFalse(fs.exists(dest))
     }
 
     private fun writeSrc(name: String, bytes: ByteArray): Path {

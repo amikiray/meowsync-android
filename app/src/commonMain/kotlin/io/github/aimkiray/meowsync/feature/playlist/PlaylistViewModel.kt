@@ -51,8 +51,11 @@ import kotlin.concurrent.atomics.decrementAndFetch
 import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,6 +157,9 @@ class PlaylistViewModel(
 
     /** 本地删除进行中标记：抑制 sync.deleteSyncedPlaylist 落墓碑瞬间闪出错误页 */
     private val deletingLib = AtomicBoolean(false)
+
+    /** 服务端歌单删除在途防重：pop 完成前连点确认不重发 DELETE */
+    private val deletingSrv = AtomicBoolean(false)
 
     /** 本地删除返回上级页（lib/srv 删除成功后消费一次） */
     private val _close = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -797,8 +803,9 @@ class PlaylistViewModel(
                     music.cloudSearch(q, limit = 20).songs
                 }
             }.onSuccess { list ->
+                val deduped = list.distinctBy { it.id }
                 _songPicker.update {
-                    it.copy(searching = false, results = list, error = null, searched = true)
+                    it.copy(searching = false, results = deduped, error = null, searched = true)
                 }
             }.onFailure { e ->
                 _songPicker.update {
@@ -870,32 +877,44 @@ class PlaylistViewModel(
      * 404 按成功计（幂等删——目标终态已成立）。
      * lib_ 本地删除本身足够快，维持 viewModelScope await 原路。
      */
+    @OptIn(DelicateCoroutinesApi::class)
     fun deletePlaylist() {
         val r = ref ?: return
         if (currentIsUploads()) return
         when (r.scope) {
             Scope.SRV -> {
                 val dbId = r.raw.toLongOrNull() ?: return
+                if (!deletingSrv.compareAndSet(false, true)) return
+                ServerPlaylistEvents.postDeleteStarted(dbId)
                 _close.tryEmit(Unit)
-                appScope.launch {
-                    runCatching { apiCall(json) { api.deletePlaylist(dbId) } }
-                        .onSuccess { resp ->
-                            if (resp.code == 200 || resp.code == 404) {
-                                ServerPlaylistEvents.postDeleted(dbId)
-                                AppNotices.post("已删除")
-                            } else {
-                                AppNotices.post("删除失败 (${resp.code})")
-                            }
+                appScope.launch(start = CoroutineStart.ATOMIC) {
+                    var succeeded = false
+                    try {
+                        ensureActive()
+                        val resp = apiCall(json) { api.deletePlaylist(dbId) }
+                        if (resp.code == 200 || resp.code == 404) {
+                            succeeded = true
+                            ServerPlaylistEvents.postDeleted(dbId)
+                            AppNotices.post("已删除")
+                        } else {
+                            AppNotices.post("删除失败 (${resp.code})")
                         }
-                        .onFailure { e ->
-                            if (e is CancellationException) throw e    // 协程取消不可吞
-                            if (e is ApiException && (e.code == 404 || e.httpStatus == 404)) {
-                                ServerPlaylistEvents.postDeleted(dbId)
-                                AppNotices.post("已删除")
-                            } else {
-                                AppNotices.post(e.userMessage())
-                            }
+                    } catch (e: CancellationException) {
+                        throw e    // 协程取消不可吞
+                    } catch (e: Exception) {
+                        if (e is ApiException && (e.code == 404 || e.httpStatus == 404)) {
+                            succeeded = true
+                            ServerPlaylistEvents.postDeleted(dbId)
+                            AppNotices.post("已删除")
+                        } else {
+                            AppNotices.post(e.userMessage())
                         }
+                    } finally {
+                        if (!succeeded) {
+                            deletingSrv.store(false)
+                            ServerPlaylistEvents.postDeleteFailed(dbId)
+                        }
+                    }
                 }
             }
             Scope.LIB -> {

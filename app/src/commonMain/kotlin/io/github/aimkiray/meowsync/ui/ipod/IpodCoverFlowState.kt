@@ -188,3 +188,33 @@ fun stepCoverFlowBacksideIndex(rowCount: Int, current: Int, delta: Int): Int {
 
 fun clampCoverFlowBacksideIndex(rowCount: Int, current: Int): Int =
     if (rowCount <= 0) 0 else current.coerceIn(0, rowCount - 1)
+
+/**
+ * Leaving Cover Flow (e.g. Long-MENU → Main) drops backside/playing state so
+ * the backside loader unsubscribes immediately and re-entering Cover Flow
+ * starts cleanly in Browse at the preserved [CoverFlowSelectionState.activeIndex].
+ */
+internal fun resetCoverFlowOnPageLeave(
+    state: CoverFlowSelectionState,
+    page: IpodHomePage,
+): CoverFlowSelectionState =
+    if (page == IpodHomePage.CoverFlow) {
+        state
+    } else {
+        state.copy(selectedPlaylistId = null, playing = false, backsideIndex = 0)
+    }
+
+/**
+ * Unwind embedded Playing back to Backside whenever the playback queue has no
+ * current track (e.g. queue cleared externally or restored empty), preventing
+ * a half-blank Playing screen with no controls.
+ */
+internal fun unwindCoverFlowPlayingWithoutQueue(
+    state: CoverFlowSelectionState,
+    hasCurrentTrack: Boolean,
+): CoverFlowSelectionState =
+    if (state.mode == CoverFlowMode.Playing && !hasCurrentTrack) {
+        state.copy(playing = false)
+    } else {
+        state
+    }

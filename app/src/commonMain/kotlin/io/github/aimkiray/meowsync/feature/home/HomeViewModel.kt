@@ -246,6 +246,9 @@ class HomeViewModel(
      */
     private val pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
 
+    /** 详情屏发起乐观删时快照的原行与下标（仅主线程收集器访问），用于失败回滚 */
+    private val remoteOptimisticDeletes = HashMap<Long, Pair<ServerPlaylist, Int>>()
+
     /** library tab 下拉刷新指示（syncNow 驱动） */
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -267,14 +270,44 @@ class HomeViewModel(
             runSuspendCatching { apiCall(json) { api.qqStatus() } }
                 .onSuccess { if (it.code == 200) settings.setQqLoggedIn(it.loggedIn) }
         }
-        // 详情屏 srv_ 乐观删回播（ServerPlaylistEvents）：摘行 + 清在途登记，防幽灵行
+        // 详情屏 srv_ 乐观删全生命周期回播（单通道保序：Started -> Succeeded/Failed）
         viewModelScope.launch {
-            ServerPlaylistEvents.deletedIds.collect { id ->
-                pendingDeleteIds.update { it - id }
-                _archives.update { state ->
-                    (state as? ScreenState.Ready)
-                        ?.let { ScreenState.Ready(it.data.filterNot { p -> p.id == id }) }
-                        ?: state
+            ServerPlaylistEvents.deleteEvents.collect { event ->
+                val id = event.dbId
+                when (event) {
+                    is ServerPlaylistEvents.DeleteEvent.Started -> {
+                        val ready = _archives.value as? ScreenState.Ready
+                        if (ready != null) {
+                            val idx = ready.data.indexOfFirst { it.id == id }
+                            if (idx >= 0) {
+                                remoteOptimisticDeletes[id] = ready.data[idx] to idx
+                            }
+                        }
+                        pendingDeleteIds.update { it + id }
+                        _archives.update { state ->
+                            (state as? ScreenState.Ready)
+                                ?.let { ScreenState.Ready(it.data.filterNot { p -> p.id == id }) }
+                                ?: state
+                        }
+                    }
+                    is ServerPlaylistEvents.DeleteEvent.Succeeded -> {
+                        remoteOptimisticDeletes.remove(id)
+                        pendingDeleteIds.update { it - id }
+                        _archives.update { state ->
+                            (state as? ScreenState.Ready)
+                                ?.let { ScreenState.Ready(it.data.filterNot { p -> p.id == id }) }
+                                ?: state
+                        }
+                    }
+                    is ServerPlaylistEvents.DeleteEvent.Failed -> {
+                        val snapshot = remoteOptimisticDeletes.remove(id)
+                        pendingDeleteIds.update { it - id }
+                        if (snapshot != null) {
+                            restoreArchiveRow(snapshot.first, snapshot.second)
+                        } else if (_archives.value is ScreenState.Ready) {
+                            refreshArchives()
+                        }
+                    }
                 }
             }
         }
@@ -519,8 +552,8 @@ class HomeViewModel(
                         _archives.value = ScreenState.Error("请求超时，请重试")
                     }
                 } else if (resp.code == 200) {
-                    // 滤除在途删除行：本次 GET 可能先于服务端 commit 发出，不回魂已删行
-                    val pending = pendingDeleteIds.value
+                    // 滤除在途删除行（本屏 + 详情屏）：本次 GET 可能先于服务端 commit 发出，不回魂已删行
+                    val pending = pendingDeleteIds.value + ServerPlaylistEvents.inFlightDeleteIds.value
                     _archives.value =
                         ScreenState.Ready(resp.playlists.filterNot { it.id in pending })
                 } else if (keepContent) {

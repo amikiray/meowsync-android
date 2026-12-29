@@ -192,6 +192,13 @@ fun IpodHomeMenu(
     LaunchedEffect(coverSelectedPlaylistId) {
         onSelectCoverFlowBackside(coverSelectedPlaylistId)
     }
+    val hasCurrentQueueItem = queueState?.current != null
+    LaunchedEffect(coverState.mode, hasCurrentQueueItem) {
+        val unwound = unwindCoverFlowPlayingWithoutQueue(coverState, hasCurrentQueueItem)
+        if (unwound != coverState) {
+            setCoverState(unwound)
+        }
+    }
     val effectiveCoverBackside = coverFlowBackside?.takeIf {
         it.playlistId == coverState.selectedPlaylistId
     }
@@ -208,6 +215,23 @@ fun IpodHomeMenu(
     LaunchedEffect(page) {
         if (page != IpodHomePage.Archives && archiveOptionsId != null) {
             archiveOptionsId = null
+        }
+        if (page != IpodHomePage.CoverFlow) {
+            val reset = resetCoverFlowOnPageLeave(
+                CoverFlowSelectionState(
+                    activeIndex = coverIndex,
+                    selectedPlaylistId = coverSelectedPlaylistId,
+                    playing = coverPlaying,
+                    backsideIndex = coverBacksideIndex,
+                ),
+                page,
+            )
+            if (reset.selectedPlaylistId != coverSelectedPlaylistId ||
+                reset.playing != coverPlaying ||
+                reset.backsideIndex != coverBacksideIndex
+            ) {
+                setCoverState(reset)
+            }
         }
     }
 

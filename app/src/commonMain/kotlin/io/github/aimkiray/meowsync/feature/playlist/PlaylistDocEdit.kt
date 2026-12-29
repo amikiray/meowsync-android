@@ -346,32 +346,47 @@ object PlaylistDocEdit {
             return Outcome(PlaylistAppendResult.INVALID, doc, effectiveTrackCount(doc))
         }
 
+        val isLocal = isLocalPlaylistId(playlistId)
         val removedIds = stringIdSet(doc["removedTrackIds"])
         val remoteIds = stringIdSet(doc["lastRemoteIds"])
-        if (sid in removedIds && sid in remoteIds) {
+        val inTracks = trackIdIn(doc["tracks"], sid)
+        val inAdded = trackIdIn(doc["addedTracks"], sid)
+        if (sid in removedIds && (sid in remoteIds || (!isLocal && (inTracks || inAdded)))) {
             val out = doc.toMutableMap()
             out["removedTrackIds"] = JsonArray(
                 (doc["removedTrackIds"] as? JsonArray).orEmpty()
                     .filter { (it as? JsonPrimitive)?.contentOrNull != sid },
             )
-            val nextCount = effectiveTrackCount(doc) + 1
+            // Pre-existing docs that already hold sid in addedTracks + removedTrackIds
+            // self-heal by stripping the tombstone without double-incrementing trackCount.
+            val nextCount = if (inAdded && sid !in remoteIds && !inTracks) {
+                effectiveTrackCount(doc)
+            } else {
+                effectiveTrackCount(doc) + 1
+            }
             out["trackCount"] = JsonPrimitive(nextCount)
             stampWrite(out, playlistId, now)
             return Outcome(PlaylistAppendResult.RESTORED, JsonObject(out), nextCount)
         }
 
-        if (trackIdIn(doc["tracks"], sid) ||
-            trackIdIn(doc["addedTracks"], sid) ||
-            sid in remoteIds
-        ) {
+        if (inTracks || inAdded || sid in remoteIds) {
             return Outcome(PlaylistAppendResult.EXISTS, doc, effectiveTrackCount(doc))
         }
 
         val out = doc.toMutableMap()
-        if (isLocalPlaylistId(playlistId)) {
+        if (isLocal) {
             out["tracks"] = JsonArray((doc["tracks"] as? JsonArray).orEmpty() + entry)
         } else {
             out["addedTracks"] = JsonArray((doc["addedTracks"] as? JsonArray).orEmpty() + entry)
+            // Never allow sid to coexist in addedTracks and removedTrackIds: when
+            // lastRemoteIds is absent/stale, PlaylistDoc.parse would drop sid from both
+            // fetched (tombstoned) and addedTracks (deduped against fetchedIds).
+            if (sid in removedIds) {
+                out["removedTrackIds"] = JsonArray(
+                    (doc["removedTrackIds"] as? JsonArray).orEmpty()
+                        .filter { (it as? JsonPrimitive)?.contentOrNull != sid },
+                )
+            }
             val overrides = doc["trackOverrides"] as? JsonObject
             if (overrides != null && sid in overrides) {
                 out["trackOverrides"] = JsonObject(overrides.toMutableMap().apply { remove(sid) })
