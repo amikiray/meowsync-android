@@ -2,6 +2,7 @@ package io.github.aimkiray.meowsync.feature.settings
 
 import android.content.SharedPreferences
 import androidx.lifecycle.viewModelScope
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.network.InMemoryCookieStore
 import io.github.aimkiray.meowsync.core.network.PingRepository
@@ -88,7 +89,7 @@ class SettingsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         fixtureJobs += scope.coroutineContext.job
-        settings = fakeSettingsRepository()
+        settings = fakeSettingsRepository(StandardTestDispatcher(scheduler))
         packStore = ThemePackStore(
             FileSystem.SYSTEM,
             tmp.newFolder("themes").toOkioPath(),
@@ -253,7 +254,9 @@ class SettingsViewModelTest {
     fun `testConnection server URL KV read failure maps to failure copy without crash`() =
         runTest(scheduler) {
             val prefs = ThrowingServerUrlPreferences()
-            val localVm = newVm(SettingsRepository(MapDataStore(), prefs))
+            val localVm = newVm(
+                SettingsRepository(MapDataStore(), KeyValueStore(prefs), StandardTestDispatcher(scheduler)),
+            )
             val states = mutableListOf<SettingsViewModel.UiState>()
             val job = launch { localVm.uiState.collect { states += it } }
             advanceUntilIdle()
@@ -280,7 +283,9 @@ class SettingsViewModelTest {
     fun `testConnection rethrows CancellationException instead of mapping failure`() =
         runTest(scheduler) {
             val prefs = ThrowingServerUrlPreferences()
-            val localVm = newVm(SettingsRepository(MapDataStore(), prefs))
+            val localVm = newVm(
+                SettingsRepository(MapDataStore(), KeyValueStore(prefs), StandardTestDispatcher(scheduler)),
+            )
             val states = mutableListOf<SettingsViewModel.UiState>()
             val job = launch { localVm.uiState.collect { states += it } }
             advanceUntilIdle()

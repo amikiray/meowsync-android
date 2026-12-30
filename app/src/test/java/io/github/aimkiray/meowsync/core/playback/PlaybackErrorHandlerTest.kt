@@ -517,7 +517,13 @@ class PlaybackErrorHandlerTest {
             rig.handler.onPlayerError(err)
             assertEquals(CLEARTEXT_BLOCKED_PLAYBACK_MESSAGE, rig.qm.playback.value.error)
             advanceTimeBy(10_000); runCurrent()
-            assertEquals("明文拦截属确定性失败，不得触发重试或跳曲", baseOps, rig.player.ops.size)
+            // LOG_ONLY 收口播放意图（pause）避免 UI/轮询/idle-stop 卡在播放态，不得触发重试或跳曲
+            assertEquals(
+                "明文拦截属确定性失败，应暂停收口且不得触发重试或跳曲",
+                listOf("pause"),
+                rig.player.ops.drop(baseOps),
+            )
+            assertFalse(rig.qm.playback.value.playingIntent)
             assertEquals(0, rig.qm.queueState.value.currentIndex)
             assertNull(rig.qm.queueState.value.items[0].failedReason)
 

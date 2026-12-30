@@ -21,6 +21,9 @@ import kotlinx.coroutines.delay
 /** Authentic iPod Classic idle timeout before scrub mode auto-exits to normal playback. */
 internal const val IPOD_SCRUB_IDLE_TIMEOUT_MS = 4_000L
 
+/** Safety release timeout for a committed seek that never converges (matches PlayerSeekBar). */
+internal const val IPOD_COMMITTED_SCRUB_TIMEOUT_MS = 1_500L
+
 internal fun ipodScrubTimeoutElapsed(elapsedMs: Long): Boolean =
     elapsedMs >= IPOD_SCRUB_IDLE_TIMEOUT_MS
 
@@ -46,6 +49,7 @@ class IpodNowPlayingControlState internal constructor(
      */
     private val seekInvoker: (Long, Long) -> Unit,
     scrubInteractionSerialState: MutableState<Long> = mutableStateOf(0L),
+    committedScrubSerialState: MutableState<Long> = mutableStateOf(0L),
 ) {
     var scrubbing by scrubbingState
     var scrubTimeMs by scrubTimeState
@@ -53,6 +57,7 @@ class IpodNowPlayingControlState internal constructor(
     var volumeState by volumeUiState
     var wheelVolume by wheelVolumeState
     var scrubInteractionSerial by scrubInteractionSerialState
+    internal var committedScrubSerial by committedScrubSerialState
 
     /** True while a local wheel volume step has not yet been mirrored by playback.volume. */
     var wheelVolumePending: Boolean = false
@@ -114,6 +119,7 @@ class IpodNowPlayingControlState internal constructor(
      * makes the null assignment itself the cancellation).
      */
     fun startDrag(lane: IpodControlLane, fraction: Float, durationMs: Long) {
+        if (durationMs <= 0L) return
         if (dragging) return
         pendingScrubMs = null
         dragEnteredScrub = !scrubbing
@@ -127,7 +133,7 @@ class IpodNowPlayingControlState internal constructor(
 
     /** Touch drag move: live preview only — never arms a trailing commit. */
     fun dragTo(fraction: Float, durationMs: Long) {
-        if (!dragging) return
+        if (!dragging || durationMs <= 0L) return
         scrubTimeMs = ipodBarDragPositionMs(fraction, durationMs)
     }
 
@@ -142,7 +148,7 @@ class IpodNowPlayingControlState internal constructor(
         draggingLane = null
         if (commit) {
             pendingScrubMs = null
-            committedScrubMs = scrubTimeMs
+            commitScrub(scrubTimeMs)
             seekInvoker(scrubTimeMs, queueId)
         }
         if (dragEnteredScrub) {
@@ -197,6 +203,27 @@ class IpodNowPlayingControlState internal constructor(
         scrubbing = false
     }
 
+    /** Record a fired seek target and bump its serial so safety timeouts restart cleanly. */
+    internal fun commitScrub(targetMs: Long) {
+        committedScrubMs = targetMs
+        committedScrubSerial += 1
+    }
+
+    /**
+     * Safety release for [committedScrubMs]: when playback is detached, a seek
+     * fails, or the player clamps outside the convergence window, drop the hold
+     * and refresh the mirror from live [ownedPositionMs].
+     */
+    internal fun releaseStaleCommittedScrub(
+        ownedPositionMs: Long,
+        expectedSerial: Long? = null,
+    ) {
+        if (committedScrubMs == null) return
+        if (expectedSerial != null && expectedSerial != committedScrubSerial) return
+        committedScrubMs = null
+        applyProgressMirror(ownedPositionMs)
+    }
+
     /**
      * Immediate flush of a trailing wheel seek. Retargets [committedScrubMs] so
      * the displayed hold follows the flushed position, not a leftover earlier
@@ -204,7 +231,7 @@ class IpodNowPlayingControlState internal constructor(
      */
     private fun flushPendingSeek(onSeek: (Long, Long) -> Unit) {
         val pending = pendingScrubMs ?: return
-        committedScrubMs = pending
+        commitScrub(pending)
         onSeek(pending, queueId)
         pendingScrubMs = null
     }
@@ -232,6 +259,7 @@ fun rememberIpodNowPlayingControlState(
     val dragEnteredScrubState = remember(queueId) { mutableStateOf(false) }
     val committedScrubState = remember(queueId) { mutableStateOf<Long?>(null) }
     val scrubInteractionSerialState = remember(queueId) { mutableStateOf(0L) }
+    val committedScrubSerialState = remember(queueId) { mutableStateOf(0L) }
     // Non-delegated State object: the invoker lambda is captured once inside
     // remember(queueId) and must read the latest callback through the stable
     // state instance, never close over the first composition's callback.
@@ -249,6 +277,7 @@ fun rememberIpodNowPlayingControlState(
             committedScrubState = committedScrubState,
             seekInvoker = { pos, owner -> onSeekState.value(pos, owner) },
             scrubInteractionSerialState = scrubInteractionSerialState,
+            committedScrubSerialState = committedScrubSerialState,
         )
     }
 
@@ -296,10 +325,17 @@ fun rememberIpodNowPlayingControlState(
     ) {
         state.applyProgressMirror(ownedPositionMs)
     }
+    val latestOwnedPositionMs = rememberUpdatedState(ownedPositionMs)
+    LaunchedEffect(state.committedScrubMs, state.committedScrubSerial, queueId) {
+        if (state.committedScrubMs == null) return@LaunchedEffect
+        val serial = state.committedScrubSerial
+        delay(IPOD_COMMITTED_SCRUB_TIMEOUT_MS)
+        state.releaseStaleCommittedScrub(latestOwnedPositionMs.value, expectedSerial = serial)
+    }
     LaunchedEffect(state.pendingScrubMs, queueId) {
         val target = state.pendingScrubMs ?: return@LaunchedEffect
         delay(300)
-        state.committedScrubMs = target
+        state.commitScrub(target)
         onSeekState.value(target, queueId)
         if (state.pendingScrubMs == target) state.pendingScrubMs = null
     }

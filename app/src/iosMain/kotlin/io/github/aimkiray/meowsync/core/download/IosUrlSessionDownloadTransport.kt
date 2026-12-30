@@ -53,6 +53,8 @@ class IosUrlSessionDownloadTransport(
      * 与下载实态漂移）。`() ->` 惰性槽防 DI 环（android `dagger.Lazy` 同式）。
      */
     private val serverReachability: () -> ServerReachability? = { null },
+    /** 同源 401 + x-ms-auth: required 时同步通知 SessionManager（对齐 Android SessionExpiryInterceptor） */
+    private val onSessionExpired: () -> Unit = {},
 ) : DownloadTransport {
 
     private val sessionIdentifier = backgroundSessionIdentifier
@@ -323,13 +325,16 @@ class IosUrlSessionDownloadTransport(
         launch {
             for ((bytes, total) in progressChan) onProgress(bytes, total)
         }
+        var transferRef: IosDownloadTransfer? = null
         try {
-            suspendCancellableCoroutine { cont ->
+            val rawResult = suspendCancellableCoroutine<DownloadResult> { cont ->
                 // S1b 分轨判定：路由谓词=注入谓词——`serverCredentialHeaders`
                 // 返回非空（本请求将携带会话凭据）→ 凭据轨 sessionFg dataTask
                 //（前台会话 S1 门 live）；空（外部直链/免鉴权路径）→ 净荷轨
                 // sessionBg downloadTask（daemon 自动跟跳亦无凭据可泄）。
                 // sessionBg 缺位恒凭据轨——无 identifier 部署语义不变。
+                val startServerBase = serverUrlProvider.currentHttpUrlString()
+                val startGeneration = sessionCookies.generation()
                 val credentialHeaders =
                     serverCredentialHeaders(serverUrlProvider, sessionCookies, downloadToken, url)
                 val viaBackground = sessionBg != null && credentialHeaders.isEmpty()
@@ -355,7 +360,13 @@ class IosUrlSessionDownloadTransport(
                     noteServerContact = transportReachability::noteServerContact,
                     lineage = lineage,
                     validator = validator,
+                    serverBaseUrl = serverUrlProvider::currentHttpUrlString,
+                    startServerBase = startServerBase,
+                    startGeneration = startGeneration,
+                    currentCredentialGeneration = sessionCookies::generation,
+                    onSessionExpired = onSessionExpired,
                 )
+                transferRef = transfer
                 val task: NSURLSessionTask =
                     if (transfer.isDownloadTask) {
                         // Opaque resumeData cannot be bound to this plan/validator. Never replay it.
@@ -376,9 +387,12 @@ class IosUrlSessionDownloadTransport(
                 if (transfer.isDownloadTask) backgroundEvents.clearFinishedMarker()
                 task.resume()
             }
+            currentCoroutineContext().ensureActive()
+            checkNotNull(transferRef).finalizePart(rawResult)
         } finally {
             // didComplete/cancel 路径已 close；此处兜底（含建 task 前抛错）
             progressChan.close()
+            transferRef?.cleanupStaged()
         }
     }
 
@@ -404,8 +418,8 @@ class IosUrlSessionDownloadTransport(
 
     // ── delegate 事件入口（串行 delegateQueue 上执行）──
 
-    /** data task：响应门——分类→起跑 onStart 门控协程→交付 disposition */
-    private fun onResponse(
+    /** data task：响应门——分类→起跑 onStart 门控协程→交付 disposition（internal 供 iosTest 钉测） */
+    internal fun onResponse(
         session: NSURLSession,
         task: NSURLSessionDataTask,
         response: NSURLResponse,
@@ -421,13 +435,15 @@ class IosUrlSessionDownloadTransport(
         }
         var sawHttp = false
         var alreadyAborted = false
+        val serverBase = serverUrlProvider.currentHttpUrlString()
+        val currentGen = sessionCookies.generation()
         val abort = t.withTransferLock {
             if (t.aborted) {
                 alreadyAborted = true
                 null
             } else {
                 t.responseHandler = handler
-                classifyDownloadResponse(t, response).also { sawHttp = t.sawHttpResponse }
+                classifyDownloadResponse(t, response, serverBase, currentGen).also { sawHttp = t.sawHttpResponse }
             }
         }
         if (alreadyAborted) {
@@ -436,6 +452,9 @@ class IosUrlSessionDownloadTransport(
         }
         if (sawHttp) transportReachability.noteServerContact(t.requestUrl)
         if (abort != null) {
+            if (abort is DownloadHttpException && abort.code == 401 && abort.authMarked) {
+                runCatching { onSessionExpired() }
+            }
             t.setAbort(abort)
             t.deliverResponse(NSURLSessionResponseCancel)
             return

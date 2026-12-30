@@ -10,7 +10,9 @@ import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import io.github.aimkiray.meowsync.core.util.FILE_TRACK_ID_RE
 import io.github.aimkiray.meowsync.core.util.JsonUtil
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +28,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -58,9 +59,9 @@ enum class EnqueueResult {
     PAUSED,
 
     /**
-     * `redownload(requireStates=)` 锁内前置态守卫未满足——行缺席或已被
-     * 并发转移到守卫集外（删除方先赢条纹锁），未重排队；
-     * `enqueue` 路径不可达。
+     * 锁内前置守卫未满足或批量入队被并发 `cancelAll` / 换服清域中止：
+     * - `redownload(requireStates=)` 行缺席或已被并发转移到守卫集外；
+     * - `enqueueAll` / `enqueueAllBatch` 世代变更（`bulkEnqueueEpoch`）后提前中止。
      */
     SKIPPED,
 
@@ -105,6 +106,7 @@ enum class EnqueueResult {
  * [DownloadTaskRunner]。本类保留调度器本质：pump 生命周期、公开 op 的
  * 条纹锁事务与事件发射序、`trackRefs`/`wake` 事实源持有。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class TrackDownloadManager internal constructor(
     private val dao: DownloadDao,
     private val transport: DownloadTransport,
@@ -161,6 +163,26 @@ class TrackDownloadManager internal constructor(
 
     /** 在途批量 enqueueAll 协程集——换服清理 / cancelAll 时主动取消防旧服残写 */
     private val enqueueAllJobs = PlatformConcurrentMap<Job, Boolean>()
+
+    /** 在途 bindingEvents 换源重下协程集——换服清理时主动取消防销毁保留 COMPLETED 行 */
+    private val bindingEventJobs = PlatformConcurrentMap<Job, Boolean>()
+
+    /** 批量入队代际（cancelAll / purgeForServerSwitch 递增，中断在途 enqueueAll / enqueueAllBatch） */
+    private val bulkEnqueueEpoch = AtomicLong(0L)
+
+    /** 换服清扫代际（与 readyCredentialGeneration 共同围栏跨服滞留的 bindingEvents） */
+    private val serverSwitchEpoch = AtomicLong(0L)
+
+    /** pumpOnce 处于 wifiBlocked 等待态——watcher 据此精确唤醒，免受 Room StateFlow 滞后丢信号 */
+    private val waitingForWifi = AtomicBoolean(false)
+
+    internal val isWaitingForWifiForTest: Boolean get() = waitingForWifi.load()
+
+    /** 同步缓存 wifiOnly / pendingServerSwitch，供 FGS 无阻塞判读 dispatchBlocked */
+    private val wifiOnlyEnabled = AtomicBoolean(true)
+    private val serverSwitchPending = AtomicBoolean(false)
+    private val _dispatchBlocked = MutableStateFlow(false)
+    internal val dispatchBlocked: StateFlow<Boolean> = _dispatchBlocked.asStateFlow()
 
     /** 可选换服清理前钩子（如取消在途 DownloadRefreshScanner） */
     internal var onServerSwitchPurge: (() -> Unit)? = null
@@ -242,31 +264,50 @@ class TrackDownloadManager internal constructor(
         runCatching { withContext(ioDispatcher) { sweeper.reapOrphanParts() } }
             .onSuccess { if (it > 0) logInfo("孤儿 .part 清理 $it 件") }
             .onFailure { if (it is CancellationException) throw it; logWarn("reapOrphanParts 失败") }
-        watchContinuously("isOnline") { connectivity.isOnline.collect { onOnline(it) } }
-        // 网络能力变化（unmetered↔metered 等）→ 仅当存在待下任务（或首帧未载入）时才唤醒 pump，
-        // 避免空下载队列下每次网络波动都触发 DataStore 读 + SQLite 查询。
+        runCatching { wifiOnlyEnabled.store(settings.wifiOnly.first()) }
+            .onFailure { if (it is CancellationException) throw it }
+        runCatching { serverSwitchPending.store(settings.pendingServerSwitch.first() != null) }
+            .onFailure { if (it is CancellationException) throw it }
+        refreshDispatchBlocked()
+        watchContinuously("isOnline") {
+            connectivity.isOnline.collect { online ->
+                refreshDispatchBlocked()
+                onOnline(online)
+            }
+        }
+        // 网络能力变化（unmetered↔metered 等）→ 仅当 pump 真正停在 wifiBlocked 等待态时唤醒，
+        // 既避免空下载队列下无意义唤醒，又消除 Room StateFlow 滞后丢唤醒竞态。
         watchContinuously("networkSignal") {
             networkSignal.changes.collect {
-                if (!downloadsLoaded.value || downloads.value.any { it.state == DownloadState.QUEUED }) {
+                refreshDispatchBlocked()
+                if (waitingForWifi.load()) {
                     wake.trySend(Unit)
                 }
             }
         }
-        // wifiOnly 开关翻转：on+计量子网下 pump 睡在 wake.receive()，
-        // 用户关开关只写 DataStore——仅存在待下任务时唤醒。
+        // wifiOnly 开关翻转：同步刷新缓存供 FGS 判读；关开关且 pump 正在等 Wi-Fi 时唤醒。
         watchContinuously("wifiOnly") {
-            settings.wifiOnly.drop(1).collect {
-                if (!downloadsLoaded.value || downloads.value.any { it.state == DownloadState.QUEUED }) {
+            settings.wifiOnly.distinctUntilChanged().collect { enabled ->
+                wifiOnlyEnabled.store(enabled)
+                refreshDispatchBlocked()
+                if (!enabled && waitingForWifi.load()) {
                     wake.trySend(Unit)
                 }
             }
         }
         // This flow only wakes the pump; the actual admission check reads the marker under the gate.
         watchContinuously("pendingServerSwitch") {
-            settings.pendingServerSwitch.distinctUntilChanged().collect { wake.trySend(Unit) }
+            settings.pendingServerSwitch.distinctUntilChanged().collect { pending ->
+                serverSwitchPending.store(pending != null)
+                refreshDispatchBlocked()
+                wake.trySend(Unit)
+            }
         }
         watchContinuously("readyCredentialGeneration") {
-            readyCredentialGeneration.collect { if (it != null) wake.trySend(Unit) }
+            readyCredentialGeneration.collect { gen ->
+                refreshDispatchBlocked()
+                if (gen != null) wake.trySend(Unit)
+            }
         }
         // source-switch §3.2/U4：手选绑定写事件 → 旧源工件联动重下。
         // Bound 与 Cleared 同发射（UnlockRepository 双写口）——解绑后
@@ -278,21 +319,31 @@ class TrackDownloadManager internal constructor(
                 // R4-SF-1：collect 体只「即时置位 + 派工」、本身不挂起——
                 // 串行 collect 形态下 onBindingChanged 在飞（条纹锁等待/
                 // join≤3s）会滞留后续事件，标记不置位（多 picker VM 并发
-                // 写可达）；每事件独立协程处理，置位/清位挂在派工协程
-                // 首末两端（不移出会双清——见 onBindingChanged KDoc）。
+                // 写可达）；每事件独立 LAZY 协程登记进 bindingEventJobs，
+                // 清位挂在 invokeOnCompletion 确保起跑前被换服取消也不漏计数。
                 events.collect { trackId ->
+                    val generation = readyCredentialGeneration.value ?: return@collect
+                    val switchEpoch = serverSwitchEpoch.load()
                     beginSourceTransition(trackId)
-                    scope.launch {
+                    val job = scope.launch(start = CoroutineStart.LAZY) {
                         try {
-                            onBindingChanged(trackId)
+                            onBindingChanged(
+                                trackId = trackId,
+                                expectedGeneration = generation,
+                                expectedSwitchEpoch = switchEpoch,
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
                             logWarn("onBindingChanged($trackId) 失败")
-                        } finally {
-                            endSourceTransition(trackId)
                         }
                     }
+                    bindingEventJobs[job] = true
+                    job.invokeOnCompletion {
+                        bindingEventJobs.remove(job)
+                        endSourceTransition(trackId)
+                    }
+                    job.start()
                 }
             }
         }
@@ -355,14 +406,24 @@ class TrackDownloadManager internal constructor(
 
     private suspend fun pumpOnce() {
         if (wifiBlocked()) {
-            // 计量子网上 QUEUED 原地等待；唤醒源：isOnline/networkSignal/
-            // wifiOnly collect、enqueue/resume/cancel、worker 完成
-            wake.receive()
-            return
+            // 计量子网上 QUEUED 原地等待；先置位再复检 wifiBlocked 封住与 watcher 的 Dekker 竞窗，
+            // 复检与 receive 共置 try/finally，防瞬时 DataStore IO 异常把 waitingForWifi 泄漏为 true
+            waitingForWifi.store(true)
+            try {
+                if (wifiBlocked()) {
+                    wake.receive()
+                    return
+                }
+            } finally {
+                waitingForWifi.store(false)
+            }
         }
         val started = workerStartGate.withLock {
             val generation = readyCredentialGeneration.value ?: return@withLock false
-            if (slots.size >= MAX_PARALLEL || settings.pendingServerSwitch.first() != null) {
+            val pendingSwitch = settings.pendingServerSwitch.first() != null
+            serverSwitchPending.store(pendingSwitch)
+            refreshDispatchBlocked()
+            if (slots.size >= MAX_PARALLEL || pendingSwitch) {
                 return@withLock false
             }
             val next = dao.byState(listOf(DownloadState.QUEUED))
@@ -375,8 +436,25 @@ class TrackDownloadManager internal constructor(
         if (!started) wake.receive()
     }
 
-    private suspend fun wifiBlocked(): Boolean =
-        settings.wifiOnly.first() && !connectivity.isUnmeteredNow()
+    private suspend fun wifiBlocked(): Boolean {
+        val wifiOnly = settings.wifiOnly.first()
+        wifiOnlyEnabled.store(wifiOnly)
+        return (wifiOnly && !connectivity.isUnmeteredNow()).also {
+            refreshDispatchBlocked()
+        }
+    }
+
+    internal fun isDispatchBlocked(): Boolean =
+        computeDispatchBlocked().also { _dispatchBlocked.value = it }
+
+    private fun refreshDispatchBlocked() {
+        _dispatchBlocked.value = computeDispatchBlocked()
+    }
+
+    private fun computeDispatchBlocked(): Boolean =
+        (wifiOnlyEnabled.load() && !connectivity.isUnmeteredNow()) ||
+            readyCredentialGeneration.value == null ||
+            serverSwitchPending.load()
 
     /**
      * F-01/R1 凭据持久化恢复面：`downloads.trackJson`（重排队写落库的整
@@ -431,9 +509,15 @@ class TrackDownloadManager internal constructor(
         }
 
     fun enqueueAll(tracks: List<Track>, playlistId: String?) {
+        val epoch = bulkEnqueueEpoch.load()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                tracks.forEach { enqueueInternal(it, playlistId) }
+                for (track in tracks) {
+                    if (bulkEnqueueEpoch.load() != epoch) break
+                    if (enqueueInternal(track, playlistId, expectedBulkEpoch = epoch) == EnqueueResult.SKIPPED) {
+                        break
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -449,15 +533,34 @@ class TrackDownloadManager internal constructor(
     }
 
     /** 批量入队（suspend，返回每首实际入队结果——让歌单批量下载能触发 D9 幽灵行自愈） */
-    suspend fun enqueueAllBatch(tracks: List<Track>, playlistId: String?): List<EnqueueResult> =
-        try {
-            tracks.map { enqueueInternal(it, playlistId) }
+    suspend fun enqueueAllBatch(tracks: List<Track>, playlistId: String?): List<EnqueueResult> {
+        val epoch = bulkEnqueueEpoch.load()
+        val results = ArrayList<EnqueueResult>(tracks.size)
+        return try {
+            for (track in tracks) {
+                if (bulkEnqueueEpoch.load() != epoch) {
+                    results.add(EnqueueResult.SKIPPED)
+                    break
+                }
+                val result = enqueueInternal(track, playlistId, expectedBulkEpoch = epoch)
+                results.add(result)
+                if (result == EnqueueResult.SKIPPED) break
+            }
+            results
         } finally {
             wake.trySend(Unit)
         }
+    }
 
-    private suspend fun enqueueInternal(track: Track, playlistId: String?): EnqueueResult =
+    private suspend fun enqueueInternal(
+        track: Track,
+        playlistId: String?,
+        expectedBulkEpoch: Long? = null,
+    ): EnqueueResult =
         opLocks.mutex(track.id).withLock {
+            if (expectedBulkEpoch != null && bulkEnqueueEpoch.load() != expectedBulkEpoch) {
+                return@withLock EnqueueResult.SKIPPED
+            }
             if (settings.pendingServerSwitch.first() != null) {
                 return@withLock EnqueueResult.FAILED
             }
@@ -649,9 +752,26 @@ class TrackDownloadManager internal constructor(
         track: Track,
         playlistId: String?,
         requireStates: Set<DownloadState>? = null,
+    ): EnqueueResult = redownloadInternal(track, playlistId, requireStates)
+
+    private suspend fun redownloadInternal(
+        track: Track,
+        playlistId: String?,
+        requireStates: Set<DownloadState>?,
+        expectedGeneration: Long? = null,
+        expectedSwitchEpoch: Long? = null,
     ): EnqueueResult =
         try {
             opLocks.mutex(track.id).withLock {
+                if (settings.pendingServerSwitch.first() != null) {
+                    return@withLock EnqueueResult.FAILED
+                }
+                if (expectedSwitchEpoch != null && serverSwitchEpoch.load() != expectedSwitchEpoch) {
+                    return@withLock EnqueueResult.SKIPPED
+                }
+                if (expectedGeneration != null && readyCredentialGeneration.value != expectedGeneration) {
+                    return@withLock EnqueueResult.SKIPPED
+                }
                 // 行缺席（null）∉ 任何守卫集 → SKIPPED（已删曲不复活，与原契约同）
                 val current = dao.byTrackId(track.id)?.state
                 if (requireStates != null && (current == null || current !in requireStates)) {
@@ -695,15 +815,24 @@ class TrackDownloadManager internal constructor(
      * 收口（ENQUEUED/SKIPPED/FAILED）与行缺席等全出路径 finally 清位，
      * 标记绝无滞留（滞留只会让短路永久让位——净损不增益）。
      */
-    private suspend fun onBindingChanged(trackId: String) {
+    private suspend fun onBindingChanged(
+        trackId: String,
+        expectedGeneration: Long,
+        expectedSwitchEpoch: Long,
+    ) {
+        if (readyCredentialGeneration.value != expectedGeneration ||
+            serverSwitchEpoch.load() != expectedSwitchEpoch
+        ) return
         val row = dao.byTrackId(trackId) ?: return
         if (row.state != DownloadState.COMPLETED && row.state != DownloadState.RUNNING) return
         hydrateTrackRef(row)
         val track = trackRefs[trackId] ?: Track(id = trackId, name = row.title)
-        redownload(
+        redownloadInternal(
             track,
             playlistId = null /* 承前行 */,
             requireStates = setOf(DownloadState.COMPLETED, DownloadState.RUNNING),
+            expectedGeneration = expectedGeneration,
+            expectedSwitchEpoch = expectedSwitchEpoch,
         )
     }
 
@@ -771,6 +900,7 @@ class TrackDownloadManager internal constructor(
     }
 
     fun cancelAll() {
+        bulkEnqueueEpoch.incrementAndFetch()
         scope.launch {
             try {
                 // 先取消在途批量 enqueueAll，避免释放锁后继续向队列灌入旧项
@@ -779,6 +909,8 @@ class TrackDownloadManager internal constructor(
                 // 阻止 cancel 尾段唤醒的 pumpOnce 对 QUEUED 行续起新 worker
                 workerStartGate.withLock {
                     opLocks.withAllLocked {
+                        bulkEnqueueEpoch.incrementAndFetch()
+                        enqueueAllJobs.keys.toList().forEach { it.cancel() }
                         val jobs = slots.snapshot()
                         jobs.forEach { it.cancel() }
                         if (withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } } == null) {
@@ -826,9 +958,16 @@ class TrackDownloadManager internal constructor(
     }
 
     private suspend fun purgeForServerSwitchLocked() = try {
+        bulkEnqueueEpoch.incrementAndFetch()
+        serverSwitchEpoch.incrementAndFetch()
         enqueueAllJobs.keys.toList().forEach { it.cancel() }
+        bindingEventJobs.keys.toList().forEach { it.cancel() }
         runCatching { onServerSwitchPurge?.invoke() }
         opLocks.withAllLocked {
+            bulkEnqueueEpoch.incrementAndFetch()
+            serverSwitchEpoch.incrementAndFetch()
+            enqueueAllJobs.keys.toList().forEach { it.cancel() }
+            bindingEventJobs.keys.toList().forEach { it.cancel() }
             val jobs = slots.snapshot()
             jobs.forEach { it.cancel() }
             if (withTimeoutOrNull(CANCEL_JOIN_TIMEOUT_MS) { jobs.forEach { it.join() } } == null) {

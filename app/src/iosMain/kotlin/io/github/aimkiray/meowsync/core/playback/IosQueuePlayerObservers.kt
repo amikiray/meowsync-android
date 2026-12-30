@@ -30,8 +30,11 @@ private const val STATUS_POLL_NS = 100L * 1000 * 1000
  */
 internal class IosQueuePlayerObservers(
     private val player: AVPlayer,
+    private val shouldPollStatus: () -> Boolean,
     private val onReconcile: () -> Unit,
 ) {
+
+    private var released = false
 
     /**
      * 状态轮询链（KVO 替代）。K/N 侧 ObjC category 方法暴露为扩展函数——
@@ -39,20 +42,22 @@ internal class IosQueuePlayerObservers(
      * 绑定 selector（W3 iosTest 实证：addObserver 链路消息抵达即抛
      * `NSInternalInconsistencyException ... not handled`）；block-KVO 的
      * `NSKeyValueObservation`/`observe:options:changeHandler:` 未进本 K/N
-     * Foundation platform lib。正解：100ms 自续 `dispatch_after` 主队列轮询
-     * 调 [onReconcile]——同一对账入口，timeControlStatus/item.status
-     * Failed 边沿检测粒度 ≤100ms（500ms 周期观测继续作兜底）。
+     * Foundation platform lib。正解：仅在活跃加载/播放/seek 态按需启动 100ms
+     * 自续 `dispatch_after` 主队列轮询调 [onReconcile]（空队列/暂停/后台静置
+     * 零定时唤醒；500ms 周期观测仅在 rate!=0 时由 AVPlayer 自行驱动）。
      */
     private var statusPollActive = false
 
     /**
-     * 轮询链世代令牌——`dispatch_after` 已在途的块无法被 [release] 撤销，
+     * 轮询链世代令牌——`dispatch_after` 已在途的块无法被 [release]/停泵撤销，
      * 捕获本世代的旧块到期时校验失配即不再续链（<100ms 窗内
-     * release→revive 不致叠出第二条永久轮询链）。
+     * 停泵→重启不致叠出第二条永久轮询链）。
      */
     private var statusPollGen = 0
 
     private var timeObserverToken: Any? = null
+
+    internal val isStatusPollActiveForTest: Boolean get() = statusPollActive
 
     private fun scheduleStatusPoll() {
         val gen = statusPollGen
@@ -60,23 +65,41 @@ internal class IosQueuePlayerObservers(
             dispatch_time(DISPATCH_TIME_NOW, STATUS_POLL_NS),
             dispatch_get_main_queue(),
         ) {
-            if (statusPollActive && gen == statusPollGen) {
+            if (!released && statusPollActive && gen == statusPollGen) {
                 onReconcile()
-                scheduleStatusPoll()
+                if (!released && statusPollActive && gen == statusPollGen) {
+                    if (shouldPollStatus()) {
+                        scheduleStatusPoll()
+                    } else {
+                        statusPollActive = false
+                    }
+                }
             }
         }
     }
 
+    /** 按 [shouldPollStatus] 启停 100ms 主队列状态轮询（幂等；空队列/暂停/已终态零唤醒）。 */
+    fun syncStatusPoll() {
+        if (released) return
+        if (shouldPollStatus()) {
+            if (!statusPollActive) {
+                statusPollActive = true
+                statusPollGen++
+                scheduleStatusPoll()
+            }
+        } else if (statusPollActive) {
+            statusPollActive = false
+            statusPollGen++
+        }
+    }
+
     /**
-     * 观测链起步（100ms status 轮询 + 500ms 周期观测兜底）——init 与
+     * 观测链起步（500ms 周期观测 + 按需 100ms status 轮询）——init 与
      * `reviveAfterRelease` 共用；幂等（已活的链不重复挂接）。
      * 两条链都只到对账入口（[onReconcile] 边沿节流），不直发事件。
      */
     fun ensureObserversRunning() {
-        if (!statusPollActive) {
-            statusPollActive = true
-            scheduleStatusPoll()
-        }
+        released = false
         if (timeObserverToken == null) {
             timeObserverToken = player.addPeriodicTimeObserverForInterval(
                 interval = CMTimeMakeWithSeconds(PERIODIC_OBSERVER_SEC, PERIODIC_TIMESCALE),
@@ -84,6 +107,7 @@ internal class IosQueuePlayerObservers(
                 usingBlock = { onReconcile() },
             )
         }
+        syncStatusPoll()
     }
 
     /**
@@ -92,6 +116,7 @@ internal class IosQueuePlayerObservers(
      * 与宿主 `reviveAfterRelease`→[ensureObserversRunning] 复活路径成对。
      */
     fun release() {
+        released = true
         timeObserverToken?.let { player.removeTimeObserver(it) }
         timeObserverToken = null
         statusPollActive = false

@@ -249,16 +249,20 @@ internal fun String?.toLoopModeOrDefault(): LoopMode =
         ?: LoopMode.entries.firstOrNull { it.name == SettingsRepository.DEFAULT_LOOP_MODE }
         ?: LoopMode.NONE
 
+internal fun clampPlaybackSpeed(speed: Float): Float =
+    if (speed.isNaN()) SettingsRepository.DEFAULT_SPEED else speed.coerceIn(SettingsRepository.SPEED_RANGE)
+
 // ── 播放意图与重放判定 ──
 
 /**
  * `play()` 幂等闸：意图已播且播放器认账——不重复下发/调度（缓冲期连点
- * 防抖）。ENDED 不算播放中：ExoPlayer 播完仍留 pWR=true（media3
- * `shouldShowPlayButton` 同口径——ENDED/IDLE 按非播放态处理）。
+ * 防抖）。ENDED/IDLE 不算播放中：ExoPlayer 播完或出错落 IDLE 仍留 pWR=true
+ *（media3 `shouldShowPlayButton` 同口径——ENDED/IDLE 按非播放态处理）。
  */
 internal fun playAlreadyEffective(p: QueuePlayer?, shouldBePlaying: Boolean): Boolean =
     p != null && p.playWhenReady &&
-        p.playbackState != QueuePlayer.STATE_ENDED && shouldBePlaying
+        p.playbackState != QueuePlayer.STATE_ENDED &&
+        p.playbackState != QueuePlayer.STATE_IDLE && shouldBePlaying
 
 /** `pause()` 幂等闸：pWR 已 false 且记账已 false → 纯 no-op */
 internal fun pauseAlreadyEffective(p: QueuePlayer?, shouldBePlaying: Boolean): Boolean =
@@ -287,7 +291,7 @@ internal fun effectivePlayingIntent(p: QueuePlayer?, shouldBePlaying: Boolean): 
  */
 internal fun QueuePlayer.playOrRestartEnded() {
     QueueOps.endedReplayIndex(
-        replayAllowed = playbackState == QueuePlayer.STATE_ENDED,
+        replayAllowed = playbackState == QueuePlayer.STATE_ENDED && !endedIsFailure,
         hasCurrent = currentIndex >= 0,
     )?.let { seekToIndex(it, 0) }
     play()

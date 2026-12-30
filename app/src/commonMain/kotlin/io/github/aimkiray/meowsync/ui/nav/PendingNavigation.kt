@@ -100,18 +100,24 @@ object PendingNavigation {
 /**
  * held-drain/emit 双路放行门槛（纯函数，JVM 可测）——与 MainActivity
  * icicle 恢复分支的 `sessionAuthed` 判定逐字同义：`OPEN`/`LOGGED_IN`
- * 放行；`SETUP_REQUIRED`/`LOGGED_OUT` 丢弃；`UNKNOWN`（进程被杀重建、
- * 本帧尚无探针结果）回退 [restoredDest] 代理——恢复/起步路由非
- * login/onboarding 才放行，保守宁丢 PI 不把 PI 目标叠上未认证栈。
+ * 放行；`SETUP_REQUIRED`/`LOGGED_OUT` 丢弃；`UNKNOWN`（进程被杀重建或
+ * 首启探针暂失）优先依据实时 [currentRoute]（非 login/onboarding 即已过
+ * 认证门），仅当 [currentRoute] 为 null（NavHost 尚未就位）时回退
+ * [restoredDest] 代理，保守宁丢 PI 不把 PI 目标叠上未认证栈。
  */
 internal fun shouldDeliverPending(
     state: SessionManager.SessionState,
     restoredDest: Any?,
+    currentRoute: String? = null,
 ): Boolean = when (state) {
     SessionManager.SessionState.OPEN,
     SessionManager.SessionState.LOGGED_IN -> true
     SessionManager.SessionState.SETUP_REQUIRED,
     SessionManager.SessionState.LOGGED_OUT -> false
     SessionManager.SessionState.UNKNOWN ->
-        restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
+        if (currentRoute != null) {
+            currentRoute !in setOf("login", "onboarding")
+        } else {
+            restoredDest !is Routes.Login && restoredDest !is Routes.Onboarding
+        }
 }

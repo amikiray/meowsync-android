@@ -1,4 +1,8 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(
+    kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlinx.cinterop.BetaInteropApi::class,
+    kotlinx.coroutines.DelicateCoroutinesApi::class,
+)
 
 package io.github.aimkiray.meowsync.feature.settings
 
@@ -13,11 +17,13 @@ import kotlin.random.Random
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.isActive
@@ -33,16 +39,21 @@ import platform.Foundation.NSFileHandle
 import platform.Foundation.NSURL
 import platform.Foundation.closeFile
 import platform.Foundation.fileHandleForReadingFromURL
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIPresentationController
 import platform.UIKit.UISceneActivationStateForegroundActive
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.presentationController
 import platform.UniformTypeIdentifiers.UTTypeData
 import platform.UniformTypeIdentifiers.UTTypeZIP
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 /**
  * iOS actual：`NSBundle` `CFBundleShortVersionString`/`CFBundleVersion`——
@@ -119,8 +130,9 @@ private class ThemePackPickSession(
     private val onPicked: (Path, String?) -> Unit,
     private val scope: CoroutineScope,
 ) {
-    /** 强引用delegate——picker.delegate 是 weak 槽，本字段活到回调沿 */
+    /** 强引用 delegate——picker.delegate 与 presentationController.delegate 均为 weak 槽 */
     private var delegate: PickerDelegate? = null
+    private var finished = false
 
     fun launch() {
         val picker = UIDocumentPickerViewController(
@@ -134,18 +146,36 @@ private class ThemePackPickSession(
             onCancelled = ::handleCancelled,
         )
         picker.delegate = pickerDelegate
+        picker.presentationController?.delegate = pickerDelegate
         delegate = pickerDelegate
         val host = topmostViewController()
         if (host == null) {
-            // 呈现宿主缺位（窗口未建/全 scene 非活跃）——与取消同口径静默收回
-            iosNsLog("ThemePackPicker: 无呈现宿主，放弃拉起")
-            release()
+            // 呈现宿主缺位或正在转场（窗口未建/全 scene 非活跃/host 正在 dismiss 或 present）
+            iosNsLog("ThemePackPicker: 无可用呈现宿主，放弃拉起")
+            handleCancelled()
             return
         }
-        host.presentViewController(picker, animated = true, completion = null)
+        host.presentViewController(picker, animated = true) {
+            if (picker.presentingViewController == null) {
+                iosNsLog("ThemePackPicker: presentViewController 未能呈现，释放会话")
+                handleCancelled()
+            } else if (picker.presentationController?.delegate == null) {
+                picker.presentationController?.delegate = delegate
+            }
+        }
+        // UIKit rejects presentViewController without always invoking completion
+        // (e.g. mid-transition or detached view hierarchy); verify on next main turn.
+        dispatch_async(dispatch_get_main_queue()) {
+            if (!finished && picker.presentingViewController == null && !picker.isBeingPresented()) {
+                iosNsLog("ThemePackPicker: 呈现被 UIKit 静默忽略，释放会话")
+                handleCancelled()
+            }
+        }
     }
 
     private fun handlePicked(urls: List<*>) {
+        if (finished) return
+        finished = true
         // 回调沿即释放会话——picker 已由系统 dismiss，VC/delegate 不再被需要
         release()
         val url = urls.firstOrNull() as? NSURL ?: return
@@ -158,36 +188,48 @@ private class ThemePackPickSession(
             return
         }
         scope.launch(platformIoDispatcher, start = CoroutineStart.ATOMIC) {
+            var handedOff = false
+            var dest: Path? = null
             try {
                 if (!isActive) return@launch
-                val dest = themePacksScratch(null) /
+                val target = themePacksScratch(null) /
                     "pick-${ByteString.of(*Random.nextBytes(8)).hex()}.zip"
-                stagePickedFile(url, dest)
-                onPicked(dest, url.lastPathComponent)
+                dest = target
+                stagePickedFile(url, target, isCancelled = { !isActive })
+                if (!isActive) return@launch
+                onPicked(target, url.lastPathComponent)
+                handedOff = true
             } finally {
+                if (!handedOff) {
+                    dest?.let { runCatching { FileSystem.SYSTEM.delete(it) } }
+                }
                 if (accessing) url.stopAccessingSecurityScopedResource()
             }
         }
     }
 
     private fun handleCancelled() {
+        if (finished) return
+        finished = true
         release()   // 取消即静默（android uri=null 同口径——不回调、无提示）
     }
 
     private fun release() {
-        activePickSession = null
+        if (activePickSession === this) {
+            activePickSession = null
+        }
         delegate = null
     }
 }
 
 /**
- * `UIDocumentPickerDelegate` 实现件（ObjC protocol 收独立 NSObject 子类——
- * 仓内 `CenterDelegate`/`SessionDelegate` 同例）。
+ * `UIDocumentPickerDelegate` + `UIAdaptivePresentationControllerDelegate` 实现件
+ *（覆盖下拉/手势关闭 sheet 等未回调 `documentPickerWasCancelled` 的退场路径）。
  */
 private class PickerDelegate(
     private val onPicked: (List<*>) -> Unit,
     private val onCancelled: () -> Unit,
-) : NSObject(), UIDocumentPickerDelegateProtocol {
+) : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
 
     /** `allowsMultipleSelection=false` 时 urls 单元素（iOS14+ 统一走复数回调） */
     override fun documentPicker(
@@ -197,6 +239,10 @@ private class PickerDelegate(
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) =
         onCancelled()
+
+    override fun presentationControllerDidDismiss(
+        presentationController: UIPresentationController,
+    ) = onCancelled()
 }
 
 /**
@@ -204,6 +250,8 @@ private class PickerDelegate(
  * `keyWindow.rootViewController` 沿 `presentedViewController` 走到底
  * （dialog/sheet 在顶时 picker 正确叠上）；scene 枚举缺 keyWindow 时兜
  * `UIApplication.keyWindow`（iOS15 deprecated 但可用）。
+ * 若 topmost VC 正处于转场态（beingDismissed/beingPresented）或未挂载窗口，
+ * 返回 null 避免 UIKit 拒绝呈现而锁死会话。
  */
 private fun topmostViewController(): UIViewController? {
     val app = UIApplication.sharedApplication
@@ -217,6 +265,13 @@ private fun topmostViewController(): UIViewController? {
     while (host?.presentedViewController != null) {
         host = host.presentedViewController
     }
+    if (host == null ||
+        host.isBeingDismissed() ||
+        host.isBeingPresented() ||
+        host.viewIfLoaded?.window == null
+    ) {
+        return null
+    }
     return host
 }
 
@@ -226,19 +281,22 @@ private fun topmostViewController(): UIViewController? {
  * 只能事后删件把 >64MiB 包错配成 `IO` 文案；分块读与 android 逐字同构，
  * 截断残件保 `OVERSIZE` 映射出口）：
  * - 超 `maxBytes` 截断保留（>64MiB 残件喂给 parser 判 OVERSIZE）；
- * - 拷贝中途异常 → 回收半件，dest 不存在由 store 归 IO；
- * - 源流打不开 → 不建文件直接返回（同样归 IO）。
+ * - 拷贝中途取消或异常 → 回收半件（取消重抛 `CancellationException`，异常由 store 归 IO）；
+ * - 源流打不开 → 不建文件直接返回（同样归 IO）；
+ * - 每块读入包在 `autoreleasepool {}` 内，避免 64MiB 拷贝期间 `NSData` 持续驻留内存。
  *
- * `maxBytes`/`chunkBytes` 为 iosTest 注入缝（生产路径走默认 64MiB/32KiB——
- * 截断语义按块粒度验证无须整 64MiB 工件）。
+ * `maxBytes`/`chunkBytes`/`isCancelled` 为 iosTest 注入缝（生产路径走默认 64MiB/32KiB——
+ * 截断与取消语义按块粒度验证无须整 64MiB 工件）。
  */
 internal fun stagePickedFile(
     src: NSURL,
     dest: Path,
     maxBytes: Long = MAX_STAGE_BYTES,
     chunkBytes: Int = STAGE_COPY_CHUNK,
+    isCancelled: () -> Boolean = { false },
 ) {
     val fs = FileSystem.SYSTEM
+    if (isCancelled()) throw CancellationException("Theme pack staging cancelled")
     try {
         // 源打不开（句柄 null）不建文件——回调缺席件让 store 走 IO 错误映射出口
         val input = NSFileHandle.fileHandleForReadingFromURL(src, null) ?: return
@@ -247,24 +305,35 @@ internal fun stagePickedFile(
         try {
             fs.write(dest) {
                 while (true) {
-                    val chunk = memScoped {
-                        val err = alloc<ObjCObjectVar<NSError?>>()
-                        val data = input.readDataUpToLength(chunkBytes.toULong(), err.ptr)
-                        if (data == null) {
-                            throw IOException(err.value?.localizedDescription ?: "NSFileHandle read failed")
+                    if (isCancelled()) throw CancellationException("Theme pack staging cancelled")
+                    val bytes = autoreleasepool {
+                        val chunk = memScoped {
+                            val err = alloc<ObjCObjectVar<NSError?>>()
+                            val data = input.readDataUpToLength(chunkBytes.toULong(), err.ptr)
+                            if (data == null) {
+                                throw IOException(err.value?.localizedDescription ?: "NSFileHandle read failed")
+                            }
+                            data
                         }
-                        data
-                    }
-                    val n = chunk.length.toInt()
-                    if (n <= 0) break
-                    write(chunk.toByteArrayCopy(), 0, n)
-                    total += n
+                        val n = chunk.length.toInt()
+                        if (n <= 0) null else chunk.toByteArrayCopy()
+                    } ?: break
+                    if (isCancelled()) throw CancellationException("Theme pack staging cancelled")
+                    write(bytes, 0, bytes.size)
+                    total += bytes.size
                     if (total > maxBytes) break   // 截断保留——上游判 OVERSIZE
                 }
             }
         } finally {
             runCatching { input.closeFile() }
         }
+        if (isCancelled()) {
+            runCatching { fs.delete(dest) }
+            throw CancellationException("Theme pack staging cancelled")
+        }
+    } catch (e: CancellationException) {
+        runCatching { fs.delete(dest) }
+        throw e
     } catch (e: Exception) {
         runCatching { fs.delete(dest) }
     }

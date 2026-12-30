@@ -316,10 +316,13 @@ fun AppScaffold(
                             onMenuClick = {
                                 if (menuLatest.value.localBack()) return@IpodWheelPlayingSlot
                                 val nav = navLatest.value
+                                val cur = routeBase(
+                                    nav.currentBackStackEntry?.destination?.route,
+                                )
                                 val prev = routeBase(
                                     nav.previousBackStackEntry?.destination?.route,
                                 )
-                                if (prev != null && prev !in setOf("login", "onboarding")) {
+                                if (ipodMenuCanPopBack(cur, prev)) {
                                     nav.popBackStack()
                                 }
                             },
@@ -820,13 +823,29 @@ private fun IpodWheelPlayingSlot(
     )
 }
 
+private val AUTH_ROUTE_BASES = setOf("login", "onboarding")
+
 /** Long-MENU may return Home only when the current route and the normal auth gate allow Home. */
 internal fun longMenuHomeAllowed(
     route: String?,
     state: SessionManager.SessionState,
     startDestination: Any,
 ): Boolean =
-    route !in setOf("login", "onboarding") && shouldDeliverPending(state, startDestination)
+    route !in AUTH_ROUTE_BASES &&
+        shouldDeliverPending(state, startDestination, currentRoute = route)
+
+/**
+ * ClickWheel MENU pops the NavHost back stack unless popping from an app screen
+ * would expose an auth screen (`login`/`onboarding`). Navigating between auth
+ * screens (`Login <-> Onboarding`) still allows MENU back navigation.
+ */
+internal fun ipodMenuCanPopBack(
+    currentRoute: String?,
+    previousRoute: String?,
+): Boolean {
+    if (previousRoute == null) return false
+    return previousRoute !in AUTH_ROUTE_BASES || currentRoute in AUTH_ROUTE_BASES
+}
 
 internal val LocalSheetChromeSuppressed =
     compositionLocalOf<MutableState<Set<Any>>?> { null }

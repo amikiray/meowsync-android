@@ -101,8 +101,11 @@ object ThemePackParser {
 
     // zip 头签名（中央目录扫用）
     private const val EOCD_SIG = 0x06054b50
+    private const val ZIP64_EOCD_LOCATOR_SIG = 0x07064b50
     private const val CENTRAL_SIG = 0x02014b50
     private const val EOCD_FIXED_LEN = 22L
+    private const val ZIP64_LOCATOR_LEN = 20L
+    private const val CENTRAL_FIXED_LEN = 46L
     private const val EOCD_MAX_SCAN = 22L + 64 * 1024           // EOCD + 最大 comment
 
     /**
@@ -704,30 +707,58 @@ object ThemePackParser {
                     ) {
                         val commentLen = (tail[i + 20].toInt() and 0xFF) or
                             ((tail[i + 21].toInt() and 0xFF) shl 8)
-                        if (i + EOCD_FIXED_LEN.toInt() + commentLen == tail.size) {
-                            eocdIdx = i
-                            break
+                        // Okio openZip locks onto the rightmost EOCD signature without checking
+                        // trailing bytes, so fail closed on mismatch rather than continuing backward.
+                        if (i + EOCD_FIXED_LEN.toInt() + commentLen != tail.size) {
+                            throw IOException("not a zip: EOCD comment length mismatch")
                         }
+                        eocdIdx = i
+                        break
                     }
                     i--
                 }
                 if (eocdIdx < 0) throw IOException("not a zip: EOCD 缺失")
+                val eocdFileOffset = size - tailLen + eocdIdx
+                // Okio unconditionally probes eocdOffset - 20 for a ZIP64 EOCD Locator and
+                // switches to the ZIP64 CD even when 32-bit EOCD fields are not 0xFFFF/0xFFFFFFFF.
+                // Fail closed so scanZipEntries() and openZip() cannot disagree on the CD.
+                if (eocdFileOffset >= ZIP64_LOCATOR_LEN) {
+                    val locatorSrc = handle.source(eocdFileOffset - ZIP64_LOCATOR_LEN).buffer()
+                    val locatorSig = try {
+                        locatorSrc.readIntLe()
+                    } finally {
+                        locatorSrc.close()
+                    }
+                    if (locatorSig == ZIP64_EOCD_LOCATOR_SIG) {
+                        throw IOException("unsupported zip: ZIP64")
+                    }
+                }
                 val eocd = Buffer().write(tail, eocdIdx, tail.size - eocdIdx)
                 if (eocd.readIntLe() != EOCD_SIG) throw IOException("not a zip: bad EOCD sig")
-                val entryCount: Long
-                val cdOffset: Long
-                eocd.skip(6)                                    // disk(2)+cdDisk(2)+entriesDisk(2)
-                entryCount = eocd.readShortLe().toLong() and 0xFFFF
-                eocd.skip(4)                                    // cdSize
-                cdOffset = eocd.readIntLe().toLong() and 0xFFFFFFFFL
-                if (cdOffset > size) throw IOException("not a zip: cdOffset out of range")
+                val disk = eocd.readShortLe().toInt() and 0xFFFF
+                val cdDisk = eocd.readShortLe().toInt() and 0xFFFF
+                val entriesDisk = eocd.readShortLe().toLong() and 0xFFFF
+                val entryCount = eocd.readShortLe().toLong() and 0xFFFF
+                val cdSize = eocd.readIntLe().toLong() and 0xFFFFFFFFL
+                val cdOffset = eocd.readIntLe().toLong() and 0xFFFFFFFFL
+                if (disk != 0 || cdDisk != 0 || entriesDisk != entryCount) {
+                    throw IOException("unsupported zip: spanned")
+                }
+                if (cdOffset > eocdFileOffset || cdSize > eocdFileOffset - cdOffset) {
+                    throw IOException("not a zip: central directory out of range")
+                }
                 if (entryCount > MAX_ENTRIES) {
                     fail(ThemePackError.ENTRY_OVERFLOW, "entries=$entryCount > $MAX_ENTRIES")
                 }
+                val cdEnd = cdOffset + cdSize
+                var cdPos = cdOffset
                 val entries = mutableListOf<RawEntry>()
                 val src = handle.source(cdOffset).buffer()
                 try {
                     repeat(entryCount.toInt()) {
+                        if (cdPos + CENTRAL_FIXED_LEN > cdEnd) {
+                            throw IOException("bad zip: central directory truncated")
+                        }
                         if (src.readIntLe() != CENTRAL_SIG) {
                             throw IOException("bad zip: central sig")
                         }
@@ -735,6 +766,10 @@ object ThemePackParser {
                         val nameLen = src.readShortLe().toInt() and 0xFFFF
                         val extraLen = src.readShortLe().toInt() and 0xFFFF
                         val commentLen = src.readShortLe().toInt() and 0xFFFF
+                        val entryBytes = CENTRAL_FIXED_LEN + nameLen + extraLen + commentLen
+                        if (cdPos + entryBytes > cdEnd) {
+                            throw IOException("bad zip: central entry out of bounds")
+                        }
                         src.skip(12)                            // diskStart(2)+intAttr(2)+extAttr(4)+localOff(4)
                         // 读名称前即截断超长 entry（UTF-8 至多 4 字节/字符），防构造巨名瞬时 OOM
                         if (nameLen > MAX_ENTRY_NAME * 4) {
@@ -742,6 +777,7 @@ object ThemePackParser {
                         }
                         val name = src.readUtf8(nameLen.toLong())
                         src.skip(extraLen.toLong() + commentLen.toLong())
+                        cdPos += entryBytes
                         val normalized = normalizeEntryName(name)
                         entries += RawEntry(name, normalized, name.endsWith("/"))
                     }

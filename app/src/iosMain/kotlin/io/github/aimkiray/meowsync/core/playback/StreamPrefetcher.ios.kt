@@ -18,7 +18,6 @@ import io.ktor.utils.io.discard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -71,9 +70,16 @@ class StreamPrefetcher(
         }
     }
 
+    /** 启动配置变更观察（独立于 prefetcher.start，底层 AtomicBoolean 保证幂等；跑在后台 scope） */
+    internal fun ensureObservingConfiguration() {
+        scope.launch { resolver.observeConfiguration() }
+    }
+
     internal fun start(resolution: IosMediaResolution) {
         if (!started.compareAndSet(false, true)) return
-        scope.launch(Dispatchers.Main) {
+        // 运行于注入 scope（生产为 applicationScopeQualifier = Dispatchers.Default），
+        // 不占 Dispatchers.Main 执行网络/文件 I/O
+        scope.launch {
             launch(start = CoroutineStart.UNDISPATCHED) { resolver.observeConfiguration() }
             var batch: Job? = null
             val activeIntent = queueManager.playback

@@ -5,6 +5,10 @@ import io.github.aimkiray.meowsync.core.data.DownloadState
 import io.github.aimkiray.meowsync.core.model.Track
 import io.github.aimkiray.meowsync.core.playback.ServerArtifactProber
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import okio.IOException
 
 /**
@@ -125,50 +129,55 @@ internal class DownloadTaskRunner(
                 val notes = mutableListOf<String>()
                 placedCover = sidecars.fetchCover(trackId, track, ext, notes)
                 placedLyrics = sidecars.fetchLyrics(trackId, track, ext, notes)
+                currentCoroutineContext().ensureActive()
                 if (!part.renameTo(target)) {
                     throw IOException("rename failed: ${part.getName()} -> ${target.getName()}")
                 }
                 renamedToTarget = true
-                val completed = dao.completeIfRunning(
-                    trackId = trackId,
-                    filePath = targetPath,
-                    coverPath = placedCover,
-                    lyricsPath = placedLyrics,
-                    bytes = result.bytes,
-                    totalBytes = result.totalBytes,
-                    now = clock(),
-                )
-                if (completed == 0) {
-                    val cur = dao.byTrackId(trackId)
-                    if (cur?.state == DownloadState.COMPLETED) {
-                        if (cur.filePath != targetPath) {
+                // 落位后本地 SQLite 提交与对账不可被取消劈开，避免 completeIfRunning 已提交
+                // 却抛 CancellationException 导致 finally 把 audio 回迁 .part 并删掉副件留下幽灵行。
+                withContext(NonCancellable) {
+                    val completed = dao.completeIfRunning(
+                        trackId = trackId,
+                        filePath = targetPath,
+                        coverPath = placedCover,
+                        lyricsPath = placedLyrics,
+                        bytes = result.bytes,
+                        totalBytes = result.totalBytes,
+                        now = clock(),
+                    )
+                    if (completed == 0) {
+                        val cur = dao.byTrackId(trackId)
+                        if (cur?.state == DownloadState.COMPLETED) {
+                            if (cur.filePath != targetPath) {
+                                runCatching { target.delete() }
+                            }
+                            if (placedCover != null && placedCover != cur.coverPath) {
+                                runCatching { layout.resolve(placedCover)?.delete() }
+                            }
+                            if (placedLyrics != null && placedLyrics != cur.lyricsPath) {
+                                runCatching { layout.resolve(placedLyrics)?.delete() }
+                            }
+                        } else if (cur == null) {
                             runCatching { target.delete() }
+                            listOfNotNull(placedCover, placedLyrics)
+                                .forEach { runCatching { layout.resolve(it)?.delete() } }
+                        } else {
+                            runCatching { if (!target.renameTo(part)) target.delete() }
+                            listOfNotNull(placedCover, placedLyrics)
+                                .forEach { runCatching { layout.resolve(it)?.delete() } }
                         }
-                        if (placedCover != null && placedCover != cur.coverPath) {
-                            runCatching { layout.resolve(placedCover)?.delete() }
-                        }
-                        if (placedLyrics != null && placedLyrics != cur.lyricsPath) {
-                            runCatching { layout.resolve(placedLyrics)?.delete() }
-                        }
-                    } else if (cur == null) {
-                        runCatching { target.delete() }
-                        listOfNotNull(placedCover, placedLyrics)
-                            .forEach { runCatching { layout.resolve(it)?.delete() } }
-                    } else {
-                        runCatching { if (!target.renameTo(part)) target.delete() }
-                        listOfNotNull(placedCover, placedLyrics)
-                            .forEach { runCatching { layout.resolve(it)?.delete() } }
+                        finalized = true
+                        return@withContext
                     }
                     finalized = true
-                    return
+                    runCatching { resumeGate.lineage.clear() }
+                    logger.info("下载完成 bytes=${result.bytes}")
+                    if (notes.isNotEmpty()) {
+                        runCatching { dao.noteErrorIfCompleted(trackId, notes.joinToString(";")) }
+                    }
+                    trackRefs.remove(trackId)       // 终态清凭据，防只增不减
                 }
-                finalized = true
-                runCatching { resumeGate.lineage.clear() }
-                logger.info("下载完成 bytes=${result.bytes}")
-                if (notes.isNotEmpty()) {
-                    dao.noteErrorIfCompleted(trackId, notes.joinToString(";"))
-                }
-                trackRefs.remove(trackId)       // 终态清凭据，防只增不减
             } finally {
                 if (!finalized) {
                     if (renamedToTarget) {

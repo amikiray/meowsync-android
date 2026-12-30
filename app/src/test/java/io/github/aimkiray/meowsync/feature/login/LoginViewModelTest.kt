@@ -313,7 +313,7 @@ class LoginViewModelTest {
 
     @Test
     fun `serverUrl flows into uiState`() = runTest {
-        val settings = fakeSettingsRepository()
+        val settings = fakeSettingsRepository(StandardTestDispatcher(testScheduler))
         settings.setServerUrl("http://a:3101/")
         val vm = newViewModel(settings = settings)
         advanceUntilIdle()

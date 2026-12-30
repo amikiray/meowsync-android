@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okio.FileSystem
 import okio.IOException
 import platform.Foundation.NSLock
 import platform.Foundation.NSMutableURLRequest
@@ -36,6 +37,7 @@ import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
+import platform.Foundation.NSURLSessionResponseCancel
 import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.NSURLErrorCannotCreateFile
@@ -350,11 +352,19 @@ class IosUrlSessionDownloadTransportLogicTest {
         cont: CancellableContinuation<DownloadResult>,
         resumeFrom: Long = 0L,
         validator: ResumeValidator? = null,
-    ): IosDownloadTransfer = IosDownloadTransfer(
-        partFile = PlatformFile(
+        requestUrl: String = "http://srv.local/tgen",
+        partFile: PlatformFile = PlatformFile(
             "${NSTemporaryDirectory()}tgen-${Random.nextInt(Int.MAX_VALUE)}.part",
         ),
-        requestUrl = "http://srv.local/tgen",
+        lineage: DownloadLineage? = null,
+        serverBaseUrl: () -> String? = { null },
+        startServerBase: String? = null,
+        startGeneration: Long? = null,
+        currentCredentialGeneration: () -> Long? = { startGeneration },
+        onSessionExpired: () -> Unit = {},
+    ): IosDownloadTransfer = IosDownloadTransfer(
+        partFile = partFile,
+        requestUrl = requestUrl,
         resumeFrom = resumeFrom,
         isDownloadTask = isDownloadTask,
         onStart = { _, _ -> },
@@ -363,7 +373,13 @@ class IosUrlSessionDownloadTransportLogicTest {
         cont = cont,
         stateLock = NSLock(),
         noteServerContact = {},
+        lineage = lineage,
         validator = validator,
+        serverBaseUrl = serverBaseUrl,
+        startServerBase = startServerBase,
+        startGeneration = startGeneration,
+        currentCredentialGeneration = currentCredentialGeneration,
+        onSessionExpired = onSessionExpired,
     ).also { it.task = task }
 
     @Test
@@ -568,6 +584,400 @@ class IosUrlSessionDownloadTransportLogicTest {
         // 恰一发落地——胜出者不定（竞帧本质），挂起侧必有终态且不炸
         val outcome = probe.resultGate.await()
         assertTrue(outcome.isSuccess || outcome.exceptionOrNull() is IOException)
+    }
+
+    // ── #7-1 + #7-9: downloadTask defers mergeStaged/fsync off delegateQueue & records lineage ──
+
+    @Test
+    fun `downloadTask maybeFinish does not touch partFile and finalizePart merges staged plus records lineage`() = runBlocking {
+        val dir = PlatformFile("${NSTemporaryDirectory()}dl-ios-fix-${Random.nextInt(Int.MAX_VALUE)}")
+        dir.mkdirs()
+        val partFile = PlatformFile(dir, "track.part")
+        val srcFile = PlatformFile(dir, "track.src")
+        val lineage = DownloadLineage(srcFile, "net|https://cdn.example.com/track.flac")
+        val probe = SuspendedContProbe()
+        val payload = byteArrayOf(11, 22, 33, 44, 55)
+        val t = contBoundTransfer(
+            task = null,
+            isDownloadTask = true,
+            cont = probe.contGate.await(),
+            requestUrl = "https://cdn.example.com/track.flac",
+            partFile = partFile,
+            lineage = lineage,
+        )
+        try {
+            FileSystem.SYSTEM.write(t.staged) { write(payload) }
+            t.withTransferLock {
+                t.written = payload.size.toLong()
+                t.expectedTotal = payload.size.toLong()
+                t.remainingBytes = payload.size.toLong()
+                t.responseEtag = "\"strong-etag-1\""
+                t.acceptDone = true
+                t.accepted = true
+                t.completeSeen = true
+            }
+
+            // delegateQueue finish path must NOT merge into partFile or record lineage
+            t.maybeFinish()
+            val rawResult = probe.resultGate.await().getOrThrow()
+            assertFalse(partFile.exists(), "delegateQueue finish() must not write partFile")
+            assertTrue(FileSystem.SYSTEM.exists(t.staged), "staged file must await executeOnce")
+            assertNull(lineage.read(), "lineage must not be recorded before worker finalizePart")
+
+            // executeOnce worker path merges staged -> partFile, records strong-ETag lineage, fsyncs
+            val finalized = t.finalizePart(rawResult)
+            assertEquals(payload.size.toLong(), finalized.bytes)
+            assertTrue(partFile.exists())
+            assertEquals(payload.size.toLong(), partFile.diskLength())
+            assertFalse(FileSystem.SYSTEM.exists(t.staged))
+
+            // #7-9: strong-ETag lineage is recorded so DownloadTaskRunner.recordExt() succeeds
+            assertEquals(ResumeValidator("\"strong-etag-1\"", payload.size.toLong()), lineage.read())
+            lineage.recordExt("flac")
+            assertEquals(ResumeValidator("\"strong-etag-1\"", payload.size.toLong(), "flac"), lineage.read())
+        } finally {
+            t.cleanupStaged()
+            partFile.delete()
+            srcFile.delete()
+            dir.delete()
+        }
+    }
+
+    @Test
+    fun `downloadTask cancelled after maybeFinish never clobbers successor partFile and cleans staged`() = runBlocking {
+        val dir = PlatformFile("${NSTemporaryDirectory()}dl-ios-cancel-${Random.nextInt(Int.MAX_VALUE)}")
+        dir.mkdirs()
+        val partFile = PlatformFile(dir, "track.part")
+        val successorBytes = byteArrayOf(99, 98, 97)
+        val probe = SuspendedContProbe()
+        val t = contBoundTransfer(
+            task = null,
+            isDownloadTask = true,
+            cont = probe.contGate.await(),
+            partFile = partFile,
+        )
+        try {
+            FileSystem.SYSTEM.write(t.staged) { write(byteArrayOf(1, 2, 3, 4)) }
+            t.withTransferLock {
+                t.written = 4L
+                t.expectedTotal = 4L
+                t.remainingBytes = 4L
+                t.acceptDone = true
+                t.accepted = true
+                t.completeSeen = true
+            }
+            t.maybeFinish()
+            val rawResult = probe.resultGate.await().getOrThrow()
+
+            // Simulate cancel + successor worker already writing its own partFile
+            t.setAbort(CancellationException("cancelled"))
+            FileSystem.SYSTEM.write(partFile.path) { write(successorBytes) }
+
+            val err = runCatching { t.finalizePart(rawResult) }.exceptionOrNull()
+            assertIs<CancellationException>(err)
+            assertEquals(successorBytes.size.toLong(), partFile.diskLength())
+            t.cleanupStaged()
+            assertFalse(FileSystem.SYSTEM.exists(t.staged))
+        } finally {
+            t.cleanupStaged()
+            partFile.delete()
+            dir.delete()
+        }
+    }
+
+    // ── #7-7: authMarked same-origin & !crossedOrigin gate ──
+
+    @Test
+    fun `classifyDownloadResponse gates authMarked on configured server origin and not crossedOrigin`() = runBlocking {
+        val serverBase = "https://srv.local:8443/base/"
+        fun auth401(url: String): NSHTTPURLResponse =
+            NSHTTPURLResponse(
+                checkNotNull(NSURL.URLWithString(url)),
+                401,
+                "HTTP/1.1",
+                mapOf<Any?, Any>("x-ms-auth" to "required"),
+            )
+
+        // 1. Legitimate same-origin request & response with matching serverBase + generation -> authMarked = true
+        val tSame = contBoundTransfer(
+            task = null,
+            isDownloadTask = false,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
+        )
+        val sameErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertEquals(401, sameErr.code)
+        assertTrue(sameErr.authMarked)
+
+        // 2. Cross-origin CDN response -> authMarked = false (cannot spoof AUTH or session expiry)
+        val tCdn = contBoundTransfer(
+            task = null,
+            isDownloadTask = false,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
+        )
+        val cdnErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tCdn,
+                auth401("https://cdn.evil.test/track.mp3"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertEquals(401, cdnErr.code)
+        assertFalse(cdnErr.authMarked)
+
+        // 3. Same-origin response after crossing origin -> authMarked = false
+        val tCrossed = contBoundTransfer(
+            task = null,
+            isDownloadTask = false,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+            startServerBase = serverBase,
+            startGeneration = 7L,
+        ).apply { crossedOrigin = true }
+        val crossedErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tCrossed,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(crossedErr.authMarked)
+
+        // 4. Cross-origin initial request redirected back to server -> authMarked = false
+        val tExtStart = contBoundTransfer(
+            task = null,
+            isDownloadTask = true,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://cdn.evil.test/redirect",
+            startServerBase = serverBase,
+            startGeneration = 7L,
+        )
+        val extStartErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tExtStart,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(extStartErr.authMarked)
+
+        // 5. No configured serverBaseUrl -> fail-closed authMarked = false
+        val noServerErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                null,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(noServerErr.authMarked)
+
+        // 6. Stale credential generation (logout/re-login mid-flight) -> authMarked = false
+        val staleGenErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 8L,
+            ),
+        )
+        assertFalse(staleGenErr.authMarked)
+
+        // 7. Same-origin base-path deployment switch (/base/ -> /other/) -> authMarked = false
+        val switchedPathErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                tSame,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                "https://srv.local:8443/other/",
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(switchedPathErr.authMarked)
+
+        // 8. Missing startGeneration / startServerBase -> fail-closed authMarked = false
+        val unfenced = contBoundTransfer(
+            task = null,
+            isDownloadTask = false,
+            cont = SuspendedContProbe().contGate.await(),
+            requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+        )
+        val unfencedErr = assertIs<DownloadHttpException>(
+            classifyDownloadResponse(
+                unfenced,
+                auth401("https://srv.local:8443/base/downloads/songs/1/file"),
+                serverBase,
+                currentCredentialGeneration = 7L,
+            ),
+        )
+        assertFalse(unfencedErr.authMarked)
+    }
+
+    @Test
+    fun `onResponse invokes onSessionExpired only for trusted same-origin 401 with x-ms-auth required`() = runBlocking {
+        var expiredCount = 0
+        var activeServerBase = "https://srv.local:8443/base/"
+        val cookies = SessionCookies(
+            store = object : CookieStore {
+                override fun load(): String? = null
+                override fun save(serialized: String?) {}
+            },
+            nowMs = { 0L },
+        )
+        val transport = IosUrlSessionDownloadTransport(
+            serverUrlProvider = object : ServerUrlProvider {
+                override fun currentHttpUrlString(): String = activeServerBase
+            },
+            sessionCookies = cookies,
+            downloadToken = { null },
+            userAgent = "test-agent",
+            backgroundSessionIdentifier = null,
+            onSessionExpired = { expiredCount++ },
+        )
+        val table = transport.transfersFor(transport.sessionFg)
+        try {
+            fun runCase(
+                requestUrl: String,
+                responseUrl: String,
+                statusCode: Long,
+                headers: Map<Any?, Any>?,
+                crossed: Boolean = false,
+                startServerBase: String? = activeServerBase,
+                startGeneration: Long? = cookies.generation(),
+            ): Long {
+                val task = transport.sessionFg.dataTaskWithRequest(newDownloadReq(requestUrl))
+                val probe = SuspendedContProbe()
+                val transfer = contBoundTransfer(
+                    task = task,
+                    isDownloadTask = false,
+                    cont = runBlocking { probe.contGate.await() },
+                    requestUrl = requestUrl,
+                    startServerBase = startServerBase,
+                    startGeneration = startGeneration,
+                    currentCredentialGeneration = cookies::generation,
+                ).apply { crossedOrigin = crossed }
+                table[task.taskIdentifier] = transfer
+                var disposition = -1L
+                val resp = NSHTTPURLResponse(
+                    checkNotNull(NSURL.URLWithString(responseUrl)),
+                    statusCode,
+                    "HTTP/1.1",
+                    headers,
+                )
+                transport.onResponse(transport.sessionFg, task, resp) { disposition = it }
+                table.remove(task.taskIdentifier)
+                return disposition
+            }
+
+            // Cross-origin 401 + x-ms-auth: required -> must NOT expire session
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://cdn.evil.test/track.mp3",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                ),
+            )
+            assertEquals(0, expiredCount)
+
+            // Same-origin 401 + x-ms-auth: required after crossing origin -> must NOT expire session
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                    crossed = true,
+                ),
+            )
+            assertEquals(0, expiredCount)
+
+            // Bare same-origin 401 (no x-ms-auth header) -> must NOT expire session
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = null,
+                ),
+            )
+            assertEquals(0, expiredCount)
+
+            // Stale credential generation after logout/re-login -> must NOT wipe fresh session
+            val staleGen = cookies.generation()
+            cookies.clear()
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                    startGeneration = staleGen,
+                ),
+            )
+            assertEquals(0, expiredCount)
+
+            // Same-origin deployment base-path switch -> must NOT expire new deployment session
+            val oldBase = activeServerBase
+            activeServerBase = "https://srv.local:8443/appB/"
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                    startServerBase = oldBase,
+                ),
+            )
+            assertEquals(0, expiredCount)
+            activeServerBase = oldBase
+
+            // Legitimate same-origin 401 + x-ms-auth: required with current generation & serverBase -> MUST invoke once
+            assertEquals(
+                NSURLSessionResponseCancel,
+                runCase(
+                    requestUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    responseUrl = "https://srv.local:8443/base/downloads/songs/1/file",
+                    statusCode = 401,
+                    headers = mapOf<Any?, Any>("x-ms-auth" to "required"),
+                ),
+            )
+            assertEquals(1, expiredCount)
+        } finally {
+            table.clear()
+            transport.sessionFg.invalidateAndCancel()
+        }
+    }
+
+    // ── #7-8: iOS lastUrlPathSegment handles malformed % escapes leniently ──
+
+    @Test
+    fun `lastUrlPathSegment tolerates malformed and trailing percent escapes without throwing`() {
+        assertEquals("100%ZZ.flac", lastUrlPathSegment("https://cdn.example.com/100%ZZ.flac"))
+        assertEquals("50%.mp3", lastUrlPathSegment("https://cdn.example.com/50%.mp3"))
+        assertEquals("中%ZZ.wav", lastUrlPathSegment("https://cdn.example.com/%E4%B8%AD%ZZ.wav"))
+        assertEquals("track%2", lastUrlPathSegment("https://cdn.example.com/track%2"))
+        assertEquals("% .ogg", lastUrlPathSegment("https://cdn.example.com/%%20.ogg"))
+        assertEquals("song title.m4a", lastUrlPathSegment("https://cdn.example.com/a/song%20title.m4a?x=1"))
     }
 
 }

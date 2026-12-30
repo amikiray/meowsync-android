@@ -61,7 +61,18 @@ internal fun buildPlayerItem(
 
 /** Protected failures come from the actual hop, not AVFoundation's synthetic URL/error log. */
 internal fun isTerminalLinkSuspect(media: IosPlayerMedia, error: NSError?): Boolean {
-    media.loader?.let { return when (it.reportableError(error).code) { 401L, 403L, 404L -> true; else -> false } }
+    media.loader?.let { loader ->
+        val reported = loader.reportableError(error)
+        // Verified session-expiry 401 (x-ms-auth: required) must bypass terminal link self-heal
+        // and route straight to reportItemFailure -> SESSION_EXPIRED.
+        if (reported.code == 401L && reported.userInfo[PROTECTED_MEDIA_AUTH_MARK] == "required") {
+            return false
+        }
+        return when (reported.code) {
+            401L, 403L, 404L -> true
+            else -> false
+        }
+    }
     val item = media.item
     val logStatus = item.errorLog()?.events
         ?.filterIsInstance<AVPlayerItemErrorLogEvent>()

@@ -116,7 +116,9 @@ class IosProtectedMediaTest {
                 PROTECTED_MEDIA_ERROR, 401, mapOf(PROTECTED_MEDIA_AUTH_MARK to "required"),
             )
             val oldWindow = wrapped(marked401)
-            assertTrue(isTerminalLinkSuspect(media, oldWindow))
+            // Verified session-expiry 401 (x-ms-auth: required) bypasses terminal link heal
+            // and routes straight to reportItemFailure -> SESSION_EXPIRED.
+            assertFalse(isTerminalLinkSuspect(media, oldWindow))
             assertEquals(PlaybackErrorAction.SESSION_EXPIRED, report(oldWindow).action)
 
             // An unrelated window's generic/cancelled error cannot borrow the 401 above.

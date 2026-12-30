@@ -3,6 +3,10 @@ package io.github.aimkiray.meowsync.core.playback
 import io.github.aimkiray.meowsync.core.data.QueueSnapshotDao
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.Track
+import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +50,7 @@ class QueueFullException(message: String = "队列已满 ${QueueManager.MAX_QUEU
  *   `QueueSnapshot.loopMode` 退化为向后兼容载荷（仍写，恢复时被偏好覆盖）。
  *   `player.repeatMode` 是镜像的派生投影。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class QueueManager(
     private val snapshotDao: QueueSnapshotDao,
     private val json: Json,
@@ -67,6 +72,7 @@ class QueueManager(
      * `private set`：attach/detach 是唯一写径（R2-04——裸写绕过 listener
      * 挂接/队列回放/detach 快照的生命周期编排）。
      */
+    @Volatile
     internal var player: QueuePlayer? = null
         private set
     private var consecutiveFailures = 0
@@ -76,20 +82,51 @@ class QueueManager(
     private var activePositionPollMs = 0L
 
     /**
-     * 音量标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
-     * `SettingsRepository.playbackVolume`（QueueManager 自身不写队列快照）。
+     * 队列结构变更单调世代——每次队列写操作在 mutex 内递增；`restoreSnapshot()` 在锁外
+     * 读 DB 前捕获该值，锁内落库前校验未变，防并发 `clearAll()` / `ServerSwitchJanitor`
+     * 后被在途快照复活旧队列。
      */
+    private val queueMutationEpoch = AtomicLong(0L)
+
+    /**
+     * 音量/倍速标量镜像：detach 期间仍记账并在下次 attach 重放；持久化走
+     * `SettingsRepository.playbackVolume` / `playbackSpeed`（不写队列快照）。
+     */
+    @Volatile
     private var playbackVolume: Float = PIXEL_PLAYBACK_VOLUME_DEFAULT
+    @Volatile
+    private var playbackSpeed: Float = SettingsRepository.DEFAULT_SPEED
+    @Volatile
+    private var volumeSetLocally = false
+    @Volatile
+    private var speedSetLocally = false
 
     /** 在途本地音量持久化计数——> 0 时屏蔽旧中间值回流，待全部写落定后再对账最新快照 */
     private val pendingVolumeWrites = MutableStateFlow(0)
 
+    /** 在途本地倍速持久化计数——同 pendingVolumeWrites，避免快速切速回流旧中间值 */
+    private val pendingSpeedWrites = MutableStateFlow(0)
+
+    /** 本地标量写世代——DataStore `.first()` 挂起读期间若发生并发本地写，锁内作废陈旧读结果 */
+    private val volumeWriteEpoch = AtomicLong(0L)
+    private val speedWriteEpoch = AtomicLong(0L)
+
     internal fun beginVolumeWrite() {
+        volumeWriteEpoch.incrementAndFetch()
         pendingVolumeWrites.update { it + 1 }
     }
 
     internal fun endVolumeWrite() {
         pendingVolumeWrites.update { (it - 1).coerceAtLeast(0) }
+    }
+
+    internal fun beginSpeedWrite() {
+        speedWriteEpoch.incrementAndFetch()
+        pendingSpeedWrites.update { it + 1 }
+    }
+
+    internal fun endSpeedWrite() {
+        pendingSpeedWrites.update { (it - 1).coerceAtLeast(0) }
     }
 
     // ── 内部协作者（字段级委托——锁序/临界区与迁移前逐位一致）──
@@ -163,6 +200,10 @@ class QueueManager(
                 }
             }
         }
+        // 冷启前预热并持续观察 playbackVolume / playbackSpeed（与 loopMode 同构），
+        // 避免首次 attachPlayer() 先以默认 1.0f 音量 / 1.0x 倍速开播再被异步偏好覆盖。
+        scope.launch { syncVolumePreferences(applyOnMain = true) }
+        scope.launch { syncSpeedPreferences(applyOnMain = true) }
     }
 
     // ── 播放器挂接（由 MeowSyncPlaybackService 生命周期驱动）──
@@ -203,6 +244,7 @@ class QueueManager(
             // 单源——本类只持平台中立的「状态对账」，不嵌 iOS 专属语义。
             if (QueueOps.clearsPlayIntentOnEnded(p.playbackState, p.endedIsFailure)) {
                 shouldBePlaying = false
+                if (p.playWhenReady) p.pause()
             }
             refreshPlayback()
             schedulePersist()
@@ -251,8 +293,9 @@ class QueueManager(
         override fun onVolumeChanged(volume: Float) {
             val clamped = clampPlaybackVolume(volume)
             if (playbackVolume == clamped) return
-            playbackVolume = clamped
             beginVolumeWrite()
+            volumeSetLocally = true
+            playbackVolume = clamped
             scope.launch {
                 try {
                     runCatching { settings.setPlaybackVolume(clamped) }
@@ -275,6 +318,9 @@ class QueueManager(
         player.listener = playerListener
         player.repeatMode = repeatModeFor(store.state.loopMode)
         player.volume = playbackVolume
+        if (player.speed != playbackSpeed) {
+            player.setSpeed(playbackSpeed)
+        }
         val s = store.state
         if (s.items.isNotEmpty() && s.currentIndex >= 0) {
             player.setQueue(s.items, s.currentIndex, lastPositionMs)
@@ -334,6 +380,7 @@ class QueueManager(
             return@withLock
         }
         if (tracks.size > MAX_QUEUE_SIZE) throw QueueFullException()
+        queueMutationEpoch.incrementAndFetch()
         val newItems = ids.mint(tracks, source)
         // startIndex 双侧夹取（§9.3 越界防御）——state 先行夹取保证与播放器侧一致
         val startIdx = if (newItems.isEmpty()) -1 else startIndex.coerceIn(0, newItems.size - 1)
@@ -370,6 +417,7 @@ class QueueManager(
     /** §9.3 保留 previous+current，清掉 nextUp+main，追加新曲目（乱序亦尾随播放序尾） */
     suspend fun replaceUpcoming(tracks: List<Track>, source: QueueSource) = mutex.withLock {
         ensureQueueCapacity(store.state, tracks.size, replacingUpcoming = true)
+        queueMutationEpoch.incrementAndFetch()
         val added = ids.mint(tracks, source)
         var keepSize = 0
         var dropCount = 0
@@ -526,9 +574,10 @@ class QueueManager(
         if (expectedQueueId != null && store.state.current?.queueId != expectedQueueId) {
             return@withLock
         }
-        player?.seekToPosition(positionMs)
+        val targetMs = positionMs.coerceAtLeast(0L)
+        player?.seekToPosition(targetMs)
+        schedulePersist(targetMs)
         refreshPlayback()
-        schedulePersist(positionMs)
     }
 
     /**
@@ -565,7 +614,14 @@ class QueueManager(
     }
 
     suspend fun setSpeed(speed: Float) = mutex.withLock {
-        player?.setSpeed(speed)
+        val clamped = clampPlaybackSpeed(speed)
+        speedWriteEpoch.incrementAndFetch()
+        speedSetLocally = true
+        if (playbackSpeed == clamped && (player == null || player?.speed == clamped)) {
+            return@withLock
+        }
+        playbackSpeed = clamped
+        player?.setSpeed(clamped)
         refreshPlayback()
     }
 
@@ -576,6 +632,8 @@ class QueueManager(
      */
     suspend fun setVolume(volume: Float) = mutex.withLock {
         val clamped = clampPlaybackVolume(volume)
+        volumeWriteEpoch.incrementAndFetch()
+        volumeSetLocally = true
         if (playbackVolume == clamped && (player == null || player?.volume == clamped)) {
             return@withLock
         }
@@ -586,25 +644,134 @@ class QueueManager(
 
     /**
      * 持续镜像 `settings.playbackVolume`（含未写键时随 chrome 派生的 1.0/0.5 默认值）
-     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量。
-     * 期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0），延迟至全部本地写收敛
-     * 后再读最新已提交快照，避免快速滚轮突发回流旧中间值导致实时音量回跳。
-     * 由平台播放宿主在主线程亲和 scope 内驱动，宿主销毁/detach 时取消。
+     * 到当前挂接播放器与 [playback] 投影，绝不反向持久化默认音量，也不置位
+     * `volumeSetLocally`。期间若有本地写音量尚未落盘（[pendingVolumeWrites] > 0）或
+     * 在读取间隙发生并发本地写（[volumeWriteEpoch] 变化），丢弃陈旧读并在收敛后
+     * 对账最新快照。由 [init] 与单元测试共用同一核心同步路径。
      */
     suspend fun observeSettingsVolume(onError: (Throwable) -> Unit = {}) {
+        syncVolumePreferences(applyOnMain = false, onError = onError)
+    }
+
+    private suspend fun syncVolumePreferences(
+        applyOnMain: Boolean,
+        onError: (Throwable) -> Unit = {},
+    ) {
+        var firstEmission = true
         combine(
             settings.playbackVolume.distinctUntilChanged(),
             pendingVolumeWrites,
         ) { _, pending -> pending }
             .conflate()
             .onEach { pending ->
-                if (pending == 0) {
-                    runCatching {
-                        setVolume(settings.playbackVolume.first())
-                    }.onFailure { error ->
-                        if (error is CancellationException) throw error
-                        onError(error)
+                if (pending != 0) return@onEach
+                val writeEpochBeforeRead = volumeWriteEpoch.load()
+                val isInitial = firstEmission
+                firstEmission = false
+                try {
+                    val pref = settings.playbackVolume.first()
+                    val clamped = clampPlaybackVolume(pref)
+                    val shouldApply = mutex.withLock {
+                        if (pendingVolumeWrites.value != 0 ||
+                            volumeWriteEpoch.load() != writeEpochBeforeRead
+                        ) {
+                            return@withLock false
+                        }
+                        if (isInitial && volumeSetLocally) return@withLock false
+                        val changed = playbackVolume != clamped
+                        if (changed) {
+                            playbackVolume = clamped
+                            if (player == null) {
+                                projection.updateDetachedVolume(clamped)
+                            }
+                        }
+                        changed || (!applyOnMain && player != null)
                     }
+                    if (!shouldApply) return@onEach
+                    val applyPlayer: suspend () -> Unit = {
+                        mutex.withLock {
+                            if (pendingVolumeWrites.value == 0) {
+                                val target = playbackVolume
+                                player?.let { p ->
+                                    if (p.volume != target) p.volume = target
+                                }
+                                refreshPlayback()
+                            }
+                        }
+                    }
+                    if (applyOnMain) {
+                        withContext(Dispatchers.Main.immediate) { applyPlayer() }
+                    } else {
+                        applyPlayer()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onError(e)
+                }
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                onError(error)
+            }
+            .collect()
+    }
+
+    private suspend fun syncSpeedPreferences(
+        applyOnMain: Boolean,
+        onError: (Throwable) -> Unit = {},
+    ) {
+        var firstEmission = true
+        combine(
+            settings.playbackSpeed.distinctUntilChanged(),
+            pendingSpeedWrites,
+        ) { _, pending -> pending }
+            .conflate()
+            .onEach { pending ->
+                if (pending != 0) return@onEach
+                val writeEpochBeforeRead = speedWriteEpoch.load()
+                val isInitial = firstEmission
+                firstEmission = false
+                try {
+                    val pref = settings.playbackSpeed.first()
+                    val clamped = clampPlaybackSpeed(pref)
+                    val shouldApply = mutex.withLock {
+                        if (pendingSpeedWrites.value != 0 ||
+                            speedWriteEpoch.load() != writeEpochBeforeRead
+                        ) {
+                            return@withLock false
+                        }
+                        if (isInitial && speedSetLocally) return@withLock false
+                        val changed = playbackSpeed != clamped
+                        if (changed) {
+                            playbackSpeed = clamped
+                            if (player == null) {
+                                projection.updateDetachedSpeed(clamped)
+                            }
+                        }
+                        changed || (!applyOnMain && player != null)
+                    }
+                    if (!shouldApply) return@onEach
+                    val applyPlayer: suspend () -> Unit = {
+                        mutex.withLock {
+                            if (pendingSpeedWrites.value == 0) {
+                                val target = playbackSpeed
+                                player?.let { p ->
+                                    if (p.speed != target) p.setSpeed(target)
+                                }
+                                refreshPlayback()
+                            }
+                        }
+                    }
+                    if (applyOnMain) {
+                        withContext(Dispatchers.Main.immediate) { applyPlayer() }
+                    } else {
+                        applyPlayer()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onError(e)
                 }
             }
             .catch { error ->
@@ -1016,15 +1183,22 @@ class QueueManager(
      * 恢复条目经 `QueueIdAllocator.remint` 整列重铸（R6-03）。
      */
     suspend fun restoreSnapshot(): Boolean {
-        // dao 读在锁外预取——Room 查询不再占 mutex 排他窗（活队列短路判仍在锁内，
+        val mutationEpochBeforeRead = queueMutationEpoch.load()
+        // dao 读在锁外预取——Room 查询不再占 mutex 排他窗（活队列短路判与世代闸仍在锁内，
         // 读行作废充其量是白读一行）
         val row = runCatching { snapshotDao.get() }.getOrNull()
         // F1：偏好读同位锁外预取——loopMode 真源=settings，快照内字段仅
         // 向后兼容载荷，恢复时被偏好覆盖；空行/空快照早返同样吃到本次校准
         //（attach 先于偏好落地的竞态在此收口：service 恒 attach 后即调本函数）
         val revBeforeRead = store.state.revision
+        val volEpochBeforeRead = volumeWriteEpoch.load()
+        val speedEpochBeforeRead = speedWriteEpoch.load()
         val preferred = runCatching { settings.loopMode.first() }
             .getOrNull().toLoopModeOrDefault()
+        val preferredVolume = runCatching { settings.playbackVolume.first() }
+            .getOrNull()?.let(::clampPlaybackVolume)
+        val preferredSpeed = runCatching { settings.playbackSpeed.first() }
+            .getOrNull()?.let(::clampPlaybackSpeed)
         return mutex.withLock {
         // 锁内预读校准：仅当读偏好期间无并发用户写入时按偏好补齐镜像，避免旧读覆盖新 setLoopMode
         store.update { s ->
@@ -1035,7 +1209,36 @@ class QueueManager(
             }
         }
         player?.repeatMode = repeatModeFor(store.state.loopMode)
+        var scalarUpdated = false
+        if (!volumeSetLocally &&
+            pendingVolumeWrites.value == 0 &&
+            volumeWriteEpoch.load() == volEpochBeforeRead &&
+            preferredVolume != null
+        ) {
+            val needMirror = playbackVolume != preferredVolume
+            val needPlayer = player != null && player?.volume != preferredVolume
+            if (needMirror || needPlayer) {
+                playbackVolume = preferredVolume
+                if (needPlayer) player?.volume = preferredVolume
+                scalarUpdated = true
+            }
+        }
+        if (!speedSetLocally &&
+            pendingSpeedWrites.value == 0 &&
+            speedWriteEpoch.load() == speedEpochBeforeRead &&
+            preferredSpeed != null
+        ) {
+            val needMirror = playbackSpeed != preferredSpeed
+            val needPlayer = player != null && player?.speed != preferredSpeed
+            if (needMirror || needPlayer) {
+                playbackSpeed = preferredSpeed
+                if (needPlayer) player?.setSpeed(preferredSpeed)
+                scalarUpdated = true
+            }
+        }
+        if (scalarUpdated) refreshPlayback()
         if (store.state.items.isNotEmpty()) return@withLock true   // 活队列优先于冷快照
+        if (queueMutationEpoch.load() != mutationEpochBeforeRead) return@withLock false
         if (row == null) return@withLock false
         val snap = runCatching { json.decodeFromString<QueueSnapshot>(row.json) }.getOrNull()
         if (snap == null || snap.version != QueueSnapshot.VERSION) {
@@ -1043,6 +1246,7 @@ class QueueManager(
             return@withLock false
         }
         if (snap.items.isEmpty()) return@withLock false
+        queueMutationEpoch.incrementAndFetch()
         // R6-03：恢复载荷整列重铸——`queueId` 是进程内条目实例身份，
         // 快照只表达「曲目+序位+来源」，磁盘 id 不沿用（与本进程已铸
         // 水位同域相撞：play(B)→clearAll→restore 装回原 id=1 会让迟到
@@ -1152,6 +1356,7 @@ class QueueManager(
         countsAsNextUp: Boolean,
         source: QueueSource? = null,
     ) {
+        queueMutationEpoch.incrementAndFetch()
         var at = 0
         var newItems: List<QueueItem> = emptyList()
         store.update { s ->
@@ -1174,6 +1379,7 @@ class QueueManager(
     }
 
     private fun clearAllLocked() {
+        queueMutationEpoch.incrementAndFetch()
         store.update { s ->
             s.copy(
                 items = emptyList(),
@@ -1201,7 +1407,7 @@ class QueueManager(
             // 防 detach 后 UI 残留陈旧 state/duration/speed。
             // pWR 镜像写 shouldBePlaying：意图存活显 ⏸，与 toggle 判据
             //（未挂接期落 shouldBePlaying 记账位）同口径——图标与意图不漂移
-            projection.refreshDetached(shouldBePlaying, lastPositionMs, playbackVolume)
+            projection.refreshDetached(shouldBePlaying, lastPositionMs, playbackVolume, playbackSpeed)
             return
         }
         // F1：repeatMode = queueState.loopMode 的派生投影——对账即重断言，

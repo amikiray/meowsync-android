@@ -99,10 +99,10 @@ class ArtifactLinkHealerTest {
         }
     }
 
-    private fun specOf(url: String): DataSpec =
+    private fun specOf(url: String, position: Long = 0L): DataSpec =
         DataSpec.Builder()
             .setUri(Uri.parse(url))
-            .setPosition(500L)
+            .setPosition(position)
             .setLength(1_000L)
             .setKey("k")
             .build()
@@ -133,8 +133,20 @@ class ArtifactLinkHealerTest {
             healed.uri.toString(),
         )
         assertEquals(2, manualProbeCalls)            // forget 逐出 → bindings 重取
-        assertEquals(500L, healed.position)          // 续播位/key 保留
+        assertEquals(0L, healed.position)            // 仅起始位自愈，key 保留
         assertEquals("k", healed.key)
+    }
+
+    @Test
+    fun `404工件链 - 非零字节偏移不走DataSource层自愈且不占冷却预算`() = runTest {
+        api.songDownloadStatusHandler = { SongDownloadStatusResponse(200, data = null) }
+        val midSpec = specOf(artifactUrl, position = 500L)
+        assertNull(healer.healSpec(midSpec, httpError(404, midSpec)))
+        // 起始字节位 0 仍可自愈一次（未消耗冷却预算）
+        val startSpec = specOf(artifactUrl, position = 0L)
+        val healed = healer.healSpec(startSpec, httpError(404, startSpec))
+        assertEquals("https://cdn.x/33894312.mp3", healed?.uri?.toString())
+        assertEquals(0L, healed?.position)
     }
 
     @Test
@@ -278,7 +290,7 @@ class ArtifactLinkHealerTest {
             healCalls++
             spec.withUri(Uri.parse("https://cdn.x/healed.mp3"))
         }
-        assertEquals(777L, ds.open(specOf(artifactUrl)))
+        assertEquals(777L, ds.open(specOf(artifactUrl, position = 500L)))
         assertEquals(1, healCalls)
         assertEquals(2, upstream.openedSpecs.size)
         // S-1 回归钉：失败 open 后重放前必须先 close 复位（media3

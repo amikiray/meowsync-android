@@ -35,6 +35,9 @@ import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.asset
 import platform.AVFoundation.currentItem
+import platform.AVFoundation.pause
+import platform.AVFoundation.playImmediatelyAtRate
+import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.CoreFoundation.CFRunLoopRunInMode
 import platform.CoreFoundation.kCFRunLoopDefaultMode
@@ -845,6 +848,144 @@ class IosQueuePlayerTest {
             checkNotNull(outcome).getOrThrow()
         } finally {
             job.cancel()
+            h.player.release()
+        }
+    }
+
+    // ── Deep review regressions (#10-6, #10-7, #10-9, #10-10) ──
+
+    @Test
+    fun `statusPoll - 空队列与停播态零100ms唤醒`() {
+        val h = newHarness()
+        try {
+            assertFalse(h.player.isStatusPollActiveForTest, "空队列不得启动 100ms 状态轮询")
+            h.localWav("file_a", "a")
+            h.player.setQueue(items("file_a"), 0, 0)
+            assertTrue(await { h.player.lastPlaybackError != null }, "失败面未落定")
+            // 失败终态收敛后 100ms 轮询自动停止
+            assertTrue(await { !h.player.isStatusPollActiveForTest }, "终态后 100ms 轮询未停止")
+            h.player.clear()
+            assertFalse(h.player.isStatusPollActiveForTest, "clear 后不得保留 100ms 轮询")
+        } finally {
+            h.player.release()
+        }
+    }
+
+    @Test
+    fun `removeItems - REPEAT_ALL 删队尾当前项回卷 index0 多项移除落 from`() {
+        val h = newHarness()
+        try {
+            h.localWav("file_a", "a")
+            h.localWav("file_b", "b")
+            h.localWav("file_c", "c")
+            h.localWav("file_d", "d")
+            h.player.repeatMode = QueuePlayer.REPEAT_ALL
+            h.player.setQueue(items("file_a", "file_b"), 1, 0)
+            assertTrue(await { h.av.currentItem != null }, "队尾未物化")
+            h.transitions.clear()
+
+            // REPEAT_ALL 下删队尾当前项 → 回卷 index 0 激活 file_a（非落 ENDED）
+            h.player.removeItems(1, 1)
+            assertEquals(0, h.player.currentIndex)
+            assertTrue(h.transitions.contains(0))
+            assertTrue(
+                await { h.av.currentItem.assetUrl()?.endsWith("/a.wav") == true },
+                "REPEAT_ALL 删队尾应回卷物化 a.wav: ${h.av.currentItem.assetUrl()}",
+            )
+
+            // 多项移除包含 currentIndex：slots=[a,b,c,d], cur=2(c), removeItems(1, 2) 移除 b,c →
+            // 剩余 [a,d]，后继 d 滑入 from=1（旧逻辑按 old=2 误判队尾落 ENDED）
+            h.player.repeatMode = QueuePlayer.REPEAT_OFF
+            h.player.setQueue(items("file_a", "file_b", "file_c", "file_d"), 2, 0)
+            assertTrue(await { h.av.currentItem.assetUrl()?.endsWith("/c.wav") == true })
+            h.player.removeItems(1, 2)
+            assertEquals(1, h.player.currentIndex)
+            assertTrue(
+                await { h.av.currentItem.assetUrl()?.endsWith("/d.wav") == true },
+                "多项移除应激活 from=1 处的 d.wav: ${h.av.currentItem.assetUrl()}",
+            )
+        } finally {
+            h.player.release()
+        }
+    }
+
+    @Test
+    fun `seekCurrentToEnd - 立即落 STATE_ENDED 且非失败派生且未就绪项不滞留 loadedSeek`() {
+        val h = newHarness()
+        try {
+            h.localWav("file_a", "a")
+            h.player.setQueue(items("file_a"), 0, 0)
+            assertTrue(await { h.av.currentItem != null })
+            h.player.seekCurrentToEnd()
+            assertEquals(QueuePlayer.STATE_ENDED, h.player.playbackState)
+            assertFalse(h.player.endedIsFailure)
+            assertFalse(h.player.playWhenReady)
+            assertFalse(h.player.hasPendingLoadedSeekForTest, "未就绪或已结束项不得滞留 loadedSeek")
+        } finally {
+            h.player.release()
+        }
+    }
+
+    @Test
+    fun `REPEAT_ONE DidPlayToEnd - 等 seekToTime0 完成后再续播`() {
+        val h = newHarness()
+        try {
+            val completions = mutableListOf<(Boolean) -> Unit>()
+            var playCalls = 0
+            h.player.issueLoadedSeek = { _, completion -> completions += completion }
+            h.player.playAtRate = { rate ->
+                playCalls++
+                h.av.playImmediatelyAtRate(rate)
+            }
+            h.localWav("file_a", "a")
+            h.player.repeatMode = QueuePlayer.REPEAT_ONE
+            h.player.play()
+            h.player.setQueue(items("file_a"), 0, 0)
+            assertTrue(await { h.av.currentItem != null && completions.size == 1 })
+            // 释放初始 loadSlot seek(0)
+            completions[0](true)
+            pump(0.05)
+
+            // 模拟 AVPlayer 在 EOF 停播并重置计数，验证 seek(0) 完成前不得抢跑续播
+            h.av.pause()
+            val playCallsBeforeEof = playCalls
+            val loaded = h.av.currentItem
+            NSNotificationCenter.defaultCenter.postNotificationName(
+                AVPlayerItemDidPlayToEndTimeNotification,
+                loaded,
+            )
+            assertTrue(await { completions.size == 2 }, "REPEAT_ONE EOF 应发起 seek(0)")
+            pump(0.05)
+            assertEquals(
+                playCallsBeforeEof,
+                playCalls,
+                "seekToTime(0) 完成前不得触发 playImmediatelyAtRate",
+            )
+            assertEquals(0f, h.av.rate, 0.0001f, "seekToTime(0) 完成前 AVPlayer 应维持暂停")
+
+            val changesBefore = h.stateChanges
+            completions[1](true)
+            assertTrue(await { playCalls == playCallsBeforeEof + 1 && h.stateChanges > changesBefore })
+        } finally {
+            h.player.release()
+        }
+    }
+
+    @Test
+    fun `resetAfterMediaServicesReset - 清缓存并原地重载当前项`() {
+        val h = newHarness()
+        try {
+            h.localWav("file_a", "a")
+            h.player.play()
+            h.player.setQueue(items("file_a"), 0, 0)
+            assertTrue(await { h.av.currentItem != null })
+            val oldItem = h.av.currentItem
+
+            h.player.resetAfterMediaServicesReset(reloadCurrent = true)
+            assertTrue(h.av.currentItem == null, "reset 应立即卸载失效 item")
+            assertEquals(QueuePlayer.STATE_BUFFERING, h.player.playbackState)
+            assertTrue(await { h.av.currentItem != null && h.av.currentItem != oldItem }, "reset 应重载新 item")
+        } finally {
             h.player.release()
         }
     }

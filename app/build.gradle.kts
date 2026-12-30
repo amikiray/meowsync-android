@@ -41,10 +41,10 @@ val appVersionCode = providers.gradleProperty("releaseVersionCode")
         raw.toIntOrNull()?.takeIf { it > 0 }
             ?: throw GradleException("Invalid -PreleaseVersionCode=$raw (must be a positive integer)")
     }
-    ?: 2
+    ?: 3
 val appVersionName = providers.gradleProperty("releaseVersionName")
     .orNull?.takeIf { it.isNotBlank() }
-    ?: "0.1.1"
+    ?: "0.1.2"
 
 android {
     namespace = "io.github.aimkiray.meowsync"

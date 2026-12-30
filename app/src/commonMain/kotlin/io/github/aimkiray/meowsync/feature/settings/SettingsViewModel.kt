@@ -23,9 +23,12 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -378,9 +382,10 @@ class SettingsViewModel(
      * 早退路径（store 缺位 / CAS 拒入）同样先回收暂存件——picker 回调前
      * pick-*.zip 已落盘，不还原则残留（评审 L2）。
      */
+    @OptIn(DelicateCoroutinesApi::class)
     fun importThemePack(path: Path, fileNameHint: String?) {
         val store = themePackStore
-        if (store == null) {
+        if (store == null || !viewModelScope.isActive) {
             appScope.launch(platformIoDispatcher) { runCatching { FileSystem.SYSTEM.delete(path) } }
             return
         }
@@ -389,10 +394,13 @@ class SettingsViewModel(
             return
         }
         _ephemeral.update { it.copy(themePackImporting = true) }
-        viewModelScope.launch {
+        // CoroutineStart.ATOMIC guarantees the try/finally block enters even if
+        // viewModelScope cancels before dispatch, so the staged file is never leaked.
+        viewModelScope.launch(start = CoroutineStart.ATOMIC) {
             // 旗标双写（原子 + uiState 镜像）必须 finally 归还——否则 launch 体内
             // 任何非取消异常都会让「导入主题包」永久禁用（同 testConnection S2 注释）
             try {
+                ensureActive()
                 val r = runSuspendCatching { store.import(path, fileNameHint) }.getOrElse {
                     ThemePackImportResult.Err(ThemePackError.IO, it.message ?: "import throw")
                 }
@@ -476,11 +484,7 @@ class SettingsViewModel(
                 _ephemeral.update {
                     it.copy(
                         pingedUrl = url,
-                        pingResult = when (result) {
-                            null -> "未配置服务器地址"
-                            PingResult.Ok -> "连接正常"
-                            is PingResult.Fail -> pingErrorMessage(result)
-                        },
+                        pingResult = formatPingTestResult(result),
                     )
                 }
             } catch (e: CancellationException) {
@@ -561,6 +565,18 @@ class SettingsViewModel(
     fun consumeNotice() {
         _ephemeral.update { it.copy(notice = null) }
     }
+}
+
+/**
+ * Maps a `/ping` result to Settings UI copy.
+ * Uses identity check `=== PingResult.Ok` before `is PingResult.Fail` to avoid
+ * Kotlin/Native's nested sealed-interface `when` / `is` bug (mirroring OnboardingViewModel).
+ */
+internal fun formatPingTestResult(result: PingResult?): String = when {
+    result == null -> "未配置服务器地址"
+    result === PingResult.Ok -> "连接正常"
+    result is PingResult.Fail -> pingErrorMessage(result)
+    else -> "连接失败——请确认该地址是 MeowSync 服务"
 }
 
 /** §5.5/§6.8 导入失败 → 用户可读中文提示（snackbar 出口）；detail 不渲染（排查走 logcat/归档件） */

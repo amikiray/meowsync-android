@@ -244,7 +244,7 @@ class DownloadLayout(
         contentType?.substringBefore(';')?.trim()?.lowercase()?.let(MIME_EXT::get)
 
     internal fun extFromUrl(url: String?): String? {
-        val last = url?.let { lastUrlPathSegment(it) } ?: return null
+        val last = url?.let { runCatching { lastUrlPathSegment(it) }.getOrNull() } ?: return null
         if ('.' !in last) return null
         return last.substringAfterLast('.').lowercase().takeIf { it.matches(EXT_RE) }
     }

@@ -57,30 +57,35 @@ class IosAudioSessionCenter(
         active = true
     }
 
-    /**
-     * 重新激活（**不**走 `active` 幂等早退）：系统在打断开始或媒体服务重置时
-     * 已停用本 app 的会话，但 `active` 位仍为 true——此时仅 `play()` 会无声或
-     * 永久 BUFFERING。本入口先重新 `setCategory` + `setActive(true)` 重建会话，
-     * 成功后再 `play()` 续播。
-     *
-     * 任一步失败即把 `active` 置 false：`IosPlaybackHost` 的 `playWhenReady`
-     * 下一 true 边沿会再走 `activate()` 重试，`active` 不会被永久钉成 true。
-     */
-    fun reactivate() {
+    private fun reactivateSession(): Boolean {
         val session = AVAudioSession.sharedInstance()
         if (!sessionCall("setCategory(.playback)") { err ->
                 session.setCategory(AVAudioSessionCategoryPlayback, err)
             }
         ) {
             active = false
-            return
+            return false
         }
         if (!sessionCall("setActive(true)") { err -> session.setActive(true, err) }) {
             active = false
-            return
+            return false
         }
         registerObservers()
         active = true
+        return true
+    }
+
+    /**
+     * 重新激活（**不**走 `active` 幂等早退）：系统在打断开始或媒体服务重置时
+     * 已停用本 app 的会话，但 `active` 位仍为 true——此时仅 `play()` 会无声或
+     * 永久 BUFFERING。本入口先重新 `setCategory` + `setActive(true)` 重建会话，
+     * 成功后再 `play()` 续播。
+     *
+     * 任一步失败即把 `active` 置 false：`IosPlaybackHost` 的 `playingIntent`
+     * 下一 true 边沿会再走 `activate()` 重试，`active` 不会被永久钉成 true。
+     */
+    fun reactivate() {
+        if (!reactivateSession()) return
         queueManager.play()
     }
 
@@ -154,13 +159,28 @@ class IosAudioSessionCenter(
 
     /**
      * `AVAudioSessionMediaServicesWereResetNotification`：媒体服务进程崩溃重启，
-     * 会话被系统回收（类别等属性与 `active` 位均不可信）。复位幂等位后若仍有
-     * 播放意图则立即重建会话续播；否则留待下一个 `playWhenReady` 边沿经
-     * `activate()` 重试。
+     * 会话与所有已缓存 `AVPlayerItem` 均已失效。不能经 `queueManager.play()` 恢复
+     * （此时 `playingIntent` 仍为 true，`playAlreadyEffective()` 恒短路为 no-op）；
+     * 须重建会话后绕过幂等闸直接重载/续播当前项，未播态仅清失效物化缓存而不抢占音频焦点。
      */
-    private fun onMediaServicesWereReset() {
+    internal fun onMediaServicesWereReset() {
         active = false
-        if (queueManager.playback.value.playingIntent) reactivate()
+        val shouldResume = queueManager.playback.value.playingIntent
+        val iosPlayer = queueManager.player as? IosQueuePlayer
+        if (shouldResume) {
+            if (!reactivateSession()) {
+                iosPlayer?.resetAfterMediaServicesReset(reloadCurrent = false)
+                queueManager.pause()
+                return
+            }
+            if (iosPlayer != null) {
+                iosPlayer.resetAfterMediaServicesReset(reloadCurrent = true)
+            } else {
+                queueManager.retryCurrent()
+            }
+        } else {
+            iosPlayer?.resetAfterMediaServicesReset(reloadCurrent = false)
+        }
     }
 
     private fun onRouteChange(note: NSNotification?) {

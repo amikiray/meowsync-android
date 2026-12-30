@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import io.github.aimkiray.meowsync.core.data.KeyValueStore
 import io.github.aimkiray.meowsync.core.data.SettingsRepository
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateBody
 import io.github.aimkiray.meowsync.core.model.AiLyricTranslateResponse
@@ -37,6 +38,8 @@ import io.github.aimkiray.meowsync.core.model.UnlockManualPickBody
 import io.github.aimkiray.meowsync.core.model.UnlockResolveMediaResponse
 import io.github.aimkiray.meowsync.core.network.CookieStore
 import io.github.aimkiray.meowsync.core.network.MeowSyncApi
+import io.github.aimkiray.meowsync.core.util.platformIoDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -151,8 +154,10 @@ class FakeCookieStore : CookieStore {
 }
 
 /** 内存版 SettingsRepository 装配 */
-fun fakeSettingsRepository(): SettingsRepository =
-    SettingsRepository(MapDataStore(), MapSharedPreferences())
+fun fakeSettingsRepository(
+    ioDispatcher: CoroutineDispatcher = platformIoDispatcher,
+): SettingsRepository =
+    SettingsRepository(MapDataStore(), KeyValueStore(MapSharedPreferences()), ioDispatcher)
 
 /** 可编程 auth 响应的 MeowSyncApi fake（非鉴权端点未实现，调用即错） */
 class FakeMeowSyncApi : MeowSyncApi {

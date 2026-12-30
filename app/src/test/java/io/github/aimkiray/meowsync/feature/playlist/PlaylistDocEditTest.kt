@@ -94,14 +94,14 @@ class PlaylistDocEditTest {
     }
 
     @Test
-    fun `墓碑无 lastRemoteIds 基线命中 → 落常规 ADDED（陈旧墓碑留存不动）`() {
-        val d = doc("""{"id":"9","removedTrackIds":["t1"],"trackCount":1}""")
+    fun `墓碑无 lastRemoteIds 基线命中 → 落常规 ADDED 并同步摘除墓碑防隐身`() {
+        val d = doc("""{"id":"9","removedTrackIds":["t1","t2"],"trackCount":1}""")
         val r = PlaylistDocEdit.appendTrackToDoc(d, "9", entry("t1"), now, json)
         assertEquals(PlaylistAppendResult.ADDED, r.result)
         assertEquals(listOf("t1"), trackIds(r.doc, "addedTracks"))
-        // 陈旧墓碑原样留存（web 同口径——不进 restore 分支就不动它）
+        // 绝不允许同 id 共存于 addedTracks 与 removedTrackIds（否则 parse 合并时隐身）
         assertEquals(
-            listOf("t1"),
+            listOf("t2"),
             (r.doc["removedTrackIds"] as JsonArray).map { (it as JsonPrimitive).content },
         )
     }

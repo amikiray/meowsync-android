@@ -86,10 +86,13 @@ open class PlaybackErrorCore(
         }
     }
 
-    /** LOG_ONLY 臂：其他错误记录+toast 出口（消息串平台壳归因侧组装） */
+    /** LOG_ONLY 臂：其他错误记录+toast 出口，同时收口播放意图避免播放器滞留 IDLE+playWhenReady=true */
     protected fun dispatchLogOnly(message: String) {
         retryTracker.reset()
         queueManager.reportPlaybackError(message)
+        launchOnPlayerThread {
+            queueManager.pause()
+        }
     }
 
     /**

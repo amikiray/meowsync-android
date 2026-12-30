@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -529,7 +530,7 @@ fun SongPickerSheet(
                         .fillMaxWidth()
                         .heightIn(max = 380.dp),
                 ) {
-                    items(state.results, key = { it.id }) { track ->
+                    itemsIndexed(state.results, key = { i, t -> "$i:${t.id}" }) { _, track ->
                         val added = track.id in existingTrackIds
                         PixelListItem(
                             headline = track.name.ifBlank { "(未命名)" },

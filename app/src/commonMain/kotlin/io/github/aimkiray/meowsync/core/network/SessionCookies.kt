@@ -66,6 +66,7 @@ class SessionCookies(
             if (startupClearPending) {
                 // A failed clear must not reload the revoked session on retry.
                 store.save(null)
+                cache.clear()
                 startupClearPending = false
             } else {
                 hydrate(strict = true)
@@ -119,6 +120,7 @@ class SessionCookies(
             if (next == null) remove(origin.key) else put(origin.key, next)
         }
         persist(snapshot)
+        startupClearPending = false
         if (next == null) {
             cache.remove(origin.key)
         } else {
